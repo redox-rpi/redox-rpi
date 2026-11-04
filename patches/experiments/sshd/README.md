@@ -241,3 +241,20 @@ QEMU with `oomtest hold MIB` (130 MB free, `v0.8.0-dev-41-g98e7f4e0+x230e`):
 (`drop connection #3 … Maxstartups`), no `OUT OF MEMORY` line, the system
 stays usable. Without the limit, 4 parallel connections at 130 MB free
 killed 4 `sshd-auth`, then `redoxfs`.
+
+## OpenSSH 10.6p1 (#190)
+
+`recipes/net/openssh/recipe.toml` replaces upstream's recipe with one for
+the 10.6p1 tarball (security fixes; SHA256 from the release notes,
+signature checked). Its build part is the same as upstream's. It lists the
+three patches above itself, because `build-image.sh` puts replaced recipes
+in after it appended the experiments' patches; a new patch here must also
+go into that list. `0002` is refreshed for 10.6p1, `0001` and `0003` apply
+as they are.
+
+Privilege separation: configure finds `sendmsg`/`recvmsg` with
+`SCM_RIGHTS` (relibc has them), so fd passing is on and the 10.6 change
+for systems without it (GatewayPorts and StreamLocalForwarding forced off)
+does not apply. During a login of `user` the root `sshd-session` is only
+the monitor; the session, the shell and its commands run as uid 1001, with
+and without a PTY.
