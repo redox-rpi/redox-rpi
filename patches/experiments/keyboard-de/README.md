@@ -38,12 +38,15 @@ layout. `inputd` had maps for `us`, `gb`, `dvorak`, `azerty`, `bepo` and
 - `inputd --keymap` prints the active layout; orblogin (experiment
   `orbital`, orbutils `0002`) shows it in its layout menu.
 
-Choose the layout on the card: put this line into `cmdline.txt`
-(`inputd --keymaps` lists the names):
+Cards made by `scripts/make-sdcard.sh` are German by default: their
+`cmdline.txt` holds
 
 ```text
 KEYMAP=de
 ```
+
+Write another name there for another layout (`inputd --keymaps` lists
+them, e.g. `KEYMAP=us`); without the word the layout is `us`.
 
 Switch on the running system:
 
