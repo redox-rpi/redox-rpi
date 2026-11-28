@@ -1,46 +1,47 @@
-From 1cfb096d2f27c8439a7f43803d97eeb346b9f44c Mon Sep 17 00:00:00 2001
+From 671127eeee819e81d1676ee6874ce4cddadc827e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:13:38 +0100
-Subject: [PATCH] socket: pass IPPROTO_IPV6 options to the network stack
+Subject: [PATCH 3/3] socket: pass IPPROTO_IPV6 options to the network stack
 
 IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP join IPv6 multicast groups, the way
 IPPROTO_IP options already do for IPv4.
 ---
- src/platform/redox/socket.rs | 11 ++++++-----
- 1 file changed, 6 insertions(+), 5 deletions(-)
+ src/platform/redox/socket.rs | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 4b763f2..f7df875 100644
+index 2051b821..8f12d652 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,7 @@ use crate::{
+@@ -23,7 +23,10 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
--        netinet_in::{IPPROTO_IP, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
-+        netinet_in::{IPPROTO_IP, IPPROTO_IPV6, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
+-        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
++        netinet_in::{
++            IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, in_addr, in_port_t, in6_addr, sockaddr_in,
++            sockaddr_in6,
++        },
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1064,13 +1064,14 @@ impl PalSocket for Sys {
+@@ -1081,9 +1084,13 @@ impl PalSocket for Sys {
                  }
              }
          }
 -        // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
 -        // the level as third metadata word so they do not mix with SO_*.
--        if level == IPPROTO_IP as c_int {
-+        // IP and IPv6 options such as IP_ADD_MEMBERSHIP and IPV6_JOIN_GROUP
-+        // go to the network stack, with the level as third metadata word so
-+        // they do not mix with SO_*.
-+        if level == IPPROTO_IP as c_int || level == IPPROTO_IPV6 as c_int {
+-        if level == IPPROTO_IP as c_int || level == IPPROTO_TCP as c_int {
++        // IP, IPv6 and TCP options such as IP_ADD_MEMBERSHIP, IPV6_JOIN_GROUP
++        // and TCP_NODELAY go to the network stack, with the level as third
++        // metadata word so they do not mix with SO_*.
++        if level == IPPROTO_IP as c_int
++            || level == IPPROTO_IPV6 as c_int
++            || level == IPPROTO_TCP as c_int
++        {
              let metadata = [
                  SocketCall::SetSockOpt as u64,
                  option_name as u64,
--                IPPROTO_IP as u64,
-+                level as u64,
-             ];
-             redox_rt::sys::sys_call_wo(
-                 socket as usize,
 -- 
 2.53.0
 
