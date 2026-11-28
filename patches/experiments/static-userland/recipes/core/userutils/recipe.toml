@@ -1,0 +1,12 @@
+# Static build: the upstream script without DYNAMIC_INIT (#799 lever A).
+[source]
+git = "https://gitlab.redox-os.org/redox-os/userutils.git"
+rev = "0296a68c2336582ff602ce30f7e09323df94cf0f"
+
+[build]
+template = "custom"
+script = """
+cookbook_cargo
+cp -rv "${COOKBOOK_SOURCE}/res" "${COOKBOOK_STAGE}/etc"
+ln -s id "${COOKBOOK_STAGE}/usr/bin/whoami"
+"""

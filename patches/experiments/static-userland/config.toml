@@ -1,0 +1,7 @@
+# Experiment static-userland (#799 lever A): userutils (login, sudo, su,
+# passwd, ...) and ion linked statically instead of against libc.so, to
+# measure what each running process saves. Built from source.
+
+[packages]
+userutils = "source"
+ion = "source"
