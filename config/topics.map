@@ -34,6 +34,7 @@ patches/base/*                          boot
 patches/kernel/*                        stability
 patches/relibc/*                        relibc,stability
 patches/redoxfs/*                       sdcard
+patches/coreutils/*                     quality
 patches/bootloader/*                    boot
 patches/fdt/*                           boot
 

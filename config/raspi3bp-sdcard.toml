@@ -31,6 +31,9 @@ netutils = "source"
 # ion from source with patches/ion: "Killed: out of memory" when the kernel
 # ended a child for lack of memory (#791).
 ion = "source"
+# coreutils from source with patches/coreutils: chown -R, user and group
+# names, chgrp (#827).
+coreutils = "source"
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,
