@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 20:25:07 +0000
+Subject: [PATCH] initfs: give the file data back to the kernel once the root
+ runs
+
+The initfs daemon kept the whole initfs image in memory until power-off
+(12 to 28 MB on the Raspberry Pi). Programs started from the initfs do
+not map it: exec and ld.so read their segments into memory of their
+own. So once init has started the units of the root filesystem, nothing
+needs the file data any more.
+
+init now opens /scheme/initfs/.release after its last start step. The
+initfs daemon then unmaps the file data (the bootstrap code in front of
+it stays), and logs how much it gave back. From then on an open in the
+initfs fails with ENOENT, and a read on a handle that is still open
+fails with EIO. Only root may release.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bootstrap/src/initfs.rs | 70 +++++++++++++++++++++++++++++++++++++++++
+ init/src/main.rs        |  8 +++++
+ 2 files changed, 78 insertions(+)
+
+diff --git a/bootstrap/src/initfs.rs b/bootstrap/src/initfs.rs
+index 45528dc1..9ed187db 100644
+--- a/bootstrap/src/initfs.rs
++++ b/bootstrap/src/initfs.rs
+@@ -46,7 +46,14 @@ pub struct InitFsScheme {
+     handles: HashMap<usize, Handle, BuildHasherDefault<SipHasher>>,
+     next_id: usize,
+     fs: InitFs<'static>,
++    /// The file data was given back to the kernel (`release`): every request
++    /// that would read it fails from then on.
++    released: bool,
+ }
++
++/// The name init opens once the root filesystem runs (`/scheme/initfs/.release`).
++const RELEASE_NAME: &str = ".release";
++
+ impl InitFsScheme {
+     pub fn new(bytes: &'static [u8]) -> Self {
+         Self {
+@@ -54,7 +61,50 @@ impl InitFsScheme {
+             next_id: 0,
+             fs: InitFs::new(bytes, Some(PAGE_SIZE.try_into().unwrap()))
+                 .expect("failed to parse initfs"),
++            released: false,
++        }
++    }
++
++    /// Fails once the file data is gone.
++    fn data(&self) -> Result<()> {
++        if self.released {
++            Err(Error::new(EIO))
++        } else {
++            Ok(())
++        }
++    }
++
++    /// Give the initfs file data back to the kernel. Programs started from the
++    /// initfs run from their own copy (exec and ld.so read the file), so once
++    /// the root filesystem serves the rest of the boot nothing needs it. The
++    /// bootstrap code in front of the data stays; that is the part bootstrap
++    /// itself keeps (exec.rs unmaps the same range in the other processes).
++    fn release(&mut self) -> Result<()> {
++        if self.released {
++            return Ok(());
+         }
++        unsafe extern "C" {
++            static __initfs_header: u8;
++            static __bss_end: u8;
++        }
++        let (start, end) = unsafe {
++            let start = core::ptr::addr_of!(__initfs_header) as usize;
++            let len = (*(core::ptr::addr_of!(__initfs_header) as *const redox_initfs::types::Header))
++                .initfs_size
++                .get() as usize;
++            let bss_end = core::ptr::addr_of!(__bss_end) as usize;
++            (bss_end.next_multiple_of(PAGE_SIZE), (start + len).next_multiple_of(PAGE_SIZE))
++        };
++        if end <= start {
++            return Ok(());
++        }
++        self.released = true;
++        unsafe { syscall::funmap(start, end - start) }?;
++        log::info!(
++            "bootstrap: initfs released, {} KiB back to the kernel",
++            (end - start) / 1024
++        );
++        Ok(())
+     }
+ 
+     fn get_inode(fs: &InitFs<'static>, inode: Inode) -> Result<InodeStruct<'static>> {
+@@ -119,6 +169,21 @@ impl SchemeSync for InitFsScheme {
+         ) {
+             return Err(Error::new(EACCES));
+         }
++        if path.trim_matches('/') == RELEASE_NAME {
++            if _ctx.uid != 0 {
++                return Err(Error::new(EACCES));
++            }
++            self.release()?;
++            let id = self.next_id();
++            self.handles.insert(id, Handle::SchemeRoot);
++            return Ok(OpenResult::ThisScheme {
++                number: id,
++                flags: NewFdFlags::empty(),
++            });
++        }
++        if self.released {
++            return Err(Error::new(ENOENT));
++        }
+         let mut components = path
+             // trim leading and trailing slash
+             .trim_matches('/')
+@@ -207,6 +272,7 @@ impl SchemeSync for InitFsScheme {
+         _fcntl_flags: u32,
+         _ctx: &CallerCtx,
+     ) -> Result<usize> {
++        self.data()?;
+         let Ok(offset) = usize::try_from(offset) else {
+             return Ok(0);
+         };
+@@ -246,6 +312,7 @@ impl SchemeSync for InitFsScheme {
+         mut buf: DirentBuf<&'buf mut [u8]>,
+         opaque_offset: u64,
+     ) -> Result<DirentBuf<&'buf mut [u8]>> {
++        self.data()?;
+         let Ok(offset) = u32::try_from(opaque_offset) else {
+             return Ok(buf);
+         };
+@@ -274,6 +341,7 @@ impl SchemeSync for InitFsScheme {
+     }
+ 
+     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
++        self.data()?;
+         let handle = self
+             .handles
+             .get_mut(&id)
+@@ -305,6 +373,7 @@ impl SchemeSync for InitFsScheme {
+     }
+ 
+     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
++        self.data()?;
+         let handle = self.handles.get(&id).ok_or(Error::new(EBADF))?.as_node()?;
+ 
+         let inode = Self::get_inode(&self.fs, handle.inode)?;
+@@ -345,6 +414,7 @@ impl SchemeSync for InitFsScheme {
+         flags: MapFlags,
+         _ctx: &CallerCtx,
+     ) -> syscall::Result<usize> {
++        self.data()?;
+         let handle = self.handles.get(&id).ok_or(Error::new(EBADF))?;
+         let Handle::Node(node) = handle else {
+             return Err(Error::new(EBADF));
+diff --git a/init/src/main.rs b/init/src/main.rs
+index ac961b94..c857bf81 100644
+--- a/init/src/main.rs
++++ b/init/src/main.rs
+@@ -190,6 +190,14 @@ fn main() {
+ 
+     scheduler.step(&mut unit_store, &mut init_config);
+ 
++    // Every unit now runs from the root filesystem, and programs started from
++    // the initfs run from their own copy: the initfs daemon can give its file
++    // data back (redox-rpi #808).
++    match fs::File::open("/scheme/initfs/.release") {
++        Ok(_) => eprintln!("init: initfs released"),
++        Err(err) => eprintln!("init: initfs kept: {err}"),
++    }
++
+     libredox::call::setrens(0, 0).expect("init: failed to enter null namespace");
+ 
+     loop {
+-- 
+2.53.0
+
