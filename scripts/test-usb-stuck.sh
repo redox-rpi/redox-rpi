@@ -130,6 +130,7 @@ echo "== 3. stall that survives restarts"
 n=$(lines)
 # The stall ends by itself: the network is gone until then.
 cycle "stall keep 150"
+started=$SECONDS
 check "restart 4 after growing pauses" wait_log "$n" "controller stuck .*, restart 4 " 60
 check "one summary line while it waits" wait_log "$n" "controller still stuck .*next restart in" 120
 check "stall over after 150 s" wait_log "$n" "dwc2d: test: stall over" 60
@@ -139,7 +140,7 @@ restarts=$(log_from "$n" | grep -ac "controller stuck (")
 summaries=$(log_from "$n" | grep -ac "controller still stuck")
 echo "restarts $restarts, summary lines $summaries"
 check "no more than 8 restarts in that time" test "$restarts" -le 8
-check "at most 2 summary lines" test "$summaries" -le 2
+check "at most one summary line a minute" test "$summaries" -le $(( (SECONDS - started) / 60 + 1 ))
 log_from "$n" | grep -aE "controller (still )?stuck|USB works again" | cut -c1-160
 
 echo "== 4. one device stalled"

@@ -1,4 +1,4 @@
-From 9368c30ce9434bcfd0b8090272bb6aec500ce488 Mon Sep 17 00:00:00 2001
+From 05a8ab0d4ae8e20543ffec5a843e15b93c942097 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -17,14 +17,14 @@ switched off and on, three times, then it is dropped until replugged.
 Counts in /tmp/dwc2d-wakeups (line usb). For tests /tmp/dwc2d-cycle
 takes restart, stall, stall keep, stall <address> and stall off.
 ---
- drivers/usb/dwc2d/src/dwc2.rs      | 111 ++++++++++++-
+ drivers/usb/dwc2d/src/dwc2.rs      | 111 +++++++++++-
  drivers/usb/dwc2d/src/enumerate.rs |  68 +++++++-
- drivers/usb/dwc2d/src/health.rs    | 252 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/health.rs    | 260 +++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/hid.rs       |   4 +
- drivers/usb/dwc2d/src/main.rs      | 141 +++++++++++++++-
+ drivers/usb/dwc2d/src/main.rs      | 142 +++++++++++++++-
  drivers/usb/dwc2d/src/regs.rs      |   3 +
  drivers/usb/dwc2d/src/wakeups.rs   |   1 +
- 7 files changed, 563 insertions(+), 17 deletions(-)
+ 7 files changed, 572 insertions(+), 17 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/health.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
@@ -337,10 +337,10 @@ index d49d9cbd..6f4ce474 100644
          }
 diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
 new file mode 100644
-index 00000000..ae082ec8
+index 00000000..63fc1ba9
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/health.rs
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,260 @@
 +//! Whether the controller still answers (#835). Every transfer that ends,
 +//! with data, a NAK, a stall or an error, counts as an answer; a transfer
 +//! whose channel does not halt in time counts as a timeout. Timeouts in a
@@ -564,17 +564,25 @@ index 00000000..ae082ec8
 +    if STALL_PAUSED.load(Relaxed) {
 +        return false;
 +    }
-+    if STALL_ALL.load(Relaxed) {
-+        let until = STALL_UNTIL_MS.load(Relaxed);
-+        if until == 0 || now_ms() < until {
-+            return true;
-+        }
-+        STALL_UNTIL_MS.store(0, Relaxed);
++    if STALL_ALL.load(Relaxed) && !stall_over() {
++        return true;
++    }
++    address != 0 && STALL_DEVICE.load(Relaxed) == address
++}
++
++/// Ends a `stall keep <seconds>` whose time is up; also called by every
++/// rescan, when no transfers ask.
++pub fn stall_over() -> bool {
++    let until = STALL_UNTIL_MS.load(Relaxed);
++    if until == 0 || now_ms() < until {
++        return false;
++    }
++    if STALL_UNTIL_MS.swap(0, Relaxed) != 0 {
 +        STALL_KEEP.store(false, Relaxed);
 +        STALL_ALL.store(false, Relaxed);
 +        println!("dwc2d: test: stall over");
 +    }
-+    address != 0 && STALL_DEVICE.load(Relaxed) == address
++    true
 +}
 +
 +/// Pauses test stalls while it lives: for the packets that clean up a
@@ -609,7 +617,7 @@ index 216889e0..7a210e73 100644
                      self.pending = None;
                      self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0d12ea01..97e7ca0d 100644
+index 0d12ea01..d210f9d1 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -20,6 +20,7 @@ mod dwc2;
@@ -673,7 +681,7 @@ index 0d12ea01..97e7ca0d 100644
                          "network" => net.active.and_then(|a| bus.port_of(a)),
                          "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
                          "mouse" => mouse.as_ref().and_then(|m| bus.port_of(m.address())),
-@@ -728,16 +756,127 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -728,16 +756,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }
@@ -685,6 +693,7 @@ index 0d12ea01..97e7ca0d 100644
                  wake.part(0, t.elapsed());
                  let t = Instant::now();
 -                let mut changes = bus.scan();
++                health::stall_over();
 +                // A stuck controller is not asked for ports until its restart.
 +                let stuck_before = matches!(health::verdict(), health::Verdict::Stuck(_));
 +                let mut changes = if stuck_before || restart_request || pending_restart {
