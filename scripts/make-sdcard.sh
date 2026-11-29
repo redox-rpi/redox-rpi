@@ -29,7 +29,7 @@
 # it no longer takes RAM (#786), and changes to it survive a reboot. The
 # layout is then partition 1 boot, partition 2 root (its files plus
 # --root-free), partition 3 data, small and last: on the first boot growfs
-# (base patch 0154, #24) extends it and its RedoxFS to the end of the card,
+# (base patch 0155, #24) extends it and its RedoxFS to the end of the card,
 # so the image stays small and the whole card is used.
 #
 # Needs: curl, sfdisk, partx, mtools, cargo (builds tools/redoxfs-file).
