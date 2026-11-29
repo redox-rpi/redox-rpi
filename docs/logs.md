@@ -62,7 +62,7 @@ places:
 - `/etc/logsink.conf` on the image, a line `LOG_SERVER=<host>`.
 
 `cmdline.txt` wins. Without `LOG_SERVER` nothing is sent. The repository
-and the images name no server.
+names no server; internal builds take it from the build host (below).
 
 - logsink waits for the network (a default route), then sends the whole
   log from the start of the boot, then each new line.
@@ -81,9 +81,39 @@ module(load="imudp")
 input(type="imudp" port="514")
 ```
 
+## Internal images: the lab's log server
+
+Images built on the build host for the lab send their system log to the
+lab's syslog server, so the log of every nightly, test row, QEMU run and
+development card is in one place (#842). Release images never do.
+
+- `scripts/build-image.sh` takes `--log-server <host>[:<port>]` (or
+  `LOG_SERVER` in the environment). Without it, every build except a
+  `--release` build takes `REDOX_LOG_SERVER`, else `REDOX_BUILD_SERVER`,
+  from the build host's `lab.env` (`scripts/lab-env.sh`). Without a
+  `lab.env`, as in CI, the image names no server. `--log-server off`
+  switches it off for one build.
+- The image then gets `logsink` (also on a network-boot image, which
+  writes no file) and `/etc/logsink.conf` with `LOG_SERVER` and
+  `LOG_HOSTNAME=rpi-<image>-{mac}`. `<image>` is the image name
+  (`netboot`, `release-netboot`, `zero2w`, `sdcard`), and `{mac}` is the
+  last six hex digits of the board's network address. Every board and
+  every QEMU run sends under its own name.
+- The build manifest records the server as `log_server`.
+- A `--release` build with `--log-server` stops with an error.
+
+On the server, each name has its own file; the admins keep the address,
+the file place and how long logs are kept on the build host, not in this
+repository. The first line from a boot is
+`logsink: sending the log to the syslog server … as rpi-netboot-12abcd`.
+
+`LOG_HOSTNAME` also works by hand, in `cmdline.txt` or
+`/etc/logsink.conf`: without it the name is `/etc/hostname`.
+
 ## Settings
 
 | Name | Where | Effect |
 |---|---|---|
 | `LOG_SERVER=<host>[:<port>]` | `cmdline.txt`, `/etc/logsink.conf` | send the log to that syslog server |
+| `LOG_HOSTNAME=<name>` | `cmdline.txt`, `/etc/logsink.conf` | the HOSTNAME the server files the lines under; `{mac}` is the end of the board's MAC address (default `/etc/hostname`) |
 | `LOG_FILE=off` | `cmdline.txt`, `/etc/logsink.conf` | no `/var/log/boot.log` |
