@@ -209,10 +209,14 @@ fn find_tail(snap: &[u8], tail: &[u8], old_end: usize) -> Option<usize> {
 // ---- file sink ----
 
 fn path(n: u32) -> String {
+    path_in(LOG_DIR, n)
+}
+
+fn path_in(dir: &str, n: u32) -> String {
     if n == 0 {
-        format!("{LOG_DIR}/{LOG_NAME}")
+        format!("{dir}/{LOG_NAME}")
     } else {
-        format!("{LOG_DIR}/{LOG_NAME}.{n}")
+        format!("{dir}/{LOG_NAME}.{n}")
     }
 }
 
@@ -227,7 +231,11 @@ fn shift() {
 /// Deletes files beyond 48 h and beyond MAX_TOTAL, never boot.log and
 /// boot.log.1. Returns how many it deleted.
 fn prune() -> usize {
-    let now = (now_ms() / 1000) as u64;
+    prune_in(LOG_DIR, (now_ms() / 1000) as u64, MAX_TOTAL)
+}
+
+fn prune_in(dir: &str, now: u64, max_total: u64) -> usize {
+    let path = |n| path_in(dir, n);
     let mut deleted = 0;
     let mut total = 0;
     for n in 0..=MAX_FILES {
@@ -238,8 +246,12 @@ fn prune() -> usize {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| now.saturating_sub(d.as_secs()));
         let old = now >= CLOCK_VALID && age.is_some_and(|a| a > KEEP_SECS);
+        if n >= 2 && old && fs::remove_file(path(n)).is_ok() {
+            deleted += 1;
+            continue;
+        }
         total += meta.len();
-        if n >= 2 && (old || total > MAX_TOTAL) && fs::remove_file(path(n)).is_ok() {
+        if n >= 2 && total > max_total && fs::remove_file(path(n)).is_ok() {
             deleted += 1;
         }
     }
@@ -559,6 +571,30 @@ mod tests {
         assert!(m.ends_with(" dhcpd - - - error: no lease"), "{m}");
         let m = String::from_utf8(s.message("plain kernel text")).unwrap();
         assert!(m.ends_with(" - - - - plain kernel text"), "{m}");
+    }
+
+    #[test]
+    fn prune_by_age_and_size() {
+        let dir = std::env::temp_dir().join(format!("logsink-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        let now = CLOCK_VALID + 10 * 86_400;
+        // boot.log .. boot.log.4, 100 bytes each; .1 and .3 three days old.
+        for n in 0..5 {
+            fs::write(path_in(d, n), [b'x'; 100]).unwrap();
+            let age = if n == 1 || n == 3 { 3 * 86_400 } else { 3600 };
+            let t = libc::timeval { tv_sec: (now - age) as libc::time_t, tv_usec: 0 };
+            let c = std::ffi::CString::new(path_in(d, n)).unwrap();
+            assert_eq!(unsafe { libc::utimes(c.as_ptr(), [t, t].as_ptr()) }, 0);
+        }
+        // Old .3 goes, old .1 stays; 350 bytes in all allowed: .4 goes too.
+        assert_eq!(prune_in(d, now, 350), 2);
+        let left: Vec<bool> = (0..5).map(|n| fs::metadata(path_in(d, n)).is_ok()).collect();
+        assert_eq!(left, [true, true, true, false, false]);
+        // A clock not set yet deletes nothing by age.
+        assert_eq!(prune_in(d, 1000, u64::MAX), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
