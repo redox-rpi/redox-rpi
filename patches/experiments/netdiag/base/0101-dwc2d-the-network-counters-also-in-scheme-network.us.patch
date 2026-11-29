@@ -1,8 +1,7 @@
-From d91a1916a13efa989ed85d971cd72597b8af3957 Mon Sep 17 00:00:00 2001
+From aef9128d6aa9e790df469ed0494fbae159366581 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 19 Nov 2026 15:59:16 +0000
-Subject: [PATCH 101/101] dwc2d: the network counters also in
- /scheme/network.usb/stats
+Subject: [PATCH] dwc2d: the network counters also in /scheme/network.usb/stats
 
 The counters of /tmp/dwc2d-netstats are now also read through the
 network scheme's stats file, at any time and without /tmp, plus one line
@@ -13,10 +12,10 @@ per adapter: its kind, bus address, link and whether it is in use.
  2 files changed, 26 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 381a33d..be0a0e9 100644
+index eafa6b01..a7f35793 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -248,6 +248,23 @@ impl NetworkAdapter for UsbNet {
+@@ -258,6 +258,23 @@ impl NetworkAdapter for UsbNet {
      }
  
      /// Kept for the event loop, which has the bus to program the adapter.
@@ -41,7 +40,7 @@ index 381a33d..be0a0e9 100644
          self.multicast = addrs.map(<[_]>::to_vec);
          self.multicast_pending = true;
 diff --git a/drivers/usb/dwc2d/src/stats.rs b/drivers/usb/dwc2d/src/stats.rs
-index 9508ff8..1a9715e 100644
+index 9508ff80..1a9715e1 100644
 --- a/drivers/usb/dwc2d/src/stats.rs
 +++ b/drivers/usb/dwc2d/src/stats.rs
 @@ -1,5 +1,6 @@
