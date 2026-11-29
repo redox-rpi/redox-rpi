@@ -1,4 +1,4 @@
-From 7113a2a9b178f60c06c0652b96d18d1847bf7828 Mon Sep 17 00:00:00 2001
+From 802bba25523dd2ace77cfc7a942b72a4098b431f Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -17,17 +17,18 @@ switched off and on, three times, then it is dropped until replugged.
 Counts in /tmp/dwc2d-wakeups (line usb). For tests /tmp/dwc2d-cycle
 takes restart, stall, stall keep, stall <address> and stall off.
 ---
- drivers/usb/dwc2d/src/dwc2.rs      | 101 ++++++++++++++++-
- drivers/usb/dwc2d/src/enumerate.rs |  58 ++++++++--
- drivers/usb/dwc2d/src/health.rs    | 176 +++++++++++++++++++++++++++++
- drivers/usb/dwc2d/src/main.rs      | 136 +++++++++++++++++++++-
+ drivers/usb/dwc2d/src/dwc2.rs      | 110 +++++++++++++++--
+ drivers/usb/dwc2d/src/enumerate.rs |  58 ++++++++-
+ drivers/usb/dwc2d/src/health.rs    | 187 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/hid.rs       |   4 +
+ drivers/usb/dwc2d/src/main.rs      | 136 ++++++++++++++++++++-
  drivers/usb/dwc2d/src/regs.rs      |   3 +
  drivers/usb/dwc2d/src/wakeups.rs   |   1 +
- 6 files changed, 462 insertions(+), 13 deletions(-)
+ 7 files changed, 484 insertions(+), 15 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/health.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index fd2ae059..bc020b87 100644
+index fd2ae059..1cef8e90 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ index fd2ae059..bc020b87 100644
          // Force host mode; the switch takes up to 25 ms.
          let usbcfg = self.read(GUSBCFG);
          self.write(
-@@ -180,6 +186,79 @@ impl Dwc2 {
+@@ -180,15 +186,91 @@ impl Dwc2 {
          self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
      }
  
@@ -131,7 +132,22 @@ index fd2ae059..bc020b87 100644
      /// Stop a channel started with [`Dwc2::start`], e.g. a receive transfer
      /// to a device that went away, and wait until it halts.
      pub fn halt(&self, ch: usize) {
-@@ -331,6 +410,9 @@ impl Dwc2 {
+         let value = self.read(hcchar(ch));
+         if value & HCCHAR_CHENA != 0 {
+             self.write(hcchar(ch), value | HCCHAR_CHDIS);
+-            let _ = self.wait("channel halt", Duration::from_millis(100), |s| {
+-                s.read(hcint(ch)) & HCINT_CH_HLTD != 0
+-            });
++            if self
++                .wait("channel halt", Duration::from_millis(100), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
++                .is_err()
++            {
++                health::halt_failed();
++            }
+         }
+         self.write(hcint(ch), u32::MAX);
+     }
+@@ -331,6 +413,9 @@ impl Dwc2 {
      /// Program a host channel for one transfer and enable it. The channel
      /// works on its own from here; see [`Dwc2::poll`].
      pub fn start(&self, ch: usize, phase: &Phase) {
@@ -141,7 +157,7 @@ index fd2ae059..bc020b87 100644
          let mps = phase.max_packet as usize;
          let packets = phase.len.div_ceil(mps).max(1) as u32;
  
-@@ -354,13 +436,14 @@ impl Dwc2 {
+@@ -354,13 +439,14 @@ impl Dwc2 {
          let start = Instant::now();
          loop {
              let status = self.read(hcint(ch));
@@ -159,7 +175,7 @@ index fd2ae059..bc020b87 100644
                  return Err(Error::Timeout("channel halt"));
              }
              std::hint::spin_loop();
-@@ -370,6 +453,9 @@ impl Dwc2 {
+@@ -370,6 +456,9 @@ impl Dwc2 {
      /// Program and enable a channel for a single packet, as [`Dwc2::packet`]
      /// does, without waiting for it.
      fn start_packet(&self, ch: usize, phase: &Phase, hcsplt_value: u32) {
@@ -169,7 +185,7 @@ index fd2ae059..bc020b87 100644
          self.write(hcint(ch), u32::MAX);
          self.write(hcsplt(ch), hcsplt_value);
          self.write(
-@@ -551,7 +637,12 @@ impl Dwc2 {
+@@ -551,7 +640,12 @@ impl Dwc2 {
          if status & HCINT_CH_HLTD == 0 {
              return None;
          }
@@ -182,7 +198,7 @@ index fd2ae059..bc020b87 100644
  
          if status & HCINT_STALL != 0 {
              return Some(Err(Error::Stall));
-@@ -578,8 +669,8 @@ impl Dwc2 {
+@@ -578,8 +672,8 @@ impl Dwc2 {
              }
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
@@ -194,7 +210,7 @@ index fd2ae059..bc020b87 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index d49d9cbd..67683d9a 100644
+index d49d9cbd..cb347eb3 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
@@ -271,21 +287,19 @@ index d49d9cbd..67683d9a 100644
      /// Leave the root port alone until its device is unplugged: it failed
      /// to enumerate.
      pub fn give_up_root(&mut self) {
-@@ -510,11 +548,17 @@ impl Bus {
-         hubs.sort_by_key(|h| h.depth);
-         for hub in hubs {
-             for port in 1..=hub.ports {
--                if !self.hubs.iter().any(|h| h.address == hub.address) {
-+                // Timeouts piling up: the other ports would only add a
-+                // second each (#835).
-+                if !self.hubs.iter().any(|h| h.address == hub.address) || health::quiet() {
+@@ -513,8 +551,16 @@ impl Bus {
+                 if !self.hubs.iter().any(|h| h.address == hub.address) {
                      break;
                  }
 -                if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
 -                    println!("dwc2d: hub {} port {port}: {err:?}", hub.address);
 +                match self.scan_port(hub, port, &mut changes.removed) {
++                    // Timeouts piling up: the other ports would only add a
++                    // second each; the first port still tells each rescan
++                    // whether the hub answers (#835).
 +                    Err(Error::Timeout(_)) if health::quiet() => {
 +                        health::SUPPRESSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                        break;
 +                    }
 +                    Err(err) => println!("dwc2d: hub {} port {port}: {err:?}", hub.address),
 +                    Ok(()) => {}
@@ -294,10 +308,10 @@ index d49d9cbd..67683d9a 100644
          }
 diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
 new file mode 100644
-index 00000000..400cf04d
+index 00000000..e3a733d1
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/health.rs
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,187 @@
 +//! Whether the controller still answers (#835). Every transfer that ends,
 +//! with data, a NAK, a stall or an error, counts as an answer; a transfer
 +//! whose channel does not halt in time counts as a timeout. Timeouts in a
@@ -311,14 +325,19 @@ index 00000000..400cf04d
 +
 +use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 +use std::sync::Mutex;
++use std::time::{Duration, Instant};
 +
 +/// Timeouts in a row, across at least two devices, after which the
 +/// controller counts as stuck. #835: every request of a rescan (two hubs,
 +/// eight ports) and the network adapter's reads timed out, for hours.
 +const STUCK_ACROSS_DEVICES: u32 = 4;
-+/// Timeouts in a row after which the controller counts as stuck even when
-+/// they all went to one device (a hub on the root port, the only device).
-+const STUCK_IN_ROW: u32 = 8;
++/// Timeouts in a row, with nothing answering for [`STUCK_AFTER`], after
++/// which the controller counts as stuck even when they all went to one
++/// device (a hub on the root port, the only device). A working hub answers
++/// every rescan (each second); a stalled keyboard alone times out ten times
++/// a second, and is a device to reset, not a stuck controller.
++const STUCK_IN_ROW: u32 = 4;
++const STUCK_AFTER: Duration = Duration::from_secs(3);
 +/// Timeouts in a row of one device, while others answer, after which that
 +/// device counts as stuck.
 +const DEVICE_STUCK: u32 = 5;
@@ -344,11 +363,13 @@ index 00000000..400cf04d
 +struct State {
 +    /// Devices with a timeout in the current row, as bits by address.
 +    row_devices: u128,
++    /// The first timeout of the current row.
++    row_start: Option<Instant>,
 +    /// Timeouts in a row per device, by address.
 +    device: [u32; 128],
 +}
 +
-+static STATE: Mutex<State> = Mutex::new(State { row_devices: 0, device: [0; 128] });
++static STATE: Mutex<State> = Mutex::new(State { row_devices: 0, row_start: None, device: [0; 128] });
 +
 +pub enum Verdict {
 +    Healthy,
@@ -363,6 +384,7 @@ index 00000000..400cf04d
 +    TIMEOUTS.fetch_add(1, Relaxed);
 +    IN_ROW.fetch_add(1, Relaxed);
 +    let mut state = STATE.lock().unwrap();
++    state.row_start.get_or_insert_with(Instant::now);
 +    state.row_devices |= 1u128 << (address & 0x7F);
 +    state.device[usize::from(address & 0x7F)] += 1;
 +    DEVICE_TIMEOUTS.store(true, Relaxed);
@@ -372,7 +394,9 @@ index 00000000..400cf04d
 +pub fn answered(address: u8) {
 +    if IN_ROW.load(Relaxed) != 0 {
 +        IN_ROW.store(0, Relaxed);
-+        STATE.lock().unwrap().row_devices = 0;
++        let mut state = STATE.lock().unwrap();
++        state.row_devices = 0;
++        state.row_start = None;
 +    }
 +    if DEVICE_TIMEOUTS.load(Relaxed) {
 +        let mut state = STATE.lock().unwrap();
@@ -393,8 +417,8 @@ index 00000000..400cf04d
 +    }
 +    let in_row = IN_ROW.load(Relaxed);
 +    let state = STATE.lock().unwrap();
-+    if in_row >= STUCK_IN_ROW {
-+        return Verdict::Stuck("transfers keep timing out");
++    if in_row >= STUCK_IN_ROW && state.row_start.is_some_and(|t| t.elapsed() >= STUCK_AFTER) {
++        return Verdict::Stuck("nothing answered for 3 s");
 +    }
 +    if in_row >= STUCK_ACROSS_DEVICES && state.row_devices.count_ones() >= 2 {
 +        return Verdict::Stuck("transfers to several devices time out");
@@ -419,6 +443,7 @@ index 00000000..400cf04d
 +    HALT_FAILED.store(false, Relaxed);
 +    let mut state = STATE.lock().unwrap();
 +    state.row_devices = 0;
++    state.row_start = None;
 +    state.device = [0; 128];
 +    DEVICE_TIMEOUTS.store(false, Relaxed);
 +    if !STALL_KEEP.load(Relaxed) {
@@ -474,6 +499,21 @@ index 00000000..400cf04d
 +pub fn stalled(address: u8) -> bool {
 +    STALL_ALL.load(Relaxed) || (address != 0 && STALL_DEVICE.load(Relaxed) == address)
 +}
+diff --git a/drivers/usb/dwc2d/src/hid.rs b/drivers/usb/dwc2d/src/hid.rs
+index 216889e0..7a210e73 100644
+--- a/drivers/usb/dwc2d/src/hid.rs
++++ b/drivers/usb/dwc2d/src/hid.rs
+@@ -129,6 +129,10 @@ impl InterruptPoll {
+                 }
+                 None if started.elapsed() < PENDING_LIMIT => return None,
+                 None => {
++                    // On a working controller an interrupt poll ends within
++                    // a frame or two (data, NAK or error): this one is a
++                    // timeout (#835).
++                    crate::health::timeout(phase.dev_addr);
+                     hc.halt(ch);
+                     self.pending = None;
+                     self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
 index 0d12ea01..5c6eebe1 100644
 --- a/drivers/usb/dwc2d/src/main.rs

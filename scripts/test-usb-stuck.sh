@@ -3,14 +3,14 @@
 # the test hooks in /tmp/dwc2d-cycle:
 #
 # 1. `restart`: the controller is restarted; keyboard and network card come
-#    back (devshd answers, typed text arrives).
+#    back (devshd answers, a key pressed arrives).
 # 2. `stall`: every transfer times out until the next restart; dwc2d sees
 #    the controller stuck, restarts it, and the network comes back.
 # 3. `stall keep`: the stall survives restarts; restarts follow with a
 #    growing pause and one summary line per minute; `stall off`, sent from
 #    a job in the guest, ends it and the network comes back.
-# 4. `stall <address>` on the network card: only that device is reset (its
-#    hub port off and on), no controller restart.
+# 4. `stall <address>` on the keyboard: only that device is reset (its hub
+#    port off and on), no controller restart.
 #
 # Needs an image built with scripts/build-image.sh (network boot). The host
 # port for devshd is 12323, or DEVSH_PORT=<port>.
@@ -111,19 +111,12 @@ cycle restart
 check "controller restarted on request" wait_log "$n" "controller stuck \(restart requested\), restart 1 " 15
 check "devshd back after the restart" wait_devsh 20
 check "keyboard found again" wait_log "$n" "dwc2d: keyboard at address" 10
+# dwc2d logs every key while /tmp/dwc2d-input-log exists; "a" is usage 0x04.
+devsh "touch /tmp/dwc2d-input-log" > /dev/null
 sleep 2
-type_text $'root\n'
-sleep 2
-type_text $'password\n'
-sleep 4
-type_text $'touch /home/root/typed-after-restart\n'
-sleep 3
-typed=no
-for _ in 1 2 3; do
-    devsh "ls /home/root" | grep -q typed-after-restart && typed=yes && break
-    sleep 3
-done
-check "keyboard back after the restart" test "$typed" = yes
+type_text "a"
+check "keyboard back after the restart" wait_log "$n" "dwc2d: keyboard: usage 0x04 down" 10
+devsh "rm /tmp/dwc2d-input-log" > /dev/null
 check "USB works again after a minute" wait_log "$n" "USB works again after 1 restart" 90
 
 echo "== 2. stall until the next restart"
@@ -150,16 +143,17 @@ log_from "$n" | grep -aE "controller (still )?stuck|USB works again" | cut -c1-1
 echo "== 4. one device stalled"
 wait_log 1 "USB works again" 90 > /dev/null
 n=$(lines)
-address=$(log_from 1 | grep -aoE "network on the adapter at address [0-9]+" | tail -1 | grep -oE "[0-9]+$")
+# The keyboard: it is polled all the time, so its transfers time out at
+# once, while the hub goes on answering the rescans.
+address=$(log_from 1 | grep -aoE "dwc2d: keyboard at address [0-9]+" | tail -1 | grep -oE "[0-9]+$")
 if [ -z "$address" ]; then
-    echo "FAIL: no address of the network card in the log"
+    echo "FAIL: no address of the keyboard in the log"
     failed=1
 else
     cycle "stall $address"
-    # Traffic, so that transfers to the card time out.
-    devsh "echo ready" > /dev/null
-    check "only the network card reset" wait_log "$n" "device at address $address keeps timing out, hub [0-9]+ port [0-9]+ off and on" 40
-    check "devshd back after the device reset" wait_devsh 30
+    check "only the keyboard reset" wait_log "$n" "device at address $address keeps timing out, hub [0-9]+ port [0-9]+ off and on" 20
+    check "keyboard found again after its reset" wait_log "$n" "dwc2d: keyboard at address" 20
+    check "devshd answers after the device reset" wait_devsh 10
     check "no controller restart for one device" \
         bash -c "! tr -d '\r' < '$log' | tail -n +$n | grep -aq 'controller stuck ('"
 fi

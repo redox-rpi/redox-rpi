@@ -17,9 +17,11 @@ until a power cycle.
   starts on a channel that is still busy. A channel that does not halt
   means the controller is stuck.
 - **Counting:** every transfer that ends (data, NAK, stall or error) is an
-  answer; one whose channel does not halt in time is a timeout.
-  - 8 timeouts in a row, or 4 in a row across at least two devices, or a
-    channel that does not halt: the controller is stuck.
+  answer; one whose channel does not halt in time is a timeout, and so is
+  a keyboard or mouse poll without a result after 100 ms.
+  - 4 timeouts in a row across at least two devices, or 4 in a row with
+    nothing answering for 3 s, or a channel that does not halt: the
+    controller is stuck. (A working hub answers every rescan, each second.)
   - 5 timeouts in a row of one device while others answer: that device is
     stuck.
 - **Controller restart:** one log line with the reason, the counts and a
@@ -34,7 +36,8 @@ until a power cycle.
   connected root port without devices, the next restart follows after 2,
   4, 8 ... s, at most every 5 minutes. dwc2d never gives up. Between
   restarts one summary line per minute; timeout lines of the rescan are
-  counted instead of printed while timeouts pile up. After 60 s without
+  counted instead of printed while timeouts pile up, and a rescan asks
+  only each hub's first port until it answers again. After 60 s without
   trouble and with devices present, one line says USB works again.
 - **One device:** a stuck device behind a hub gets its hub port switched
   off and on (3 tries, counted again after 10 minutes), then it is dropped
