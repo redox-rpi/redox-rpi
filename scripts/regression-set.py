@@ -577,7 +577,7 @@ def oom_run(sh, mode):
 
 
 BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
-                      "Summary of the kernel log", "Network", "Processes", "Kernel log")
+                      "Summary of the kernel log", "Network", "Processes", "Previous boot", "Kernel log")
 # Both forms: aa:bb:cc:dd:ee:ff and aa-bb-cc-dd-ee-ff (netcfg has dashes, Test 680).
 FULL_MAC = re.compile(r"(?<![0-9a-fA-F:-])[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])")
 
