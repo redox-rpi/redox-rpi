@@ -1,4 +1,4 @@
-From 202c45cb0129c1fc64b564e0023fc24f9f0dd074 Mon Sep 17 00:00:00 2001
+From 7113a2a9b178f60c06c0652b96d18d1847bf7828 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -19,11 +19,11 @@ takes restart, stall, stall keep, stall <address> and stall off.
 ---
  drivers/usb/dwc2d/src/dwc2.rs      | 101 ++++++++++++++++-
  drivers/usb/dwc2d/src/enumerate.rs |  58 ++++++++--
- drivers/usb/dwc2d/src/health.rs    | 174 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/health.rs    | 176 +++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/main.rs      | 136 +++++++++++++++++++++-
  drivers/usb/dwc2d/src/regs.rs      |   3 +
  drivers/usb/dwc2d/src/wakeups.rs   |   1 +
- 6 files changed, 460 insertions(+), 13 deletions(-)
+ 6 files changed, 462 insertions(+), 13 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/health.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
@@ -294,10 +294,10 @@ index d49d9cbd..67683d9a 100644
          }
 diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
 new file mode 100644
-index 00000000..0959c9e2
+index 00000000..400cf04d
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/health.rs
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,176 @@
 +//! Whether the controller still answers (#835). Every transfer that ends,
 +//! with data, a NAK, a stall or an error, counts as an answer; a transfer
 +//! whose channel does not halt in time counts as a timeout. Timeouts in a
@@ -399,7 +399,9 @@ index 00000000..0959c9e2
 +    if in_row >= STUCK_ACROSS_DEVICES && state.row_devices.count_ones() >= 2 {
 +        return Verdict::Stuck("transfers to several devices time out");
 +    }
-+    match state.device.iter().position(|&n| n >= DEVICE_STUCK) {
++    // Only while others answer: then fewer timeouts are in the current row
++    // than this device has.
++    match state.device.iter().position(|&n| n >= DEVICE_STUCK && in_row < n) {
 +        Some(address) => Verdict::Device(address as u8),
 +        None => Verdict::Healthy,
 +    }
