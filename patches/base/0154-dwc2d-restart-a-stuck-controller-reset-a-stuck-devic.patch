@@ -1,4 +1,4 @@
-From eb1bb1fb4a5818e38ba9aa3917743404e5925fbc Mon Sep 17 00:00:00 2001
+From 9368c30ce9434bcfd0b8090272bb6aec500ce488 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -17,14 +17,14 @@ switched off and on, three times, then it is dropped until replugged.
 Counts in /tmp/dwc2d-wakeups (line usb). For tests /tmp/dwc2d-cycle
 takes restart, stall, stall keep, stall <address> and stall off.
 ---
- drivers/usb/dwc2d/src/dwc2.rs      | 111 ++++++++++++++--
- drivers/usb/dwc2d/src/enumerate.rs |  58 +++++++-
- drivers/usb/dwc2d/src/health.rs    | 207 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/dwc2.rs      | 111 ++++++++++++-
+ drivers/usb/dwc2d/src/enumerate.rs |  68 +++++++-
+ drivers/usb/dwc2d/src/health.rs    | 252 +++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/hid.rs       |   4 +
- drivers/usb/dwc2d/src/main.rs      | 136 ++++++++++++++++++-
+ drivers/usb/dwc2d/src/main.rs      | 141 +++++++++++++++-
  drivers/usb/dwc2d/src/regs.rs      |   3 +
  drivers/usb/dwc2d/src/wakeups.rs   |   1 +
- 7 files changed, 505 insertions(+), 15 deletions(-)
+ 7 files changed, 563 insertions(+), 17 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/health.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
@@ -218,7 +218,7 @@ index fd2ae059..0618d0b5 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index d49d9cbd..cb347eb3 100644
+index d49d9cbd..6f4ce474 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
@@ -250,7 +250,7 @@ index d49d9cbd..cb347eb3 100644
                      return Err(err);
                  }
              }
-@@ -411,6 +418,32 @@ impl Bus {
+@@ -411,11 +418,39 @@ impl Bus {
          removed.push(address);
      }
  
@@ -283,7 +283,15 @@ index d49d9cbd..cb347eb3 100644
      /// Enumerate the device on the root port, after a reset of the port.
      /// On failure the root port is tried again only after a new connection.
      pub fn enumerate_root(&mut self) -> Result<(), Error> {
-@@ -467,6 +500,11 @@ impl Bus {
+         let speed = self.hc.reset_port()?;
+-        println!("dwc2d: device on root port, {:?} speed", speed);
++        if !health::quiet() {
++            println!("dwc2d: device on root port, {:?} speed", speed);
++        }
+         self.enumerate(speed, 0, None, None)
+     }
+ 
+@@ -467,6 +502,11 @@ impl Bus {
          self.devices.iter().find(|d| d.address == address)?.parent
      }
  
@@ -295,7 +303,20 @@ index d49d9cbd..cb347eb3 100644
      /// Leave the root port alone until its device is unplugged: it failed
      /// to enumerate.
      pub fn give_up_root(&mut self) {
-@@ -513,8 +551,16 @@ impl Bus {
+@@ -499,7 +539,11 @@ impl Bus {
+             self.failed.clear();
+         } else if root && !root_device && !self.failed.contains(&None) {
+             if let Err(err) = self.enumerate_root() {
+-                println!("dwc2d: root port: {err:?}");
++                if health::quiet() {
++                    health::SUPPRESSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                } else {
++                    println!("dwc2d: root port: {err:?}");
++                }
+                 self.failed.insert(None);
+             }
+         }
+@@ -513,8 +557,16 @@ impl Bus {
                  if !self.hubs.iter().any(|h| h.address == hub.address) {
                      break;
                  }
@@ -316,10 +337,10 @@ index d49d9cbd..cb347eb3 100644
          }
 diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
 new file mode 100644
-index 00000000..77a5441c
+index 00000000..ae082ec8
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/health.rs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,252 @@
 +//! Whether the controller still answers (#835). Every transfer that ends,
 +//! with data, a NAK, a stall or an error, counts as an answer; a transfer
 +//! whose channel does not halt in time counts as a timeout. Timeouts in a
@@ -364,8 +385,14 @@ index 00000000..77a5441c
 +/// takes the lock only then.
 +static DEVICE_TIMEOUTS: AtomicBool = AtomicBool::new(false);
 +
++/// Restarts in a row: the log lines of failed enumerations are counted in
++/// [`SUPPRESSED`] instead of printed, one line per restart says enough.
++static RESTARTING: AtomicBool = AtomicBool::new(false);
++
 +static STALL_ALL: AtomicBool = AtomicBool::new(false);
 +static STALL_KEEP: AtomicBool = AtomicBool::new(false);
++/// The end of a `stall keep <seconds>`, in ms since [`epoch`]; 0: none.
++static STALL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 +static STALL_DEVICE: AtomicU8 = AtomicU8::new(0);
 +/// Test stalls are paused while [`Unstalled`] lives.
 +static STALL_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -444,7 +471,22 @@ index 00000000..77a5441c
 +/// Whether timeouts are piling up: their log lines are then counted in
 +/// [`SUPPRESSED`] instead of printed, one summary line follows.
 +pub fn quiet() -> bool {
-+    IN_ROW.load(Relaxed) >= 2 || HALT_FAILED.load(Relaxed)
++    IN_ROW.load(Relaxed) >= 2 || HALT_FAILED.load(Relaxed) || RESTARTING.load(Relaxed)
++}
++
++/// Whether the controller is being restarted again and again (see
++/// [`RESTARTING`]).
++pub fn set_restarting(on: bool) {
++    RESTARTING.store(on, Relaxed);
++}
++
++fn epoch() -> Instant {
++    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++    *EPOCH.get_or_init(Instant::now)
++}
++
++fn now_ms() -> u64 {
++    epoch().elapsed().as_millis() as u64
 +}
 +
 +/// Start over after a controller restart (a test stall for good stays).
@@ -482,24 +524,36 @@ index 00000000..77a5441c
 +
 +/// Test stalls, from `/tmp/dwc2d-cycle`: `stall` (every device, until the
 +/// next restart), `stall keep` (every device, also after restarts),
-+/// `stall <address>` (one device, until it is forgotten), `stall off`.
-+/// Returns false for anything else.
++/// `stall keep <seconds>` (the same, ending by itself), `stall <address>`
++/// (one device, until it is forgotten), `stall off`. Returns false for
++/// anything else.
 +pub fn stall(words: &str) -> bool {
-+    match words {
-+        "" => STALL_ALL.store(true, Relaxed),
-+        "keep" => {
++    match words.split_whitespace().collect::<Vec<_>>()[..] {
++        [] => STALL_ALL.store(true, Relaxed),
++        ["keep"] => {
++            STALL_UNTIL_MS.store(0, Relaxed);
 +            STALL_KEEP.store(true, Relaxed);
 +            STALL_ALL.store(true, Relaxed);
 +        }
-+        "off" => {
++        ["keep", seconds] => {
++            let Ok(seconds) = seconds.parse::<u64>() else {
++                return false;
++            };
++            STALL_UNTIL_MS.store((now_ms() + seconds * 1000).max(1), Relaxed);
++            STALL_KEEP.store(true, Relaxed);
++            STALL_ALL.store(true, Relaxed);
++        }
++        ["off"] => {
++            STALL_UNTIL_MS.store(0, Relaxed);
 +            STALL_KEEP.store(false, Relaxed);
 +            STALL_ALL.store(false, Relaxed);
 +            STALL_DEVICE.store(0, Relaxed);
 +        }
-+        address => match address.parse::<u8>() {
++        [address] => match address.parse::<u8>() {
 +            Ok(address @ 1..=127) => STALL_DEVICE.store(address, Relaxed),
 +            _ => return false,
 +        },
++        _ => return false,
 +    }
 +    true
 +}
@@ -507,8 +561,20 @@ index 00000000..77a5441c
 +/// Whether transfers to `address` are stalled for a test: the channel is
 +/// not started, so the transfer times out.
 +pub fn stalled(address: u8) -> bool {
-+    !STALL_PAUSED.load(Relaxed)
-+        && (STALL_ALL.load(Relaxed) || (address != 0 && STALL_DEVICE.load(Relaxed) == address))
++    if STALL_PAUSED.load(Relaxed) {
++        return false;
++    }
++    if STALL_ALL.load(Relaxed) {
++        let until = STALL_UNTIL_MS.load(Relaxed);
++        if until == 0 || now_ms() < until {
++            return true;
++        }
++        STALL_UNTIL_MS.store(0, Relaxed);
++        STALL_KEEP.store(false, Relaxed);
++        STALL_ALL.store(false, Relaxed);
++        println!("dwc2d: test: stall over");
++    }
++    address != 0 && STALL_DEVICE.load(Relaxed) == address
 +}
 +
 +/// Pauses test stalls while it lives: for the packets that clean up a
@@ -543,7 +609,7 @@ index 216889e0..7a210e73 100644
                      self.pending = None;
                      self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0d12ea01..5c6eebe1 100644
+index 0d12ea01..97e7ca0d 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -20,6 +20,7 @@ mod dwc2;
@@ -607,7 +673,7 @@ index 0d12ea01..5c6eebe1 100644
                          "network" => net.active.and_then(|a| bus.port_of(a)),
                          "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
                          "mouse" => mouse.as_ref().and_then(|m| bus.port_of(m.address())),
-@@ -728,16 +756,122 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -728,16 +756,127 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }
@@ -669,13 +735,14 @@ index 0d12ea01..5c6eebe1 100644
 +                        Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
 +                    }
 +                    health::reset();
++                    health::set_restarting(restarts_in_row >= 2);
 +                    device_resets.clear();
 +                    pending_restart = false;
 +                    let pause = RESTART_PAUSE_FIRST * 2u32.pow(restarts_in_row.min(9) - 1);
 +                    next_restart = Instant::now() + pause.min(RESTART_PAUSE_MAX);
 +                    last_stuck_log = Instant::now();
 +                    healthy_since = Instant::now();
-+                } else if let Some(reason) = stuck {
++                } else if let Some(reason) = stuck.or(empty.then_some("no devices after the last restart")) {
 +                    if last_stuck_log.elapsed() >= STUCK_LOG_EVERY {
 +                        println!(
 +                            "dwc2d: controller still stuck ({reason}), next restart in {} s; {}",
@@ -721,9 +788,13 @@ index 0d12ea01..5c6eebe1 100644
 +                        // with a restart.
 +                        None => pending_restart = true,
 +                    }
-+                } else if restarts_in_row > 0 && !bus.devices.is_empty() && healthy_since.elapsed() >= HEALTHY_AFTER {
++                } else if restarts_in_row > 0
++                    && (!bus.devices.is_empty() || !hc.root_connected())
++                    && healthy_since.elapsed() >= HEALTHY_AFTER
++                {
 +                    println!("dwc2d: USB works again after {restarts_in_row} restart(s); {}", health::summary());
 +                    restarts_in_row = 0;
++                    health::set_restarting(false);
 +                }
                  let net = scheme.adapter_mut();
                  for &address in &changes.removed {

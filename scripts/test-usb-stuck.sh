@@ -6,9 +6,9 @@
 #    back (devshd answers, a key pressed arrives).
 # 2. `stall`: every transfer times out until the next restart; dwc2d sees
 #    the controller stuck, restarts it, and the network comes back.
-# 3. `stall keep`: the stall survives restarts; restarts follow with a
-#    growing pause and one summary line per minute; `stall off`, sent from
-#    a job in the guest, ends it and the network comes back.
+# 3. `stall keep 150`: the stall survives restarts for 150 s; restarts
+#    follow with a growing pause and one summary line per minute; once the
+#    stall is over, the next restart brings the network back.
 # 4. `stall <address>` on the keyboard: only that device is reset (its hub
 #    port off and on), no controller restart.
 #
@@ -128,16 +128,18 @@ log_from "$n" | grep -a "controller stuck" | head -3
 
 echo "== 3. stall that survives restarts"
 n=$(lines)
-# The guest itself ends the stall after a while: the network is gone then.
-devsh "nohup sh -c 'sleep 170; echo stall off > /tmp/dwc2d-cycle' > /dev/null 2>&1 &" > /dev/null
-cycle "stall keep"
+# The stall ends by itself: the network is gone until then.
+cycle "stall keep 150"
 check "restart 4 after growing pauses" wait_log "$n" "controller stuck .*, restart 4 " 60
 check "one summary line while it waits" wait_log "$n" "controller still stuck .*next restart in" 120
-check "devshd back after stall off" wait_devsh 40
+check "stall over after 150 s" wait_log "$n" "dwc2d: test: stall over" 60
+# The next restart comes up to 64 s after the stall is over.
+check "devshd back after the stall" wait_devsh 40
 restarts=$(log_from "$n" | grep -ac "controller stuck (")
 summaries=$(log_from "$n" | grep -ac "controller still stuck")
 echo "restarts $restarts, summary lines $summaries"
 check "no more than 8 restarts in that time" test "$restarts" -le 8
+check "at most 2 summary lines" test "$summaries" -le 2
 log_from "$n" | grep -aE "controller (still )?stuck|USB works again" | cut -c1-160
 
 echo "== 4. one device stalled"

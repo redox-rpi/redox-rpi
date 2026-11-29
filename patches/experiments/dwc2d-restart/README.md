@@ -35,7 +35,9 @@ until a power cycle.
 - **Back-off:** while the controller stays stuck, or a restart left the
   connected root port without devices, the next restart follows after 2,
   4, 8 ... s, at most every 5 minutes. dwc2d never gives up. Between
-  restarts one summary line per minute; timeout lines of the rescan are
+  restarts one summary line per minute; from the second restart in a row
+  on, the lines of failed enumerations are counted, not printed (one line
+  per restart); timeout lines of the rescan are
   counted instead of printed while timeouts pile up, and a rescan asks
   only each hub's first port until it answers again. After 60 s without
   trouble and with devices present, one line says USB works again.
@@ -49,7 +51,9 @@ until a power cycle.
   - `restart`: restart the controller now.
   - `stall`: transfers to every device time out (the channel is not
     started) until the next restart.
-  - `stall keep`: the same, also after restarts (back-off and log limit).
+  - `stall keep`: the same, also after restarts (back-off and log limit);
+    `stall keep <seconds>` ends by itself (`dwc2d: test: stall over`), for
+    tests where the network is the only way in.
   - `stall <address>`: transfers to one device time out until it is
     removed.
   - `stall off`: end every test stall.
