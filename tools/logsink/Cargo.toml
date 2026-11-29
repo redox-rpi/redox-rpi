@@ -1,0 +1,9 @@
+[package]
+name = "logsink"
+description = "Keep the system log on the card (/var/log/boot.log) and send it to a syslog server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
