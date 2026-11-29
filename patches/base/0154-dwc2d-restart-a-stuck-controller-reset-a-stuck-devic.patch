@@ -1,4 +1,4 @@
-From 05a8ab0d4ae8e20543ffec5a843e15b93c942097 Mon Sep 17 00:00:00 2001
+From 970f1fca3d91720dd9abbfc49f1edf1017a67e32 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -17,6 +17,7 @@ switched off and on, three times, then it is dropped until replugged.
 Counts in /tmp/dwc2d-wakeups (line usb). For tests /tmp/dwc2d-cycle
 takes restart, stall, stall keep, stall <address> and stall off.
 ---
+ drivers/usb/dwc2d/src/aside.rs     |   8 +-
  drivers/usb/dwc2d/src/dwc2.rs      | 111 +++++++++++-
  drivers/usb/dwc2d/src/enumerate.rs |  68 +++++++-
  drivers/usb/dwc2d/src/health.rs    | 260 +++++++++++++++++++++++++++++
@@ -24,9 +25,28 @@ takes restart, stall, stall keep, stall <address> and stall off.
  drivers/usb/dwc2d/src/main.rs      | 142 +++++++++++++++-
  drivers/usb/dwc2d/src/regs.rs      |   3 +
  drivers/usb/dwc2d/src/wakeups.rs   |   1 +
- 7 files changed, 572 insertions(+), 17 deletions(-)
+ 8 files changed, 579 insertions(+), 18 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/health.rs
 
+diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
+index 21b74a60..7ca2f643 100644
+--- a/drivers/usb/dwc2d/src/aside.rs
++++ b/drivers/usb/dwc2d/src/aside.rs
+@@ -66,7 +66,13 @@ static INPUT_LOG_ON: AtomicBool = AtomicBool::new(false);
+ /// ([`crate::INPUT_LOG`]).
+ pub fn spawn_files() {
+     let _ = thread::Builder::new().name("dwc2d-files".into()).stack_size(THREAD_STACK).spawn(|| loop {
+-        if let Ok(request) = std::fs::read_to_string(crate::CYCLE_REQUEST) {
++        // An empty file may be one the shell has created but not written
++        // yet: it is read again a second later.
++        if let Ok(request) = std::fs::read_to_string(crate::CYCLE_REQUEST).map(|r| r.trim().to_string()) {
++            if request.is_empty() {
++                thread::sleep(Duration::from_secs(1));
++                continue;
++            }
+             let _ = std::fs::remove_file(crate::CYCLE_REQUEST);
+             *CYCLE.lock().unwrap() = Some(request);
+         }
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
 index fd2ae059..0618d0b5 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
