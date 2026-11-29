@@ -19,8 +19,9 @@ or the experiment's README. QEMU results alone are not enough. Docs may
 go to `main` directly; everything else, scripts included, goes through a
 pull request (see [Merging](#merging)).
 
-On the shared build host, do not switch the branch of the shared clone:
-build a branch in a clone of your own.
+On the shared build host, build only in a clone of your own; where clones
+and scratch files go is in the
+[project management plan](docs/process/pmp.md#all-repositories).
 
 Release candidates and releases are built by one build agent only; see
 [docs/release-process.md](docs/release-process.md) for how to request one.
