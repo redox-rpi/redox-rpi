@@ -50,6 +50,15 @@ are enough; A3 and polish may follow in a later release.
   asleep again after Sopwith (SIGTERM does not end Sopwith, #405). Nobody has listened
   yet: row 315 (new card with #354, step 7 for the hiss and clicks),
   waiting for a visit.
+- **Sound is a build option** ([#841](https://github.com/redox-rpi/redox-rpi/issues/841),
+  maintainer decision 2026-11-29): the experiment
+  [`sound`](../../patches/experiments/sound/README.md) brings the audio
+  driver unit, `audiod`, `tone`, `volume`, `audiotop` and the startup
+  sound; an image without it has none of them. On in the release options,
+  the nightly stable image and the desktop visit image; off in headless
+  images. The drivers write `output jack`, `output hdmi` or `output none
+  (<why>)` in their `stats`, and the startup sound plays only when an
+  output can be heard, else it writes one line saying why it skipped.
 - **HDMI audio, experiment** ([#423](https://github.com/redox-rpi/redox-rpi/issues/423),
   high priority: the Zero 2 W has no jack). The plan is in the issue.
   Branch `hdmi-audio`, experiment `hdmi-audio`: `bcm2835-hdmiaudiod`

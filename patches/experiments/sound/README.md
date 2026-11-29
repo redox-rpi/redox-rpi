@@ -42,7 +42,7 @@ line of `/scheme/audiohw/stats` (base `0153` for the jack, hdmi-audio
 | `startup-sound: played (jack)` / `(hdmi)` | an output that can be heard |
 | `startup-sound: skipped, no output can be heard: none (no headphone jack on this board (raspberrypi,model-zero-2-w))` | the jack driver on a board without a jack |
 | `startup-sound: skipped, no output can be heard: none (hdmi: no display)` | HDMI without a display |
-| `startup-sound: skipped, no output can be heard: none (no PWM block at 0x3f20c000 (QEMU?))` | QEMU |
+| `startup-sound: skipped, no output can be heard: none (PWM clock does not start (CM_PWMCTL 0x00000016) (QEMU?))` | QEMU (raspi3b keeps the PWM registers, not its clock) |
 | `startup-sound: skipped, no output can be heard: none (no audio driver)` | no `/scheme/audiohw` |
 | `startup-sound: off (<file>)` | switched off |
 
