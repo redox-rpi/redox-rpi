@@ -240,11 +240,16 @@ fn prune_in(dir: &str, now: u64, max_total: u64) -> usize {
     let mut total = 0;
     for n in 0..=MAX_FILES {
         let Ok(meta) = fs::metadata(path(n)) else { continue };
+        // A file last written before the clock was set (a boot that ended
+        // before timesync) has a time near 1970: its age is unknown, only
+        // the size limit deletes it.
         let age = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| now.saturating_sub(d.as_secs()));
+            .map(|d| d.as_secs())
+            .filter(|&t| t >= CLOCK_VALID)
+            .map(|t| now.saturating_sub(t));
         let old = now >= CLOCK_VALID && age.is_some_and(|a| a > KEEP_SECS);
         if n >= 2 && old && fs::remove_file(path(n)).is_ok() {
             deleted += 1;
@@ -594,6 +599,11 @@ mod tests {
         assert_eq!(left, [true, true, true, false, false]);
         // A clock not set yet deletes nothing by age.
         assert_eq!(prune_in(d, 1000, u64::MAX), 0);
+        // Nor does a file written before the clock was set.
+        let t = libc::timeval { tv_sec: 3600, tv_usec: 0 };
+        let c = std::ffi::CString::new(path_in(d, 2)).unwrap();
+        assert_eq!(unsafe { libc::utimes(c.as_ptr(), [t, t].as_ptr()) }, 0);
+        assert_eq!(prune_in(d, now, u64::MAX), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 
