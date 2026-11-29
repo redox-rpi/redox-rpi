@@ -1,4 +1,4 @@
-From d78f7e49c821df29ab12b673be11135980ac4363 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 14 Nov 2026 19:10:26 +0000
 Subject: [PATCH] bcm2835-hdmiaudiod: HDMI sound of the Raspberry Pi 3B+ and
@@ -56,7 +56,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-hdmiaudiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b1e3c330..890a5e11 100644
+index 95bdbbf4..46baf565 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -56,6 +56,7 @@ members = [
@@ -68,13 +68,13 @@ index b1e3c330..890a5e11 100644
      "drivers/bcm2835-i2cd",
      "drivers/bcm2835-spid",
 diff --git a/Makefile b/Makefile
-index 29a06463..da95e0d5 100644
+index 51043b28..edf1174e 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -32,6 +32,7 @@ endif
  
  ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
+ 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
 +	INITFS_BINS += bcm2835-hdmiaudiod
  endif
  
@@ -2093,6 +2093,3 @@ index 00000000..644a900c
 +[service]
 +cmd = "bcm2835-hdmiaudiod"
 +type = { scheme = "audiohw" }
--- 
-2.53.0
-
