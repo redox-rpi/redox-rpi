@@ -15,9 +15,14 @@
 //!   oldest dropped and counted while the server or the network is away.
 //!   Off when LOG_SERVER is not set.
 //!
-//! LOG_SERVER and LOG_FILE come from the kernel environment (cmdline.txt,
-//! through rpi-boot-stub) or from /etc/logsink.conf (NAME=value lines); the
-//! environment wins. The repository names no server.
+//!   The HOSTNAME field is LOG_HOSTNAME if set, else /etc/hostname. In
+//!   LOG_HOSTNAME, `{mac}` stands for the last six hex digits of eth0's
+//!   address, so every board (and every QEMU run) sends under its own name
+//!   (#842).
+//!
+//! LOG_SERVER, LOG_HOSTNAME and LOG_FILE come from the kernel environment
+//! (cmdline.txt, through rpi-boot-stub) or from /etc/logsink.conf
+//! (NAME=value lines); the environment wins. The repository names no server.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -33,6 +38,7 @@ const LOG_DIR: &str = "/var/log";
 const LOG_NAME: &str = "boot.log";
 const CONF: &str = "/etc/logsink.conf";
 const ROUTES: &str = "/scheme/netcfg/route/list";
+const MAC: &str = "/scheme/netcfg/ifaces/eth0/mac";
 
 const POLL: Duration = Duration::from_secs(1);
 /// One file at most this long; then it moves up a number.
@@ -95,6 +101,7 @@ fn rfc3339(ms: u128) -> String {
 struct Settings {
     file: bool,
     server: Option<String>,
+    hostname: Option<String>,
     why_no_file: Option<&'static str>,
 }
 
@@ -134,6 +141,7 @@ fn settings() -> Settings {
     Settings {
         file: why_no_file.is_none(),
         server: get("LOG_SERVER").filter(|s| !s.is_empty()),
+        hostname: get("LOG_HOSTNAME").filter(|s| !s.is_empty()),
         why_no_file,
     }
 }
@@ -317,6 +325,8 @@ impl FileSink {
 
 struct Syslog {
     spec: String,
+    /// LOG_HOSTNAME, with `{mac}` still in it.
+    hostname: Option<String>,
     host: String,
     queue: VecDeque<String>,
     dropped: u64,
@@ -341,13 +351,9 @@ fn with_port(spec: &str) -> String {
 }
 
 impl Syslog {
-    fn new(spec: String) -> Syslog {
-        let host = fs::read_to_string("/etc/hostname")
-            .ok()
-            .map(|h| h.trim().to_string())
-            .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_graphic()))
-            .unwrap_or_else(|| "-".into());
-        Syslog { spec, host, queue: VecDeque::new(), dropped: 0, socket: None, lookup: None, last_lookup: None }
+    fn new(spec: String, hostname: Option<String>) -> Syslog {
+        let host = hostname_field(hostname.as_deref(), None);
+        Syslog { spec, hostname, host, queue: VecDeque::new(), dropped: 0, socket: None, lookup: None, last_lookup: None }
     }
 
     fn push(&mut self, line: String) {
@@ -396,7 +402,10 @@ impl Syslog {
                     match UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }) {
                         Ok(sock) => {
                             let _ = sock.set_nonblocking(true);
-                            eprintln!("logsink: sending the log to the syslog server {addr} (LOG_SERVER)");
+                            // The network is up now, so eth0's address is known.
+                            let mac = fs::read_to_string(MAC).ok();
+                            self.host = hostname_field(self.hostname.as_deref(), mac.as_deref());
+                            eprintln!("logsink: sending the log to the syslog server {addr} (LOG_SERVER) as {}", self.host);
                             self.socket = Some((sock, addr));
                         }
                         Err(e) => eprintln!("logsink: no UDP socket: {e}"),
@@ -453,6 +462,26 @@ impl Syslog {
     }
 }
 
+/// The RFC 5424 HOSTNAME: `template` (LOG_HOSTNAME) with `{mac}` replaced by
+/// the last six hex digits of `mac`, else /etc/hostname; "-" if neither is
+/// usable. At most 255 printable ASCII characters.
+fn hostname_field(template: Option<&str>, mac: Option<&str>) -> String {
+    let name = match template {
+        Some(t) => {
+            let hex: String = mac.unwrap_or_default().chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            let tail = if hex.len() >= 6 { hex[hex.len() - 6..].to_ascii_lowercase() } else { "nomac".into() };
+            t.replace("{mac}", &tail)
+        }
+        None => fs::read_to_string("/etc/hostname").unwrap_or_default(),
+    };
+    let name = name.trim();
+    if !name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_graphic()) {
+        name.to_string()
+    } else {
+        "-".into()
+    }
+}
+
 fn main() {
     let settings = settings();
     let mut file = None;
@@ -472,7 +501,7 @@ fn main() {
     } else if let Some(why) = settings.why_no_file {
         eprintln!("logsink: no log file: {why}");
     }
-    let mut syslog = settings.server.map(Syslog::new);
+    let mut syslog = settings.server.map(|server| Syslog::new(server, settings.hostname));
     if file.is_none() && syslog.is_none() {
         return;
     }
@@ -533,6 +562,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hostname_from_template() {
+        assert_eq!(hostname_field(Some("rpi-netboot-{mac}"), Some("B8-27-EB-12-AB-CD\n")), "rpi-netboot-12abcd");
+        assert_eq!(hostname_field(Some("rpi-{mac}"), None), "rpi-nomac");
+        assert_eq!(hostname_field(Some("homenode"), None), "homenode");
+        assert_eq!(hostname_field(Some("two words"), None), "-");
+    }
+
+    #[test]
     fn date() {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(rfc3339(1_796_000_000_123), "2026-11-30T00:53:20.123Z");
@@ -570,7 +607,7 @@ mod tests {
 
     #[test]
     fn syslog_message() {
-        let s = Syslog::new("x".into());
+        let s = Syslog::new("x".into(), None);
         let m = String::from_utf8(s.message("dhcpd: error: no lease")).unwrap();
         assert!(m.starts_with("<11>1 "), "{m}");
         assert!(m.ends_with(" dhcpd - - - error: no lease"), "{m}");
