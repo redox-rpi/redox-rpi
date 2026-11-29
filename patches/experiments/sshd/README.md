@@ -44,6 +44,11 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
 - `recipes/net/openssh/0002`: a login with a terminal goes on when
   `chown`/`chmod` of the PTY fail with EOPNOTSUPP (ptyd's PTYs have no
   owner or mode); before, `sshd-session` exited at once.
+- `recipes/net/openssh/0003`: no `/dev/tty` checks on Redox (#828). Redox
+  has no `/dev/tty`; the terminal of a session is the pty whose foreground
+  process group it is, which `TIOCSCTTY` sets (relibc `0029`, a default
+  patch). Before, every login logged "open /dev/tty failed - could not set
+  controlling tty".
 - base `0041`: `netstack` reports a listening TCP socket readable only
   when a connection waits. smoltcp's `may_recv()` is false in Listen, so
   the socket was always readable and the listening `sshd` used a whole CPU
@@ -188,3 +193,23 @@ Pi test #120 (`v0.3.0-dev-407-g741b667+x4ec1`, 2026-10-30) passed:
 `ssh-keyscan` returns 3 keys with and without `-t`; key login with the key
 only on the data partition works, also after a reset, with the same host key
 fingerprints; `ssh-session.exp` passes. Report: `docs/test-reports.md` on main.
+
+## Controlling terminal, no TODO lines (#828, 2026-11-28)
+
+Every login logged `TODO: ioctl TIOCSCTTY`, "open /dev/tty failed - could
+not set controlling tty", "cfsetospeed/cfsetispeed failed", and about 18
+`TODO` lines for `madvise` and `getsockopt(IPPROTO_TCP, TCP_NODELAY)`.
+Fixed in the default patches, since all programs gain from it:
+
+- relibc `0029`: `TIOCSCTTY` makes the caller's process group the pty's
+  foreground group, so ptyd sends Ctrl-C to the session from its start;
+  `cfsetispeed`/`cfsetospeed` accept every valid speed (Redox terminals
+  have none); `madvise` does nothing for usage advice and `MADV_DONTDUMP`
+  (`MADV_DONTNEED` still logs); options of level `IPPROTO_TCP` go to
+  netstack.
+- base `0152`: netstack maps `TCP_NODELAY` to smoltcp's Nagle switch.
+- OpenSSH `0003` (above).
+
+QEMU, `v0.8.0-dev-17-gae146872+x230e`: key login with `ssh -tt`, Ctrl-C
+stops `sleep 100` (prompt back after 1 s), no `TODO`, `/dev/tty` or
+`cfset` line in the log. The image has no `tty` command.
