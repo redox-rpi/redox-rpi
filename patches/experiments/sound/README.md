@@ -1,0 +1,54 @@
+# Experiment: sound
+
+Everything that makes sound, as one build option
+([#841](https://github.com/redox-rpi/redox-rpi/issues/841); maintainer
+decision 2026-11-29). An image built without it has no audio driver
+service, no `audiod`, no `tone`, `volume` or `audiotop`, and no startup
+sound. **On in the release options and in the desktop and visit images;
+headless images (homenode-dev) leave it out.** Background:
+[docs/topics/audio.md](../../../docs/topics/audio.md).
+
+`config.toml` adds:
+
+| What | Where |
+|---|---|
+| The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `/usr/lib/drivers/bcm2835-pwmaudiod` |
+| `audiod` (`/scheme/audio`), after the driver | `/usr/lib/init.d/20_audiod.service` |
+| `tone`, `volume`, `audiotop` | packages, built from `tools/` |
+| The startup sound | `/usr/lib/startup-sound.ion`, `/etc/startup-sound`, `/usr/lib/init.d/21_startup-sound.service` |
+
+The driver binaries stay in base: base patch `0153` moved
+`bcm2835-pwmaudiod` from the initfs to `/usr/lib/drivers` and took the
+driver and `audiod` units out of base, so only this experiment starts
+them. The experiment `hdmi-audio` replaces the jack driver with the HDMI
+one through `/etc/init.d/19_audiohw.service`, which init takes over the
+file of the same name in `/usr/lib/init.d`; it needs `sound`
+(`scripts/build-image.sh` refuses it alone).
+
+## Startup sound
+
+Plays `tone chime` once after `audiod` starts, in the background. `off`
+in `/etc/startup-sound` switches it off; on images with `/` in RAM
+(network and direct boot) the file on the data partition
+(`/scheme/data/startup-sound`) wins, and the script waits up to 30 s for
+that partition. It first restores the saved volume.
+
+It plays only when the driver says the sound can be heard: the `output`
+line of `/scheme/audiohw/stats` (base `0153` for the jack, hdmi-audio
+`0003` for HDMI). Otherwise it writes one line and plays nothing:
+
+| Line | When |
+|---|---|
+| `startup-sound: played (jack)` / `(hdmi)` | an output that can be heard |
+| `startup-sound: skipped, no output can be heard: none (no headphone jack on this board (raspberrypi,model-zero-2-w))` | the jack driver on a board without a jack |
+| `startup-sound: skipped, no output can be heard: none (hdmi: no display)` | HDMI without a display |
+| `startup-sound: skipped, no output can be heard: none (no PWM block at 0x3f20c000 (QEMU?))` | QEMU |
+| `startup-sound: skipped, no output can be heard: none (no audio driver)` | no `/scheme/audiohw` |
+| `startup-sound: off (<file>)` | switched off |
+
+## Checks
+
+- `patches/experiments/pwm-audio/qemu-check.sh` on an image with `sound`:
+  the driver, `audiod`, the tools and the startup sound's QEMU line.
+- `qemu-check-off.sh` here on an image without `sound`: no audio
+  services, no startup sound, and no init error about a missing unit.

@@ -1,0 +1,65 @@
+From 4c4194ffc26dcf7f4c9488587352bce57e30aaf6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 29 Nov 2026 14:39:52 +0000
+Subject: [PATCH] bcm2835-hdmiaudiod: say in stats which output the sound
+ goes to
+
+"output hdmi" while a display is connected, else "output none (hdmi: no
+display)", or "output none (<why>)" when the driver plays to the clock.
+The startup sound reads it and skips when nothing can be heard (#841).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/audio/bcm2835-hdmiaudiod/src/main.rs | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/audio/bcm2835-hdmiaudiod/src/main.rs b/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
+index ebab7889..7a3ad529 100644
+--- a/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
++++ b/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
+@@ -87,8 +87,9 @@ const LOUD: u16 = 128;
+ 
+ enum Output {
+     Hdmi { hdmi: Hdmi, dma: DmaRing, phys: usize },
+-    /// No HDMI output: slots count as played by the clock.
+-    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]> },
++    /// No HDMI output: slots count as played by the clock, and `why` says
++    /// why nothing is heard.
++    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]>, why: String },
+ }
+ 
+ impl Output {
+@@ -449,6 +450,12 @@ impl Driver {
+         match &self.out {
+             Output::Hdmi { hdmi, phys, .. } => {
+                 let r = hdmi.regs;
++                // #841: the startup sound skips when nothing can be heard.
++                if hdmi.state().hotplug {
++                    let _ = writeln!(text, "output hdmi");
++                } else {
++                    let _ = writeln!(text, "output none (hdmi: no display)");
++                }
+                 let _ = writeln!(text, "mode hdmi-dma");
+                 let _ = writeln!(text, "port {}", r.name);
+                 let _ = writeln!(text, "hdmi 0x{phys:08x}");
+@@ -471,7 +478,8 @@ impl Driver {
+                     let _ = writeln!(text, "video_now {}", yes(video));
+                 }
+             }
+-            Output::Clock { .. } => {
++            Output::Clock { why, .. } => {
++                let _ = writeln!(text, "output none ({why})");
+                 let _ = writeln!(text, "mode clock (no HDMI output)");
+             }
+         }
+@@ -682,6 +690,7 @@ fn clock_only(why: String) -> Output {
+     Output::Clock {
+         start: Instant::now(),
+         buf: vec![[0; SLOT_WORDS]; SLOTS],
++        why,
+     }
+ }
+ 
+-- 
+2.53.0
+

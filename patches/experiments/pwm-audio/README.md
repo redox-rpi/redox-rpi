@@ -2,9 +2,10 @@
 
 **Default since PR #251 (v0.4.0, beta):** base patch `0086` (was `0001`
 here), the `audiod` part (was `0002`) is in base `0030`, kernel `0050`
-is a default kernel patch, and `tone` is in every image. The name
+is a default kernel patch, and `tone` was in every image. Since #841 the
+experiment `sound` starts the driver and brings `tone` (base 0153). The name
 `pwm-audio` is still accepted and does nothing; `qemu-check.sh` stays
-here and now checks the default image.
+here and checks an image built with `sound`.
 
 Sound from the headphone jack of the Pi 3B+, issue
 [#250](https://github.com/redox-rpi/redox-rpi/issues/250). Plan and

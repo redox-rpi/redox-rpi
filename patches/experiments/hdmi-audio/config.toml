@@ -1,0 +1,20 @@
+# Experiment hdmi-audio (#423): bcm2835-hdmiaudiod (base 0001-0003 here)
+# as /scheme/audiohw instead of the headphone jack. Needs the experiment
+# sound, which starts audiod, the tools and the startup sound, and the PWM
+# driver from /usr/lib/init.d/19_audiohw.service: init takes this file in
+# /etc/init.d over that one, whatever the order of the --experiment options.
+
+[[files]]
+path = "/etc/init.d/19_audiohw.service"
+data = """
+[unit]
+description = "Raspberry Pi HDMI sound"
+condition_architecture = ["aarch64"]
+condition_board = ["raspi3bp"]
+# rpi-firmwared (initfs) is up by now: CTS needs the pixel clock.
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "/usr/lib/drivers/bcm2835-hdmiaudiod"
+type = { scheme = "audiohw" }
+"""
