@@ -13,6 +13,10 @@
 //!   With MIB small (e.g. 1), it checks that the child's writes reach the
 //!   parent (exit code 0) and that fork works at all.
 //!
+//! - `hold MIB`: use MIB MiB (touched, so really in memory) and sleep until
+//!   killed. Leaves a machine with less free memory, e.g. a 1 GiB QEMU like
+//!   a Zero 2 W (#860).
+//!
 //! `-t N` starts N idle threads first: all of them must end with the process.
 //!
 //! The kernel should end the process (SIGKILL, exit status 137 in the shell).
@@ -116,6 +120,22 @@ fn fork_shared(mib: usize) {
     std::process::exit(if seen == 0x5a { 0 } else { 5 });
 }
 
+fn hold(mib: usize) {
+    let mut total = 0;
+    while total < mib << 20 {
+        let b = block(total);
+        for i in (0..BLOCK).step_by(PAGE) {
+            unsafe { std::ptr::write_volatile(&mut b[i], 1) };
+        }
+        total += BLOCK;
+    }
+    println!("oomtest: holding {} MiB", total >> 20);
+    let _ = std::io::stdout().flush();
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut mode = "touch";
@@ -125,8 +145,8 @@ fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "touch" | "pipe" => mode = if args[i] == "pipe" { "pipe" } else { "touch" },
-            "fork-shared" => {
-                mode = "fork-shared";
+            "fork-shared" | "hold" => {
+                mode = if args[i] == "hold" { "hold" } else { "fork-shared" };
                 if let Some(n) = args.get(i + 1).and_then(|s| s.parse().ok()) {
                     mib = n;
                     i += 1;
@@ -137,7 +157,7 @@ fn main() {
                 threads = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
             }
             _ => {
-                eprintln!("usage: oomtest [touch|pipe|fork-shared [MIB]] [-t THREADS]");
+                eprintln!("usage: oomtest [touch|pipe|fork-shared [MIB]|hold MIB] [-t THREADS]");
                 std::process::exit(64);
             }
         }
@@ -152,6 +172,7 @@ fn main() {
     match mode {
         "pipe" => pipe(),
         "fork-shared" => fork_shared(mib),
+        "hold" => hold(mib),
         _ => touch(),
     }
 }
