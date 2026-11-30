@@ -4,7 +4,7 @@
 |---|---|
 | Status | Draft |
 | Created | 2026-11-28 |
-| Related | [#799](https://github.com/redox-rpi/redox-rpi/issues/799) (memory per process), [#795](https://github.com/redox-rpi/redox-rpi/issues/795) (resident memory in `ps`), [#815](https://github.com/redox-rpi/redox-rpi/issues/815) (uutils multicall), PR [#153](https://github.com/redox-rpi/redox-rpi/pull/153) (aarch64 cache maintenance) |
+| Related | [#853](https://github.com/redox-rpi/redox-rpi/issues/853) (analysis), [#852](https://github.com/redox-rpi/redox-rpi/issues/852) (per-process floor, closed), [#799](https://github.com/redox-rpi/redox-rpi/issues/799) (memory per process), [#795](https://github.com/redox-rpi/redox-rpi/issues/795) (resident memory in `ps`), [#815](https://github.com/redox-rpi/redox-rpi/issues/815) (uutils multicall), PR [#153](https://github.com/redox-rpi/redox-rpi/pull/153) (aarch64 cache maintenance) |
 | Releases | v0.9.0 or later, after the decision |
 
 ## Summary
@@ -123,6 +123,70 @@ ruled out either. Step 1 below runs the test.
 - No upstream issue or branch for loading code by mapping it was found
   (GitLab search, 2026-11-28).
 
+## Measurements (#852, #853)
+
+Measured in QEMU raspi3b, 40 s after login, with the experiment
+`mem-grants` (PR [#856](https://github.com/redox-rpi/redox-rpi/pull/856)):
+`/scheme/sys/grants` lists each grant of each process with its pages in
+memory. Image: main plus #823 (userutils, ion, timesync and devshd static),
+network boot, 36 user address spaces.
+
+| Block | In memory | Shareable by this RFC |
+|---|---|---|
+| Program code, copied per process | 32.7 MB | only the duplicates |
+| Writable data, heaps and buffers | 40.9 MB | no |
+| Main stacks | 1.1 MB | no |
+
+- **Code:** only `login`, `getty` and `zerod` run twice in this headless
+  image: about 3.5 MB would be saved. Most code belongs to programs that
+  run once. The gain grows with every further instance: shells, uutils
+  tools (10 MB each), desktop apps.
+- **libc.so:** after #823 only short-lived tools are dynamic. Each dynamic
+  process holds 2164 kB of `libc.so` code (shareable) and 1092 kB of its
+  writable segment. That segment is almost all `.data.rel.ro` (1.07 MB,
+  about 30,000 relative relocations: vtables, `&str`, panic locations).
+  ld.so writes every page of it, so it stays private even with options B
+  and C. Only a fixed load address per library would avoid that.
+- **Writable data, the biggest block:** redoxfs 29.4 MB (one grant of
+  28.9 MB, the disk cache and its buffers, #807), fbbootlogd 3.1 MB,
+  vesad 1.3 MB, fbcond 1.3 MB (frame and shadow buffers), netstack
+  0.9 MB. Every other process holds under 0.5 MB. None of this is shared
+  code; it belongs to the owners of those programs.
+- **Per process:** a small static program holds about 0.56 MB: its code
+  copy (about 0.43 MB), 70 kB of data, TLS, heap and stack, and its 64 kB
+  kernel stack. Stack, TLS and heap are already lazy (#852).
+
+## Checked against the code (#853)
+
+- **redoxfs `fmap`** (`resource.rs`, redoxfs `db847d8`): as described
+  above. One `FileMmapInfo` per node; a further mapping of a range already
+  there only raises its `rc`, so all processes get the same pages.
+- **Kernel:** a file mapping borrows the frames of redoxfs's buffer
+  (`Grant::borrow`, `Provider::FmapBorrowed`, frames counted in
+  `PageInfo`). `fmap` without `MAP_LAZY` reads the whole range at map
+  time. For a text segment that is the same I/O as today's `pread`.
+- **Remote mapping** for exec (`mmap_remote` with a file descriptor) is
+  there. The exec `TODO` is unchanged.
+- **PR #153** (aarch64 cache maintenance, kernel 0010/0011) is still open.
+  Step 1 needs it.
+
+Found in this check:
+
+1. **Buffers are not freed after use.** When the last user unmaps a file,
+   redoxfs frees its buffer only if the file changed since it was mapped
+   (`stale()`). An unchanged file's buffer stays in redoxfs's memory. With
+   B and C, the code of every program ever started would stay there: a
+   page cache without eviction (the code says
+   `TODO: stale by duration/memory pressure`). B and C need an eviction
+   rule first, for example freeing a buffer once no process maps it.
+2. **A file rewritten in place can give old pages.** A write raises the
+   buffer's version. A later mapping of a range that is already there takes
+   the old pages and only sets the new version; nothing reads the file
+   again. Packages are safe: pkgar writes a temporary file and renames it,
+   which gives a new node and a new buffer. Tools that overwrite a binary
+   in place (`cp` onto it, a compiler writing its output) would start the
+   old code. This must read the range again when its version is old.
+
 ## Options
 
 | Option | What | Saves | Cost | Risk |
@@ -165,22 +229,31 @@ upstream's to decide.
 ## Open questions
 
 1. Does redoxfs keep a buffer for a file while it is mapped, also after
-   the file is replaced on disk (package update)? The running program
-   should keep the old pages; a new start should see the new file.
+   the file is replaced on disk (package update)? **Answer (#853):** yes.
+   A package update renames a new file into place, so running programs
+   keep the old node's pages and a new start maps the new node. An
+   in-place write is the problem case (finding 2 above).
 2. redoxfs grows a file's buffer with `mremap` when a later mapping
    reaches further. Do pages already lent to processes stay valid?
+   **Likely yes (#853):** borrowers hold references to the frames, not to
+   redoxfs's addresses. Step 2 tests it: map a small range, then a larger
+   one from a second process, and compare.
 3. Should step 2 change `libc.so` to `-z relro` (option D) at the same
    time, or later?
 4. Who counts the pages redoxfs holds for mappings: redoxfs, or the
    processes? With 0066 they show as SHARED in each process and as private
    memory of redoxfs.
+5. Eviction: when does redoxfs free a buffer nobody maps (finding 1)?
+   Free it at once (each start reads the file again), or keep a bounded
+   number of them (a small page cache)?
 
 ## Steps
 
 | Step | Content | Depends on |
 |---|---|---|
 | 1 | Pi test: no relibc 0002, with #153; crash loop and `icachetest` | PR #153 |
-| 2 | Experiment `ldso-map`: ld.so maps library segments; QEMU measurement | step 1 |
+| 1b | redoxfs: free unused buffers (eviction) and read a range again when its version is old | — |
+| 2 | Experiment `ldso-map`: ld.so maps library segments; QEMU measurement with `mem-grants` | steps 1, 1b |
 | 3 | exec maps program segments (`mmap_remote`) | step 2 |
 | 4 | Pi tests (regression set, crash loop, Zero 2 W desktop); default | step 3 |
 | 5 | Upstream patches and issue | step 4 |
