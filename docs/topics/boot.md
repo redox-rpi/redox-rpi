@@ -66,8 +66,10 @@
   (firmware session). The root runs from the 222 MiB live disk in
   RAM, and updates go through the FAT partition (`rpi-update`, test #72);
   with `make-sdcard.sh --direct --card-root` the root stays on the card
-  instead (partition 3) and the RAM stays free
-  ([#786](https://github.com/redox-rpi/redox-rpi/issues/786)), but
+  instead (partition 2) and the RAM stays free
+  ([#786](https://github.com/redox-rpi/redox-rpi/issues/786)); the data
+  partition comes last and `growfs` extends it to the end of the card on
+  the first boot ([#24](https://github.com/redox-rpi/redox-rpi/issues/24)), but
   `rpi-update` then replaces only the kernel and the initfs.
 - FAT boot partition from Redox (#15): `redox-fatfs2` on branch
   `fw-direct-boot` replaces the unmaintained `redox-fatfs`. Its daemon

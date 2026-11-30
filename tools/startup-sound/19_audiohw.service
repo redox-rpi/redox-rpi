@@ -5,5 +5,5 @@ condition_board = ["raspi3bp"]
 requires_weak = ["00_base.target"]
 
 [service]
-cmd = "/usr/lib/drivers/bcm2835-pwmaudiod"
+cmd = "bcm2835-pwmaudiod"
 type = { scheme = "audiohw" }

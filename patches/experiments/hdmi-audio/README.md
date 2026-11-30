@@ -13,8 +13,7 @@ experiment the jack is silent. `scripts/build-image.sh` refuses
 `hdmi-audio` without `sound`.
 
 - **Base `0001`, `bcm2835-hdmiaudiod`.** A new driver in
-  `/usr/lib/drivers` (base 0153 moved the audio drivers out of the
-  initfs). It programs only the audio part of the
+  `/usr/bin`, with the Pi root programs of base 0156. It programs only the audio part of the
   VC4 HDMI block, as Linux `vc4_hdmi.c` does. The firmware keeps the
   picture.
   - **MAI FIFO** (HD block `0x7e808000`): it holds 2 channels of PCM at
@@ -112,8 +111,13 @@ It can't check the HDMI path, since QEMU has none.
 - **Base `0003`, `output` in `stats`** (#841): `output hdmi` while a
   display is connected, else `output none (hdmi: no display)`, or
   `output none (<why>)` when the driver plays to the clock. The startup
-  sound plays only when it can be heard.
+  sound plays only when it can be heard. A display counts when the core's
+  hotplug bit is set or the firmware sends video (`VID_CTL` bit 31, now
+  read on VC4 too, at `0x38` of the HD block): on the 3B+ the hotplug bit
+  stays 0 with a display connected, because its HPD line goes to the
+  firmware's GPIO expander (Test 757).
 
-`0001` adds `bcm2835-hdmiaudiod` to `DRIVERS_BINS` in the second aarch64
-block of the base `Makefile`, which no experiment changes, so it applies
-together with `rpi-fb` (that one changes the first block; #423).
+`0001` adds `bcm2835-hdmiaudiod` to `INITFS_BINS` (built) and to
+`PI_ROOT_BINS` (installed to `/usr/bin`, base 0156) in the base
+`Makefile`; it adds no unit, the experiment's `config.toml` writes
+`/etc/init.d/19_audiohw.service`.

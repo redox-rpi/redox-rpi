@@ -34,6 +34,7 @@ patches/base/*                          boot
 patches/kernel/*                        stability
 patches/relibc/*                        relibc,stability
 patches/redoxfs/*                       sdcard
+patches/coreutils/*                     quality
 patches/bootloader/*                    boot
 patches/fdt/*                           boot
 
@@ -89,6 +90,7 @@ patches/experiments/pty-sigint*         stability
 patches/experiments/chaos/*             stability
 patches/experiments/bugreport*          quality
 tools/bugreport/*                       quality
+tools/logsink/*                         quality
 
 # Scripts and tools
 scripts/check-patches.sh                ci

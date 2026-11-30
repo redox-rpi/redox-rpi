@@ -1,14 +1,14 @@
-From 4aa6085466c0e5f809a90b12181cb7c4ea70a654 Mon Sep 17 00:00:00 2001
+From 5c1ef9c4e878047956291101ab661157553a31d1 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
-Date: Sun, 29 Nov 2026 14:39:03 +0000
+Date: Mon, 30 Nov 2026 19:01:02 +0000
 Subject: [PATCH] audio: the sound experiment starts the PWM driver and audiod
 
-An image without sound should have no audio services (#841). Base no
-longer starts bcm2835-pwmaudiod in the initfs or audiod from
-/usr/lib/init.d; the redox-rpi experiment "sound" adds both units. The
-driver is also installed in /usr/lib/drivers, which the experiment's
-unit runs; the initfs copy stays (rpi-fb and quiet-boot change that
-Makefile line) but is no longer started.
+An image without sound should have no audio services (redox-rpi#841).
+On the Pi, base no longer starts bcm2835-pwmaudiod (its unit joins
+PI_DROP_UNITS of 0156) or audiod (init.d/20_audiod.service is gone, and
+with it 0156's edit that made audiod wait for the driver). The driver
+binary stays in /usr/bin; the package startup-sound of the experiment
+"sound" brings the units back.
 
 bcm2835-pwmaudiod says in stats which output the sound goes to:
 "output jack", or "output none (<why>)" when it plays to the clock. On
@@ -19,29 +19,38 @@ skip instead of reporting that it played.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- Makefile                                    |  3 +++
+ Makefile                                    |  7 +++---
  drivers/audio/bcm2835-pwmaudiod/src/main.rs | 27 ++++++++++++++++++---
  init.d/20_audiod.service                    | 10 --------
- init.initfs.d/40_drivers.target             |  1 -
- init.initfs.d/41_bcm2835-pwmaudiod.service  |  9 -------
- 5 files changed, 27 insertions(+), 23 deletions(-)
+ 3 files changed, 28 insertions(+), 16 deletions(-)
  delete mode 100644 init.d/20_audiod.service
- delete mode 100644 init.initfs.d/41_bcm2835-pwmaudiod.service
 
 diff --git a/Makefile b/Makefile
-index 29a06463..997ccd89 100644
+index 05a1a6db..8c83026f 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -32,6 +32,9 @@ endif
- 
- ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
-+	# The redox-rpi experiment "sound" starts it from /usr/lib/drivers; the
-+	# initfs copy (first aarch64 block) is no longer started.
-+	DRIVERS_BINS += bcm2835-pwmaudiod
- endif
- 
- # For testing/benchmarking only
+@@ -44,9 +44,11 @@ endif
+ ifeq ($(BOARD),raspi3bp)
+ 	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod dwc2d
+ 	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
+-		41_bcm2835-spid.service 41_bcm2835-pwmaudiod.service 40_dwc2d.service
++		41_bcm2835-spid.service 40_dwc2d.service
++	# redox-rpi#841: the audio driver and audiod start only with the
++	# experiment sound (package startup-sound), from /usr/bin.
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+-		40_ps2d.service
++		40_ps2d.service 41_bcm2835-pwmaudiod.service
+ 	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+@@ -163,7 +165,6 @@ endif
+ 	@[ -z "$(PI_DROP_UNITS)" ] || rm -rfv "$(BUILD_DIR)/initfs/lib/pcid.d" "$(BUILD_DIR)/initfs/lib/drivers"
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+ 		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+-		sed -i 's/^requires_weak = \[$$/&\n    "41_bcm2835-pwmaudiod.service",/' "$(DESTDIR)/usr/lib/init.d/20_audiod.service"; \
+ 	}
+ # Build initfs
+ 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
 diff --git a/drivers/audio/bcm2835-pwmaudiod/src/main.rs b/drivers/audio/bcm2835-pwmaudiod/src/main.rs
 index ac023dfb..ad973d71 100644
 --- a/drivers/audio/bcm2835-pwmaudiod/src/main.rs
@@ -124,33 +133,6 @@ index 572d1c9d..00000000
 -cmd = "audiod"
 -type = { scheme = "audio" }
 -priority = -20
-diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
-index 7d5ae36a..2c05be86 100644
---- a/init.initfs.d/40_drivers.target
-+++ b/init.initfs.d/40_drivers.target
-@@ -7,7 +7,6 @@ requires_weak = [
-     "40_bcm2835-gpiod.service",
-     "41_bcm2835-i2cd.service",
-     "41_bcm2835-spid.service",
--    "41_bcm2835-pwmaudiod.service",
-     "40_bcm2835-sdhostd.service",
-     "40_dwc2d.service",
-     "40_hwd.service",
-diff --git a/init.initfs.d/41_bcm2835-pwmaudiod.service b/init.initfs.d/41_bcm2835-pwmaudiod.service
-deleted file mode 100644
-index 0fff6d57..00000000
---- a/init.initfs.d/41_bcm2835-pwmaudiod.service
-+++ /dev/null
-@@ -1,9 +0,0 @@
--[unit]
--description = "Raspberry Pi headphone jack (PWM)"
--condition_architecture = ["aarch64"]
--condition_board = ["raspi3bp"]
--requires_weak = ["40_bcm2835-gpiod.service"]
--
--[service]
--cmd = "bcm2835-pwmaudiod"
--type = { scheme = "audiohw" }
 -- 
 2.53.0
 

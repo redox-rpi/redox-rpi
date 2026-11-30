@@ -1,4 +1,4 @@
-From 7dc29406548eda9e6256a3dd0e46889a18b73a7a Mon Sep 17 00:00:00 2001
+From 5cbc5e1157d9d785d3bcbc72d4436bb824c5cfae Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 17 Nov 2026 20:46:01 +0000
 Subject: [PATCH] bcm2835-hdmiaudiod: the vc5 HDMI ports of the BCM2711 (Pi

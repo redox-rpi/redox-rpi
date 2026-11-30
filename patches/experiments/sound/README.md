@@ -14,7 +14,7 @@ which brings:
 
 | What | Where |
 |---|---|
-| The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `/usr/lib/drivers/bcm2835-pwmaudiod` |
+| The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `bcm2835-pwmaudiod` (`/usr/bin`) |
 | `audiod` (`/scheme/audio`), after the driver | `/usr/lib/init.d/20_audiod.service` |
 | The startup sound | `/usr/lib/startup-sound.ion`, `/usr/lib/init.d/21_startup-sound.service` |
 
@@ -23,9 +23,9 @@ startup-sound` adds the same files from the redox-rpi package repository
 (maintainer, 2026-11-30: release images keep it built in; the package is
 for images without the option).
 
-The driver binaries stay in base: base patch `0153` moved
-`bcm2835-pwmaudiod` from the initfs to `/usr/lib/drivers` and took the
-driver and `audiod` units out of base, so only this experiment starts
+The driver binaries stay in base, in `/usr/bin` with the other Pi root
+programs (base `0156`); base patch `0157` took the driver and `audiod`
+units out of base, so only this experiment starts
 them. The experiment `hdmi-audio` replaces the jack driver with the HDMI
 one through `/etc/init.d/19_audiohw.service`, which init takes over the
 file of the same name in `/usr/lib/init.d`; it needs `sound`
@@ -40,7 +40,7 @@ in `/etc/startup-sound` switches it off (no file: on); on images with `/` in RAM
 that partition. It first restores the saved volume.
 
 It plays only when the driver says the sound can be heard: the `output`
-line of `/scheme/audiohw/stats` (base `0153` for the jack, hdmi-audio
+line of `/scheme/audiohw/stats` (base `0157` for the jack, hdmi-audio
 `0003` for HDMI). Otherwise it writes one line and plays nothing:
 
 | Line | When |

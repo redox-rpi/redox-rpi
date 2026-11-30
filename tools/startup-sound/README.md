@@ -23,7 +23,7 @@ Dependencies: `tone` (the chime) and `volume` (the saved volume). There
 is no sound file: `tone` makes the chime.
 
 Needs an image whose base no longer starts the driver and `audiod` itself
-(base patch 0153 of #841); on older images base already has
+(base patch 0157 of #841); on older images base already has
 `20_audiod.service` and the package does not install.
 
 The script plays only when the driver's `stats` say an output can be

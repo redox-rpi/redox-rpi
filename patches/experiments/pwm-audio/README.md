@@ -3,7 +3,7 @@
 **Default since PR #251 (v0.4.0, beta):** base patch `0086` (was `0001`
 here), the `audiod` part (was `0002`) is in base `0030`, kernel `0050`
 is a default kernel patch, and `tone` was in every image. Since #841 the
-experiment `sound` starts the driver and brings `tone` (base 0153). The name
+experiment `sound` starts the driver and brings `tone` (base 0157). The name
 `pwm-audio` is still accepted and does nothing; `qemu-check.sh` stays
 here and checks an image built with `sound`.
 

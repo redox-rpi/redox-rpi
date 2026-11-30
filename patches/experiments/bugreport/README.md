@@ -35,6 +35,9 @@ A fixed list of sources, nothing else:
 - `uptime`, `free`, `ps`;
 - the network: interfaces with MAC, link and addresses, routes and name
   server from `/scheme/netcfg`, the drivers in `/scheme/network.*`;
+- the last 150 lines of the previous boot's log, `/var/log/boot.log.1`
+  (written by `logsink` on a card root, #836; "not available" on a RAM
+  root): after a hang and a power cycle it shows the lines before the hang;
 - a summary of the kernel log: panic, out-of-memory, page fault, crash and
   error lines, and the USB (dwc2d) lines;
 - the kernel log `/scheme/sys/log`, last, losing its oldest lines if the

@@ -3,8 +3,8 @@
 # startup sound. On in the release options and in the desktop and visit
 # images; headless images (homenode-dev) leave it out.
 #
-# The driver binaries stay in base (/usr/lib/drivers); base patch 0153
-# took their start out of the initfs and of /usr/lib/init.d, and the
+# The driver binaries stay in base (/usr/bin, base 0156); base patch 0157
+# took their start out of /usr/lib/init.d, and the
 # package startup-sound brings the units back. With the
 # experiment hdmi-audio the HDMI driver replaces the PWM one through
 # /etc/init.d/19_audiohw.service, which init takes over the package's file of

@@ -254,13 +254,18 @@ network and direct boot in `/scheme/data/audio-volume`).
 
 ## Where the logs are
 
-There are no log files yet. Boot messages and the output of services
-(`timesync`, `dhcpd`, `devshd`, …) appear on the **screen and the serial
-console**, mixed with the login prompt. To keep them, record the serial
-console on another computer, for example with
-`screen -L /dev/ttyUSB0 115200`.
+Boot messages and the output of services (`timesync`, `dhcpd`,
+`devshd`, …) appear on the **screen and the serial console**, mixed with
+the login prompt. On an image with its root on the SD card they are also
+in `/var/log/boot.log`, the previous boot in `/var/log/boot.log.1`;
+`LOG_SERVER=<host>` in `cmdline.txt` sends them to a syslog server. Both
+in [logs.md](logs.md).
 
-`dmesg` exists but fails, and `/var/log` is empty.
+On network boot there is no log file: record the serial console on
+another computer, for example with `screen -L /dev/ttyUSB0 115200`, or
+use `LOG_SERVER`.
+
+`dmesg` exists but fails.
 
 ## What is missing or different
 
@@ -269,7 +274,7 @@ Found while checking this guide on the stable image (QEMU, 2026-10-29):
 | What | State |
 |---|---|
 | `dmesg` | fails: `/scheme/sys/log: Bad file number` |
-| Log files | none; `/var/log` is empty |
+| Log files | only with the root on the card ([logs.md](logs.md)) |
 | Power-off | `shutdown` halts without power-off ([#7](https://github.com/redox-rpi/redox-rpi/issues/7)) |
 | Time zones | UTC only in the stable image ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
 | Timers | `timerd` not in the stable image yet ([#22](https://github.com/redox-rpi/redox-rpi/issues/22)) |
