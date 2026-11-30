@@ -228,6 +228,14 @@ such process".
 waiting for their login sshd drops new ones with 50 % chance, from 3 all of
 them. Logged-in sessions do not count.
 
+It also passes : sshd asks a quiet client every 60 s
+and ends the session after 3 missed answers. netstack has no TCP keepalive
+( is ignored), so without it a client that vanished without
+closing (Wi-Fi gone, laptop asleep) would leave its session and its memory
+on the Pi for good. A client killed with SIGKILL is no such case: the close
+reaches sshd and the session ends at once (QEMU,  and a printing loop
+without a terminal).
+
 QEMU with `oomtest hold MIB` (130 MB free, `v0.8.0-dev-41-g98e7f4e0+x230e`):
 4 or 10 parallel connections, 3 of them log in, the others are dropped
 (`drop connection #3 … Maxstartups`), no `OUT OF MEMORY` line, the system
