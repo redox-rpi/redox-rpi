@@ -289,23 +289,33 @@ has a `topic:` label.
 A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
-**Clones and scratch files on the build host** (maintainer, 2026-11-29).
-This is the only place this rule is written; other pages link here.
-- Each session builds in **one clone of its own**, named after its work
-  package: `~/redox-wt/<package>` (for example `~/redox-wt/graphics`). Clones
-  that already exist as `~/redox-rpi-<package>` keep their name until they
-  are no longer needed; new ones go under `~/redox-wt/`.
+**Clones and scratch files on the build host** (maintainer, 2026-11-29,
+extended 2026-11-30). This is the only place this rule is written; other
+pages link here.
+- **Everything a session creates** on the build host lives under
+  `~/redox-wt/`, never directly in the home folder:
+  - its own clone: `~/redox-wt/<session>/` (one per session);
+  - a checkout for a branch: preferably a `git worktree` of that clone,
+    `~/redox-wt/<session>-<topic>/`, not another full clone;
+  - scratch files (logs, scripts, test images, downloads):
+    `~/redox-wt/scratch/<session>/`;
+  - bundles of commits that were never pushed: `~/redox-wt/archive/`.
 - Nobody builds in, or switches the branch of, the shared clone
   `~/redox-rpi`.
-- Scratch files (logs, test images, downloads) go under
-  `~/redox-wt/scratch/<session>/`, never loose in the home folder.
-- The owner deletes its clone and scratch folder when they are no longer
-  needed, after the work is pushed or merged (local-only commits first go
-  into a `git bundle` under `~/redox-rpi-archive/`).
-- The project lead checks the disk once a week. Above 85 %, it makes a
-  delete list (path, size, owner, pushed or not); deletion only after the
+- **Clean up after merge:** a worktree or checkout made for a branch is
+  removed by its session once that branch's PR is merged or closed. Before
+  removing anything, the session checks for commits that are not on the
+  remote (`git log --branches --not --remotes`); if there are any, it
+  saves them with `git bundle` into `~/redox-wt/archive/` first. The same
+  holds for a whole clone that is no longer needed.
+- Clones made before 2026-11-30 directly in the home folder (for example
+  `~/redox-rpi-<package>`) are not moved; they go through the delete lists
+  below.
+- **Weekly check:** the project lead lists leftover folders (path, size,
+  owner, branch merged or not, unpushed commits) for the maintainer, also
+  when the disk is not full; above 85 % at once. Deletion only after the
   maintainer's yes to that list.
-- Sessions touch only their own clone, their scratch folder and the shared
+- Sessions touch only their own folders under `~/redox-wt/` and the shared
   clone (read only). Everything else in the home folder belongs to the
   maintainer or another session and is never moved or deleted.
 
