@@ -17,11 +17,11 @@ The initfs stays in memory until power-off (redox-rpi#642).
  1 file changed, 41 insertions(+)
 
 diff --git a/Makefile b/Makefile
-index 29a06463..664d29f8 100644
+index 51043b28..05a1a6db 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -34,6 +34,27 @@ ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
+ 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
  endif
  
 +# redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
@@ -48,10 +48,10 @@ index 29a06463..664d29f8 100644
  # For testing/benchmarking only
  # BASE_BINS += drawbench
  
-@@ -116,10 +137,30 @@ install-base: base $(SYSROOT)/bin/redoxfs
- 		cp -v "$(TARGET_DIR)/$$bin" "$(BUILD_DIR)/initfs/lib/drivers"; \
- 	done
- 	cp "$(SYSROOT)/bin/redoxfs" "$(BUILD_DIR)/initfs/bin"
+@@ -120,10 +141,30 @@ ifeq ($(TARGET),aarch64-unknown-redox)
+ # growfs grows the root filesystem with it before it is mounted.
+ 	cp "$(SYSROOT)/bin/redoxfs-resize" "$(BUILD_DIR)/initfs/bin"
+ endif
 +# redox-rpi#642: cookbook strips the programs of the package, but the initfs
 +# is packed before that; strip its programs here (about 25 -> 16 MiB)
 +ifeq ($(COOKBOOK_NOSTRIP),)
