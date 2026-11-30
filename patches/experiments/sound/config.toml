@@ -4,10 +4,11 @@
 # images; headless images (homenode-dev) leave it out.
 #
 # The driver binaries stay in base (/usr/lib/drivers); base patch 0153
-# took their start out of the initfs and of /usr/lib/init.d. With the
+# took their start out of the initfs and of /usr/lib/init.d, and the
+# package startup-sound brings the units back. With the
 # experiment hdmi-audio the HDMI driver replaces the PWM one through
-# /etc/init.d/19_audiohw.service, which init takes over the file of the
-# same name here.
+# /etc/init.d/19_audiohw.service, which init takes over the package's file of
+# the same name in /usr/lib/init.d.
 
 [packages]
 # `tone` writes test sound for /scheme/audio (tools/tone).
@@ -16,111 +17,7 @@ tone = "source"
 volume = "source"
 # `audiotop`: live view of the audio driver counters (tools/audiotop, #565).
 audiotop = "source"
-
-# The headphone jack (bcm2835-pwmaudiod, base 0086) as /scheme/audiohw.
-# On a board without a jack it says "output none" in its stats.
-[[files]]
-path = "/usr/lib/init.d/19_audiohw.service"
-data = """
-[unit]
-description = "Raspberry Pi headphone jack (PWM)"
-condition_architecture = ["aarch64"]
-condition_board = ["raspi3bp"]
-requires_weak = ["00_base.target"]
-
-[service]
-cmd = "/usr/lib/drivers/bcm2835-pwmaudiod"
-type = { scheme = "audiohw" }
-"""
-
-# audiod mixes /scheme/audio into /scheme/audiohw, so the driver first.
-# Upstream's unit, plus that dependency.
-[[files]]
-path = "/usr/lib/init.d/20_audiod.service"
-data = """
-[unit]
-description = "Audio multiplexer"
-requires_weak = [
-    "00_base.target",
-    "19_audiohw.service",
-]
-
-[service]
-cmd = "audiod"
-type = { scheme = "audio" }
-priority = -20
-"""
-
-# Startup sound (#292): `tone chime`, our own chord, plays once when audiod
-# is up, in the background (oneshot_async), so the boot does not wait for
-# it. `off` in /etc/startup-sound switches it off; the image says `on`.
-# Network and direct boot run / from RAM, where /etc forgets: there a
-# startup-sound file on the data partition (/scheme/data) wins. The script
-# waits up to 30 s for that partition (Pi test 314: 5 s was too short); it
-# runs in the background, so the wait costs the boot nothing.
-# First it restores the volume saved by `volume` (#336), so the chime
-# follows it. It plays only when the driver says an output can be heard
-# (`output` in /scheme/audiohw/stats, #841), else it says why not.
-[[files]]
-path = "/etc/startup-sound"
-data = """
-on
-"""
-
-[[files]]
-path = "/usr/lib/startup-sound.ion"
-data = """
-let file = /etc/startup-sound
-if test -f /usr/lib/init.d/60_data.service
-    # Ion's test has no `!`: wait with a counter instead.
-    let n = 0
-    while test $n -lt 30
-        if test -d /scheme/data
-            let n = 30
-        else
-            sleep 1
-            let n += 1
-        end
-    end
-    if test -d /scheme/data
-        if test -f /scheme/data/startup-sound
-            let file = /scheme/data/startup-sound
-        end
-    else
-        echo "startup-sound: no data partition, using /etc/startup-sound"
-    end
-end
-volume restore
-let state = on
-if test -f $file
-    let state = $(cat $file)
-end
-# "output jack", "output hdmi" or "output none (why)"; no stats, no driver.
-let output = "none (no audio driver)"
-let line = $(grep -s "^output " /scheme/audiohw/stats)
-if matches $line "^output "
-    let output = $line[7..]
-end
-if test $state = off
-    echo "startup-sound: off ($file)"
-else if matches $output "^none"
-    echo "startup-sound: skipped, no output can be heard: $output"
-else if tone chime -a 0.5 > /scheme/audio
-    echo "startup-sound: played ($output)"
-else
-    echo "startup-sound: failed ($output)"
-end
-"""
-
-[[files]]
-path = "/usr/lib/init.d/21_startup-sound.service"
-data = """
-[unit]
-description = "Saved volume and startup sound (off: write off to /etc/startup-sound or /scheme/data/startup-sound)"
-requires_weak = ["20_audiod.service"]
-
-[service]
-cmd = "ion"
-args = ["/usr/lib/startup-sound.ion"]
-type = "oneshot_async"
-"""
+# The audio driver and audiod units and the startup sound
+# (tools/startup-sound); also installable on its own with
+# `pkg install startup-sound`.
+startup-sound = "source"

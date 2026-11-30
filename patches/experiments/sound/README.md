@@ -8,14 +8,20 @@ sound. **On in the release options and in the desktop and visit images;
 headless images (homenode-dev) leave it out.** Background:
 [docs/topics/audio.md](../../../docs/topics/audio.md).
 
-`config.toml` adds:
+`config.toml` installs the packages `tone`, `volume`, `audiotop` and
+**`startup-sound`** ([tools/startup-sound](../../../tools/startup-sound/README.md)),
+which brings:
 
 | What | Where |
 |---|---|
 | The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `/usr/lib/drivers/bcm2835-pwmaudiod` |
 | `audiod` (`/scheme/audio`), after the driver | `/usr/lib/init.d/20_audiod.service` |
-| `tone`, `volume`, `audiotop` | packages, built from `tools/` |
-| The startup sound | `/usr/lib/startup-sound.ion`, `/etc/startup-sound`, `/usr/lib/init.d/21_startup-sound.service` |
+| The startup sound | `/usr/lib/startup-sound.ion`, `/usr/lib/init.d/21_startup-sound.service` |
+
+On an image without `sound` (a headless lab card) `pkg install
+startup-sound` adds the same files from the redox-rpi package repository
+(maintainer, 2026-11-30: release images keep it built in; the package is
+for images without the option).
 
 The driver binaries stay in base: base patch `0153` moved
 `bcm2835-pwmaudiod` from the initfs to `/usr/lib/drivers` and took the
@@ -28,7 +34,7 @@ file of the same name in `/usr/lib/init.d`; it needs `sound`
 ## Startup sound
 
 Plays `tone chime` once after `audiod` starts, in the background. `off`
-in `/etc/startup-sound` switches it off; on images with `/` in RAM
+in `/etc/startup-sound` switches it off (no file: on); on images with `/` in RAM
 (network and direct boot) the file on the data partition
 (`/scheme/data/startup-sound`) wins, and the script waits up to 30 s for
 that partition. It first restores the saved volume.
