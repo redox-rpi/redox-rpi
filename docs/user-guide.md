@@ -132,7 +132,7 @@ ifconfig                                  # address of eth0
 cat /scheme/netcfg/ifaces/eth0/addr/list  # the same, raw
 cat /scheme/netcfg/route/list             # routes; "default via" is the router
 cat /scheme/netcfg/resolv/nameserver      # DNS server from DHCP
-ping -c 2 192.168.178.1                   # Ctrl-C stops ping without -c
+ping -c 2 <router>                   # Ctrl-C stops ping without -c
 dns example.com                           # look up a name
 ```
 
@@ -150,17 +150,15 @@ date -u           # UTC explicitly
 timesync -n       # ask the time server, do not change the clock
 ```
 
-Time zones are not set up in the stable image: `date` shows UTC. For one
-command a POSIX rule works, for example Germany with summer time:
+`date` shows local time: the image is set to Europe/Berlin with summer
+time (`/etc/localtime`, [#46](https://github.com/redox-rpi/redox-rpi/issues/46)).
+For one command, `TZ` sets another zone:
 
 ```sh
-env TZ=CET-1CEST,M3.5.0,M10.5.0/3 date
+env TZ=UTC date
 ```
 
-Zone names such as `Europe/Berlin` and a system-wide setting
-(`/etc/localtime`) come with
-[#46](https://github.com/redox-rpi/redox-rpi/issues/46) (planned for
-v0.5.0). `date -s` cannot set the clock on Redox; `timesync -s` can
+`date -s` cannot set the clock on Redox; `timesync -s` can
 ([#51](https://github.com/redox-rpi/redox-rpi/issues/51)). All of it, with
 examples: [time.md](time.md).
 
@@ -218,20 +216,50 @@ reboot                            # as root; restarts the Pi
 echo reset > /scheme/sys/kstop    # the same, if reboot itself fails
 ```
 
-There is no real power-off yet. `shutdown` stops the system but cannot
-cut the power (`PSCI SYSTEM_OFF failed`); wait until the screen or serial
-console shows `kstop`, then pull the power. A proper `poweroff` is
+```sh
+poweroff                          # as root; stops the system, then pull the power
+```
+
+There is no real power-off yet. `poweroff` (or `shutdown`) stops the
+system but cannot cut the power (`PSCI SYSTEM_OFF failed`); wait until the
+screen or serial console shows `kstop`, then pull the power. `poweroff`
+and `reboot` first turn the headphone jack down to 0 V, so there is no
+click; after `shutdown` pulling the power clicks. A proper `poweroff` is
 [#7](https://github.com/redox-rpi/redox-rpi/issues/7).
+
+## Sound
+
+The headphone jack plays sound (beta). At boot a short chime plays once.
+To switch it off:
+
+```sh
+echo off > /etc/startup-sound              # SD-card image
+echo off > /scheme/data/startup-sound      # network or direct boot
+```
+
+```sh
+volume                                     # the volume, 0 to 100 (default 50)
+volume 70                                  # set it; also +10, -10, mute
+tone -s 2 > /scheme/audio                  # a test tone
+```
+
+`volume` keeps the volume across reboots (in `/etc/audio-volume`, or on
+network and direct boot in `/scheme/data/audio-volume`).
 
 ## Where the logs are
 
-There are no log files yet. Boot messages and the output of services
-(`timesync`, `dhcpd`, `devshd`, …) appear on the **screen and the serial
-console**, mixed with the login prompt. To keep them, record the serial
-console on another computer, for example with
-`screen -L /dev/ttyUSB0 115200`.
+Boot messages and the output of services (`timesync`, `dhcpd`,
+`devshd`, …) appear on the **screen and the serial console**, mixed with
+the login prompt. On an image with its root on the SD card they are also
+in `/var/log/boot.log`, the previous boot in `/var/log/boot.log.1`;
+`LOG_SERVER=<host>` in `cmdline.txt` sends them to a syslog server. Both
+in [logs.md](logs.md).
 
-`dmesg` exists but fails, and `/var/log` is empty.
+On network boot there is no log file: record the serial console on
+another computer, for example with `screen -L /dev/ttyUSB0 115200`, or
+use `LOG_SERVER`.
+
+`dmesg` exists but fails.
 
 ## What is missing or different
 
@@ -240,7 +268,7 @@ Found while checking this guide on the stable image (QEMU, 2026-10-29):
 | What | State |
 |---|---|
 | `dmesg` | fails: `/scheme/sys/log: Bad file number` |
-| Log files | none; `/var/log` is empty |
+| Log files | only with the root on the card ([logs.md](logs.md)) |
 | Power-off | `shutdown` halts without power-off ([#7](https://github.com/redox-rpi/redox-rpi/issues/7)) |
 | Time zones | UTC only in the stable image ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
 | Timers | `timerd` not in the stable image yet ([#22](https://github.com/redox-rpi/redox-rpi/issues/22)) |

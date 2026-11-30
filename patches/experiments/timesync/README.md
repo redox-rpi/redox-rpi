@@ -1,15 +1,18 @@
-# Experiment: timesync, the clock from an NTP server and the saved time
+# The clock from an NTP server and the saved time (was experiment `timesync`)
+
+**Default now:** since v0.8.0 the `timesync` package and the service
+`65_timesync.service` are in every image (`config/raspi3bp-sdcard.toml`,
+[#780](https://github.com/redox-rpi/redox-rpi/issues/780)).
+`--experiment timesync` is still accepted and does nothing, so older
+commands, release options and other experiments' `needs` keep working.
+This page stays as the documentation of `timesync`.
 
 The Raspberry Pi has no real-time clock, so Redox starts at 1970 and files
 are dated January 1st. [`tools/timesync`](../../../tools/timesync) asks an
 NTP server (SNTP) for the time once the network is up and sets the clock.
 It writes the boot time, in nanoseconds since 1970, to
 `/scheme/sys/update_time_offset`, the same interface `rtcd` uses on PCs;
-relibc has no `clock_settime` yet.
-
-```bash
-scripts/build-image.sh --experiment timesync
-```
+With relibc patch `0011` it uses `clock_settime`, which writes the same file.
 
 Without a network the clock still moves forward, like `fake-hwclock` on
 Linux: at start `timesync` sets it to the newest of
@@ -24,9 +27,8 @@ hour with `-d`, it saves the time again. So after a boot without a network
 the clock is at least where the last run left it, and never before the
 image was built.
 
-The experiment has no patches, only a [`config.toml`](config.toml): it adds
-the `timesync` package and the service `65_timesync.service`, which runs
-`timesync -d`. Named 65, it starts after `60_data.service` has mounted the
+The image config adds the `timesync` package and the service
+`65_timesync.service`, which runs `timesync -d`. Named 65, it starts after `60_data.service` has mounted the
 data partition (network-boot image). It does not wait for `10_net.target`:
 it sets the saved time at once, waits until DHCP has set a default route
 (`/scheme/netcfg/route/list`), then tries `pool.ntp.org` and
@@ -45,7 +47,7 @@ By hand:
 timesync -n              # print the time from the server, do not set it
 timesync                 # set the clock (root) and save it
 timesync -d              # keep running: resync and save every hour
-timesync 192.168.178.1   # another server, here a router with NTP
+timesync <router>   # another server, here a router with NTP
 date
 cat /var/lib/timesync.last /scheme/data/timesync.last
 ```
@@ -81,3 +83,29 @@ QEMU with experiment [`late-dhcp`](../late-dhcp/README.md), which starts
 minute (last: no default route (DHCP not done))`, `trying again every 30 s`,
 then `clock set to 2026-10-29 11:02:00 UTC from pool.ntp.org`, and
 `timerd: clock set by timesync` a second later.
+
+## Setting the clock by hand (branch `clock-settime`)
+
+Redox' `date` cannot set the clock, so `timesync` does:
+
+```sh
+timesync -s '2026-10-29 14:05'       # UTC; seconds optional
+timesync -s '@1793282730'            # seconds since 1970 (quote the @ in Ion)
+```
+
+It sets the clock with `clock_settime`, which relibc patch `0011` adds
+([#51](https://github.com/redox-rpi/redox-rpi/issues/51)), and saves the
+time like an NTP answer. With a relibc without the patch (ENOSYS) it writes
+`/scheme/sys/update_time_offset` itself, as before.
+
+QEMU (build `v0.3.0-dev-98-g723b343+x7f63`): `timesync -s "2030-01-02 03:04:05"`
+→ `date -u` shows 2030 and a new file gets that time; a later `timesync`
+sets the clock back from NTP through the same call and saves it; a bad
+argument gives exit code 2. The built `libc.so` exports `clock_settime`
+and `settimeofday`. `date -s` still says "setting the date is not supported
+by Redox" (uutils turns it off for Redox).
+
+Pi test 66 (real Pi 3B+, same build) passed the same checks; `date -u` was
+in the same second as the build host. Again in QEMU with current main and
+`timerd` merged (`v0.3.0-dev-495-g2d6bf55+x7f63`, 2026-10-30): the same
+results, and `date -u` after `timesync` matched the host to the second.
