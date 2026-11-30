@@ -75,6 +75,6 @@ requires_weak = ["10_net.target", "91_sshd-keys.service"]
 
 [service]
 cmd = "/usr/bin/sshd"
-args = ["-D", "-e", "-o", "AuthorizedKeysFile=.ssh/authorized_keys /scheme/data%h/.ssh/authorized_keys"]
+args = ["-D", "-e", "-o", "AuthorizedKeysFile=.ssh/authorized_keys /scheme/data%h/.ssh/authorized_keys", "-o", "MaxStartups=2:50:3"]
 type = "oneshot_async"
 """
