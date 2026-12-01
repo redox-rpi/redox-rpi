@@ -294,6 +294,113 @@ its errata, the devicetree bindings) is fine to use. Code from GPL drivers
 (Linux `pwm-bcm2835`, `bcm2835-audio`, `vc4_hdmi`) and from GPL bare-metal
 libraries (Circle) is not.
 
+## Plan: one driver for the jack and HDMI
+
+Design note for [#617](https://github.com/redox-rpi/redox-rpi/issues/617)
+(v0.8.0), written 2026-11-29 before the work started. The maintainer
+asked (2026-11-29) for one BCM2835 audio driver with both outputs,
+switchable at run time, a boot default, and HDMI only on boards without a
+jack. The sound option it builds on is
+[#841](https://github.com/redox-rpi/redox-rpi/issues/841) (experiment
+`sound`).
+
+### How upstream handles several devices
+
+It doesn't. In upstream `base` (checked at 3f3e9c8, 2026-11-28) every
+audio driver (`ihdad`, `ac97d`, `sb16d`) registers the same scheme
+`audiohw`, and `audiod` opens `/scheme/audiohw` once at start. A second
+driver can't register the name, and nothing picks one device over
+another. `ihdad` picks its output pin inside the driver. So one driver
+that switches its output inside itself fits upstream: `audiod`, `volume`,
+SDL and every program stay unchanged, and nothing needs to go upstream.
+
+### Shape
+
+- **One driver, `bcm2835-audiohwd`**, in place of `bcm2835-pwmaudiod`
+  (base `0086`) and `bcm2835-hdmiaudiod` (experiment `hdmi-audio`). It
+  owns `/scheme/audiohw` for its whole life. Inside:
+  - a **core**: the scheme (2048-byte writes, `EWOULDBLOCK` when full),
+    a queue of chunks, the 10 ms timer, `stats`, `tone`, `stop`, the
+    loudness counters. Both drivers have this today, almost line for line.
+  - two **outputs** behind one trait: `pwm` (the jack: PWM0/1, DMA
+    channel 2, DREQ 5) and `hdmi` (VC4 on the BCM2835/2837, the two vc5
+    ports on the BCM2711; DMA channel 0, MAI). Each keeps its own DMA ring
+    and sample format (PWM words, IEC958 subframes) and turns the core's
+    s16 chunks into it. Only one output runs at a time.
+- **Which outputs a board has:** HDMI on every board. The jack only where
+  the board has one: not on the Zero family, the Pi 400 or the compute
+  modules (the devicetree's root `compatible`, as `0153` of #841 does). On
+  the BCM2711 the jack stays off for now (the Pi 4 audio pins differ),
+  which also replaces the `pwmaudiod` step-aside in experiment `pi400`.
+
+### Switching at run time
+
+`/scheme/audiohw/output`:
+
+| Access | What |
+|---|---|
+| read | `output hdmi` (the active one), `outputs jack hdmi` (what the board has), `default hdmi (<where it came from>)` |
+| write `jack` or `hdmi` | switch now |
+
+A switch ramps the running output down over 50 ms (as `stop` does
+today), stops its DMA channel and block, starts the other output (the
+PWM ramps up from 0 V) and goes on with the queued chunks. A gap of up to
+one ring (93 ms) is fine. Writes that arrive meanwhile wait as when the
+ring is full. Asking for an output the board doesn't have fails with
+`ENODEV`, and the old output keeps playing. `stats` keeps the `output`
+line from #841, so the startup sound and the tests read it as now.
+
+### Boot default
+
+The driver starts before the data partition is mounted, so it takes its
+first choice from what is there at start, and a saved choice comes after:
+
+1. `audio=jack` or `audio=hdmi` on the firmware command line
+   (`cmdline.txt`). The driver reads it from `rpi-firmwared` (tag
+   `0x00050001`), as `rpi-fbd` does for `RPI_FB`.
+2. Else `/etc/audio-output` (one word).
+3. Else **HDMI** (maintainer, 2026-11-29: as in v0.6 and v0.7).
+
+A new small command **`audio-output`** (tools/, in experiment `sound`)
+shows the outputs, switches (`audio-output jack`) and saves the choice
+where `volume` saves the volume: `/scheme/data/audio-output` on images
+with `/` in RAM, else `/etc/audio-output`. `audio-output restore` runs
+in the startup sound script next to `volume restore`, before the chime,
+so a saved choice wins over 1–3. A board without the saved output keeps
+its default and says so in one line.
+
+### What goes away
+
+- The experiment `hdmi-audio` (its driver code becomes the `hdmi`
+  output); `scripts/build-image.sh` keeps accepting the name and does
+  nothing with it, as with `pwm-audio`.
+- The separate `bcm2835-pwmaudiod` and `bcm2835-hdmiaudiod` binaries and
+  the `/etc/init.d/19_audiohw.service` override; `sound` starts the one
+  driver.
+
+### Tests
+
+- Host tests for the core: the switch sequence, the boot-default
+  precedence, the board table; the existing ring, IEC958 and register
+  tests carry over.
+- QEMU: both outputs play to the clock there. Start, `audio-output` both
+  ways while `tone` plays, the chime, `stop`, no lost writes, no panic.
+- Pi 3B+, automated: switch jack → HDMI → jack while sound plays; per
+  output `loud_chunks` grows, `dma_faults` 0, the rate within 1 %; HDMI
+  checked with the NanoKVM. The boot default from `cmdline.txt` and from
+  the saved file.
+- Listening, person: jack and HDMI on the 3B+, switching back and forth
+  (clicks?), the chime after a reboot on the saved output.
+- Zero 2 W card (the maintainer's OK): HDMI only, `audio-output jack`
+  refused with a clear line.
+
+### Open
+
+- An `auto` choice (HDMI when a display with audio is connected, else
+  the jack) and following a hotplug are left for later.
+- The chime goes to the chosen output only. Playing on both at once is
+  not planned.
+
 ## Testing
 
 Nobody can hear the Pi from the test rack, and the NanoKVM captures only

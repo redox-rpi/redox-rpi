@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 21:22:37 +0000
+Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
+ options (#828)
+
+- ioctl TIOCSCTTY makes the caller process group the terminal foreground
+  group, which ptyd sends Ctrl-C to; it logged a TODO and did nothing.
+- cfsetispeed/cfsetospeed accept every valid speed: Redox terminals have
+  no line speed. They failed with EINVAL, and sshd logged it per login.
+- madvise with NORMAL, RANDOM, SEQUENTIAL, WILLNEED or DONTDUMP succeeds
+  without a log line (OpenSSH asks DONTDUMP for each key buffer).
+- getsockopt/setsockopt at level IPPROTO_TCP go to the network stack with
+  the level as third metadata word, as IPPROTO_IP options do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/sys_ioctl/redox/mod.rs |  7 ++++++-
+ src/header/termios/mod.rs         | 20 ++++++++++++++------
+ src/platform/redox/mod.rs         | 13 +++++++++++++
+ src/platform/redox/socket.rs      | 23 ++++++++++++++++++++---
+ 4 files changed, 53 insertions(+), 10 deletions(-)
+
+diff --git a/src/header/sys_ioctl/redox/mod.rs b/src/header/sys_ioctl/redox/mod.rs
+index aedaf43b..5e6bfcce 100644
+--- a/src/header/sys_ioctl/redox/mod.rs
++++ b/src/header/sys_ioctl/redox/mod.rs
+@@ -137,8 +137,13 @@ pub unsafe fn ioctl_inner(fd: c_int, request: c_ulong, out: *mut c_void) -> Resu
+             let arg = out as c_int;
+             sys_call_write(fd, TtyCall::Flow, &arg)?;
+         }
++        // Redox has no controlling terminal: ptyd sends Ctrl-C and the other
++        // job control signals to the terminal's foreground process group.
++        // Making the terminal ours makes our group that foreground group, as
++        // a new controlling terminal does on Linux (sshd sessions, #828).
+         TIOCSCTTY => {
+-            todo_skip!(0, "ioctl TIOCSCTTY");
++            let pgrp = unistd::getpgrp();
++            sys_call_write(fd, TtyCall::Pgrp, &pgrp)?;
+         }
+         // tcgetpgrp() and tcgetsid()
+         TIOCGPGRP | TIOCGSID => {
+diff --git a/src/header/termios/mod.rs b/src/header/termios/mod.rs
+index 5b2b324f..8172de8f 100644
+--- a/src/header/termios/mod.rs
++++ b/src/header/termios/mod.rs
+@@ -212,15 +212,19 @@ pub unsafe extern "C" fn cfgetospeed(termios_p: *const termios) -> speed_t {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+-        // TODO redox impl
+         #[cfg(target_os = "linux")]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ispeed = speed };
+             0
+         }
++        // Redox terminals (ptys, the console) have no line speed and its
++        // termios no speed field: accept any valid speed (#828).
++        #[cfg(target_os = "redox")]
++        B0..=B38400 | B57600..=B4000000 => {
++            let _ = termios_p;
++            0
++        }
+         _ => {
+-            // used to suppress unused_variables lint, remove when redox implemented
+-            let _not_used_yet_redox = termios_p;
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+         }
+@@ -237,15 +241,19 @@ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) ->
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfsetospeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+-        // TODO redox impl
+         #[cfg(target_os = "linux")]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ospeed = speed };
+             0
+         }
++        // Redox terminals (ptys, the console) have no line speed and its
++        // termios no speed field: accept any valid speed (#828).
++        #[cfg(target_os = "redox")]
++        B0..=B38400 | B57600..=B4000000 => {
++            let _ = termios_p;
++            0
++        }
+         _ => {
+-            // used to suppress unused_variables lint, remove when redox implemented
+-            let _not_used_yet_redox = termios_p;
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+         }
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index bfa5cf06..57f96b0d 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -983,6 +983,19 @@ impl Pal for Sys {
+     }
+ 
+     unsafe fn madvise(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
++        // Advice that only says how the memory will be used, or that it is
++        // not wanted in a core dump (Redox writes none), needs nothing done
++        // (OpenSSH asks MADV_DONTDUMP for every key buffer, #828).
++        // MADV_DONTNEED promises zeroed pages and is not done yet.
++        use crate::header::sys_mman::{
++            MADV_DONTDUMP, MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED,
++        };
++        if matches!(
++            flags,
++            MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL | MADV_WILLNEED | MADV_DONTDUMP
++        ) {
++            return Ok(());
++        }
+         todo_skip!(
+             0,
+             "madvise({:p}, 0x{:x}, 0x{:x}): not implemented",
+diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
+index e56f77e5..cb1bf58b 100644
+--- a/src/platform/redox/socket.rs
++++ b/src/platform/redox/socket.rs
+@@ -23,7 +23,7 @@ use crate::{
+             EPIPE, EPROTONOSUPPORT,
+         },
+         fcntl,
+-        netinet_in::{IPPROTO_IP, in_addr, in_port_t, sockaddr_in},
++        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, sockaddr_in},
+         signal::SIGPIPE,
+         sys_select::timeval,
+         sys_socket::{
+@@ -730,6 +730,23 @@ impl PalSocket for Sys {
+             }
+         }
+ 
++        // TCP options such as TCP_NODELAY go to the network stack, with the
++        // level as third metadata word, as for setsockopt (#828).
++        if level == IPPROTO_TCP as c_int {
++            let metadata = [
++                SocketCall::GetSockOpt as u64,
++                option_name as u64,
++                IPPROTO_TCP as u64,
++            ];
++            let true_len = redox_rt::sys::sys_call_ro(
++                socket as usize,
++                option_value,
++                CallFlags::empty(),
++                &metadata,
++            )? as socklen_t;
++            return Ok(true_len);
++        }
++
+         todo_skip!(
+             0,
+             "getsockopt({}, {}, {}, {:#x?})",
+@@ -1015,11 +1032,11 @@ impl PalSocket for Sys {
+         }
+         // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
+         // the level as third metadata word so they do not mix with SO_*.
+-        if level == IPPROTO_IP as c_int {
++        if level == IPPROTO_IP as c_int || level == IPPROTO_TCP as c_int {
+             let metadata = [
+                 SocketCall::SetSockOpt as u64,
+                 option_name as u64,
+-                IPPROTO_IP as u64,
++                level as u64,
+             ];
+             redox_rt::sys::sys_call_wo(
+                 socket as usize,
+-- 
+2.53.0
+

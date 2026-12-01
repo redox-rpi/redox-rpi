@@ -9,7 +9,11 @@
 #   count  lines to send (default 20)
 #   wait   seconds to wait for each line's output (default 120)
 #
-# Reads the console from the logger's file, never from the device.
+# Reads the console from the logger's file, never from the device. Writes to
+# the test Pi's console named by REDOX_PI_SERIAL (environment or lab.env,
+# scripts/lab-env.sh), a /dev/serial/by-path name: ttyUSB numbers move
+# between adapters across host restarts, and ttyUSB0 is no longer the test
+# Pi (Test 725 typed into the wrong Pi's console, #830). No guessed default.
 #
 # The shell redraws the whole line for each character it reads, about 31 KB
 # of console output for each 209-byte command, so one line takes several
@@ -25,7 +29,21 @@ set -euo pipefail
 
 COUNT="${1:-20}"
 WAIT="${2:-120}"
-DEV=/dev/ttyUSB0
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+. "$ROOT/scripts/lab-env.sh"
+lab_need REDOX_PI_SERIAL
+DEV="$REDOX_PI_SERIAL"
+case "$DEV" in
+    /dev/serial/by-path/* | /dev/serial/by-id/*) ;;
+    *)
+        echo "${0##*/}: REDOX_PI_SERIAL is '$DEV'; use a stable name under /dev/serial/by-path/ (ttyUSB numbers change)" >&2
+        exit 1
+        ;;
+esac
+if [ ! -c "$DEV" ]; then
+    echo "${0##*/}: $DEV is not a serial device (adapter not plugged in?)" >&2
+    exit 1
+fi
 LOG="$HOME/redox-rpi/logs/serial.log"
 # 200 characters: 000A001B002C...049X
 LINE="$(python3 -c 'print("".join(f"{i:03d}" + chr(65 + i % 26) for i in range(50)))')"
