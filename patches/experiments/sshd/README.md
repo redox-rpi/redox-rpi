@@ -213,3 +213,31 @@ Fixed in the default patches, since all programs gain from it:
 QEMU, `v0.8.0-dev-17-gae146872+x230e`: key login with `ssh -tt`, Ctrl-C
 stops `sleep 100` (prompt back after 1 s), no `TODO`, `/dev/tty` or
 `cfset` line in the log. The image has no `tty` command.
+
+## Parallel logins use up the memory (#860, 2026-11-30)
+
+A Zero 2 W hung completely after 10 parallel `ssh` connections. Each
+connection before the login is `sshd-session` plus its child `sshd-auth`,
+about 30 MB together: relibc's `ld.so` gives every process its own copy of
+libcrypto (6.3 MB), libc (4.2 MB) and ldns (#853). Ten at once need about
+300 MB, all a Zero has free. The kernel's OOM killer then ends whichever
+process faults, also `redoxfs`, and after that every open fails with "No
+such process".
+
+`92_sshd.service` now passes `MaxStartups=2:50:3`: from 2 connections
+waiting for their login sshd drops new ones with 50 % chance, from 3 all of
+them. Logged-in sessions do not count.
+
+It also passes `ClientAliveInterval=60`: sshd asks a quiet client every 60 s
+and ends the session after 3 missed answers. netstack has no TCP keepalive
+(`SO_KEEPALIVE` is ignored), so without it a client that vanished without
+closing (Wi-Fi gone, laptop asleep) would leave its session and its memory
+on the Pi for good. A client killed with SIGKILL is no such case: the close
+reaches sshd and the session ends at once (QEMU, `-tt` and a printing loop
+without a terminal).
+
+QEMU with `oomtest hold MIB` (130 MB free, `v0.8.0-dev-41-g98e7f4e0+x230e`):
+4 or 10 parallel connections, 3 of them log in, the others are dropped
+(`drop connection #3 … Maxstartups`), no `OUT OF MEMORY` line, the system
+stays usable. Without the limit, 4 parallel connections at 130 MB free
+killed 4 `sshd-auth`, then `redoxfs`.
