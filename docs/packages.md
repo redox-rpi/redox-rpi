@@ -1,0 +1,128 @@
+# Build a program as a redox-rpi package
+
+How to build a Rust program that lives outside this repository for Redox
+on the Pi, publish it in the redox-rpi package repository, and install it
+on a Pi with `pkg install`. For the lab: building and publishing happen on
+the build host (see [build-host.md](build-host.md)).
+
+## What you need
+
+- A clone of redox-rpi of your own on the build host. Never build in a
+  clone another session uses.
+- An image with the `pkg-repo` experiment on the Pi. That image has
+  `/etc/pkg.d/40_redox-rpi`, so `pkg` asks the redox-rpi repository before
+  the upstream one.
+- The program's source in a git repository the build host can reach, at a
+  fixed commit.
+
+## 1. A recipe in an experiment
+
+A program from another repository gets a whole recipe in an experiment
+folder. `scripts/build-image.sh --experiment <name>` copies every
+`patches/experiments/<name>/recipes/<path>/recipe.toml` into the cookbook.
+
+```
+patches/experiments/myprog/
+  README.md                      what it is, how to test it
+  config.toml                    [packages] myprog = "source"
+  recipes/other/myprog/
+    recipe.toml
+    redox.patch                  only if the program needs changes for Redox
+    91_myprog.service            optional: start at boot
+```
+
+`recipe.toml`:
+
+```toml
+[source]
+git = "https://example.org/you/myprog.git"
+rev = "<full commit hash>"
+# patches = ["redox.patch"]
+
+[build]
+template = "custom"
+dependencies = ["relibc"]
+script = """
+"${COOKBOOK_CARGO}" install --locked --path . --root "${COOKBOOK_STAGE}/usr" -j "${COOKBOOK_MAKE_JOBS}"
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cp "${COOKBOOK_RECIPE}/91_myprog.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
+"""
+```
+
+- For a workspace, set `--path` to the member crate.
+- Examples: `patches/experiments/assistant/recipes/rinfer/` (a git source
+  with patches) and `tools/mdnsd/` (a program from this repository with a
+  service file).
+- A program that lives in this repository goes into `tools/<name>/` with
+  only the `[build]` part; `build-image.sh` adds the `[source]`.
+
+## 2. Static linking
+
+Build statically, which is what the cookbook does for Rust on Redox:
+
+- the package is one binary and does not depend on the relibc version of
+  the image it is installed on;
+- the cookbook rebuilds a static program when relibc changes. A program
+  built outside the cookbook keeps the relibc it was linked with.
+
+Dynamic linking (ld.so) works for some upstream packages, but it ties the
+package to the image's relibc and adds a source of errors. Use it only if
+there is a reason.
+
+## 3. Service file
+
+A program that runs as a daemon brings its own unit, so `pkg install` is
+enough. The format is the same as `tools/mdnsd/91_mdnsd.service`:
+
+```toml
+[unit]
+description = "My daemon"
+requires_weak = ["10_net.target"]
+
+[service]
+cmd = "myprog"
+args = []
+type = "oneshot_async"
+```
+
+## 4. Build and test
+
+```bash
+scripts/build-image.sh --sdcard --experiment pkg-repo --experiment myprog
+```
+
+- QEMU first: `scripts/qemu-raspi3b.sh` (one QEMU per clone at a time).
+- On a Pi: a Pi test row in the pi-tests queue, or a card the maintainer
+  writes.
+
+## 5. Publish
+
+```bash
+scripts/publish-pkg-repo.sh myprog
+```
+
+- It signs the package with the repository key on the build host and adds
+  it to the repository index. Packages published earlier stay.
+- Nothing from a build with a test-only experiment is published.
+- On the Pi:
+
+  ```
+  pkg install myprog
+  ```
+
+- On a card root the package stays after a reboot. On an image with its
+  root in RAM it needs the `pkg-persist` experiment.
+
+## Things to check for a port
+
+- **Crypto:** prefer pure-Rust backends (RustCrypto, rustls with a
+  pure-Rust provider). C libraries such as OpenSSL need their own recipe.
+- **async:** tokio and mio on Redox are not proven in this project. Test a
+  small program first.
+- **Unix sockets:** support on Redox is limited. Prefer TCP on localhost,
+  or one process.
+- **mDNS:** port 5353 belongs to `mdnsd`. Announce services through
+  `mdnsd`'s arguments instead of a second responder.
+- **IPv6:** needs the `ipv6` experiment (#27).
+- **Files:** write data below `/scheme/data` or `/var`. `/` is in RAM
+  on network-boot and direct-boot images.

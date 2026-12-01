@@ -1,4 +1,4 @@
-From d78f7e49c821df29ab12b673be11135980ac4363 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 14 Nov 2026 19:10:26 +0000
 Subject: [PATCH] bcm2835-hdmiaudiod: HDMI sound of the Raspberry Pi 3B+ and
@@ -37,7 +37,7 @@ The service replaces bcm2835-pwmaudiod in 40_drivers.target.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Cargo.toml                                    |   1 +
- Makefile                                      |   1 +
+ Makefile                                      |  11 +-
  drivers/audio/bcm2835-hdmiaudiod/Cargo.toml   |  19 +
  drivers/audio/bcm2835-hdmiaudiod/src/dma.rs   | 221 +++++
  drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs  | 499 ++++++++++
@@ -46,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  drivers/audio/bcm2835-hdmiaudiod/src/ring.rs  | 139 +++
  init.initfs.d/40_drivers.target               |   2 +-
  init.initfs.d/41_bcm2835-hdmiaudiod.service   |  10 +
- 10 files changed, 1962 insertions(+), 1 deletion(-)
+ 10 files changed, 1967 insertions(+), 6 deletions(-)
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/Cargo.toml
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/dma.rs
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs
@@ -56,7 +56,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-hdmiaudiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b1e3c330..890a5e11 100644
+index 95bdbbf4..46baf565 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -56,6 +56,7 @@ members = [
@@ -68,17 +68,43 @@ index b1e3c330..890a5e11 100644
      "drivers/bcm2835-i2cd",
      "drivers/bcm2835-spid",
 diff --git a/Makefile b/Makefile
-index 29a06463..da95e0d5 100644
+index 05a1a6db..ee7f9e9c 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -32,6 +32,7 @@ endif
  
  ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
+ 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
 +	INITFS_BINS += bcm2835-hdmiaudiod
  endif
  
- # For testing/benchmarking only
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
+@@ -42,12 +43,12 @@ endif
+ # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
+ # byte left out is free memory.
+ ifeq ($(BOARD),raspi3bp)
+-	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod dwc2d
++	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-hdmiaudiod dwc2d
+ 	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
+-		41_bcm2835-spid.service 41_bcm2835-pwmaudiod.service 40_dwc2d.service
++		41_bcm2835-spid.service 41_bcm2835-hdmiaudiod.service 40_dwc2d.service
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+-		40_ps2d.service
+-	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
++		40_ps2d.service 41_bcm2835-pwmaudiod.service
++	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid bcm2835-pwmaudiod \
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+ 	BASE_BINS += bcm2835-sdhcid $(PI_ROOT_BINS)
+@@ -163,7 +164,7 @@ endif
+ 	@[ -z "$(PI_DROP_UNITS)" ] || rm -rfv "$(BUILD_DIR)/initfs/lib/pcid.d" "$(BUILD_DIR)/initfs/lib/drivers"
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+ 		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+-		sed -i 's/^requires_weak = \[$$/&\n    "41_bcm2835-pwmaudiod.service",/' "$(DESTDIR)/usr/lib/init.d/20_audiod.service"; \
++		sed -i 's/^requires_weak = \[$$/&\n    "41_bcm2835-hdmiaudiod.service",/' "$(DESTDIR)/usr/lib/init.d/20_audiod.service"; \
+ 	}
+ # Build initfs
+ 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
 diff --git a/drivers/audio/bcm2835-hdmiaudiod/Cargo.toml b/drivers/audio/bcm2835-hdmiaudiod/Cargo.toml
 new file mode 100644
 index 00000000..770ac5bf

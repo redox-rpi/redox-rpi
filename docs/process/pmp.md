@@ -289,6 +289,26 @@ has a `topic:` label.
 A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
+**Clones and scratch files on the build host** (maintainer, 2026-11-29).
+This is the only place this rule is written; other pages link here.
+- Each session builds in **one clone of its own**, named after its work
+  package: `~/redox-wt/<package>` (for example `~/redox-wt/graphics`). Clones
+  that already exist as `~/redox-rpi-<package>` keep their name until they
+  are no longer needed; new ones go under `~/redox-wt/`.
+- Nobody builds in, or switches the branch of, the shared clone
+  `~/redox-rpi`.
+- Scratch files (logs, test images, downloads) go under
+  `~/redox-wt/scratch/<session>/`, never loose in the home folder.
+- The owner deletes its clone and scratch folder when they are no longer
+  needed, after the work is pushed or merged (local-only commits first go
+  into a `git bundle` under `~/redox-rpi-archive/`).
+- The project lead checks the disk once a week. Above 85 %, it makes a
+  delete list (path, size, owner, pushed or not); deletion only after the
+  maintainer's yes to that list.
+- Sessions touch only their own clone, their scratch folder and the shared
+  clone (read only). Everything else in the home folder belongs to the
+  maintainer or another session and is never moved or deleted.
+
 **Where docs live** (maintainer, 2026-11-15):
 - Hardware reference (boards, SoC, clocks, GPIO, memory map, peripherals),
   used by several repositories: the
