@@ -1,0 +1,57 @@
+From da01e7f7aa4809055a24d3467f70da197077ff9c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Tue, 1 Dec 2026 19:52:03 +0000
+Subject: [PATCH] rpi-firmwared: voltages, the firmware's core and SDRAM
+ voltages
+
+/scheme/rpi-firmware/voltages has one line per voltage the firmware has
+(core, sdram_c, sdram_p, sdram_i): the current value, minimum and maximum
+as GET_VOLTAGE (0x00030003), GET_MIN_VOLTAGE (0x00030008) and
+GET_MAX_VOLTAGE (0x00030005) answer them, then the ARM clock as set and
+as measured (0x00030047). Read only and not listed. To read the voltage
+Broadcom's firmware uses for the ARM clock on the Zero 2 W, so the open
+firmware can set the same (rpi-open-firmware #139).
+---
+ drivers/rpi-firmwared/src/main.rs | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 58758304..b5fb98ed 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -108,6 +108,32 @@ impl FirmwareScheme {
+                 let value = mbox.property(TAG_GET_THROTTLED, &[0], 1).map_err(log)?;
+                 writeln!(text, "0x{:08x}", value.first().copied().unwrap_or(0)).unwrap();
+             }
++            "voltages" => {
++                // `/scheme/rpi-firmware/voltages`, read only and not listed
++                // (experiment voltages, rpi-open-firmware #139): one line
++                // per voltage the firmware has (current, minimum, maximum,
++                // as the firmware answers them), then the ARM clock as set
++                // and as measured, in one snapshot.
++                const TAG_GET_VOLTAGE: u32 = 0x0003_0003;
++                const TAG_GET_MAX_VOLTAGE: u32 = 0x0003_0005;
++                const TAG_GET_MIN_VOLTAGE: u32 = 0x0003_0008;
++                const TAG_GET_CLOCK_MEASURED: u32 = 0x0003_0047;
++                for (id, name) in [(1, "core"), (2, "sdram_c"), (3, "sdram_p"), (4, "sdram_i")] {
++                    let Ok(value) = mbox.value_of(TAG_GET_VOLTAGE, id) else {
++                        continue;
++                    };
++                    // 0x80000000: the firmware has no such voltage.
++                    if value == 0x8000_0000 {
++                        continue;
++                    }
++                    let min = mbox.value_of(TAG_GET_MIN_VOLTAGE, id).unwrap_or(0);
++                    let max = mbox.value_of(TAG_GET_MAX_VOLTAGE, id).unwrap_or(0);
++                    writeln!(text, "{name} {value} min {min} max {max}").unwrap();
++                }
++                let rate = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM).unwrap_or(0);
++                let measured = mbox.value_of(TAG_GET_CLOCK_MEASURED, CLOCK_ARM).unwrap_or(0);
++                writeln!(text, "arm_clock {rate} measured {measured}").unwrap();
++            }
+             "clocks" => {
+                 for &(id, name) in CLOCKS {
+                     // Clocks a firmware does not have answer with rate 0.
+-- 
+2.53.0
+
