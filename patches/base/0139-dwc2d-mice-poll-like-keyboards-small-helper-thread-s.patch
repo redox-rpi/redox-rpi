@@ -1,4 +1,4 @@
-From ae256ee11b9bdc529fa30de66b5a38d1218f295b Mon Sep 17 00:00:00 2001
+From 3267fa127cf270dcde4e904d3ba49c7a312d9b35 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 16:01:44 +0000
 Subject: [PATCH] dwc2d: mice poll like keyboards; small helper thread stacks
@@ -314,7 +314,7 @@ index 43dfc42f..216889e0 100644
              character: '\0',
              scancode,
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 4dedd230..0d12ea01 100644
+index 83b6897a..cf65252d 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -475,7 +475,7 @@ const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
@@ -326,7 +326,7 @@ index 4dedd230..0d12ea01 100644
  /// person); looked at with every rescan.
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
  /// How long to look for devices at boot when there is no network adapter.
-@@ -769,6 +769,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -773,6 +773,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  if let Some(m) = mouse.as_mut() {
                      m.log = aside::input_log();
                  }

@@ -1,4 +1,4 @@
-From 33d81fca684b8afa025b4ccd974b24e3d01297a6 Mon Sep 17 00:00:00 2001
+From ed67f11b151121f9e0e0941b77ab203754ccd2a9 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 17:59:09 +0100
 Subject: [PATCH] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit at
@@ -98,7 +98,7 @@ index 3968cdb8..e405d554 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0d12ea01..233491d8 100644
+index cf65252d..b8022501 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -148,10 +148,16 @@ impl UsbNet {
@@ -143,7 +143,7 @@ index 0d12ea01..233491d8 100644
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
  /// How long to wait for a device on a root port that is a USB socket (see
-@@ -700,6 +720,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -704,6 +724,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();

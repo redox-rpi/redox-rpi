@@ -1,4 +1,4 @@
-From 286eb7194ef9ebd0847a3ac001890e8130df7a09 Mon Sep 17 00:00:00 2001
+From 158f9f2b1ff6a3fb4ce81b16e62d447f50adb945 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 19:46:41 +0100
 Subject: [PATCH] dwc2d: RPI_ETH_SPEED sets the LAN7800 speed from the first
@@ -76,7 +76,7 @@ index e405d554..3e007eae 100644
  pub fn link(bus: &mut Bus, f: &Lan78xxFunction) -> Result<bool, Error> {
      Regs { bus, f }.link()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 233491d8..ae467f3a 100644
+index b8022501..18029507 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -547,6 +547,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -85,8 +85,8 @@ index 233491d8..ae467f3a 100644
      println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
 +    lan78xx::boot_speed();
  
-     // Network adapters must exist before the network stack starts, so the
-     // daemon reports ready only after enumeration.
+     if let Err(err) = hc.init_host() {
+         eprintln!("dwc2d: {:?}", err);
 -- 
 2.53.0
 

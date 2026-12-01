@@ -35,6 +35,11 @@
   port is connected, enabled and powered, and halts the channels instead.
   An empty port gets a port reset, then a power cycle. Pi test 568: 30 of
   30 reboots with USB (18 of 30 without).
+- The boot does not wait for USB (#787, base `0137`): dwc2d reports ready
+  once the controller is in host mode and registers its network scheme
+  after enumeration; netstack and dhcpd take the adapter when it comes. On
+  boards whose root port is the USB socket (Zero, A family) an empty port
+  is no fault: no #576 recovery there.
 
 ## In progress
 

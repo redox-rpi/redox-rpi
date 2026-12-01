@@ -1,0 +1,228 @@
+From d14c567840eb4c01ef5b864945bf2c67a357623c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 14:30:47 +0000
+Subject: [PATCH] dwc2d: the boot does not wait for USB; an empty socket is no
+ fault (#787)
+
+dwc2d reported ready only after enumeration, so the boot waited for USB:
+1.3 s on the 3B+ with its onboard hub, and on boards whose root port is
+the USB socket itself (Zero, Zero W, Zero 2 W, A, A+, 3A+), with nothing
+plugged in, 7 s of busy waiting in the root port recovery for the onboard
+hub (#576): two 2 s waits for a connection and a power cycle.
+
+Now dwc2d reports ready right after the controller is in host mode, on
+every board. Enumeration runs after that; the network scheme is
+registered when it is done. netstack looks for new adapters every 2 s and
+dhcpd for new interfaces, and inputd takes a keyboard whenever it comes.
+driver-network gets NetworkScheme::register for a daemon that reported
+ready before its adapter was found.
+
+On a socket board, dwc2d waits at most 300 ms for a connection
+and with nothing there starts with an empty bus; the hotplug rescan
+finds what is plugged in later. The 1 s wait for late network adapters
+is skipped when nothing is on the root port. The #576 recovery stays on
+boards with an onboard hub (3B, 3B+), where an empty root port means the
+hub was lost.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/driver-network/src/lib.rs |  9 ++-
+ drivers/usb/dwc2d/src/dwc2.rs         |  5 ++
+ drivers/usb/dwc2d/src/main.rs         | 85 ++++++++++++++++++++-------
+ 3 files changed, 76 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
+index cf214d4b..93cd85ab 100644
+--- a/drivers/net/driver-network/src/lib.rs
++++ b/drivers/net/driver-network/src/lib.rs
+@@ -65,6 +65,14 @@ impl<T: NetworkAdapter> NetworkScheme<T> {
+         daemon: daemon::Daemon,
+         scheme_name: String,
+     ) -> Self {
++        let scheme = Self::register(adapter_fn, scheme_name);
++        daemon.ready();
++        scheme
++    }
++
++    /// Register the scheme, for a daemon that reported ready before its
++    /// adapter was found.
++    pub fn register(adapter_fn: impl FnOnce() -> T, scheme_name: String) -> Self {
+         assert!(scheme_name.starts_with("network"));
+         let socket = Socket::nonblock().expect("failed to create network scheme");
+         let adapter = adapter_fn();
+@@ -75,7 +83,6 @@ impl<T: NetworkAdapter> NetworkScheme<T> {
+         );
+         redox_scheme::scheme::register_sync_scheme(&socket, &scheme_name, &mut scheme)
+             .expect("failed to regitster network scheme");
+-        daemon.ready();
+         Self {
+             scheme,
+             handler: ReadinessBased::new(Box::new(socket), 16),
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index f15cac28..99460804 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -231,6 +231,11 @@ impl Dwc2 {
+         }
+     }
+ 
++    /// Switch the root port's power on (it may be on already).
++    pub fn power_port(&self) {
++        self.write_port(HPRT0_PWR, 0);
++    }
++
+     /// Whether a device is connected to the root port.
+     pub fn root_connected(&self) -> bool {
+         self.read(HPRT0) & HPRT0_CONN_STS != 0
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index f2e24d76..83b6897a 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -343,6 +343,14 @@ const RX_CHANNEL: usize = 1;
+ /// How often to look for received frames without an interrupt.
+ const POLL_FALLBACK: Duration = Duration::from_millis(10);
+ 
++/// Whether the board's root port is a USB socket ([`SOCKET_BOARDS`]), from
++/// the devicetree's root `compatible`.
++fn root_port_is_socket(fdt: &Fdt) -> bool {
++    fdt.find_node("/")
++        .and_then(|root| root.property("compatible"))
++        .is_some_and(|p| p.value.split(|&b| b == 0).any(|c| SOCKET_BOARDS.iter().any(|s| s.as_bytes() == c)))
++}
++
+ fn get_dtb() -> Vec<u8> {
+     std::fs::read("/scheme/kernel.dtb").unwrap_or_default()
+ }
+@@ -472,6 +480,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+ const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
+ /// How long to look for devices at boot when there is no network adapter.
+ const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
++/// How long to wait for a device on a root port that is a USB socket (see
++/// [`root_port_is_socket`]). A device signals its connection within 100 ms
++/// of power (USB 2.0, 7.1.7.3); U-Boot has powered the port long before.
++const SOCKET_CONNECT_WAIT: Duration = Duration::from_millis(300);
++/// Boards whose root port is the USB socket itself, without an onboard hub:
++/// nothing on the port is the normal case there (#787).
++const SOCKET_BOARDS: &[&str] = &[
++    "raspberrypi,model-zero-2-w",
++    "raspberrypi,model-zero-w",
++    "raspberrypi,model-zero",
++    "raspberrypi,3-model-a-plus",
++    "raspberrypi,model-a-plus",
++    "raspberrypi,model-a",
++];
+ 
+ user_data! {
+     enum Source {
+@@ -506,16 +528,21 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     let mut hc = Dwc2::new(base);
+     println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
+ 
+-    // Network adapters must exist before the network stack starts, so the
+-    // daemon reports ready only after enumeration.
+-    let mut bus = match start_bus(&mut hc) {
+-        Ok(bus) => bus,
+-        Err(err) => {
+-            eprintln!("dwc2d: {:?}", err);
+-            daemon.ready();
+-            process::exit(0);
+-        }
+-    };
++    if let Err(err) = hc.init_host() {
++        eprintln!("dwc2d: {:?}", err);
++        daemon.ready();
++        process::exit(0);
++    }
++    println!("dwc2d: host mode, {} channels", hc.channels());
++
++    // The boot does not wait for USB (#787). Enumeration below takes 0.3 to
++    // 1.5 s, and up to 8 s when the root port recovery runs (#576). The
++    // network scheme is registered when it is done: netstack looks for new
++    // adapters every 2 s and dhcpd for new interfaces, and inputd takes a
++    // keyboard whenever it comes.
++    daemon.ready();
++    let socket = Fdt::new(&dtb).is_ok_and(|fdt| root_port_is_socket(&fdt));
++    let mut bus = start_bus(&mut hc, socket);
+     let mut net = UsbNet {
+         hc: hc.clone(),
+         mac: [0; 6],
+@@ -560,9 +587,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     // hub). No wait for the link: dhcpd starts when the adapter's `link` file
+     // says up (#560), so the boot does not wait for autonegotiation, 1.7 to
+     // 3 s on the 3B+ with a cable and 10 s without one (#536). The link is
+-    // followed with every rescan from here on.
++    // followed with every rescan from here on. With nothing on the root port
++    // nothing comes this way either; the hotplug rescan finds what is
++    // plugged in later (#787).
+     let start = Instant::now();
+-    while net.adapters.is_empty() && start.elapsed() < BOOT_CONNECT_WAIT {
++    while net.adapters.is_empty() && !bus.devices.is_empty() && start.elapsed() < BOOT_CONNECT_WAIT {
+         dwc2::delay(Duration::from_millis(50));
+         let changes = bus.scan();
+         boot_probe(&mut bus, &mut net, &mut keyboard, &mut mouse, changes.added);
+@@ -627,7 +656,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     hotplug.arm(HOTPLUG_INTERVAL);
+     aside::spawn_files();
+ 
+-    let mut scheme = NetworkScheme::new(move || net, daemon, name.to_string());
++    let mut scheme = NetworkScheme::register(move || net, name.to_string());
+     events
+         .subscribe(scheme.event_handle().raw(), Source::Scheme, event::EventFlags::READ)
+         .expect("dwc2d: failed to subscribe to the scheme");
+@@ -764,12 +793,24 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     unreachable!()
+ }
+ 
+-/// Bring up the controller and enumerate the devices behind the root port.
+-/// With nothing on the root port, the bus starts empty and a later rescan
+-/// finds what is plugged in.
+-fn start_bus(hc: &mut Dwc2) -> Result<Bus, dwc2::Error> {
+-    hc.init_host()?;
+-    println!("dwc2d: host mode, {} channels", hc.channels());
++/// Enumerate the devices behind the root port of a controller in host
++/// mode. With nothing on the root port, the bus starts empty and a later
++/// rescan finds what is plugged in. `socket`: the root port is a USB socket
++/// (see [`root_port_is_socket`]).
++fn start_bus(hc: &mut Dwc2, socket: bool) -> Bus {
++    // An empty socket is no fault: no recovery below, which took 7 s of busy
++    // waiting (#787).
++    if socket {
++        hc.power_port();
++        let start = Instant::now();
++        while !hc.root_connected() && start.elapsed() < SOCKET_CONNECT_WAIT {
++            dwc2::delay(Duration::from_millis(10));
++        }
++        if !hc.root_connected() {
++            println!("dwc2d: nothing on the USB socket");
++            return Bus::new(hc);
++        }
++    }
+ 
+     // Devices sometimes fail their first requests after a reset (seen on the
+     // real Pi 3B+ hub); reset the port and start over, like Linux does.
+@@ -786,7 +827,7 @@ fn start_bus(hc: &mut Dwc2) -> Result<Bus, dwc2::Error> {
+         let err = match bus.enumerate_root() {
+             Ok(()) => {
+                 println!("dwc2d: {} device(s) enumerated", bus.devices.len());
+-                return Ok(bus);
++                return bus;
+             }
+             Err(err) => err,
+         };
+@@ -816,11 +857,11 @@ fn start_bus(hc: &mut Dwc2) -> Result<Bus, dwc2::Error> {
+         }
+         if !connected {
+             println!("dwc2d: nothing on the root port, {}", hc.port_regs());
+-            return Ok(Bus::new(hc));
++            return Bus::new(hc);
+         }
+         println!("dwc2d: enumeration failed: {err:?}, {}", hc.port_regs());
+         let mut bus = Bus::new(hc);
+         bus.give_up_root();
+-        return Ok(bus);
++        return bus;
+     }
+ }
+-- 
+2.53.0
+
