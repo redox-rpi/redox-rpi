@@ -1,4 +1,4 @@
-From 970f1fca3d91720dd9abbfc49f1edf1017a67e32 Mon Sep 17 00:00:00 2001
+From 9f20674bc2fd66022cbbdcf6aa10b526d65caeb9 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
@@ -637,7 +637,7 @@ index 216889e0..7a210e73 100644
                      self.pending = None;
                      self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0d12ea01..d210f9d1 100644
+index cf65252d..43d462ef 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -20,6 +20,7 @@ mod dwc2;
@@ -670,7 +670,7 @@ index 0d12ea01..d210f9d1 100644
  /// How often to look for devices plugged in or removed.
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
-@@ -645,6 +661,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -649,6 +665,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      if keyboard.is_some() || mouse.is_some() || irq_file.is_none() {
          timer.arm(Duration::ZERO);
      }
@@ -683,7 +683,7 @@ index 0d12ea01..d210f9d1 100644
      let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
      events
          .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
-@@ -701,11 +723,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -705,11 +727,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Hotplug => {
                  hotplug.fired();
                  let mut cycled = Vec::new();
@@ -701,7 +701,7 @@ index 0d12ea01..d210f9d1 100644
                          "network" => net.active.and_then(|a| bus.port_of(a)),
                          "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
                          "mouse" => mouse.as_ref().and_then(|m| bus.port_of(m.address())),
-@@ -728,16 +756,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -732,16 +760,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }

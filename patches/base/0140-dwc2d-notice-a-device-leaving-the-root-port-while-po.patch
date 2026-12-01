@@ -1,4 +1,4 @@
-From fe709df8508a90c139ea6b7aaf8e0379716034fa Mon Sep 17 00:00:00 2001
+From 9037b77ac4849f73ff7de3556cd09655107aeb52 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 16:19:31 +0000
 Subject: [PATCH] dwc2d: notice a device leaving the root port while polls run
