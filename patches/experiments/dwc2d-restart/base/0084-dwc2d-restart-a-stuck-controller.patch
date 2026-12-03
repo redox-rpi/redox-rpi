@@ -1,4 +1,4 @@
-From d0ec652ea66819c145186c873d481f113705eee4 Mon Sep 17 00:00:00 2001
+From 287d4680e76f264e6344a00912e1c201f8d4c15e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 1 Nov 2026 10:25:06 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller (#151)
@@ -20,7 +20,7 @@ next rescan enumerates the devices anew. "restart" in
  5 files changed, 184 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 2ef1434..cfd0a09 100644
+index 2ef1434c..cfd0a090 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -96,6 +96,14 @@ impl Dwc2 {
@@ -160,7 +160,7 @@ index 2ef1434..cfd0a09 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 495f084..fe8cfd3 100644
+index 076c92be..7d9023fd 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -116,8 +116,14 @@ pub struct Bus {
@@ -214,7 +214,7 @@ index 495f084..fe8cfd3 100644
      /// The lowest address no device uses.
      fn free_address(&self) -> Result<u8, Error> {
          (1..=127)
-@@ -169,12 +201,20 @@ impl Bus {
+@@ -169,7 +201,10 @@ impl Bus {
                  &mut self.setup,
                  &mut self.data,
              ) {
@@ -223,8 +223,10 @@ index 495f084..fe8cfd3 100644
 +                    self.timeouts_in_a_row = 0;
 +                    return Ok(self.data[..len].to_vec());
 +                }
-                 Err(Error::Stall) if attempt < ATTEMPTS => {
-                     attempt += 1;
+                 // HID SET_IDLE (class request 0x0A to an interface): the HID
+                 // spec lets a device stall it when it does not support idle
+                 // rates. That is its answer, not an error: no retry, no line.
+@@ -181,6 +216,11 @@ impl Bus {
                      delay(Duration::from_millis(10));
                  }
                  Err(err) => {
@@ -236,7 +238,7 @@ index 495f084..fe8cfd3 100644
                      println!(
                          "dwc2d: request {:02x?} to address {address} (max packet {max_packet}, {speed:?} speed) failed: {err:?}",
                          *self.setup
-@@ -498,6 +538,11 @@ impl Bus {
+@@ -504,6 +544,11 @@ impl Bus {
  
      /// Leave the root port alone until its device is unplugged: it failed
      /// to enumerate.
@@ -248,7 +250,7 @@ index 495f084..fe8cfd3 100644
      pub fn give_up_root(&mut self) {
          self.failed.insert(None);
      }
-@@ -554,7 +599,7 @@ impl Bus {
+@@ -560,7 +605,7 @@ impl Bus {
          hubs.sort_by_key(|h| h.depth);
          for hub in hubs {
              for port in 1..=hub.ports {
@@ -258,7 +260,7 @@ index 495f084..fe8cfd3 100644
                  }
                  if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 7ebca1a..5d75066 100644
+index 7ebca1af..5d750662 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -465,6 +465,11 @@ impl Timer {
@@ -347,7 +349,7 @@ index 7ebca1a..5d75066 100644
                  for &address in &changes.removed {
                      net.remove(address);
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index 5482565..517a907 100644
+index 54825659..517a9071 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -40,6 +40,12 @@ pub const GHWCFG2_NUM_HOST_CHAN_MASK: u32 = 0xF;
@@ -364,7 +366,7 @@ index 5482565..517a907 100644
  pub const HPRT0: usize = 0x440;
  
 diff --git a/drivers/usb/dwc2d/src/usbdiag.rs b/drivers/usb/dwc2d/src/usbdiag.rs
-index a4c3979..7ad56d2 100644
+index a4c39792..7ad56d2c 100644
 --- a/drivers/usb/dwc2d/src/usbdiag.rs
 +++ b/drivers/usb/dwc2d/src/usbdiag.rs
 @@ -31,6 +31,10 @@ static LAST_PORT_MS: AtomicU64 = AtomicU64::new(0);

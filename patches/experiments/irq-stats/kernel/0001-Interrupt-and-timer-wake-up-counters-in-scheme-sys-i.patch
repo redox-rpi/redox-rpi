@@ -1,4 +1,4 @@
-From ed843947ca14f7d558759d9fc444b1eaf97b6796 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 19 Nov 2026 15:58:34 +0000
 Subject: [PATCH] Interrupt and timer wake-up counters in /scheme/sys/irqstat
@@ -230,7 +230,7 @@ index 00000000..06b96993
 +    Ok(crate::irq_stats::report().into_bytes())
 +}
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
-index f4c0dba6..425e17d4 100644
+index d16049cc..e5184127 100644
 --- a/src/scheme/sys/mod.rs
 +++ b/src/scheme/sys/mod.rs
 @@ -32,6 +32,7 @@ mod exe;
@@ -239,16 +239,16 @@ index f4c0dba6..425e17d4 100644
  mod irq;
 +mod irqstat;
  mod log;
+ mod memory;
  #[cfg(all(feature = "numa", target_arch = "x86_64"))]
- mod numa;
-@@ -77,6 +78,7 @@ const FILES: &[(&str, Kind)] = &[
+@@ -78,6 +79,7 @@ const FILES: &[(&str, Kind)] = &[
      ("exe", Rd(exe::resource)),
      ("iostat", Rd(iostat::resource)),
      ("irq", Rd(irq::resource)),
 +    ("irqstat", Rd(irqstat::resource)),
      ("log", Rd(log::resource)),
+     ("memory", Rd(memory::resource)),
      #[cfg(all(feature = "numa", target_arch = "x86_64"))]
-     ("numa", Rd(numa::resource)),
 -- 
 2.53.0
 

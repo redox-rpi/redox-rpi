@@ -569,7 +569,8 @@ def oom_run(sh, mode):
     rc = re.search(r"OOM-RC (\d+)", text)
     mib = re.findall(r"oomtest: (\d+) MiB", text)
     reached = f" after {mib[-1]} MiB" if mib else ""
-    if (rc and rc.group(1) == "137") or "SIGKILL" in text:
+    # ion says "Killed: out of memory" since #791, "ended by signal SIGKILL" before.
+    if (rc and rc.group(1) == "137") or "SIGKILL" in text or "Killed: out of memory" in text:
         return True, f"SIGKILL{reached}"
     if rc and rc.group(1) == "2":
         return False, f"exit 2, an allocation failed in user space{reached}"
@@ -577,7 +578,7 @@ def oom_run(sh, mode):
 
 
 BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
-                      "Summary of the kernel log", "Network", "Processes", "Kernel log")
+                      "Summary of the kernel log", "Network", "Processes", "Previous boot", "Kernel log")
 # Both forms: aa:bb:cc:dd:ee:ff and aa-bb-cc-dd-ee-ff (netcfg has dashes, Test 680).
 FULL_MAC = re.compile(r"(?<![0-9a-fA-F:-])[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])")
 
