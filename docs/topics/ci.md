@@ -41,8 +41,9 @@
 
 - [#265](https://github.com/redox-rpi/redox-rpi/issues/265) regression set before a Pi row:
   `scripts/regression-set.py` and `scripts/regression-qemu.sh` (PR #396),
-  8 checks in QEMU in under 3 minutes with the boot; `merge-set-check.sh`
-  could run it instead of `pi-test.py` alone.
+  8 checks in QEMU in under 3 minutes with the boot. The batch check of the
+  merge-next set (`merge-set-check.sh`, PRs #370 and #397) was closed
+  unmerged; the branch `merge-set-check` keeps it.
 
 - [#10](https://github.com/redox-rpi/redox-rpi/issues/10) crash details in `pi-test.py`, branch `t10-start-loop`,
   [PR #74](https://github.com/redox-rpi/redox-rpi/pull/74): each failed start with its program, exit
