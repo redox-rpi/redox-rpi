@@ -13,20 +13,11 @@ never freed shows as a growing count, REQ-NET-4), and one line per TCP
 connection with its state and queue fill. The socket part is refreshed by
 the main loop at most twice a second.
 ---
- netstack/src/link/ethernet.rs     |  23 +++++-
- netstack/src/main.rs              |   1 +
- netstack/src/router/mod.rs        |   3 +
- netstack/src/scheme/mod.rs        |   1 +
- netstack/src/scheme/netcfg/mod.rs |   7 ++
- netstack/src/stats.rs             | 113 ++++++++++++++++++++++++++++++
- 6 files changed, 146 insertions(+), 2 deletions(-)
- create mode 100644 netstack/src/stats.rs
-
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 737cf24..6236438 100644
+index c63923f..5b3939d 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -118,7 +118,11 @@ impl EthernetLink {
+@@ -121,7 +121,11 @@ impl EthernetLink {
              let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceWrite);
              self.network_file.write_all(&self.output_buffer)
          };
@@ -38,7 +29,7 @@ index 737cf24..6236438 100644
              error!(
                  "Dropped outboud packet on {} (failed to write to network file)",
                  self.name
-@@ -258,6 +262,7 @@ impl EthernetLink {
+@@ -261,6 +265,7 @@ impl EthernetLink {
              }
  
              let _ = self.waiting_packets.dequeue();
@@ -46,7 +37,7 @@ index 737cf24..6236438 100644
              debug!(
                  "Dropped packet on {} because neighbor was not found",
                  self.name
-@@ -267,6 +272,7 @@ impl EthernetLink {
+@@ -270,6 +275,7 @@ impl EthernetLink {
  
      fn handle_missing_neighbor(&mut self, next_hop: IpAddress, packet: &[u8], now: Instant) {
          let Ok(buf) = self.waiting_packets.enqueue(packet.len(), next_hop) else {
@@ -54,7 +45,7 @@ index 737cf24..6236438 100644
              warn!(
                  "Dropped packet on {} because waiting queue was full",
                  self.name
-@@ -330,6 +336,7 @@ impl EthernetLink {
+@@ -333,6 +339,7 @@ impl EthernetLink {
  
                  *tries += 1;
                  *silent_until = now + Self::ARP_SILENCE_TIME;
@@ -62,7 +53,7 @@ index 737cf24..6236438 100644
  
                  self.send_to(
                      EthernetAddress::BROADCAST,
-@@ -377,6 +384,7 @@ impl LinkDevice for EthernetLink {
+@@ -380,6 +387,7 @@ impl LinkDevice for EthernetLink {
              Entry::Vacant(_) => self.handle_missing_neighbor(next_hop, packet, now),
              Entry::Occupied(e) => {
                  if e.get().expires_at + Self::NEIGHBOR_STALE_TIME < now {
@@ -70,15 +61,15 @@ index 737cf24..6236438 100644
                      e.remove();
                      self.handle_missing_neighbor(next_hop, packet, now)
                  } else {
-@@ -409,6 +417,7 @@ impl LinkDevice for EthernetLink {
-             };
+@@ -422,6 +430,7 @@ impl LinkDevice for EthernetLink {
+             }
              if let Err(e) = read {
                  if e.kind() != ErrorKind::WouldBlock {
 +                    crate::stats::inc(&crate::stats::READ_ERRORS);
-                     error!("Failed to read ethernet device on link {}", self.name);
+                     error!("Failed to read ethernet device on link {}: {e}; dropping it", self.name);
+                     self.gone = true;
                  } else {
-                     // No packet to read but we check if we have arp to send
-@@ -418,8 +427,10 @@ impl LinkDevice for EthernetLink {
+@@ -432,8 +441,10 @@ impl LinkDevice for EthernetLink {
                  return None;
              }
              crate::watch::frame_in();
@@ -89,7 +80,7 @@ index 737cf24..6236438 100644
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
                  continue;
              };
-@@ -432,16 +443,24 @@ impl LinkDevice for EthernetLink {
+@@ -446,16 +457,24 @@ impl LinkDevice for EthernetLink {
                  && repr.dst_addr != hardware_address
              {
                  // Drop packets which are not for us
@@ -117,7 +108,7 @@ index 737cf24..6236438 100644
          }
      }
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 60583d3..f009b44 100644
+index bf74e41..06547fa 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -127,7 +118,7 @@ index 60583d3..f009b44 100644
 +mod stats;
  mod watch;
  
- /// How often netstack looks for adapters that came up after it started.
+ /// How often netstack looks for adapters that came up after it started,
 diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
 index abd7f5c..a1c59f3 100644
 --- a/netstack/src/router/mod.rs
@@ -157,10 +148,10 @@ index abd7f5c..a1c59f3 100644
          } else {
              Some(TxToken {
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 031f1e2..a614a96 100644
+index 33caba6..fd911c3 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -260,6 +260,7 @@ impl Smolnetd {
+@@ -297,6 +297,7 @@ impl Smolnetd {
                  iface.poll(timestamp, &mut self.router_device, &mut socket_set);
  
                  self.router_device.get_mut().dispatch(timestamp);
@@ -169,7 +160,7 @@ index 031f1e2..a614a96 100644
                  if !self.router_device.get_ref().can_recv() {
                      match iface.poll_delay(timestamp, &socket_set) {
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 9b99670..e367a7c 100644
+index 934e29c..b1e00e5 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -136,6 +136,13 @@ fn mk_root_node(
@@ -305,6 +296,3 @@ index 0000000..158ac67
 +    }
 +    s
 +}
--- 
-2.53.0
-
