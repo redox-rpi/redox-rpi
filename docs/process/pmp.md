@@ -303,9 +303,13 @@ extended 2026-11-30 and 2026-12-03). The project folder is `~/rpi-project/`. Thi
 only place this rule is written; other pages link here.
 - **Everything a session creates** on the build host lives under
   `~/rpi-project/`, never directly in the home folder:
-  - its own clone: `~/rpi-project/<session>/` (one per session);
-  - a checkout for a branch: preferably a `git worktree` of that clone,
-    `~/rpi-project/<session>-<topic>/`, not another full clone;
+  - **(a) one long-lived build clone** per session or area, at most one per
+    owner: `~/rpi-project/<area>/` (for example the Pi Tests clone, or
+    Network's clone for its standing work). It stays; inside it the owner
+    switches branches or adds worktrees;
+  - **(b) short-lived checkouts** for one branch or experiment, as many as
+    the owner has in flight: preferably a `git worktree` of its (a) clone,
+    `~/rpi-project/<area>-<topic>/`, not another full clone;
   - scratch files (logs, scripts, test images, downloads):
     `~/rpi-project/scratch/<session>/`;
   - bundles of commits that were never pushed: `~/rpi-project/archive/`.
@@ -318,7 +322,10 @@ only place this rule is written; other pages link here.
   or its content in the default branch another way), its owner session
   deletes the remote branch and the worktree or checkout made for it, as
   part of closing that work. A PR closed without merge counts the same once
-  nobody picks it up. A whole clone goes when its last branch is done.
+  nobody picks it up. A (b) checkout goes with its branch. The (a) clone
+  stays, but merged branches and worktrees in it are deleted as they finish,
+  and its scratch logs are cleaned regularly; an (a) clone goes only when
+  its owner's area ends.
   Before removing anything, the session checks for commits that are not on
   the remote (`git log --branches --not --remotes`); if there are any, it
   saves them with `git bundle` into `~/rpi-project/archive/` first. Kept
