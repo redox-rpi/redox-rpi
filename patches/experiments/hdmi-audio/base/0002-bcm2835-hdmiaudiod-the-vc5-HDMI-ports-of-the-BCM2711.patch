@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5cbc5e1157d9d785d3bcbc72d4436bb824c5cfae Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 17 Nov 2026 20:46:01 +0000
-Subject: [PATCH] bcm2835-hdmiaudiod: the vc5 HDMI ports of the BCM2711 (Pi 4,
- Pi 400)
+Subject: [PATCH] bcm2835-hdmiaudiod: the vc5 HDMI ports of the BCM2711 (Pi
+ 4, Pi 400)
 
 The same audio path at other offsets: per-port MAI registers in the shared
 HD block, the core at 0x7ef00700 (HDMI0) or 0x7ef05700 (HDMI1), packet RAM

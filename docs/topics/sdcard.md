@@ -46,11 +46,6 @@
   user reports it to Redox (pointers for that, also for the rename bug #57:
   [docs/upstream/redoxfs.md](../upstream/redoxfs.md)).
 
-## Next
-
-- [#6](https://github.com/redox-rpi/redox-rpi/issues/6) and [#31](https://github.com/redox-rpi/redox-rpi/issues/31): branch `sdhost-ctxleak` goes to main
-  through a pull request. #24 (Zero 2 W) waits for a later release.
-
 ## Later
 
 - [#24](https://github.com/redox-rpi/redox-rpi/issues/24) a small release image that grows to the whole card on the
