@@ -144,7 +144,7 @@ per week and one release per sprint:
 | Monday to Friday | Work, Pi tests, pull requests; `merge-next` kept current | owners, V&V, project lead |
 | Friday evening | Cut-off: what the maintainer has merged by then is in | maintainer |
 | Saturday | Release candidate built from `main`, candidate checks, Pi tests and the regression set | Release and CI, V&V |
-| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes and known issues. **Monday evening** is the fallback | maintainer, Release and CI |
+| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes and known issues; the README status and the ROADMAP "Current state" and "Last release" name the new release. **Monday evening** is the fallback | maintainer, Release and CI |
 | After the release | Sprint review: short report with what shipped, what moved, KPIs, and the risks and opportunities review; process changes that follow from it | project lead, Quality, Process |
 
 - **The maintainer's OK ends the sprint.** When the maintainer approves the
@@ -283,10 +283,15 @@ links here):
 When the maintainer creates a new repository, the Process session:
 1. asks the maintainer to add the ruleset `protect-main` (a repository
    setting): target the default branch (`~DEFAULT_BRANCH`), rules "Restrict
-   deletions" and "Block force pushes", enforcement active, no bypass
+   deletions" and "Block force pushes", enforcement active, no bypass;
+   and a one-line repository description
 2. adds a `CLAUDE.md` that links to this plan and names the owning session,
    and a README with the licence
 3. adds the repository to the table above and runs the label sync for it
+4. checks the result: the ruleset shows as active, the description is set,
+   `CLAUDE.md` and the README are on the default branch, and the labels
+   match `labels.yml`. Process repeats this check for all repositories in
+   each sprint review
 
 **Labels** are one list for all repositories:
 [`labels.yml`](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml)
