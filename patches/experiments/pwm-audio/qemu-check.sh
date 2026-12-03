@@ -25,6 +25,7 @@ H=/scheme/audiohw
     --run "echo 1 > $H/tone" \
     --run "tone chime -o /tmp/c.raw; ls -l /tmp/c.raw" \
     --run "poweroff --version" \
+    --run "sound-test; echo SOUNDTEST \$?" \
     --run "volume 70; volume -20; volume; cat /scheme/data/audio-volume" \
     --run "echo 1 > $H/stop; echo STOP \$?" \
     --run "tone -s 1 > /scheme/audio; echo AFTER \$?" \
@@ -57,6 +58,9 @@ check "loud chunks counted" "^loud_chunks [1-9]"
 check "rate about 44.1 kHz" "^measured_rate_hz 4[34][0-9]{3}$"
 check "no DMA faults" "^dma_faults 0$"
 # QEMU has no PWM clock, so nothing can be heard and the chime is skipped (#841).
+check "sound-test runs to the end (#593)" "^sound-test: done"
+check "sound-test exit 0" "^SOUNDTEST 0$"
+refute "sound-test without shell errors" "ion: .*(not found|error)"
 check "startup sound skipped: no output" "startup-sound: skipped, no output can be heard: none \\(.*QEMU"
 refute "data partition seen" "startup-sound: no data partition"
 refute "startup script without shell errors" "integer expression expected|^ion: .*(error|not found)"
