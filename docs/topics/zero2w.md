@@ -23,11 +23,14 @@
   `scripts/make-sdcard.sh --dir redox-zero2w --boot-size 32 --data-size 24`
   (56 MiB, fits a 64 MB card) has one: `/scheme/data` mounts with 23 MB free,
   and pi-test passes in full. See the [test report](../test-reports.md).
+- USB hotplug in `dwc2d` is the default on both boards
+  ([#17](https://github.com/redox-rpi/redox-rpi/issues/17), PR #68); unplug
+  and replug on the Zero's root port is still open
+  ([#798](https://github.com/redox-rpi/redox-rpi/issues/798)).
 
 ## Next
 
 - [#19](https://github.com/redox-rpi/redox-rpi/issues/19) fast network boot: U-Boot's r8152 receive buffer is too small.
-- [#17](https://github.com/redox-rpi/redox-rpi/issues/17) USB hotplug, the same as on the Pi 3B+.
 
 ## Later
 
