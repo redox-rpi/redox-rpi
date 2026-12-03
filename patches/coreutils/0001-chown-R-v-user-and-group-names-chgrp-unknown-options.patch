@@ -1,0 +1,304 @@
+From e707ac4972cce28e90f53209249eeb69f3e7ed59 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 28 Nov 2026 20:42:32 +0000
+Subject: [PATCH] chown: -R, -v, user and group names, chgrp; unknown options
+ are errors
+
+chown took only OWNER[:GROUP] FILE... and its argument parser dropped
+every option it did not know, so `chown -R uid:gid dir` changed only dir
+and exited 0 (redox-rpi #827).
+
+Now -R walks each FILE (links below it are neither followed nor changed;
+an error is reported and the walk goes on, exit status 1), -v prints a line
+per file, OWNER and GROUP may be names from /etc/passwd and /etc/group, an
+unknown option is an error, and chgrp is the same program started under
+that name.
+---
+ Cargo.toml       |   4 +
+ src/bin/chgrp.rs |   2 +
+ src/bin/chown.rs | 203 ++++++++++++++++++++++++++++++++---------------
+ 3 files changed, 144 insertions(+), 65 deletions(-)
+ create mode 100644 src/bin/chgrp.rs
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 1bbe9a8..f3ff01b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -35,6 +35,10 @@ path = "src/lib.rs"
+ name = "chown"
+ path = "src/bin/chown.rs"
+ 
++[[bin]]
++name = "chgrp"
++path = "src/bin/chgrp.rs"
++
+ [[bin]]
+ name = "clear"
+ path = "src/bin/clear.rs"
+diff --git a/src/bin/chgrp.rs b/src/bin/chgrp.rs
+new file mode 100644
+index 0000000..9346ee1
+--- /dev/null
++++ b/src/bin/chgrp.rs
+@@ -0,0 +1,2 @@
++// chgrp: the same program as chown, which looks at the name it was started with.
++include!("chown.rs");
+diff --git a/src/bin/chown.rs b/src/bin/chown.rs
+index 7c271d7..5f0298f 100644
+--- a/src/bin/chown.rs
++++ b/src/bin/chown.rs
+@@ -1,27 +1,38 @@
+ use std::env;
+ use std::io::{self, Write};
++use std::path::Path;
+ use std::process::exit;
+-use anyhow::Result;
+-use arg_parser::ArgParser;
++use anyhow::{anyhow, Result};
+ #[cfg(target_os = "redox")]
+ use libredox::{Fd, flag};
+-#[cfg(not(target_os = "redox"))]
+-use std::os::unix::fs;
++use redox_users::{All, AllGroups, AllUsers, Config};
++use walkdir::WalkDir;
+ 
+ const MAN_PAGE: &'static str = /* @MANSTART{chown} */ r#"
+ NAME
+-    chown - set user and/or group ownership of a file
++    chown, chgrp - set user and/or group ownership of files
+ 
+ SYNOPSIS
+-    chown [-h | --help] [OWNER][:[GROUP]] FILE...
++    chown [-R] [-v] [-h | --help] [OWNER][:[GROUP]] FILE...
++    chgrp [-R] [-v] [-h | --help] GROUP FILE...
+ 
+ DESCRIPTION
+-    Set the user and/or group ownership of a file
++    Set the user and/or group ownership of each FILE. OWNER and GROUP are
++    names from /etc/passwd and /etc/group or numeric ids.
+ 
+ EXAMPLE
+     chown 1000:1000 file
++    chown -R user:user /home/user/.ssh
++    chgrp -R wheel dir
+ 
+ OPTIONS
++    -R
++    --recursive
++        also every file and directory below each FILE; symbolic links
++        below FILE are neither followed nor changed
++    -v
++    --verbose
++        print a line for each file
+     -h
+     --help
+         display this help and exit
+@@ -30,85 +41,147 @@ AUTHOR
+     Written by Jeremy Soller.
+ "#; /* @MANEND */
+ 
+-const MISSING_OPERAND: &'static str = "missing operand\n";
+-const HELP_INFO:       &'static str = "Try 'chown --help' for more information.\n";
++const HELP_INFO: &'static str = "Try '--help' for more information.\n";
+ 
+ #[cfg(not(target_os = "redox"))]
+-fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
+-    fs::chown(path, Some(uid), Some(gid))?;
++fn chown(path: &Path, uid: u32, gid: u32) -> Result<()> {
++    let id = |n: u32| if n == u32::MAX { None } else { Some(n) };
++    std::os::unix::fs::chown(path, id(uid), id(gid))?;
+     Ok(())
+ }
+ 
+ #[cfg(target_os = "redox")]
+-fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
++fn chown(path: &Path, uid: u32, gid: u32) -> Result<()> {
++    let path = path.to_str().ok_or_else(|| anyhow!("path is not UTF-8"))?;
+     Fd::open(path, flag::O_PATH, 0)?.chown(uid, gid)?;
+     Ok(())
+ }
+ 
+-fn main() -> Result<()> {
+-    let stdout     = io::stdout();
+-    let mut stdout = stdout.lock();
+-    let mut stderr = io::stderr();
+-    let mut parser = ArgParser::new(1)
+-        .add_flag(&["h", "help"]);
+-    parser.parse(env::args());
+-
+-    if parser.found("help") {
+-        stdout.write(MAN_PAGE.as_bytes())?;
+-        stdout.flush()?;
+-        return Ok(());
++fn user_id(name: &str) -> Result<u32> {
++    if let Ok(id) = name.parse() {
++        return Ok(id);
+     }
++    let users = AllUsers::basic(Config::default()).map_err(|e| anyhow!("reading users: {}", e))?;
++    users.get_by_name(name).map(|u| u.uid as u32).ok_or_else(|| anyhow!("invalid user: '{}'", name))
++}
+ 
+-    if parser.args.len() >= 2 {
+-        let mut args = parser.args.iter();
++fn group_id(name: &str) -> Result<u32> {
++    if let Ok(id) = name.parse() {
++        return Ok(id);
++    }
++    let groups = AllGroups::new(Config::default()).map_err(|e| anyhow!("reading groups: {}", e))?;
++    groups.get_by_name(name).map(|g| g.gid as u32).ok_or_else(|| anyhow!("invalid group: '{}'", name))
++}
+ 
+-        let arg = args.next().unwrap();
++/// OWNER[:[GROUP]] for chown, GROUP for chgrp; u32::MAX leaves an id as it is.
++fn ids(spec: &str, chgrp: bool) -> Result<(u32, u32)> {
++    if chgrp {
++        return Ok((u32::MAX, group_id(spec)?));
++    }
++    let mut parts = spec.splitn(2, ':');
++    let uid = match parts.next() {
++        Some(u) if !u.is_empty() => user_id(u)?,
++        _ => u32::MAX,
++    };
++    let gid = match parts.next() {
++        Some(g) if !g.is_empty() => group_id(g)?,
++        _ => u32::MAX,
++    };
++    Ok((uid, gid))
++}
+ 
+-        let mut parts = arg.splitn(2, ":");
++fn main() {
++    let mut args = env::args();
++    let prog = args.next().unwrap_or_default();
++    let chgrp = Path::new(&prog).file_name().map_or(false, |n| n == "chgrp");
++    let name = if chgrp { "chgrp" } else { "chown" };
++    let mut stderr = io::stderr();
+ 
+-        let uid = if let Some(part) = parts.next() {
+-            if part.is_empty() {
+-                -1i32 as u32
+-            } else {
+-                match part.parse() {
+-                    Ok(id) => id,
+-                    Err(err) => {
+-                        let _ = writeln!(stderr, "chown: failed to parse uid {}: {}", part, err);
+-                        exit(1);
+-                    }
+-                }
++    let (mut recursive, mut verbose) = (false, false);
++    let mut operands = Vec::new();
++    let mut options_done = false;
++    for arg in args {
++        if options_done || !arg.starts_with('-') || arg == "-" {
++            operands.push(arg);
++            continue;
++        }
++        match arg.as_str() {
++            "--" => options_done = true,
++            "--recursive" => recursive = true,
++            "--verbose" => verbose = true,
++            "--help" => {
++                let _ = io::stdout().write_all(MAN_PAGE.as_bytes());
++                return;
++            }
++            long if long.starts_with("--") => {
++                let _ = write!(stderr, "{}: unknown option '{}'\n{}", name, long, HELP_INFO);
++                exit(1);
+             }
+-        } else {
+-            -1i32 as u32
+-        };
+-
+-        let gid = if let Some(part) = parts.next() {
+-            if part.is_empty() {
+-                -1i32 as u32
+-            } else {
+-                match part.parse() {
+-                    Ok(id) => id,
+-                    Err(err) => {
+-                        let _ = writeln!(stderr, "chown: failed to parse gid {}: {}", part, err);
+-                        exit(1);
++            short => {
++                for c in short[1..].chars() {
++                    match c {
++                        'R' => recursive = true,
++                        'v' => verbose = true,
++                        'h' => {
++                            let _ = io::stdout().write_all(MAN_PAGE.as_bytes());
++                            return;
++                        }
++                        _ => {
++                            let _ = write!(stderr, "{}: unknown option '-{}'\n{}", name, c, HELP_INFO);
++                            exit(1);
++                        }
+                     }
+                 }
+             }
+-        } else {
+-            -1i32 as u32
+-        };
++        }
++    }
+ 
+-        for arg in args {
+-            if let Err(err) = chown(arg, uid, gid) {
+-                let _ = writeln!(stderr, "chown: failed to set uid and gid of {} to {} and {}: {}", arg, uid, gid, err);
+-                exit(1);
++    if operands.len() < 2 {
++        let _ = write!(stderr, "{}: missing operand\n{}", name, HELP_INFO);
++        exit(1);
++    }
++    let (uid, gid) = match ids(&operands[0], chgrp) {
++        Ok(ids) => ids,
++        Err(err) => {
++            let _ = writeln!(stderr, "{}: {}", name, err);
++            exit(1);
++        }
++    };
++
++    let change = |path: &Path| match chown(path, uid, gid) {
++        Ok(()) => {
++            if verbose {
++                println!("ownership of '{}' set to {}:{}", path.display(),
++                         if uid == u32::MAX { "-".into() } else { uid.to_string() },
++                         if gid == u32::MAX { "-".into() } else { gid.to_string() });
+             }
++            true
+         }
+-        Ok(())
+-    } else {
+-        stderr.write(MISSING_OPERAND.as_bytes())?;
+-        stderr.write(HELP_INFO.as_bytes())?;
+-        stderr.flush()?;
+-        exit(1)
++        Err(err) => {
++            let _ = writeln!(io::stderr(), "{}: cannot change ownership of '{}': {}", name, path.display(), err);
++            false
++        }
++    };
++    let mut failed = false;
++    for file in &operands[1..] {
++        if !recursive {
++            failed |= !change(Path::new(file));
++            continue;
++        }
++        // The named FILE itself even when it is a link (as before); below
++        // it, links are neither followed nor changed.
++        for entry in WalkDir::new(file).follow_links(false) {
++            match entry {
++                Ok(e) if e.depth() > 0 && e.path_is_symlink() => {}
++                Ok(e) => failed |= !change(e.path()),
++                Err(err) => {
++                    let _ = writeln!(io::stderr(), "{}: {}", name, err);
++                    failed = true;
++                }
++            }
++        }
++    }
++    if failed {
++        exit(1);
+     }
+ }
+-- 
+2.53.0
+
