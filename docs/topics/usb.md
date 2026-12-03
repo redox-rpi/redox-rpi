@@ -74,6 +74,15 @@
   checks only that mice and tablets still work;
   `scripts/test-usb-multi.sh` checks two keyboards and two mice at once.
   Person test with the DragonRise pad at a visit.
+- [#887](https://github.com/redox-rpi/redox-rpi/issues/887) the same pads
+  on the Pi 400, where input goes through `xhcid` and `usbhidd`, branch
+  [`usbhid-pad-887`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-pad-887)
+  (on `usb-multi`), base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
+  so Joystick-usage pads count, sticks get the dead zone and the quirk
+  table maps pads by VID:PID, as on the Pi 3 and Zero. Each `usbhidd`
+  has its own inputd handle, so each pad gets its own controller id.
+  QEMU's raspi4b has no USB: the check is the build, the boot to login
+  and the parser's host tests. Person test with a pad on the Pi 400.
 - [#50](https://github.com/redox-rpi/redox-rpi/issues/50) USB serial
   adapters (CDC-ACM, FTDI, CP210x, CH340: Zigbee/Thread sticks, Arduino),
   branch [`usb-serial`](https://github.com/redox-rpi/redox-rpi/tree/usb-serial)
