@@ -175,19 +175,16 @@ case "$uboot" in
         # disable-bt (console on the PL011) and mmc (SD card on Arasan).
         cp "$ROOT/build/u-boot/dtb/bcm2837-rpi-3-b-plus.dtb" qemu-3bp.dtb
         fdtput -t s qemu-3bp.dtb /chosen stdout-path "serial0:115200n8"
+        fdtput -t s qemu-3bp.dtb /soc/mmc@7e202000 status disabled
         if [ "$uboot" = direct ]; then
             firmware=(-kernel "$direct/kernel8.img" -initrd "$direct/initramfs" -dtb qemu-3bp.dtb)
             # A card-root card names its root in cmdline.txt (REDOXFS_UUID),
-            # which the Pi firmware passes in the devicetree. Its initfs
-            # reads the card with bcm2835-sdhostd, so sdhost stays: QEMU
-            # moves the card to it when the driver sets GPIO 48-53 to ALT0
-            # (as scripts/fw-direct-boot.sh does).
+            # which the Pi firmware passes in the devicetree; --append adds
+            # more words.
             words="$( [ ! -f "$direct/cmdline.txt" ] || tr -d '\r\n' < "$direct/cmdline.txt")"
             words="$words${append:+${words:+ }$append}"
-            [ -n "$words" ] || fdtput -t s qemu-3bp.dtb /soc/mmc@7e202000 status disabled
             [ -z "$words" ] || firmware+=(-append "$words")
         else
-            fdtput -t s qemu-3bp.dtb /soc/mmc@7e202000 status disabled
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi
         # The second serial port is the mini UART, which stays unused.
