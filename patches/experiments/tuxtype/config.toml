@@ -3,12 +3,13 @@
 # image: people install it with `pkg install tuxtype` (or
 # `pkg-persist install tuxtype` on network and direct boot), see README.md.
 
-[general]
-# The package build installs Tux Typing into its image; with the desktop
-# experiments that needs more than 256 MiB.
-filesystem_size = 384
+# No filesystem_size: built without orbital-apps and cosmic-apps-source
+# (cosmic-files, Sopwith, SDL2), the image fits the default 256 MiB, the
+# most the Pi 3B+ network boot can unpack (scripts/netboot.sh).
 
 [packages]
+# Shared zlib for libpng; orbital-apps used to bring it.
+zlib = "binary"
 # From source with t4kcommon (recipes/games/tuxtype and
 # recipes/wip/games/math/t4kcommon in this experiment). The package
 # brings its launcher entry 72_tuxtype and /usr/bin/tuxtype-de.
