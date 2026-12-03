@@ -42,11 +42,11 @@ index 29a06463..d5f07622 100644
 @@ -32,6 +32,7 @@ endif
  
  ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
+ 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
 +	DRIVERS_BINS += bcm2835-sdiod
  endif
  
- # For testing/benchmarking only
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
 new file mode 100644
 index 00000000..edd284ae
