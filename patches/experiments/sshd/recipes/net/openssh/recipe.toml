@@ -11,6 +11,7 @@ patches = [
     "redox.patch",
     "exp-sshd-0001-sshd-auth-no-chroot-on-Redox.patch",
     "exp-sshd-0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
+    "exp-sshd-0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
 ]
 [build]
 template = "custom"
