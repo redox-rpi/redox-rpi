@@ -1,0 +1,51 @@
+sshpty: no /dev/tty checks on Redox (#828)
+
+Redox has no /dev/tty, so the check after TIOCSCTTY logged "open
+/dev/tty failed - could not set controlling tty" at every login. The
+controlling terminal on Redox is the pty whose foreground process group
+the session is, which TIOCSCTTY (relibc) now sets.
+
+--- a/sshpty.c
++++ b/sshpty.c
+@@ -97,6 +97,11 @@
+ {
+ 	int fd;
+ 
++	/*
++	 * Redox has no /dev/tty. The terminal of a process group is the pty
++	 * whose foreground group it is; TIOCSCTTY below makes the new session
++	 * that group, so Ctrl-C reaches it. The checks of /dev/tty are left out.
++	 */
+ 	/* First disconnect from the old controlling tty. */
+ #ifdef TIOCNOTTY
+ 	fd = open(_PATH_TTY, O_RDWR | O_NOCTTY);
+@@ -112,11 +117,13 @@
+ 	 * Verify that we are successfully disconnected from the controlling
+ 	 * tty.
+ 	 */
++#ifndef __redox__
+ 	fd = open(_PATH_TTY, O_RDWR | O_NOCTTY);
+ 	if (fd >= 0) {
+ 		error("Failed to disconnect from controlling tty.");
+ 		close(fd);
+ 	}
++#endif /* __redox__ */
+ 	/* Make it our controlling tty. */
+ #ifdef TIOCSCTTY
+ 	debug("Setting controlling tty using TIOCSCTTY.");
+@@ -133,6 +140,7 @@
+ 	else
+ 		close(fd);
+ 
++#ifndef __redox__
+ 	/* Verify that we now have a controlling tty. */
+ 	fd = open(_PATH_TTY, O_WRONLY);
+ 	if (fd == -1)
+@@ -140,6 +148,7 @@
+ 		    strerror(errno));
+ 	else
+ 		close(fd);
++#endif /* __redox__ */
+ }
+ 
+ /* Changes the window size associated with the pty. */

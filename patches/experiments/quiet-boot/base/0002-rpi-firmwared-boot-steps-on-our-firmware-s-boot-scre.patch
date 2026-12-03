@@ -1,4 +1,4 @@
-From 326374cbdce7b95e78ca1d57e9be27a12f227afc Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 21:37:18 +0000
 Subject: [PATCH] rpi-firmwared: boot steps on our firmware's boot screen with
@@ -51,7 +51,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/55_bootstep-rootfs.service
 
 diff --git a/Makefile b/Makefile
-index 29a06463..b88fa239 100644
+index 51043b28..8e84913b 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -22,6 +22,8 @@ DRIVERS_BINS = e1000d ihdad ihdgd ixgbed rtl8139d rtl8168d testnetd \
@@ -287,7 +287,7 @@ index 00000000..b88faf87
 +type = "oneshot"
 diff --git a/init.d/15_bootstep-net.service b/init.d/15_bootstep-net.service
 new file mode 100644
-index 00000000..d2740386
+index 00000000..02aa5ca9
 --- /dev/null
 +++ b/init.d/15_bootstep-net.service
 @@ -0,0 +1,10 @@
@@ -356,14 +356,14 @@ index 00000000..5d1bd53f
 +args = ["step", "25", "drivers"]
 +type = "oneshot"
 diff --git a/init.initfs.d/50_rootfs.service b/init.initfs.d/50_rootfs.service
-index c2d8e477..75a4c059 100644
+index 2d5b01b9..69b4a0a3 100644
 --- a/init.initfs.d/50_rootfs.service
 +++ b/init.initfs.d/50_rootfs.service
 @@ -1,6 +1,6 @@
  [unit]
  description = "Rootfs"
--requires_weak = ["40_drivers.target"]
-+requires_weak = ["40_drivers.target", "45_bootstep-drivers.service"]
+-requires_weak = ["40_drivers.target", "45_growfs.service"]
++requires_weak = ["40_drivers.target", "45_growfs.service", "45_bootstep-drivers.service"]
  
  [service]
  cmd = "redoxfs"
@@ -392,6 +392,3 @@ index 8b567986..56e14c9a 100644
  description = "initfs finalized"
 -requires_weak = ["50_rootfs.service"]
 +requires_weak = ["50_rootfs.service", "55_bootstep-rootfs.service"]
--- 
-2.53.0
-

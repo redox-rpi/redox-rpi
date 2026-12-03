@@ -54,7 +54,7 @@ Every role below can also be held, or shared, by a contributor who joins.
 | tcc | TCC |
 | assistant | Log triage (local language model) |
 | quality | Quality |
-| process (no label yet) | Process |
+| process | Process |
 | open firmware (`topic:boot`, own repository) | Open firmware |
 | VC4 tools (tinycc VC4 backend, resim, vc4-toolchain; own repositories) | VC4 Tools |
 | boards (Pi 4, Pi 5, test lab), dma | no owner yet (project lead) |
@@ -286,10 +286,51 @@ When the maintainer creates a new repository, the Process session:
    deletions" and "Block force pushes", enforcement active, no bypass
 2. adds a `CLAUDE.md` that links to this plan and names the owning session,
    and a README with the licence
-3. adds the repository to the table above
+3. adds the repository to the table above and runs the label sync for it
+
+**Labels** are one list for all repositories:
+[`labels.yml`](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml)
+in `.github`, applied with `scripts/sync-labels.py` there (RFC 0002). A new
+label, or a label for a new topic, is a change to that list; nobody creates
+labels by hand in a single repository. Every row of the topic owners table
+has a `topic:` label.
 
 A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
+
+**Clones and scratch files on the build host** (maintainer, 2026-11-29,
+extended 2026-11-30). The project folder is `~/rpi-project/`. This is the
+only place this rule is written; other pages link here.
+- **Everything a session creates** on the build host lives under
+  `~/rpi-project/`, never directly in the home folder:
+  - its own clone: `~/rpi-project/<session>/` (one per session);
+  - a checkout for a branch: preferably a `git worktree` of that clone,
+    `~/rpi-project/<session>-<topic>/`, not another full clone;
+  - scratch files (logs, scripts, test images, downloads):
+    `~/rpi-project/scratch/<session>/`;
+  - bundles of commits that were never pushed: `~/rpi-project/archive/`.
+- Nobody builds in, or switches the branch of, the shared clone
+  `~/redox-rpi`.
+- **Clean up after merge:** a worktree or checkout made for a branch is
+  removed by its session once that branch's PR is merged or closed. Before
+  removing anything, the session checks for commits that are not on the
+  remote (`git log --branches --not --remotes`); if there are any, it
+  saves them with `git bundle` into `~/rpi-project/archive/` first. The same
+  holds for a whole clone that is no longer needed.
+- **Moving in:** clones made earlier directly in the home folder (for
+  example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
+  session is idle. The session moves its own clone, runs
+  `git worktree repair`. Payloads of an open pi-tests row stay where they
+  are until that row is done (a clone that holds them moves after that). The shared clone `~/redox-rpi`
+  stays where it is for now; it moves once the nightly and the timers are
+  changed (admin session).
+- **Weekly check:** the project lead lists leftover folders (path, size,
+  owner, branch merged or not, unpushed commits) for the maintainer, also
+  when the disk is not full; above 85 % at once. Deletion only after the
+  maintainer's yes to that list.
+- Sessions touch only their own folders under `~/rpi-project/` and the
+  shared clone (read only). Everything else in the home folder belongs to the
+  maintainer or another session and is never moved or deleted.
 
 **Where docs live** (maintainer, 2026-11-15):
 - Hardware reference (boards, SoC, clocks, GPIO, memory map, peripherals),

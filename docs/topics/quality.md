@@ -111,6 +111,11 @@ to Release & CI through the lead; R8 is owner work.
 
 ## Next
 
+- `bugreport` in the image (#759): experiments `bugreport` (file) and
+  `bugreport-upload` (dev images, receiver `scripts/bugreport-receiver.py`);
+  then a desktop launcher entry, and the default for every image (maintainer).
+- `chown -R` (#827): coreutils from source with `patches/coreutils/0001`
+  (`-R`, `-v`, names, `chgrp`); upstream report pointer once the Pi test passes.
 - Test strategy matrix ([qmp.md](../process/qmp.md#test-strategy)) with
   V&V (#267); coverage kinds and targets
   ([qmp.md](../process/qmp.md#coverage)); code quality baseline
