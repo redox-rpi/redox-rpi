@@ -29,7 +29,7 @@ libraries. Then publish them:
 
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rpi-fb --experiment orbital \
-    --experiment orbital-apps --experiment desktop \
+    --experiment orbital-apps --experiment cosmic-apps-source --experiment desktop \
     --experiment sound --experiment keyboard-de \
     --experiment tuxtype
 scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype2 \
@@ -54,10 +54,8 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   12 MB, sounds 4.6 MB, themes 4.4 MB, fonts 2.8 MB), plus its libraries.
   On network boot it goes into RAM with the root filesystem. That is fine
   on the Pi 400 and the 3B+. On the Zero 2 W (512 MB) watch the free
-  memory. The package build keeps the default 256 MiB filesystem (about
-  200 MB used), the most the Pi 3B+ network boot can unpack. Leave out
-  `cosmic-apps-source` (cosmic-files alone is 22 MB): with it the image
-  needs 384 MiB, and U-Boot cannot unpack that over the network.
+  memory. The package build sets a 384 MiB filesystem; images that install
+  the package later do not need that.
 
 [`qemu-tuxtype-check.sh`](qemu-tuxtype-check.sh) types the German layout
 test at the console. Then it starts the desktop and Tux Typing (from an
