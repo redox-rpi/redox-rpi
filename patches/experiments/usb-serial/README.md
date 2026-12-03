@@ -2,11 +2,10 @@
 
 Issue: [#50](https://github.com/redox-rpi/redox-rpi/issues/50), v0.8.0,
 topic:usb. **Default once this branch is merged:** the patch is base
-`0035` in `patches/base/`, after the hotplug patches `0031`–`0033`.
-`--experiment usb-serial` is still accepted and adds nothing. Below,
-`0036` is the number it had as an experiment.
+`0161` in `patches/base/`, after #794 and #527 (`0159`, `0160`).
+`--experiment usb-serial` is still accepted and adds nothing.
 
-- **base `0036`:** `dwc2d` runs USB serial adapters, the chips in Zigbee
+- **base `0161`:** `dwc2d` runs USB serial adapters, the chips in Zigbee
   and Thread coordinator sticks (SONOFF ZBDongle-P/-E, SkyConnect) and
   many Arduino boards:
   - CDC-ACM (any device with a communications interface 2/2 and a data
@@ -26,8 +25,8 @@ topic:usb. **Default once this branch is merged:** the patch is base
     switches its port off and on.
   - While `/tmp/dwc2d-serial-log` exists (looked at every second), dwc2d
     prints what is read and written.
-  - The open port is read every 5 ms on host channel 7 (keyboard 3, USB
-    sticks 4 and 5, mouse 6); a full-speed adapter behind the Pi 3B+'s
+  - The open port is read every 5 ms on host channel 7 (keyboards, mice
+    and pads take 3 to 6 from the pool in `inputs.rs`); a full-speed adapter behind the Pi 3B+'s
     high-speed hub is read packet by packet through the hub's transaction
     translator. One port is read at a time.
 

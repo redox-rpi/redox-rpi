@@ -1,8 +1,8 @@
-From eb4e91495eaac2996f5553c8ee4b4743c078c7fa Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:51:43 +0100
-Subject: [PATCH 1/8] dwc2d: USB serial adapters as the scheme usb-serial
- (CDC-ACM, FTDI, CP210x, CH340)
+Subject: [PATCH] dwc2d: USB serial adapters as the scheme usb-serial (CDC-ACM,
+ FTDI, CP210x, CH340)
 
 A CDC-ACM device (communications interface 2/2 with a data interface)
 or a known FTDI (0403:6001/6010/6011/6014/6015), CP210x (10c4:ea60...)
@@ -28,14 +28,19 @@ One port is read at a time. /tmp/dwc2d-serial-log makes dwc2d print
 what goes through; "serial" in /tmp/dwc2d-cycle switches the adapter's
 port off and on.
 
+Rebased on #794 and #527: keyboards, mice and pads now take channels 3
+to 6 from the input pool, so channel 7 stays free for the serial
+receive.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  drivers/usb/dwc2d/Cargo.toml       |   2 +
  drivers/usb/dwc2d/src/dwc2.rs      |  79 ++-
  drivers/usb/dwc2d/src/enumerate.rs |  16 +
- drivers/usb/dwc2d/src/main.rs      |  59 +-
+ drivers/usb/dwc2d/src/inputs.rs    |  14 +-
+ drivers/usb/dwc2d/src/main.rs      |  60 +-
  drivers/usb/dwc2d/src/serial.rs    | 897 +++++++++++++++++++++++++++++
- 5 files changed, 1028 insertions(+), 25 deletions(-)
+ 6 files changed, 1037 insertions(+), 31 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/serial.rs
 
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
@@ -55,10 +60,10 @@ index de3a4ea5..f95b19d9 100644
  redox_syscall = { workspace = true, features = ["std"] }
  
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 279d8eb9..9c98524e 100644
+index fd2ae059..def4281e 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
-@@ -166,33 +166,39 @@ impl Dwc2 {
+@@ -204,30 +204,11 @@ impl Dwc2 {
      /// get it too. On real hardware it is harmless: the device is about to
      /// be reset, or is gone and the packet times out.
      pub fn halt_device(&self, address: u8) {
@@ -91,6 +96,10 @@ index 279d8eb9..9c98524e 100644
          }
      }
  
+@@ -242,6 +223,31 @@ impl Dwc2 {
+         self.read(HPRT0) & HPRT0_ENA != 0
+     }
+ 
 +    /// Halt a channel whose transfer is no longer wanted, so that QEMU does
 +    /// not go on retrying it (see [`Self::halt_device`]): a receive that
 +    /// stays armed while the adapter NAKs, when its program is done.
@@ -119,7 +128,7 @@ index 279d8eb9..9c98524e 100644
      /// Whether a device is connected to the root port.
      pub fn root_connected(&self) -> bool {
          self.read(HPRT0) & HPRT0_CONN_STS != 0
-@@ -316,6 +322,19 @@ impl Dwc2 {
+@@ -433,6 +439,19 @@ impl Dwc2 {
          phase: &Phase,
          tt: (u8, u8),
          timeout: Duration,
@@ -139,7 +148,7 @@ index 279d8eb9..9c98524e 100644
      ) -> Result<Option<(usize, u32)>, Error> {
          let periodic = phase.ep_type == EPTYPE_INTERRUPT;
          let split = HCSPLT_SPLTENA
-@@ -364,7 +383,7 @@ impl Dwc2 {
+@@ -485,7 +504,7 @@ impl Dwc2 {
                      // The hub has no result yet.
                      continue;
                  }
@@ -148,7 +157,7 @@ index 279d8eb9..9c98524e 100644
                      return Ok(None);
                  }
                  // NAK from the device or a transaction error: start over.
-@@ -398,6 +417,22 @@ impl Dwc2 {
+@@ -519,6 +538,22 @@ impl Dwc2 {
          }
      }
  
@@ -172,10 +181,10 @@ index 279d8eb9..9c98524e 100644
      fn split_transfer(&self, ch: usize, phase: &Phase, tt: (u8, u8), timeout: Duration) -> Result<usize, Error> {
          let mps = usize::from(phase.max_packet);
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 9320af94..cf1121e3 100644
+index 346d78ff..992254d6 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
-@@ -426,6 +426,22 @@ impl Bus {
+@@ -468,6 +468,22 @@ impl Bus {
          Ok(())
      }
  
@@ -198,51 +207,100 @@ index 9320af94..cf1121e3 100644
      /// The hub and port a device is plugged into.
      pub fn port_of(&self, address: u8) -> Option<(u8, u16)> {
          self.devices.iter().find(|d| d.address == address)?.parent
+diff --git a/drivers/usb/dwc2d/src/inputs.rs b/drivers/usb/dwc2d/src/inputs.rs
+index 42438a30..c7fedb41 100644
+--- a/drivers/usb/dwc2d/src/inputs.rs
++++ b/drivers/usb/dwc2d/src/inputs.rs
+@@ -2,8 +2,8 @@
+ //!
+ //! Each input function polls its interrupt endpoint on a host channel of
+ //! its own. Channel 0 does control transfers and the network adapters use 1
+-//! and 2, so input functions take theirs from a pool of the others (the
+-//! BCM283x DWC2 has 8). When the pool is empty, a new function is logged and
++//! and 2, and USB serial ports receive on 7, so input functions take
++//! theirs from a pool of the others (the BCM283x DWC2 has 8). When the pool is empty, a new function is logged and
+ //! left out until another one goes. Gamepads get controller ids 0, 1, … in
+ //! plug order; a freed id is given again.
+ 
+@@ -13,8 +13,9 @@ use crate::dwc2::Dwc2;
+ use crate::hid::{Keyboard, KeyboardFunction};
+ use crate::mouse::{Mouse, MouseFunction};
+ 
+-/// The host channels input functions may use.
+-pub const INPUT_CHANNELS: std::ops::RangeInclusive<usize> = 3..=7;
++/// The host channels input functions may use. Channel 7 receives for the
++/// USB serial ports (serial.rs).
++pub const INPUT_CHANNELS: std::ops::RangeInclusive<usize> = 3..=6;
+ 
+ /// Host channels free for input functions.
+ #[derive(Debug)]
+@@ -166,15 +167,14 @@ mod tests {
+     #[test]
+     fn pool_takes_the_lowest_and_takes_back() {
+         let mut pool = ChannelPool::new(INPUT_CHANNELS, 8);
+-        assert_eq!(pool.free(), 5);
++        assert_eq!(pool.free(), 4);
+         assert_eq!(pool.take(), Some(3));
+         assert_eq!(pool.take(), Some(4));
+         pool.give(3);
+         assert_eq!(pool.take(), Some(3));
+         assert_eq!(pool.take(), Some(5));
+         assert_eq!(pool.take(), Some(6));
+-        assert_eq!(pool.take(), Some(7));
+-        assert_eq!(pool.take(), None, "five input functions at most");
++        assert_eq!(pool.take(), None, "four input functions at most (7 is serial)");
+         pool.give(6);
+         pool.give(6);
+         assert_eq!(pool.free(), 1, "a channel given twice is free once");
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 12be94ad..1efe7777 100644
+index 05a1c406..6f2f54a1 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -22,6 +22,7 @@ mod hid;
- mod lan78xx;
+@@ -27,6 +27,7 @@ mod lan78xx;
+ mod mouse;
  mod regs;
  mod rtl8152;
 +mod serial;
  
  use driver_network::{NetworkAdapter, NetworkScheme};
  use dwc2::Dwc2;
-@@ -209,6 +210,8 @@ enum Found {
-     Net(Adapter, [u8; 6], bool),
-     /// A keyboard, configured.
-     Keyboard(hid::KeyboardFunction),
+@@ -272,6 +273,8 @@ enum Found {
+     /// A keyboard, mice or gamepads, or both in one device (a wireless
+     /// receiver), configured.
+     Input(Option<hid::KeyboardFunction>, Vec<mouse::MouseFunction>),
 +    /// A USB serial adapter, set up when the scheme takes it.
 +    Serial(serial::SerialFunction),
  }
  
  /// Recognize a device and bring it up. `link_wait` is how long a network
-@@ -264,7 +267,7 @@ fn probe(
-             }
-         };
+@@ -340,7 +343,10 @@ fn probe(
+             Err(err) => println!("dwc2d: mouse at address {address}: {err:?}"),
+         }
      }
--    None
+-    (keyboard.is_some() || !mice.is_empty()).then_some(Found::Input(keyboard, mice))
++    if keyboard.is_some() || !mice.is_empty() {
++        return Some(Found::Input(keyboard, mice));
++    }
 +    serial::find(bus, device).map(Found::Serial)
  }
  
  /// The channel the network adapters receive on (see ecm.rs and lan78xx.rs).
-@@ -389,9 +392,11 @@ impl Timer {
- /// How often to look for devices plugged in or removed.
+@@ -478,11 +484,13 @@ const LINK_INTERVAL: Duration = Duration::from_secs(5);
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
--/// switches it off and on (see [`Bus::cycle_port`]): `network` or
--/// `keyboard` for the port of the device in use, or `<hub address> <port>`.
-+/// switches it off and on (see [`Bus::cycle_port`]): `network`, `keyboard`
-+/// or `serial` for the port of the device in use, or `<hub address> <port>`.
+ /// switches it off and on (see [`Bus::cycle_port`]): `network`, `keyboard`
+-/// or `mouse` for the port of the device in use, or `<hub address> <port>`.
++/// `mouse` or `serial` for the port of the device in use, or `<hub address> <port>`.
  const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+ /// While this file exists, mouse and keyboard events are printed too (tests without a
+ /// person); looked at with every rescan.
+ const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
 +/// While this file exists, dwc2d prints what goes through serial ports.
 +const SERIAL_LOG: &str = "/tmp/dwc2d-serial-log";
- /// How long a network adapter found at boot may wait for its link, so DHCP
- /// does not start into a dead cable. Gigabit autonegotiation on the RTL8153
- /// can take longer than 5 s. Adapters plugged in later do not wait: their
-@@ -406,6 +411,7 @@ user_data! {
+ /// How long to look for devices at boot when there is no network adapter.
+ const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
+ /// How long to wait for a device on a root port that is a USB socket (see
+@@ -506,6 +514,7 @@ user_data! {
          Scheme,
          Time,
          Hotplug,
@@ -250,23 +308,23 @@ index 12be94ad..1efe7777 100644
      }
  }
  
-@@ -446,6 +452,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-     let mut net = UsbNet { hc: hc.clone(), mac: [0; 6], adapters: Vec::new(), active: None };
-     let mut keyboard = None;
+@@ -558,6 +567,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     };
+     let mut inputs = Inputs::new(hc.clone());
      let mut macs = Vec::new();
 +    let mut serial_found = Vec::new();
-     let mut boot_probe = |bus: &mut Bus, net: &mut UsbNet, keyboard: &mut Option<Keyboard>, addresses: Vec<u8>| {
+     let mut boot_probe = |bus: &mut Bus, net: &mut UsbNet, inputs: &mut Inputs, addresses: Vec<u8>| {
          for address in addresses {
              let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
-@@ -457,6 +464,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -569,6 +579,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      net.adapters.push((adapter, link));
                  }
-                 Some(Found::Keyboard(f)) if keyboard.is_none() => *keyboard = Keyboard::new(hc.clone(), f),
+                 Some(Found::Input(k, m)) => inputs.add(k, m),
 +                Some(Found::Serial(f)) => serial_found.push(f),
                  _ => {}
              }
          }
-@@ -547,6 +555,18 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -654,6 +665,18 @@ fn daemon(daemon: daemon::Daemon) -> ! {
          .subscribe(scheme.event_handle().raw(), Source::Scheme, event::EventFlags::READ)
          .expect("dwc2d: failed to subscribe to the scheme");
  
@@ -283,12 +341,12 @@ index 12be94ad..1efe7777 100644
 +    let mut serial_polling = false;
 +
      scheme.tick().expect("dwc2d: network scheme failed");
-     for event in events.map(|e| e.expect("dwc2d: failed to get event")) {
-         match event.user_data {
-@@ -561,6 +581,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                 }
+     let mut wake = wakeups::Wakeups::new();
+     let mut last_links = Instant::now();
+@@ -675,6 +698,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 scheme.tick().expect("dwc2d: network scheme failed");
+                 scheme.adapter_mut().apply_multicast(&mut bus);
              }
-             Source::Scheme => scheme.tick().expect("dwc2d: network scheme failed"),
 +            Source::Serial => {
 +                let serial = serial.as_mut().unwrap();
 +                serial.tick(&mut bus);
@@ -301,8 +359,8 @@ index 12be94ad..1efe7777 100644
              Source::Time => {
                  timer.fired();
                  let mut next = None;
-@@ -572,6 +601,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                     let due = k.poll();
+@@ -686,6 +718,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 if let Some(due) = inputs.poll() {
                      next = Some(next.map_or(due, |n: Duration| n.min(due)));
                  }
 +                if let Some(s) = serial.as_mut().filter(|_| serial_polling) {
@@ -315,10 +373,10 @@ index 12be94ad..1efe7777 100644
                  if let Some(next) = next {
                      timer.arm(next);
                  }
-@@ -586,6 +622,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                     let port = match request {
+@@ -701,6 +740,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                          "network" => net.active.and_then(|a| bus.port_of(a)),
-                         "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
+                         "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
+                         "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
 +                        "serial" => serial
 +                            .as_mut()
 +                            .and_then(|s| s.data().ports.first().map(|p| p.f.address))
@@ -326,18 +384,18 @@ index 12be94ad..1efe7777 100644
                          _ => {
                              let mut words = request.split_whitespace().map(str::parse::<u16>);
                              match (words.next(), words.next()) {
-@@ -617,6 +657,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                         println!("dwc2d: keyboard removed");
-                         keyboard = None;
-                     }
+@@ -732,6 +775,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 for &address in &changes.removed {
+                     net.remove(address);
+                     inputs.remove(address);
 +                    if let Some(s) = serial.as_mut() {
 +                        s.remove(address);
 +                    }
                  }
                  for &address in &changes.added {
                      let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
-@@ -628,12 +671,22 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                             keyboard = Keyboard::new(hc.clone(), f);
+@@ -743,6 +789,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                             inputs.add(k, m);
                              timer.arm(Duration::ZERO);
                          }
 +                        Some(Found::Serial(f)) => {
@@ -348,7 +406,8 @@ index 12be94ad..1efe7777 100644
                          _ => {}
                      }
                  }
-                 net.refresh_links(&mut bus);
+@@ -758,6 +809,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let t = Instant::now();
                  net.select(&mut bus);
                  scheme.tick().expect("dwc2d: network scheme failed");
 +                if let Some(s) = serial.as_mut() {
@@ -356,12 +415,12 @@ index 12be94ad..1efe7777 100644
 +                    // Requests for a port that went away get their error.
 +                    s.tick(&mut bus);
 +                }
+                 wake.part(3, t.elapsed());
                  hotplug.arm(HOTPLUG_INTERVAL);
              }
-         }
 diff --git a/drivers/usb/dwc2d/src/serial.rs b/drivers/usb/dwc2d/src/serial.rs
 new file mode 100644
-index 00000000..98548fb8
+index 00000000..28bf2314
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/serial.rs
 @@ -0,0 +1,897 @@
@@ -406,8 +465,8 @@ index 00000000..98548fb8
 +const DESC_CONFIGURATION: u8 = 0x02;
 +
 +/// Receives on this channel stay armed while a port is open; writes and
-+/// control requests use channel 0 between them. The keyboard has 3, USB
-+/// sticks 4 and 5, the mouse 6.
++/// control requests use channel 0 between them. Keyboards, mice and pads
++/// take 3 to 6 (inputs.rs).
 +const RX_CHANNEL: usize = 7;
 +const TX_CHANNEL: usize = 0;
 +const RX_LEN: usize = 512;
@@ -1262,6 +1321,3 @@ index 00000000..98548fb8
 +        }
 +    }
 +}
--- 
-2.53.0
-
