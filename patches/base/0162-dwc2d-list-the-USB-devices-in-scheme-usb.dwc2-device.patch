@@ -14,26 +14,13 @@ with a 64 KiB stack, like dwc2d's other helper threads (#798).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/dwc2d/Cargo.toml       |   1 +
  drivers/usb/dwc2d/src/aside.rs     |   2 +-
  drivers/usb/dwc2d/src/enumerate.rs |  25 ++++
  drivers/usb/dwc2d/src/main.rs      |   8 +-
  drivers/usb/dwc2d/src/usbinfo.rs   | 192 +++++++++++++++++++++++++++++
- 5 files changed, 226 insertions(+), 2 deletions(-)
+ 4 files changed, 225 insertions(+), 2 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/usbinfo.rs
 
-diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
-index f95b19d9..c8b498b1 100644
---- a/drivers/usb/dwc2d/Cargo.toml
-+++ b/drivers/usb/dwc2d/Cargo.toml
-@@ -16,6 +16,7 @@ libredox.workspace = true
- orbclient.workspace = true
- redox-scheme.workspace = true
- redox_event.workspace = true
-+redox-scheme.workspace = true
- redox_syscall = { workspace = true, features = ["std"] }
- 
- [lints]
 diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
 index 21b74a60..ff5833b1 100644
 --- a/drivers/usb/dwc2d/src/aside.rs
