@@ -19,6 +19,8 @@ sdl2 = "source"
 ri-li = "source"
 sdl1 = "source"
 sdl1-mixer = "source"
+# MOD/XM music in SDL_mixer (#533, recipes/libs/sdl1-mixer here).
+libmodplug1 = "source"
 # sdl2 from source would build zlib from source too, static only: the
 # prebuilt curl and openssl3 need libz.so.1 from the binary package (#608).
 zlib = "binary"
