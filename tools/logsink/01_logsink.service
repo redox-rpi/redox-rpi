@@ -1,0 +1,7 @@
+[unit]
+description = "System log to /var/log/boot.log and to a syslog server (LOG_SERVER)"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "logsink"
+type = "oneshot_async"
