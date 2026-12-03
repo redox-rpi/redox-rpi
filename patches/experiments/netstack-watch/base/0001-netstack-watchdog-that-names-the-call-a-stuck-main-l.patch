@@ -24,10 +24,10 @@ received frames, so a watchdog that does not run shows too.
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 78dcde0..737cf24 100644
+index 014b6427..811b6495 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -114,7 +114,11 @@ impl EthernetLink {
+@@ -273,7 +273,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
@@ -40,29 +40,29 @@ index 78dcde0..737cf24 100644
              error!(
                  "Dropped outboud packet on {} (failed to write to network file)",
                  self.name
-@@ -399,7 +403,11 @@ impl LinkDevice for EthernetLink {
+@@ -764,7 +768,11 @@ impl LinkDevice for EthernetLink {
  
          let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
          loop {
--            if let Err(e) = self.network_file.read(&mut input_buffer) {
+-            let len = match self.network_file.read(&mut input_buffer) {
 +            let read = {
 +                let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceRead);
 +                self.network_file.read(&mut input_buffer)
 +            };
-+            if let Err(e) = read {
-                 if e.kind() != ErrorKind::WouldBlock {
-                     error!("Failed to read ethernet device on link {}", self.name);
-                 } else {
-@@ -409,6 +417,7 @@ impl LinkDevice for EthernetLink {
-                 self.input_buffer = input_buffer;
-                 return None;
-             }
++            let len = match read {
+                 Ok(len) => len,
+                 Err(e) => {
+                     if e.kind() != ErrorKind::WouldBlock {
+@@ -779,6 +787,7 @@ impl LinkDevice for EthernetLink {
+                     return None;
+                 }
+             };
 +            crate::watch::frame_in();
-             let packet = EthernetFrame::new_unchecked(&input_buffer[..]);
+             let packet = EthernetFrame::new_unchecked(&input_buffer[..len]);
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index e7f02c0..60583d3 100644
+index e7f02c0f..60583d33 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -118,7 +118,7 @@ index e7f02c0..60583d3 100644
  }
 diff --git a/netstack/src/watch.rs b/netstack/src/watch.rs
 new file mode 100644
-index 0000000..e2abd7a
+index 00000000..e2abd7a6
 --- /dev/null
 +++ b/netstack/src/watch.rs
 @@ -0,0 +1,218 @@
@@ -340,6 +340,3 @@ index 0000000..e2abd7a
 +        }
 +    });
 +}
--- 
-2.53.0
-
