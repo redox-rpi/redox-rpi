@@ -58,7 +58,8 @@ Log in as root on the serial console, then on the build host:
 patches/experiments/serial-rx/serial-input-test.sh 20
 ```
 
-It writes `echo S01<200 characters>` to `/dev/ttyUSB0` in one piece, 20
+It writes `echo S01<200 characters>` to the test Pi's console
+(`REDOX_PI_SERIAL` from lab.env, a `/dev/serial/by-path/` name) in one piece, 20
 times, and looks for the complete output line in
 `~/redox-rpi/logs/serial.log`. Done when 20 of 20 are complete.
 
@@ -82,3 +83,8 @@ times, and looks for the complete output line in
   `v0.3.0-dev-164-gf8f70a5+x9f76`: a line of about 1050 characters on the
   serial console, 3 of 3 runs complete, no getty panic (#32; stable: 4 of
   7 runs panicked).
+- `0024` reworked so it applies to the newest upstream base too
+  (2026-11-01, `docs/upstream/rebase.md`). QEMU `raspi3b`, five commands of
+  200 characters in one write: `v0.3.0-dev-893-ge59eb292` (pinned base)
+  3 of 3 runs complete, and a local build with base at upstream
+  `8424d392` 3 of 3, no getty panic in either.
