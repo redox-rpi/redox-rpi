@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 3 Dec 2026 12:02:06 +0000
+Subject: [PATCH] hwd: start from the root filesystem on the Raspberry Pi
+ (redox-rpi#866)
+
+Base 0156 (#642) took hwd out of the initfs on BOARD=raspi3bp. On the
+Pi 4 family hwd is what starts pcid (patch 0010), so nothing started
+pcid: no xhcid, no keyboard, no USB network on the Pi 400.
+
+hwd now starts from the root filesystem on the Pi (00_hwd.service),
+before pcid-spawner. On the Pi 3 it finds no PCIe bridge and ends.
+The initfs stays as small as with 0156.
+---
+ Makefile                       |  4 ++++
+ init.d/00_hwd.service          | 10 ++++++++++
+ init.d/00_pcid-spawner.service |  1 +
+ 3 files changed, 15 insertions(+)
+ create mode 100644 init.d/00_hwd.service
+
+diff --git a/Makefile b/Makefile
+index 05a1a6db..a62b50af 100644
+--- a/Makefile
++++ b/Makefile
+@@ -51,6 +51,10 @@ ifeq ($(BOARD),raspi3bp)
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+ 	BASE_BINS += bcm2835-sdhcid $(PI_ROOT_BINS)
++# redox-rpi#866: on the Pi 4 family hwd starts pcid (USB is behind PCIe).
++# It is not in the initfs, so it starts from the root filesystem
++# (init.d/00_hwd.service), before pcid-spawner.
++	BASE_BINS += hwd
+ endif
+ 
+ INITFS_STRIP ?= $(TARGET)-strip
+diff --git a/init.d/00_hwd.service b/init.d/00_hwd.service
+new file mode 100644
+index 00000000..ab3b9aa5
+--- /dev/null
++++ b/init.d/00_hwd.service
+@@ -0,0 +1,10 @@
++[unit]
++description = "Hardware manager"
++# redox-rpi#866: on the Raspberry Pi hwd is not in the initfs. It starts
++# here and starts pcid on the Pi 4 family (BCM2711 PCIe); on the Pi 3 it
++# finds nothing and ends. Other boards run hwd from the initfs.
++condition_board = ["raspi3bp"]
++
++[service]
++cmd = "hwd"
++type = "notify"
+diff --git a/init.d/00_pcid-spawner.service b/init.d/00_pcid-spawner.service
+index 9418ebe2..4063528c 100644
+--- a/init.d/00_pcid-spawner.service
++++ b/init.d/00_pcid-spawner.service
+@@ -1,5 +1,6 @@
+ [unit]
+ description = "PCI driver spawner"
++requires_weak = ["00_hwd.service"]
+ # Runs on every board: where hwd started no pcid (Raspberry Pi 3),
+ # pcid-spawner finds no /scheme/pci and ends. Our builds set BOARD=raspi3bp
+ # for the Pi 400 too, so a board condition would keep xhcid off there

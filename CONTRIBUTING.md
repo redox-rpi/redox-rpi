@@ -84,7 +84,9 @@ Release candidates and releases are built by one build agent only; see
   [labels.yml](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml).
   Each sprint is a [milestone](https://github.com/redox-rpi/redox-rpi/milestones)
   named after its release.
-- **Pull requests** name their issue (`Fixes #12`), so it closes on merge.
+- **Pull requests** name their issue: `Fixes #12` when the change goes into
+  the default build, `Refs #12` when it only adds or changes an experiment
+  ([when an issue closes](docs/process/pmp.md#workflow)).
 
 ## Merging
 

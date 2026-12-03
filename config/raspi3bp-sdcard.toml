@@ -29,11 +29,15 @@ relibc = "source"
 # status 1 (#407), ifconfig shows the MAC address (#171, #444).
 netutils = "source"
 # ion from source with patches/ion: "Killed: out of memory" when the kernel
-# ended a child for lack of memory (#791).
+# ended a child for lack of memory (#791). Linked statically
+# (config/static-recipes.conf, #799).
 ion = "source"
 # coreutils from source with patches/coreutils: chown -R, user and group
 # names, chgrp (#827).
 coreutils = "source"
+# userutils (login, sudo, su, passwd) from source, linked statically
+# (config/static-recipes.conf, #799).
+userutils = "source"
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,

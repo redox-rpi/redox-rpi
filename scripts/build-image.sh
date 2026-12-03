@@ -375,6 +375,34 @@ for name in "${recipes[@]}"; do
         "$REDOX/recipes/core/$name/recipe.toml"
 done
 
+# Recipes in config/static-recipes.conf are linked statically: their build
+# runs without DYNAMIC_INIT, so Rust keeps crt-static and the program does
+# not load its own private copy of libc.so (#799: about 3 MB per running
+# process). A change of that choice cleans the old build, which would
+# otherwise stay linked the old way.
+static_recipes=" $(awk '!/^#/ && NF { print $1 }' "$ROOT/config/static-recipes.conf" | paste -sd' ') "
+for name in "${recipes[@]}"; do
+    recipe="$REDOX/recipes/core/$name"
+    mode=dynamic
+    case "$static_recipes" in *" $name "*) mode=static ;; esac
+    if [ "$mode" = static ]; then
+        if grep -q '^template = "cargo"' "$recipe/recipe.toml"; then
+            sed -i 's/^template = "cargo"$/template = "custom"\nscript = """\ncookbook_cargo\n"""/' "$recipe/recipe.toml"
+        else
+            sed -i '/^DYNAMIC_INIT$/d' "$recipe/recipe.toml"
+        fi
+        if grep -q 'DYNAMIC_INIT\|^template = "cargo"' "$recipe/recipe.toml"; then
+            echo "$name: cannot make the recipe static (config/static-recipes.conf)" >&2
+            exit 1
+        fi
+    fi
+    # No stamp yet: the recipe was built the upstream way, dynamically.
+    if [ "$(cat "$recipe/.redox-rpi-link" 2>/dev/null || echo dynamic)" != "$mode" ]; then
+        rm -rf "$recipe/target"
+        echo "$mode" > "$recipe/.redox-rpi-link"
+    fi
+done
+
 # Other recipes patched by an experiment: patches/experiments/<name>/recipes/
 # <category>/<recipe>/*.patch go into that recipe's [source] patches, after
 # its own. Recipes patched by the previous run are reset first, so an
@@ -466,6 +494,12 @@ for file in "$ROOT"/tools/*/recipe.toml; do
         echo
         cat "$file"
     } > "$REDOX/recipes/other/$tool/recipe.toml"
+    # A changed recipe (static or dynamic linking, #799) builds from scratch.
+    sum="$(sha256sum < "$file" | cut -d' ' -f1)"
+    if [ "$(cat "$REDOX/recipes/other/$tool/.redox-rpi-recipe" 2>/dev/null)" != "$sum" ]; then
+        rm -rf "$REDOX/recipes/other/$tool/target"
+        echo "$sum" > "$REDOX/recipes/other/$tool/.redox-rpi-recipe"
+    fi
 done
 
 # Upstream recipes replaced by an experiment: every such recipe goes back to
