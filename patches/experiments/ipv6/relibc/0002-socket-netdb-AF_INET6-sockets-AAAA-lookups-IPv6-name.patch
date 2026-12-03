@@ -1,7 +1,7 @@
-From 62bf27f292a611804739e8eda586736289c0685c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:26:02 +0100
-Subject: [PATCH 2/3] socket, netdb: AF_INET6 sockets, AAAA lookups, IPv6 name
+Subject: [PATCH] socket, netdb: AF_INET6 sockets, AAAA lookups, IPv6 name
  servers
 
 AF_INET6 sockets use the same tcp and udp schemes, with the address in
@@ -11,10 +11,10 @@ IPv6 from /etc/net/dns, then those from /scheme/netcfg/resolv/nameserver6,
 with a 5 s timeout each, and closes its socket.
 ---
  src/header/netdb/lookup.rs   | 209 ++++++++++++++++++++++++-----------
- src/header/netdb/mod.rs      |  59 +++++++---
+ src/header/netdb/mod.rs      |  54 ++++++---
  src/header/netdb/redox.rs    |  21 +++-
  src/platform/redox/socket.rs |  67 ++++++++++-
- 4 files changed, 268 insertions(+), 88 deletions(-)
+ 4 files changed, 264 insertions(+), 87 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 index 3f3944cb..c6a8c5dd 100644
@@ -311,26 +311,19 @@ index 3f3944cb..c6a8c5dd 100644
                  // Basically length-prefixed strings for each
                  // subsection of the domain.
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index e7a3ecbb..ae66c358 100644
+index c729d62f..0c9c41a2 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -17,10 +17,13 @@ use crate::{
+@@ -17,7 +17,7 @@ use crate::{
          bits_safamily_t::sa_family_t,
-         errno::ENOENT,
+         errno::{ENOENT, ETIMEDOUT},
          fcntl::O_RDONLY,
 -        netinet_in::{in_addr, sockaddr_in},
 +        netinet_in::{in_addr, in6_addr, sockaddr_in, sockaddr_in6},
          stdlib::atoi,
          strings::strcasecmp,
--        sys_socket::{constants::AF_INET, sockaddr, socklen_t},
-+        sys_socket::{
-+            constants::{AF_INET, AF_INET6, AF_UNSPEC},
-+            sockaddr, socklen_t,
-+        },
-         unistd::SEEK_SET,
-     },
-     platform::{
-@@ -959,28 +962,54 @@ fn getaddrinfo_inner(
+         sys_socket::{
+@@ -1006,12 +1006,20 @@ fn getaddrinfo_inner(
      });
      let node = str::from_utf8(node_cstr.to_bytes()).map_err(|_| AddrInfoErr::EAI_NONAME)?;
  
@@ -350,10 +343,12 @@ index e7a3ecbb..ae66c358 100644
 +            })]
 +        }
      } else {
--        lookup_host(node)?
-+        lookup_host_family(node, family_hint)?
-     };
- 
+-        match lookup_host(node) {
++        match lookup_host_family(node, family_hint) {
+             Ok(hosts) => hosts,
+             Err(Errno(ETIMEDOUT)) => {
+                 return Err(AddrInfoErr::EAI_AGAIN);
+@@ -1023,17 +1031,35 @@ fn getaddrinfo_inner(
      let mut first_info: Option<Box<addrinfo>> = None;
      let mut last_info: Option<&mut addrinfo> = None;
  
@@ -435,10 +430,10 @@ index e213c627..f5fc5702 100644
 +        .collect()
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index cb1bf58b..2051b821 100644
+index 7d0ab6d8..9d4bd3d2 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,7 @@ use crate::{
+@@ -22,7 +22,7 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
@@ -447,7 +442,7 @@ index cb1bf58b..2051b821 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -69,6 +69,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
+@@ -71,6 +71,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
                  _ => unreachable!(),
              }
          }
@@ -474,7 +469,7 @@ index cb1bf58b..2051b821 100644
          AF_UNIX => {
              log::warn!("bind/connect with AF_UNIX were replaced with SYS_CALL.");
              return Err(Errno(EAFNOSUPPORT));
-@@ -133,6 +153,37 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
+@@ -139,6 +159,37 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
      // base path (netstack's Handle::Null, e.g. "/scheme/tcp/"): its name is
      // the unspecified address, as on other systems.
      let part = parts.next().filter(|p| p.contains(&b':')).unwrap_or(&b"0.0.0.0:0"[..]);
@@ -512,16 +507,16 @@ index cb1bf58b..2051b821 100644
      let mut unparsed_addr = Vec::from(part);
  
      let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
-@@ -561,7 +612,7 @@ impl PalSocket for Sys {
- 
+@@ -582,7 +633,7 @@ impl PalSocket for Sys {
      fn bind(socket: c_int, address_raw: &[u8]) -> Result<()> {
+         let _siglock = tmp_disable_signals();
          match extract_sa_family(address_raw)? {
 -            AF_INET => {
 +            AF_INET | AF_INET6 => {
                  (bind_or_connect_into(SocketCall::Bind, socket, address_raw))?;
              }
              AF_UNIX => {
-@@ -631,7 +682,7 @@ impl PalSocket for Sys {
+@@ -654,7 +705,7 @@ impl PalSocket for Sys {
  
      fn connect(socket: c_int, address_raw: &[u8]) -> Result<c_int> {
          match extract_sa_family(address_raw)? {
@@ -530,7 +525,7 @@ index cb1bf58b..2051b821 100644
              AF_UNIX => {
                  let path_bytes = address_raw
                      .get(mem::offset_of!(sockaddr_un, sun_path)..)
-@@ -1066,7 +1117,7 @@ impl PalSocket for Sys {
+@@ -1111,7 +1162,7 @@ impl PalSocket for Sys {
  
      // FIXME use protocol variable
      fn socket(domain: c_int, kind: c_int, _protocol: c_int) -> Result<c_int> {
@@ -539,7 +534,7 @@ index cb1bf58b..2051b821 100644
              return Err(Errno(EAFNOSUPPORT));
          }
          // if protocol != 0 {
-@@ -1079,8 +1130,12 @@ impl PalSocket for Sys {
+@@ -1124,8 +1175,12 @@ impl PalSocket for Sys {
          // The tcp: and udp: schemes allow using no path,
          // and later specifying one using `dup`.
          Ok(match (domain, kind) {
@@ -554,6 +549,3 @@ index cb1bf58b..2051b821 100644
              (AF_UNIX, SOCK_STREAM) => {
                  redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)? as c_int
              }
--- 
-2.53.0
-

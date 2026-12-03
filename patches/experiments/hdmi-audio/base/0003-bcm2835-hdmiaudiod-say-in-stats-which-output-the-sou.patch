@@ -1,0 +1,124 @@
+From 54e24312f150544eb62e9d04ab00cb6efc17863b Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Mon, 30 Nov 2026 19:02:14 +0000
+Subject: [PATCH] bcm2835-hdmiaudiod: say in stats which output the sound
+ goes to
+
+"output hdmi" while a display is there, else "output none (hdmi: no
+display)", or "output none (<why>)" when the driver plays to the clock.
+The startup sound reads it and skips when nothing can be heard
+(redox-rpi#841).
+
+A display counts when the core's hotplug bit is set or the firmware
+sends video (VID_CTL bit 31). On the 3B+ the hotplug bit stays 0 with
+a display connected (redox-rpi Test 757, and every HDMI test since
+417: its HPD line goes to the firmware's GPIO expander), so VC4 now
+reads VID_CTL too, at 0x38 of the HD block as in Linux
+vc4_hdmi_regs.h; stats show it as video_now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs | 16 ++++++++++++----
+ drivers/audio/bcm2835-hdmiaudiod/src/main.rs | 17 ++++++++++++++---
+ 2 files changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs b/drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs
+index 02a37d9f..fcc0ccad 100644
+--- a/drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs
++++ b/drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs
+@@ -31,8 +31,10 @@ pub struct Regs {
+     /// The FIFO: the DMA target.
+     pub mai_data: usize,
+     pub mai_smp: usize,
+-    /// `VID_CTL`, whose bit 31 says the port sends video (vc5 only; the VC4
+-    /// driver goes by hotplug and the scheduler).
++    /// `VID_CTL` in the HD block, whose bit 31 says the port sends video.
++    /// On the 3B+ the hotplug bit of the core stays 0 with a display
++    /// connected (its HPD line goes to the firmware's GPIO expander), so
++    /// whether the firmware sends video is the better sign (#841).
+     pub vid_ctl: Option<usize>,
+     // HDMI core.
+     pub hotplug: usize,
+@@ -62,7 +64,8 @@ pub const VC4: Regs = Regs {
+     mai_fmt: 0x1c,
+     mai_data: 0x20,
+     mai_smp: 0x2c,
+-    vid_ctl: None,
++    // Linux vc4_hdmi_regs.h: HDMI_VID_CTL at 0x38 of the VC4 HD block.
++    vid_ctl: Some(0x38),
+     hotplug: 0x0c,
+     mai_channel_map: 0x90,
+     mai_config: 0x94,
+@@ -432,7 +435,7 @@ impl Hdmi {
+         unsafe { self.ram.add(offset / 4).write_volatile(value) }
+     }
+ 
+-    /// Whether the port sends video (vc5 `VID_CTL`); `None` on VC4.
++    /// Whether the port sends video (`VID_CTL`); `None` without one.
+     pub fn video_on(&self) -> Option<bool> {
+         self.regs.vid_ctl.map(|vid_ctl| self.hd(vid_ctl) & VID_CTL_ENABLE != 0)
+     }
+@@ -690,6 +693,11 @@ mod tests {
+         assert!(vc5_port_clocked(0, 0, 1 << 4));
+     }
+ 
++    #[test]
++    fn vc4_vid_ctl() {
++        assert_eq!(VC4.vid_ctl, Some(0x38));
++    }
++
+     #[test]
+     fn state_mode() {
+         let s = State { hotplug: true, scheduler: 0x3 };
+diff --git a/drivers/audio/bcm2835-hdmiaudiod/src/main.rs b/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
+index ebab7889..8a354841 100644
+--- a/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
++++ b/drivers/audio/bcm2835-hdmiaudiod/src/main.rs
+@@ -87,8 +87,9 @@ const LOUD: u16 = 128;
+ 
+ enum Output {
+     Hdmi { hdmi: Hdmi, dma: DmaRing, phys: usize },
+-    /// No HDMI output: slots count as played by the clock.
+-    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]> },
++    /// No HDMI output: slots count as played by the clock, and `why` says
++    /// why nothing is heard.
++    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]>, why: String },
+ }
+ 
+ impl Output {
+@@ -449,6 +450,14 @@ impl Driver {
+         match &self.out {
+             Output::Hdmi { hdmi, phys, .. } => {
+                 let r = hdmi.regs;
++                // #841: the startup sound skips when nothing can be heard. A
++                // display counts when the core sees hotplug or the firmware
++                // sends video (the 3B+ core never sees hotplug).
++                if hdmi.state().hotplug || hdmi.video_on() == Some(true) {
++                    let _ = writeln!(text, "output hdmi");
++                } else {
++                    let _ = writeln!(text, "output none (hdmi: no display)");
++                }
+                 let _ = writeln!(text, "mode hdmi-dma");
+                 let _ = writeln!(text, "port {}", r.name);
+                 let _ = writeln!(text, "hdmi 0x{phys:08x}");
+@@ -471,7 +480,8 @@ impl Driver {
+                     let _ = writeln!(text, "video_now {}", yes(video));
+                 }
+             }
+-            Output::Clock { .. } => {
++            Output::Clock { why, .. } => {
++                let _ = writeln!(text, "output none ({why})");
+                 let _ = writeln!(text, "mode clock (no HDMI output)");
+             }
+         }
+@@ -682,6 +692,7 @@ fn clock_only(why: String) -> Output {
+     Output::Clock {
+         start: Instant::now(),
+         buf: vec![[0; SLOT_WORDS]; SLOTS],
++        why,
+     }
+ }
+ 
+-- 
+2.53.0
+
