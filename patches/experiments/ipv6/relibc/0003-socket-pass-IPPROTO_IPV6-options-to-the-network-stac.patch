@@ -1,7 +1,7 @@
-From 671127eeee819e81d1676ee6874ce4cddadc827e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:13:38 +0100
-Subject: [PATCH 3/3] socket: pass IPPROTO_IPV6 options to the network stack
+Subject: [PATCH] socket: pass IPPROTO_IPV6 options to the network stack
 
 IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP join IPv6 multicast groups, the way
 IPPROTO_IP options already do for IPv4.
@@ -10,10 +10,10 @@ IPPROTO_IP options already do for IPv4.
  1 file changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 2051b821..8f12d652 100644
+index 9d4bd3d2..1008611b 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,10 @@ use crate::{
+@@ -22,7 +22,10 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
@@ -25,7 +25,7 @@ index 2051b821..8f12d652 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1081,9 +1084,13 @@ impl PalSocket for Sys {
+@@ -1126,9 +1129,13 @@ impl PalSocket for Sys {
                  }
              }
          }
@@ -42,6 +42,3 @@ index 2051b821..8f12d652 100644
              let metadata = [
                  SocketCall::SetSockOpt as u64,
                  option_name as u64,
--- 
-2.53.0
-
