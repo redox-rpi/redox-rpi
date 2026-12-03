@@ -31,6 +31,12 @@
 
 ## In progress
 
+- [#272](https://github.com/redox-rpi/redox-rpi/issues/272) clippy for our Redox drivers,
+  report-only: `scripts/clippy-redox.py` (Quality, branch `clippy-redox`)
+  writes `clippy-redox.json` for `quality-kpis.py --clippy`; the nightly
+  hook is Release & CI's. Baseline 2026-11-11: 122 warnings, 54 unsafe
+  blocks without a `SAFETY:` comment.
+
 - [#410](https://github.com/redox-rpi/redox-rpi/issues/410) nightly TinyCC VC4 track (WBS 2.15 point 3, branch
   `tcc-track`): `scripts/tcc-track.sh` builds the fat-boot bootcode with
   GCC (G) and TCC (T) from `config/tcc-track.lock` and runs the resim tests
