@@ -18,7 +18,7 @@ pkg-persist install tuxtype    # network or direct boot (experiment pkg-persist)
 ```
 
 The image needs the desktop (experiments `rpi-fb`, `orbital`, `desktop`),
-relibc patch 0020 (on main with this PR) and, for German keyboards,
+relibc patch 0030 (on main with this PR) and, for German keyboards,
 experiment [`keyboard-de`](../keyboard-de/README.md) (PR #581): the full
 de map, AltGr and dead keys. `pkg` needs the network and experiment
 `pkg-repo`.
@@ -30,6 +30,7 @@ libraries. Then publish them:
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rpi-fb --experiment orbital \
     --experiment orbital-apps --experiment cosmic-apps-source --experiment desktop \
+    --experiment sound --experiment keyboard-de \
     --experiment tuxtype
 scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype2 \
     gettext libiconv libjpeg libogg libpng libvorbis libxml2 xz zlib
@@ -45,7 +46,7 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   `t4k_tts.c` is a stub) and without SDL_Pango, librsvg and SDL_net. It is
   static and linked into `tuxtype`. The other libraries are shared and
   come as dependencies of the `tuxtype` package.
-- It needs relibc patch 0020 in the image's libc. Tux Typing reads its
+- It needs relibc patch 0030 in the image's libc. Tux Typing reads its
   files line by line with `fscanf(f, "%[^\n]\n", ...)`. relibc's scanf
   skipped white space only for a space in the format, so it read the first
   line forever.
