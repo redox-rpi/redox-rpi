@@ -5,7 +5,8 @@ Subject: [PATCH] dwc2d: list the USB devices in /scheme/usb.dwc2/devices
 
 Each device's address, hub port, IDs, class, USB version, speed and
 interfaces, one line per device, read-only, for lsusb. Updated after the
-boot enumeration and after each hotplug scan with a change.
+boot enumeration, after the boot wait for late devices (the LAN7800 of
+the 3B+) and after each hotplug scan with a change.
 
 Refs redox-rpi/redox-rpi#35
 
@@ -16,9 +17,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  drivers/usb/dwc2d/src/aside.rs     |   2 +-
  drivers/usb/dwc2d/src/enumerate.rs |  25 ++++
- drivers/usb/dwc2d/src/main.rs      |   8 +-
+ drivers/usb/dwc2d/src/main.rs      |  11 +-
  drivers/usb/dwc2d/src/usbinfo.rs   | 192 +++++++++++++++++++++++++++++
- 4 files changed, 225 insertions(+), 2 deletions(-)
+ 4 files changed, 228 insertions(+), 2 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/usbinfo.rs
 
 diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
@@ -92,7 +93,7 @@ index 992254d6..be905310 100644
      let mut pos = 0;
      while pos + 2 <= config.len() && config[pos] >= 2 {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6f2f54a1..b74b2ca5 100644
+index 6f2f54a1..dfc0be0b 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -4,7 +4,8 @@
@@ -113,7 +114,17 @@ index 6f2f54a1..b74b2ca5 100644
  
  use driver_network::{NetworkAdapter, NetworkScheme};
  use dwc2::Dwc2;
-@@ -771,6 +773,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -600,6 +602,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         let changes = bus.scan();
+         boot_probe(&mut bus, &mut net, &mut inputs, changes.added);
+     }
++    // The LAN7800 of the 3B+ comes in this wait, after the list was first
++    // written: write it again (#35).
++    usbinfo::set(&bus.devices);
+     net.refresh_links(&mut bus);
+     println!("dwc2d: devices ready after {} ms", boot_start.elapsed().as_millis());
+     // The network stack keeps the address of the adapter it starts with.
+@@ -771,6 +776,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  let mut changes = bus.scan();
                  wake.part(1, t.elapsed());
                  changes.removed.extend(cycled);
@@ -123,7 +134,7 @@ index 6f2f54a1..b74b2ca5 100644
                  let net = scheme.adapter_mut();
                  for &address in &changes.removed {
                      net.remove(address);
-@@ -857,6 +862,7 @@ fn start_bus(hc: &mut Dwc2, socket: bool) -> Bus {
+@@ -857,6 +865,7 @@ fn start_bus(hc: &mut Dwc2, socket: bool) -> Bus {
          let err = match bus.enumerate_root() {
              Ok(()) => {
                  println!("dwc2d: {} device(s) enumerated", bus.devices.len());
