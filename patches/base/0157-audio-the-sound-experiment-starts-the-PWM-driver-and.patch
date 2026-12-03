@@ -1,0 +1,138 @@
+From 5c1ef9c4e878047956291101ab661157553a31d1 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Mon, 30 Nov 2026 19:01:02 +0000
+Subject: [PATCH] audio: the sound experiment starts the PWM driver and audiod
+
+An image without sound should have no audio services (redox-rpi#841).
+On the Pi, base no longer starts bcm2835-pwmaudiod (its unit joins
+PI_DROP_UNITS of 0156) or audiod (init.d/20_audiod.service is gone, and
+with it 0156's edit that made audiod wait for the driver). The driver
+binary stays in /usr/bin; the package startup-sound of the experiment
+"sound" brings the units back.
+
+bcm2835-pwmaudiod says in stats which output the sound goes to:
+"output jack", or "output none (<why>)" when it plays to the clock. On
+boards without a headphone jack (the Zero family, the Pi 400, compute
+modules) it leaves the PWM block alone and says "output none (no
+headphone jack on this board (<compatible>))", so the startup sound can
+skip instead of reporting that it played.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile                                    |  7 +++---
+ drivers/audio/bcm2835-pwmaudiod/src/main.rs | 27 ++++++++++++++++++---
+ init.d/20_audiod.service                    | 10 --------
+ 3 files changed, 28 insertions(+), 16 deletions(-)
+ delete mode 100644 init.d/20_audiod.service
+
+diff --git a/Makefile b/Makefile
+index 05a1a6db..8c83026f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -44,9 +44,11 @@ endif
+ ifeq ($(BOARD),raspi3bp)
+ 	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod dwc2d
+ 	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
+-		41_bcm2835-spid.service 41_bcm2835-pwmaudiod.service 40_dwc2d.service
++		41_bcm2835-spid.service 40_dwc2d.service
++	# redox-rpi#841: the audio driver and audiod start only with the
++	# experiment sound (package startup-sound), from /usr/bin.
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+-		40_ps2d.service
++		40_ps2d.service 41_bcm2835-pwmaudiod.service
+ 	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+@@ -163,7 +165,6 @@ endif
+ 	@[ -z "$(PI_DROP_UNITS)" ] || rm -rfv "$(BUILD_DIR)/initfs/lib/pcid.d" "$(BUILD_DIR)/initfs/lib/drivers"
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+ 		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+-		sed -i 's/^requires_weak = \[$$/&\n    "41_bcm2835-pwmaudiod.service",/' "$(DESTDIR)/usr/lib/init.d/20_audiod.service"; \
+ 	}
+ # Build initfs
+ 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
+diff --git a/drivers/audio/bcm2835-pwmaudiod/src/main.rs b/drivers/audio/bcm2835-pwmaudiod/src/main.rs
+index ac023dfb..ad973d71 100644
+--- a/drivers/audio/bcm2835-pwmaudiod/src/main.rs
++++ b/drivers/audio/bcm2835-pwmaudiod/src/main.rs
+@@ -71,8 +71,9 @@ const LOUD: u16 = 128;
+ 
+ enum Output {
+     Pwm { pwm: Pwm, dma: DmaRing, phys: usize },
+-    /// No PWM block (QEMU): slots count as played by the clock.
+-    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]> },
++    /// No PWM block (QEMU) or no jack on the board: slots count as played
++    /// by the clock, and `why` says why nothing is heard.
++    Clock { start: Instant, buf: Vec<[u32; SLOT_WORDS]>, why: String },
+ }
+ 
+ impl Output {
+@@ -300,11 +301,13 @@ impl Driver {
+         let played = self.ring.current();
+         match &self.out {
+             Output::Pwm { phys, .. } => {
++                let _ = writeln!(text, "output jack");
+                 let _ = writeln!(text, "mode pwm-dma");
+                 let _ = writeln!(text, "pwm 0x{phys:08x}");
+                 let _ = writeln!(text, "dma_channel {}", dma::CHANNEL);
+             }
+-            Output::Clock { .. } => {
++            Output::Clock { why, .. } => {
++                let _ = writeln!(text, "output none ({why})");
+                 let _ = writeln!(text, "mode clock (no PWM)");
+             }
+         }
+@@ -516,9 +519,15 @@ fn open_output(fdt: &Fdt) -> (Output, u32, u32) {
+         let out = Output::Clock {
+             start: Instant::now(),
+             buf: vec![[0; SLOT_WORDS]; SLOTS],
++            why,
+         };
+         (out, range, clock_hz)
+     };
++    // Boards without a headphone jack (#841): the PWM pins lead nowhere, so
++    // the block is left alone and `stats` says `output none`.
++    if let Some(model) = no_jack(fdt) {
++        return clock_only(format!("no headphone jack on this board ({model})"));
++    }
+     if !pwm.present() {
+         return clock_only(format!("no PWM block at 0x{pwm_phys:08x} (QEMU?)"));
+     }
+@@ -554,6 +563,18 @@ fn open_output(fdt: &Fdt) -> (Output, u32, u32) {
+     (out, range, clock_hz)
+ }
+ 
++/// The board's compatible string when the board has no headphone jack: the
++/// Zero family, the Pi 400 and the compute modules.
++fn no_jack(fdt: &Fdt) -> Option<String> {
++    let model = fdt.root().compatible().first().to_string();
++    jackless(&model).then_some(model)
++}
++
++fn jackless(compatible: &str) -> bool {
++    let board = compatible.strip_prefix("raspberrypi,").unwrap_or(compatible);
++    board.starts_with("model-zero") || board.contains("400") || board.contains("compute-module")
++}
++
+ /// A one-shot timer on the monotonic clock, delivered as an event.
+ struct Timer(File);
+ 
+diff --git a/init.d/20_audiod.service b/init.d/20_audiod.service
+deleted file mode 100644
+index 572d1c9d..00000000
+--- a/init.d/20_audiod.service
++++ /dev/null
+@@ -1,10 +0,0 @@
+-[unit]
+-description = "Audio multiplexer"
+-requires_weak = [
+-    "00_base.target",
+-]
+-
+-[service]
+-cmd = "audiod"
+-type = { scheme = "audio" }
+-priority = -20
+-- 
+2.53.0
+

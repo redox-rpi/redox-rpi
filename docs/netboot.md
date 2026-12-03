@@ -25,7 +25,7 @@ address, so you build them on your own server.
   **Enter** there (see Limits).
 
 In the commands below, `<server-ip>` is your build server's LAN address,
-`/srv/tftp` the directory it serves. Our own setup uses `192.168.178.120`.
+`/srv/tftp` the directory it serves.
 
 The network boot image (`config/raspi3bp.toml`) also contains `devshd`, a
 remote shell on port 2323 without encryption or extra password (it runs
@@ -85,6 +85,27 @@ changes, run `scripts/netboot.sh` with the new one and make a new card.
 
 `boot.scr` fetches `redox/netboot.scr` from the server, so changes to the boot
 script also only need `scripts/netboot.sh`, not a new card.
+
+### Boot menu
+
+`netboot.scr` starts with a boot menu ([#243](https://github.com/redox-rpi/redox-rpi/issues/243),
+[`config/bootmenu.cmd`](../config/bootmenu.cmd)), on HDMI and serial: arrow
+keys and Enter on a USB keyboard or the serial console. After 3 seconds
+without a key it boots the default.
+
+| entry | network-boot card | card with Redox (`make-sdcard.sh --local`) |
+|---|---|---|
+| This SD card | – | default |
+| Network: `redox/` | default | yes |
+| Network: `stable/` | yes | yes |
+
+The first network entry is the directory the script came from, the second
+`stable/` (or `redox/` when the script came from `stable/`).
+`scripts/netboot.sh --menu-delay <s>` sets the wait; `0` skips the menu.
+Cards with Redox on them get the menu as their `boot.scr` (`boot-local.scr`
+from `netboot.sh`), so they no longer network-boot by accident. The menu needs
+a U-Boot with `bootmenu` (since #243); an older one on a card boots the
+default without showing it.
 
 ## What the Pi loads
 
@@ -153,6 +174,47 @@ Redox does not follow symlinks into another scheme. Mounting a RedoxFS
 partition by path and finding the data again after a reboot is tested in
 QEMU; the netboot card's own layout only on real hardware.
 
+### A Zero 2 W as a development system
+
+A Zero 2 W with the Ethernet HAT can run as a development system that
+keeps its files: the card holds only the boot files and a large data
+partition, and the image comes from the server on every boot. A new image
+on the server needs no new card, and the data partition is kept.
+
+- **Directory:** a directory of its own, for example `homenode-zero2w/`,
+  not the test Zero's `redox-zero2w/`, so a test that stages an image for
+  another Zero does not replace it.
+- **Card:** a network-boot card for that directory, with the data
+  partition sized to the card. RedoxFS does not grow, so the size is
+  chosen when the card is made: about 5 % below the card's nominal size,
+  because cards of the same nominal size differ. For a 32 GB card:
+
+  ```sh
+  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w \
+      --boot-size 32 --data-size 28900 --out build/homenode-zero2w.img
+  ```
+
+  A card of another size needs its own card image.
+- **Data:** Redox mounts the card's second partition at `/scheme/data`
+  at every boot. With experiment `pkg-persist` in the image,
+  `pkg-persist install <package>` installs onto the data partition and
+  copies the package back into `/` after every boot, also after an image
+  swap ([pkg-persist](../patches/experiments/pkg-persist/README.md)).
+- **A newer image:** build it with `--zero2w` (128 MiB at most) and the
+  experiments the system needs, for example `pkg-hold`, `pkg-repo` and
+  `pkg-persist`, then put it into the directory:
+
+  ```sh
+  scripts/netboot.sh --server <server-ip> --board zero2w \
+      --dir homenode-zero2w --tftp-dir /srv/tftp --image <harddrive.img>
+  ```
+
+  The Zero boots it on the next power cycle; `<dir>/manifest.toml` names
+  the build. To go back, run the same command with the older image.
+- **Tests** on such a Zero stage into its directory and put the
+  development image back afterwards. They never write or format the
+  card's data partition.
+
 ## Without SD card (firmware network boot)
 
 The Pi 3B+ boot ROM can network-boot by itself when there is no SD card in
@@ -183,20 +245,14 @@ command, since without a card there is no `boot.scr`.
 The boot ROM waits for a DHCP answer with "Raspberry Pi Boot" in it, which
 a home router does not send. dnsmasq adds it as a **proxy DHCP server** next
 to the router: it hands out no addresses and answers only PXE requests from
-Pi network adapters ([`config/dnsmasq-pxe-proxy.conf`](../config/dnsmasq-pxe-proxy.conf);
-change `dhcp-range` to your network). U-Boot and Redox send no PXE requests
-and are not affected. One-time setup on the build server:
-
-```sh
-sudo apt-get install -y dnsmasq-base
-sudo install -m 644 config/dnsmasq-pxe-proxy.conf /etc/redox-pxe-proxy.conf
-sudo install -m 644 config/redox-pxe-proxy.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now redox-pxe-proxy.service
-```
+Pi network adapters. U-Boot and Redox send no PXE requests and are not
+affected. What it needs (dnsmasq, for example): proxy mode for your network
+(`dhcp-range=<network>,proxy`), the boot service
+`pxe-service=0,"Raspberry Pi Boot"`, and TFTP pointing at the server
+running `tftpd-hpa` on `/srv/tftp`.
 
 To test: take the SD card out, power on, and watch
-`journalctl -fu redox-pxe-proxy -u tftpd-hpa`. The TFTP log shows which
+the logs of the proxy DHCP and TFTP services. The TFTP log shows which
 files the Pi asks for. If it asks for `<serial>/start.elf`, the files can go
 there instead with `--serial <serial>`, so each Pi gets its own.
 
@@ -251,35 +307,25 @@ measures make it fast:
 | HTTP, gzip (Mac over Wi-Fi) | 3.6 s |
 | HTTP, gzip (QEMU on the server) | 0.55 s |
 
-The HTTP server is a systemd user service on the build server:
-
-```ini
-# ~/.config/systemd/user/redox-http.service
-[Unit]
-Description=HTTP server for Redox network boot (/srv/tftp)
-
-[Service]
-ExecStart=/usr/bin/python3 -m http.server 8080 --directory /srv/tftp
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
-```sh
-systemctl --user enable --now redox-http.service
-sudo loginctl enable-linger "$USER"   # keep it running without a login
-```
+The HTTP server serves `/srv/tftp` on port 8080. Any static file server
+works if it meets the requirements in
+[build-host.md](build-host.md#what-the-http-server-serves) (no
+compression, no HTTPS redirect, `Content-Length`); for a quick test on
+your own machine, `python3 -m http.server 8080 --directory /srv/tftp`.
 
 ### SD card images for download
 
 SD card images to test, such as release candidates, go to
-`/srv/tftp/sdcard/` on the build server, not to anyone's own computer.
-The same HTTP server offers them at
-`http://homenodellm:8080/sdcard/<name>.img.xz`, so SwiftFlash
-(`SwiftFlashCLI`) or `curl` flashes them straight from there. Put the
-manifest (`<name>.img.manifest.toml`) and a `SHA256SUMS` next to each image.
-Name release candidates `redox-rpi-v<version>-rc<N>.img.xz`.
+`/srv/tftp/sdcard/` on the build server, not to anyone's own computer,
+always through `scripts/publish-sdcard.sh`
+([ci.md](topics/ci.md#image-server)): it names the file, writes the
+checksum, the card's `/.uuid` and `index.json`, and never overwrites. The
+same HTTP server offers them at
+`http://<server>:8080/sdcard/<name>.img.xz`, so SwiftFlash
+(`swiftflash source add redox http://<server>:8080/sdcard/`, then
+`sudo swiftflash redox:<family>`) or `curl` flashes them straight from
+there. Release candidates are family `redox-rpi`, version
+`v<version>-rc<N>`.
 
 ## Limits
 

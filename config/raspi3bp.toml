@@ -9,10 +9,8 @@ include = ["raspi3bp-sdcard.toml"]
 [general]
 # U-Boot loads the whole image into RAM, to at most 256 MiB
 # (scripts/netboot.sh). The live bootloader comes over the network, so the
-# EFI partition only needs to exist. 192 MiB leaves about 70 MB free in the
-# root filesystem (87 MB used in October 2026); every MiB less is less for
-# U-Boot to unpack and the bootloader to copy, and more RAM for Redox (#47).
-filesystem_size = 192
+# EFI partition only needs to exist.
+filesystem_size = 256
 efi_partition_size = 32
 
 [packages]
@@ -20,6 +18,8 @@ efi_partition_size = 32
 redoxfs = {}
 # Development shell over TCP port 2323 (tools/devshd), until SSH works.
 devshd = "source"
+# `socdump`: clock, PLL and GPIO registers, read-only (tools/socdump, #224).
+socdump = "source"
 
 # Mount the data partition of the network-boot SD card (scripts/make-sdcard.sh,
 # always the second partition) at /scheme/data. Fails harmlessly without it.
@@ -40,8 +40,13 @@ type = "oneshot"
 """
 
 # Start the development shell. Unencrypted: for the home network only.
+# Right after the network (11_): init starts one unit at a time and waits
+# for each oneshot, so as 90_ devshd waited behind audiod, the startup sound
+# and the data partition mount (60_data), about 40 s in QEMU without a data
+# partition, and for good when that mount hangs: network up, devshd never
+# listening (#217).
 [[files]]
-path = "/usr/lib/init.d/90_devshd.service"
+path = "/usr/lib/init.d/11_devshd.service"
 data = """
 [unit]
 description = "Development shell on TCP port 2323"

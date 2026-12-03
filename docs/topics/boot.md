@@ -10,21 +10,36 @@
 
 ## In progress
 
+- [#243](https://github.com/redox-rpi/redox-rpi/issues/243) U-Boot boot menu (this SD card, network
+  `redox/`, network `stable/`), branch `boot-menu`: the default boots after
+  3 s, so the Pi agent needs no key. QEMU: menu, defaults, entries chosen by
+  keys, and an older U-Boot booting the default all pass; network boot itself
+  cannot run in QEMU (no USB network driver for QEMU's card in our U-Boot).
+
+- [#47](https://github.com/redox-rpi/redox-rpi/issues/47) boot time, QEMU timeline of a direct boot and a
+  one-app initfs (2026-11-12, [boot-time.md](../boot-time.md)): login 10–11 s after kernel start
+  in QEMU, an app with the SD driver 2.4–2.9 s. The kernel's aarch64 debug lines (16.8 KB
+  before userspace, written byte by byte) cost about 1.4 s at 115200 baud on the Pi; not
+  yet confirmed on the Pi.
 - [#47](https://github.com/redox-rpi/redox-rpi/issues/47) boot time. After the bootloader: [PR #85](https://github.com/redox-rpi/redox-rpi/pull/85)
   (`boot-time`: bootloader wait 1 s, parallel init; login 21 s after reset
   instead of 33.7 s) and the USB session's PR #69 (`dwc2d-boottime`).
-  Before Redox (step 2), branch `boot-time-step2`: no U-Boot countdown
-  (2 s), U-Boot settings in `uboot.env` on the card (with `dtoverlay=mmc`
-  the card is `mmc 2`, so `CONFIG_ENV_FAT_DEVICE_AND_PART="2:1"`; no more
-  `Bad device specification mmc 0`), and a 192 MiB network-boot image
-  instead of 256 (64 MiB more RAM). Pi tests #134 (U-Boot, login
-  29.3–29.6 s instead of 33.5 s) and #142 (192 MiB, nano still installs)
-  passed. The firmware `boot_delay=0` is left out: no effect on the Pi.
-  The test Pi loads U-Boot from its SD card, so the new `u-boot.bin` only
-  takes effect there once it is copied onto that card. Image loaded to
-  kernel start is only 0.25 s shorter with 192 MiB (the gzip download
-  stays the same size); most of that time is the bootloader's 5 s mode
-  menu, and PR #85's bootloader
+  Before Redox, branch `boot-time-2`: no U-Boot countdown (2 s) and no
+  firmware `boot_delay` (1 s by default). QEMU: login 2–5 s sooner. The
+  test Pi loads firmware and U-Boot from its SD card (the TFTP serial
+  directory changed nothing, test #134), and U-Boot cannot save settings
+  there (`Bad device specification mmc 0`), so Pi test #134 now copies two
+  files onto the network-boot card at the card-swap visit of #18 and #72.
+  Branch `uboot-env` fixes the settings file: with `dtoverlay=mmc` the
+  card is `mmc 2`, not 0 (`CONFIG_ENV_FAT_DEVICE_AND_PART="2:1"`). In QEMU
+  with the firmware devicetree `saveenv` works and a value survives the
+  reboot; #134's `u-boot.bin` has both changes and also checks a value
+  saved from the network script. Also on the branch: the network-boot image is
+  192 MiB instead of 256 (71 MB free in QEMU; less to unpack and copy, more
+  RAM): Pi test #142 passed (2026-10-31), 64 MiB more RAM and nano still
+  installs, but image loaded to kernel start is only 0.25 s shorter
+  (8.18 s to 7.93 s), because the gzip download stays the same size. Most
+  of that time is the bootloader's 5 s mode menu; PR #85's bootloader
   patch (1 s instead of 5) is the bigger win once it is on main. Left as they are: U-Boot's USB start (2.8 s), the
   LAN7800 link (1.7 s) and the 43 MB image download (3.8 s; gzip is at its
   best, U-Boot has no zstd command).
@@ -48,8 +63,14 @@
   board MAC from the firmware's devicetree, pi-test, `/scheme/data`, and
   the FAT boot partition through `fatfsd`. The banner says `direct`
   instead of `netboot`. **PR [#183](https://github.com/redox-rpi/redox-rpi/pull/183)**
-  (firmware session). Open: the root runs from the 222 MiB live disk in
-  RAM, and updates go through the FAT partition (`rpi-update`, test #72).
+  (firmware session). The root runs from the 222 MiB live disk in
+  RAM, and updates go through the FAT partition (`rpi-update`, test #72);
+  with `make-sdcard.sh --direct --card-root` the root stays on the card
+  instead (partition 2) and the RAM stays free
+  ([#786](https://github.com/redox-rpi/redox-rpi/issues/786)); the data
+  partition comes last and `growfs` extends it to the end of the card on
+  the first boot ([#24](https://github.com/redox-rpi/redox-rpi/issues/24)), but
+  `rpi-update` then replaces only the kernel and the initfs.
 - FAT boot partition from Redox (#15): `redox-fatfs2` on branch
   `fw-direct-boot` replaces the unmaintained `redox-fatfs`. Its daemon
   `fatfsd` serves a FAT partition as a scheme, built on the `fatfs` crate
@@ -64,7 +85,7 @@
   and `rpi-fb`). The direct-boot FAT has two slots, `kernel8.img` +
   `initramfs` and `kernel8-b.img` + `initramfs-b`; the initramfs is the
   whole system. `rpi-update fetch` downloads a build from
-  `http://192.168.178.120:8080/update` (written by
+  `http://<build-server>:8080/update` (written by
   `scripts/publish-rpi-update.sh`) into the free slot and checks
   `SHA256SUMS`; `rpi-update try` sets the firmware's tryboot flag (mailbox
   tag `0x00038064` through `/scheme/rpi-firmware/property`) and reboots.
@@ -86,7 +107,7 @@
   stops it, without commit it stops after 120 s, a normal start leaves it
   alone.
 - Packages ([#44](https://github.com/redox-rpi/redox-rpi/issues/44), v0.5.0): `pkg` with our
-  own repository at `http://homenodellm:8080/pkg` (branch `pkg-repo`,
+  own repository at `http://<build-server>:8080/pkg` (branch `pkg-repo`,
   experiments `pkg-hold` and `pkg-repo`). The hold list keeps our patched
   packages (kernel, relibc, base, …) on our builds (Pi test #52 passed);
   pkgutils patch 0003 makes `pkg update` replace files at all (Pi test #73
