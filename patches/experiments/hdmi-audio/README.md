@@ -116,6 +116,12 @@ It can't check the HDMI path, since QEMU has none.
   read on VC4 too, at `0x38` of the HD block): on the 3B+ the hotplug bit
   stays 0 with a display connected, because its HPD line goes to the
   firmware's GPIO expander (Test 757).
+- **Base `0004`, follow a pixel clock change** (#886, #543 step 4): once
+  a second the driver reads the pixel clock again (PLLH on VC4, the PHY on
+  vc5) and, when it changes, writes CTS for the new clock, so a mode
+  switch after boot (rpi-fbd or the desktop to the monitor's mode, a
+  monitor plugged in later) keeps the sound at its rate. `stats` shows
+  `pixel_changes`.
 
 `0001` adds `bcm2835-hdmiaudiod` to `INITFS_BINS` (built) and to
 `PI_ROOT_BINS` (installed to `/usr/bin`, base 0156) in the base
