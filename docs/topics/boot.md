@@ -16,6 +16,11 @@
   keys, and an older U-Boot booting the default all pass; network boot itself
   cannot run in QEMU (no USB network driver for QEMU's card in our U-Boot).
 
+- [#47](https://github.com/redox-rpi/redox-rpi/issues/47) boot time, QEMU timeline of a direct boot and a
+  one-app initfs (2026-11-12, [boot-time.md](../boot-time.md)): login 10–11 s after kernel start
+  in QEMU, an app with the SD driver 2.4–2.9 s. The kernel's aarch64 debug lines (16.8 KB
+  before userspace, written byte by byte) cost about 1.4 s at 115200 baud on the Pi; not
+  yet confirmed on the Pi.
 - [#47](https://github.com/redox-rpi/redox-rpi/issues/47) boot time. After the bootloader: [PR #85](https://github.com/redox-rpi/redox-rpi/pull/85)
   (`boot-time`: bootloader wait 1 s, parallel init; login 21 s after reset
   instead of 33.7 s) and the USB session's PR #69 (`dwc2d-boottime`).
@@ -58,8 +63,14 @@
   board MAC from the firmware's devicetree, pi-test, `/scheme/data`, and
   the FAT boot partition through `fatfsd`. The banner says `direct`
   instead of `netboot`. **PR [#183](https://github.com/redox-rpi/redox-rpi/pull/183)**
-  (firmware session). Open: the root runs from the 222 MiB live disk in
-  RAM, and updates go through the FAT partition (`rpi-update`, test #72).
+  (firmware session). The root runs from the 222 MiB live disk in
+  RAM, and updates go through the FAT partition (`rpi-update`, test #72);
+  with `make-sdcard.sh --direct --card-root` the root stays on the card
+  instead (partition 2) and the RAM stays free
+  ([#786](https://github.com/redox-rpi/redox-rpi/issues/786)); the data
+  partition comes last and `growfs` extends it to the end of the card on
+  the first boot ([#24](https://github.com/redox-rpi/redox-rpi/issues/24)), but
+  `rpi-update` then replaces only the kernel and the initfs.
 - FAT boot partition from Redox (#15): `redox-fatfs2` on branch
   `fw-direct-boot` replaces the unmaintained `redox-fatfs`. Its daemon
   `fatfsd` serves a FAT partition as a scheme, built on the `fatfs` crate
@@ -74,7 +85,7 @@
   and `rpi-fb`). The direct-boot FAT has two slots, `kernel8.img` +
   `initramfs` and `kernel8-b.img` + `initramfs-b`; the initramfs is the
   whole system. `rpi-update fetch` downloads a build from
-  `http://192.168.178.120:8080/update` (written by
+  `http://<build-server>:8080/update` (written by
   `scripts/publish-rpi-update.sh`) into the free slot and checks
   `SHA256SUMS`; `rpi-update try` sets the firmware's tryboot flag (mailbox
   tag `0x00038064` through `/scheme/rpi-firmware/property`) and reboots.
@@ -96,7 +107,7 @@
   stops it, without commit it stops after 120 s, a normal start leaves it
   alone.
 - Packages ([#44](https://github.com/redox-rpi/redox-rpi/issues/44), v0.5.0): `pkg` with our
-  own repository at `http://homenodellm:8080/pkg` (branch `pkg-repo`,
+  own repository at `http://<build-server>:8080/pkg` (branch `pkg-repo`,
   experiments `pkg-hold` and `pkg-repo`). The hold list keeps our patched
   packages (kernel, relibc, base, …) on our builds (Pi test #52 passed);
   pkgutils patch 0003 makes `pkg update` replace files at all (Pi test #73
