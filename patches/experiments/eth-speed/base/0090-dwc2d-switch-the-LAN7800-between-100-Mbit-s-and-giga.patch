@@ -1,4 +1,4 @@
-From ed67f11b151121f9e0e0941b77ab203754ccd2a9 Mon Sep 17 00:00:00 2001
+From 390e38a325fb76b0c5fc0c75450459af6be7407b Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 17:59:09 +0100
 Subject: [PATCH] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit at
@@ -98,10 +98,10 @@ index 3968cdb8..e405d554 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index cf65252d..b8022501 100644
+index 43d462ef..8f8c7d09 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -148,10 +148,16 @@ impl UsbNet {
+@@ -149,10 +149,16 @@ impl UsbNet {
                      // The LAN7800 sets flow control from what the link
                      // partner advertised this time (#661).
                      let flow = match adapter {
@@ -122,7 +122,7 @@ index cf65252d..b8022501 100644
                          _ => String::new(),
                      };
                      println!("dwc2d: link {state} on the {name} at address {address}{flow}");
-@@ -478,6 +484,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+@@ -494,6 +500,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
  /// While this file exists, mouse and keyboard events are printed too (tests without a
  /// person); looked at with every rescan.
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
@@ -143,7 +143,7 @@ index cf65252d..b8022501 100644
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
  /// How long to wait for a device on a root port that is a USB socket (see
-@@ -704,6 +724,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -726,6 +746,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();
@@ -167,8 +167,8 @@ index cf65252d..b8022501 100644
 +                    }
 +                }
                  let mut cycled = Vec::new();
+                 let mut restart_request = false;
                  let t = Instant::now();
-                 if let Ok(request) = aside::cycle_request() {
 -- 
 2.53.0
 

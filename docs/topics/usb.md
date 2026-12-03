@@ -90,6 +90,23 @@
   182 MB/s), since QEMU finishes a chunk at once; the real check is Pi test
   #135, like for like against #71's image, no person needed.
 
+- [#835](https://github.com/redox-rpi/redox-rpi/issues/835) stuck controller. In test 189 the controller itself got stuck
+  (channels that do not halt, every request timing out). Branch
+  [`usb-restart`](https://github.com/redox-rpi/redox-rpi/tree/usb-restart)
+  (on `usb-hub-drop`), experiment `dwc2d-restart` (`0084`): after four
+  timeouts in a row dwc2d logs the registers, resets the controller, powers
+  the root port and finds the devices again (up to 5 tries, 10 s apart).
+  **Pi 191: forced restarts recover**; a real stall did not come in 6
+  downloads.
+  The same stall came back after hours on the Zero 2 W (#835): base
+  `0154` replaces the experiment. It waits for every timed-out channel to
+  halt, counts timeouts per device, restarts a stuck controller with a
+  growing pause (2 s up to 5 minutes, never giving up, one summary line per
+  minute), and switches the hub port of a single stuck device off and on
+  (3 tries, then dropped until replugged). Counts in `/tmp/dwc2d-wakeups`
+  (line `usb`); test hooks `restart` and `stall ...` in `/tmp/dwc2d-cycle`.
+  Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
+
 ## Next
 
 - Pi tests of USB sticks and card readers: rows #50 and #71, one image,
