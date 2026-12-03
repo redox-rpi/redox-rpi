@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check several USB keyboards and pointers at once in dwc2d (base 0101,
+# Check several USB keyboards and pointers at once in dwc2d (base 0160,
 # #450) in QEMU: two keyboards, a mouse and a tablet behind QEMU's hub, each
 # on a host channel of its own; typing and pointer events with all of them
 # plugged in; unplugging one frees its channel for the next device; a sixth

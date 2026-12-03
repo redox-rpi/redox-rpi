@@ -1,4 +1,4 @@
-From 6d87c122b63354e318b5eb45370e96b4c6b7df59 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 08:16:57 +0000
 Subject: [PATCH] dwc2d: USB joysticks and gamepads as controller events (#320)
@@ -21,20 +21,23 @@ Pi row 416 with the DragonRise pad (0079:0011):
   asked again, up to three times, as Linux asks only after
   SET_CONFIGURATION. Each step is printed.
 
+Rebased on the polling of #787/#798: a pad is polled like a mouse, at
+the full rate while a button or the cross is held.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/dwc2d/src/hidreport.rs | 621 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/hidreport.rs | 627 +++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/main.rs      |   1 +
- drivers/usb/dwc2d/src/mouse.rs     | 300 ++++++--------
- 3 files changed, 754 insertions(+), 168 deletions(-)
+ drivers/usb/dwc2d/src/mouse.rs     | 303 ++++++--------
+ 3 files changed, 762 insertions(+), 169 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/hidreport.rs
 
 diff --git a/drivers/usb/dwc2d/src/hidreport.rs b/drivers/usb/dwc2d/src/hidreport.rs
 new file mode 100644
-index 00000000..96308ddd
+index 00000000..1c3e63bd
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/hidreport.rs
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,627 @@
 +//! HID report descriptors (HID 1.11, 6.2.2) and gamepad reports. No
 +//! hardware here, so it is tested on the build host
 +//! (`rustc --edition 2021 --test hidreport.rs`).
@@ -410,6 +413,12 @@ index 00000000..96308ddd
 +        Pad { layout, axes, buttons: 0, dpad: [false; 4], cross }
 +    }
 +
++    /// Whether a button or the cross is held: the pad is then polled at
++    /// the full rate, as a mouse with a button down.
++    pub fn held(&self) -> bool {
++        self.buttons != 0 || self.dpad.contains(&true)
++    }
++
 +    /// The events for one report (with its report ID byte, if any).
 +    pub fn update(&mut self, report: &[u8]) -> Vec<PadEvent> {
 +        let mut events = Vec::new();
@@ -657,10 +666,10 @@ index 00000000..96308ddd
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 402a7a35..674731ce 100644
+index cf65252d..34630062 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -20,6 +20,7 @@ mod dwc2;
+@@ -21,6 +21,7 @@ mod wakeups;
  mod ecm;
  mod enumerate;
  mod hid;
@@ -669,10 +678,10 @@ index 402a7a35..674731ce 100644
  mod mouse;
  mod regs;
 diff --git a/drivers/usb/dwc2d/src/mouse.rs b/drivers/usb/dwc2d/src/mouse.rs
-index 4704ac59..49089ec7 100644
+index f9e81567..81ff5b62 100644
 --- a/drivers/usb/dwc2d/src/mouse.rs
 +++ b/drivers/usb/dwc2d/src/mouse.rs
-@@ -1,19 +1,25 @@
+@@ -1,20 +1,26 @@
 -//! USB mice and tablets (HID): polled on their interrupt endpoint, movement,
 -//! buttons and the wheel go to inputd like those of usbhidd.
 +//! USB mice, tablets, joysticks and gamepads (HID): polled on their
@@ -696,12 +705,13 @@ index 4704ac59..49089ec7 100644
 +use orbclient::{ButtonEvent, ControllerAxisEvent, ControllerButtonEvent, MouseEvent, MouseRelativeEvent, ScrollEvent};
  
  use crate::dwc2::{Dwc2, Error, Phase, Speed};
+ use crate::hid::InterruptPoll;
  use crate::enumerate::{Bus, Device};
 +use crate::hidreport::{self, Field, Pad, PadEvent, PadLayout, PAGE_BUTTON, PAGE_GENERIC_DESKTOP, USAGE_WHEEL, USAGE_X, USAGE_Y};
  use crate::regs::*;
  
  const CLASS_HID: u8 = 0x03;
-@@ -32,49 +38,13 @@ const REQ_SET_PROTOCOL: u8 = 0x0B;
+@@ -33,48 +39,12 @@ const REQ_SET_PROTOCOL: u8 = 0x0B;
  const PROTOCOL_BOOT: u16 = 0;
  const PROTOCOL_REPORT: u16 = 1;
  
@@ -714,7 +724,6 @@ index 4704ac59..49089ec7 100644
  /// The host channel for mouse reports; the keyboard uses 3, USB sticks 4
  /// and 5.
  const CHANNEL: usize = 6;
- const POLL_INTERVAL: Duration = Duration::from_millis(10);
 -/// The largest report read; mice send 3 to 8 bytes.
 +/// The largest report read; mice and gamepads send 3 to 8 bytes.
  const REPORT_MAX: usize = 64;
@@ -1023,8 +1032,8 @@ index 4704ac59..49089ec7 100644
 +    first_report: bool,
      input: Input,
      next_poll: Instant,
-     /// Print every event (tests without a person).
-@@ -379,9 +315,15 @@ impl Mouse {
+     poll: InterruptPoll,
+@@ -380,9 +316,15 @@ impl Mouse {
          let input = Input::new()
              .inspect_err(|err| println!("dwc2d: cannot open the input scheme: {err}"))
              .ok()?;
@@ -1040,7 +1049,17 @@ index 4704ac59..49089ec7 100644
              buf: Dma::new([0; REPORT_MAX]).expect("dwc2d: DMA allocation failed"),
              pid: PID_DATA0,
              buttons: [false; 3],
-@@ -428,7 +370,28 @@ impl Mouse {
+@@ -404,7 +346,8 @@ impl Mouse {
+     pub fn poll(&mut self) -> Duration {
+         let now = Instant::now();
+         if now >= self.next_poll {
+-            let interval = self.poll.interval(self.f.tt.is_some(), self.buttons.contains(&true));
++            let held = self.buttons.contains(&true) || self.pad.as_ref().is_some_and(Pad::held);
++            let interval = self.poll.interval(self.f.tt.is_some(), held);
+             self.next_poll = crate::hid::next_poll_after(self.next_poll, now, interval);
+             self.poll_now();
+         }
+@@ -431,7 +374,28 @@ impl Mouse {
      }
  
      fn update(&mut self, report: &[u8]) {
@@ -1070,7 +1089,7 @@ index 4704ac59..49089ec7 100644
          let data = match layout.report_id {
              Some(id) if report.first() != Some(&id) => return,
              Some(_) => &report[1..],
-@@ -464,7 +427,8 @@ impl Mouse {
+@@ -467,7 +431,8 @@ impl Mouse {
  
      fn send(&mut self, event: orbclient::Event, what: std::fmt::Arguments) {
          if self.log {
@@ -1080,6 +1099,3 @@ index 4704ac59..49089ec7 100644
          }
          let _ = self.input.write_event(event);
      }
--- 
-2.53.0
-
