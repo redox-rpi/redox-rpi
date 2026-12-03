@@ -29,8 +29,8 @@ scripts/build-image.sh --zero2w --experiment wifi-sdio   # Pi Zero 2 W
   firmware over the SDPCM/BCDC control channel for `ver` and
   `cur_etheraddr`.
 - base `0113`: then it loads the regulatory data (CLM blob), brings the
-  radio up, scans and lists the networks (BSSID, channel, dBm, security,
-  name). With `/etc/net/wifi`:
+  radio up, scans and lists the networks (channel and dBm; see `0116`).
+  With `/etc/net/wifi`:
 
   ```
   ssid=<network name>
@@ -69,6 +69,11 @@ scripts/build-image.sh --zero2w --experiment wifi-sdio   # Pi Zero 2 W
     the 43436 firmware only the chip can tell).
   - `wlan0` reports its link state: up after the join, then as the
     firmware's link events say, so netstack and dhcpd (#777) follow it.
+- base `0116`: the log names no networks. The scan list shows the number
+  of networks and each one's channel and dBm; the join prints `joining
+  <ssid>`, `link up (<bssid>)` and `joined <ssid>`. `bcm2835-sdiod debug`
+  (alone or with `standard` or `fw=<name>`) adds names, BSSIDs and
+  security, for a run at home, never for a report.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
