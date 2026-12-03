@@ -66,22 +66,23 @@ on the CPU into a dumb buffer.
 ## Step plan at a glance
 
 From the firmware's framebuffer to the GPU, each step on top of the one
-before. "Before" is the estimate written before any code, "Now" what
-QEMU showed by 2026-10-30 (details in the step sections, In progress and
-Effort below).
+before. "Before" is the estimate written before any code, "Now" the
+state on 2026-11-07 (details in the step sections, In progress, Effort
+and Later below).
 
 | Step | What | Before | Now | Left, new estimate |
 |---|---|---|---|---|
 | 1a | Firmware framebuffer: `rpi-fbd` gets its buffer, modes and EDID through the mailbox (`rpi-firmwared`), boot stub framebuffer for direct boot | 1–2 weeks | works in QEMU (`graphics-fb`) | Pi test #34; a few days of calendar time |
 | 1b | Double buffering by page flip: two screens in one buffer, the mailbox's virtual offset (tag `0x00048009`) shows the finished one; EDID polling, blanking | part of 1a | works in QEMU (`graphics-fb2`, patch `0026`); waiting for the vertical blank after a flip on `graphics-vsync` (patch `0036`, tag `0x0004800e`, falls back where the firmware lacks it, as in QEMU) | Pi tests #43 and #97. Missing: two screens at 1920x1080/1200 (need `gpu_mem` 32 or more, two 8–9 MiB screens); 1–3 days with Pi tests |
 | 2a | DMA blits: the copy to the screen by the DMA controller | 2–4 weeks | prototype in QEMU (`graphics-fb3`) | Pi test #44 decides if it pays; cached dumb buffers need cache maintenance from user space (kernel, DMA plan #21); a few days |
-| – | Desktop: Orbital on `rpi-fbd`, keyboard, terminal, mouse | not planned | works in QEMU (`graphics-gui`, `graphics-gui-mouse`) | Pi test #54 and the mouse test; faster terminal is upstream work |
-| 2b | Own display driver (VC4 HVS, pixel valves, HDMI): real hotplug, hardware planes and cursor, modes without the firmware | 2–3 months | not started | unchanged; no template in Redox, debugging on the Pi with someone at the screen (the NanoKVM helps) |
-| 3 | 3D with the V3D (OpenGL ES 2.0 through Mesa `vc4`) | 6+ months | not started | unchanged; needs render nodes and buffer sharing in upstream Redox first |
+| – | Desktop: Orbital on `rpi-fbd`, keyboard, terminal, mouse | in v0.4.0 as a beta | optional in the release image ([#255](https://github.com/redox-rpi/redox-rpi/pull/255), experiment [`desktop`](https://github.com/redox-rpi/redox-rpi/blob/desktop-console/patches/experiments/desktop/README.md)): boots to the console, `desktop` on the logged-in console starts Orbital on VT 3 for that user without a second login, Super+F2 back, "Quit desktop" in the launcher ends it and returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)); Pi tests 287, 288 | real keyboard and mouse with a person; slow editor and window drag (beta limits in the README); faster terminal is upstream work |
+| 2b | Own display driver [`vc4d`](https://github.com/redox-rpi/vc4d) (VC4 HVS, pixel valves, HDMI): real hotplug, hardware planes and cursor, modes without the firmware ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)) | 2–3 months | HVS part runs on the Pi (vc4d stage 1, draft [vc4d#1](https://github.com/redox-rpi/vc4d/pull/1), branch `graphics-vc4d`, experiment `vc4d`; Pi tests 220a, 256, 259, 276): primary plane scanned out directly, 64x64 hardware cursor, the firmware's mode | pixel valves, HDMI, EDID, modes, vertical blank; windows as planes need Orbital changes; noise bands on HDMI seen at #275, cause open (see Later) |
+| 3 | 3D with the V3D (OpenGL ES 2.0 through Mesa `vc4`) | 6+ months | no code (vc4d stage 2) | unchanged; needs render nodes and buffer sharing in upstream Redox first |
 
 Steps 1 and 2a went fast because Redox had a template for every part and
-the firmware does the HDMI work; 2b and 3 have neither, so their
-estimates stand.
+the firmware does the HDMI work. The HVS part of 2b went fast too, because
+it keeps the firmware's mode; the rest of 2b and step 3 have no template,
+so their estimates stand.
 
 ## Step 1: a firmware framebuffer driver
 
@@ -226,7 +227,7 @@ Branch [`graphics-fb`](https://github.com/redox-rpi/redox-rpi/tree/graphics-fb)
   checks need a person and wait for another visit.
 - **Branch [`graphics-fb2`](https://github.com/redox-rpi/redox-rpi/tree/graphics-fb2)**
   (on `graphics-fb`, so #34 stays as queued), patch `0026`, works in QEMU
-  (`v0.3.0-dev-179-gc7d38dd+xb2e2`, homenodellm
+  (`v0.3.0-dev-179-gc7d38dd+xb2e2`, the build server
   `~/redox-rpi-graphics/keep/`):
   - **EDID polling** every 5 seconds: a monitor that comes or goes is
     logged and clients get a hotplug event. It does not give the monitor a
@@ -319,55 +320,38 @@ Branch [`graphics-fb`](https://github.com/redox-rpi/redox-rpi/tree/graphics-fb)
 
 ## Next
 
-- **Draft PR [#113](https://github.com/redox-rpi/redox-rpi/pull/113)**
-  (branch `rpi-fb-pr`): experiments `rpi-fb` and `orbital` on current
-  main, the base patches renumbered to `0060`–`0067` (main now uses
-  `0024`–`0037` for default patches), kernel `0049`. Builds and runs in
-  QEMU on main (`v0.3.0-dev-560-g475be97+x4af4`); ready once #116 boots
-  2–3 and #130 pass.
-- **rpi-fb towards a PR:** Pi test #116 (serial only, Pi test agent)
-  judges `rpi-fbd` from the boot log, the `RPI_FB_BENCH` numbers,
-  `drawbench` and the vsync line, without a screen. If it passes, a draft
-  PR from `graphics-vsync` brings experiment `rpi-fb` (patches `0024`–
-  `0029`, `0036`) and experiment `orbital` (a config file) to main, still
-  as experiments, not default; the report goes into the PR. Making
-  `rpi-fbd` the default waits for the screen visit (#34, #43, #44, then
-  #54 with #108), which checks what the screen shows.
-  Known limit for the PR: at 1824x984 (the NanoKVM's mode) the Pi logged
-  `dumb buffer 1824x984 in normal memory: Out of memory` with 591 MB
-  free. The cause is the kernel: its page allocator hands out at most 4
-  MiB of physically contiguous memory (11 orders), however much is free,
-  so any dumb buffer above 4 MiB (1824x984 is 7 MiB) falls back to CPU
-  blits. Kernel patch `0049` (branch `graphics-dma-order`) raises it to
-  16 MiB; in QEMU the 1824x984 buffers then get DMA blits. On the Pi (#130)
-  the DMA test blit at start failed (`test blit of 2 rows moved 4`, while
-  #116 got 3 with the same code), so the DMA path was not reached; the
-  allocator change itself ran without trouble. Likely cause: "zeroed" DMA
-  memory that is not zero, because the kernel clears it through a cached
-  mapping and the driver reads it uncached. Patch `0068` clears the test
-  buffer itself and logs what was there; Pi test #138
-  (serial only). Boots 2–3 of #116 set `RPI_FB*` through
-  `cmdline.txt` (patch `0037`), which needs the user's OK for the shared
-  file in `/srv/tftp/`.
-- Pi test #34; the stub framebuffer on the Pi with #18 (direct boot).
-- Pi test #43 (`graphics-fb2`) right after #34: monitor turned on after
-  boot (is `monitor connected` logged?), and double buffering at 1280x720.
-- Pi test #44 (`graphics-fb3`), same visit: the DMA row count and the
-  benchmark, CPU against DMA. If DMA wins, cached dumb buffers with cache
-  maintenance (DMA plan step 2, a kernel change) are the next gain.
-- Pi test #54 (`graphics-gui`), same visit: Orbital on the real screen,
-  login to desktop time, frame rate with `drawbench`, terminal speed,
-  memory. With the NanoKVM most screen checks need no person.
-- For a usable desktop: the USB mouse works in QEMU (`usb-mouse` on
-  `usb-hotplug`, #48, keyboard and mouse at the same time); next is the
-  Pi test with a mouse (the NanoKVM's USB can be one) and then `usb-mouse`
-  and the graphics branches on main once their Pi tests pass.
+Updated 2026-11-24. Maintainer decision, 2026-11-24: the Pi 400 graphics
+drivers come first, next to bug fixes. The plan has five work packages, in
+this order (each an issue under redox-rpi/vc4d#8):
+
+1. **G1, [#667](https://github.com/redox-rpi/redox-rpi/issues/667): vc4d
+   (HVS5) as the display driver of the Pi 400 image**, instead of
+   `rpi-fbd`: experiment `vc4d` on main, flips on the vertical blank
+   interrupt instead of a timer, the cursor plane and a dragged window on an
+   overlay plane in Orbital, plus #449 and #599. On the BCM2835 the firmware
+   takes the HVS interrupts and clears their status bits (found on
+   2026-11-10), so the vertical blank comes from pixel valve 2 if the
+   firmware leaves that one alone; vc4d's `irq probe` log lines answer it.
+2. **G2, [#668](https://github.com/redox-rpi/redox-rpi/issues/668):
+   asynchronous `v3dd`**: fences, a job queue, one address space per client,
+   a binary interface like the Linux v3d ioctls.
+3. **G3, [#669](https://github.com/redox-rpi/redox-rpi/issues/669): OpenGL ES
+   through Mesa's v3d driver.** The build spike passed: `v3d_dri.so`
+   builds against relibc with three small patches (branch `mesa-v3d-spike`).
+   What is left is the winsys on top of G2.
+4. **G4, [#670](https://github.com/redox-rpi/redox-rpi/issues/670): Orbital
+   composes on the GPU.**
+5. **G5, [#671](https://github.com/redox-rpi/redox-rpi/issues/671): display
+   modes set by vc4d on the BCM2711** (EDID, HDMI PHY, the second port).
+
+Elsewhere: vc4d host tests in CI ([#271](https://github.com/redox-rpi/redox-rpi/issues/271))
+run in vc4d's own CI; the display stalls on the Zero 2 W are #563.
 
 ## Effort: estimate and what it took
 
 The estimates above were made before any code. What step 1 really took,
 in agent time on 2026-10-29 (from the commit times; one session, builds
-on homenodellm about 3 to 20 minutes each, QEMU runs 2 to 5 minutes):
+on the build server about 3 to 20 minutes each, QEMU runs 2 to 5 minutes):
 
 | Piece | Estimate | Took, to working in QEMU | Lines |
 |---|---|---|---|
@@ -431,9 +415,9 @@ the screen.
 - DMA blits beyond the prototype once #21's common DMA code and cache
   maintenance exist.
 - **`vc4d`, a VideoCore IV display and 3D driver ported from Linux `vc4`
-  ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)).** A plan,
-  no code, no milestone yet. It replaces steps 2b and 3 above, in three
-  stages:
+  ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)).** Stage
+  (a) has code and runs on the Pi (below); (b) and (c) have no code. No
+  milestone yet. It replaces steps 2b and 3 above, in three stages:
   - (a) display only: `vc4d` programs the HVS and replaces `rpi-fbd`;
     pointer and windows as hardware planes, so moving them copies
     nothing. The first and smallest stage, and most of the gain for a 2D
@@ -496,10 +480,81 @@ the screen.
   shares of a full core, not the cost of a move. The next measurement
   is on the desktop after login (no orblogin), and dragging a window.
   The rpi-fbd boot failed twice: right after `pointer-bench` started,
-  `cputop` returned at once and `pointer-bench` wrote nothing (being
-  looked at). `vc4shot` could not map the buffers (Redox allows no
+  `cputop` returned at once and `pointer-bench` wrote nothing (explained
+  by row 259, below). `vc4shot` could not map the buffers (Redox allows no
   physical mapping of RAM); since vc4d `5ec9079` vc4d writes the
   picture itself on request.
+
+  **Desktop and window drag, 2026-11-06 (row 259, no person):** logged
+  in as `user` (pointer-bench types Enter), a terminal open (Super+t),
+  then 60 pointer moves/s, then a drag of the terminal window with Super
+  held. Share of one core:
+
+  | | vc4d | rpi-fbd | vesad |
+  |---|---|---|---|
+  | idle, orbital | 0.3 % | 0.2 % | 0.2 % |
+  | moving, orbital | 1.7 % | (failed sample) | 1.5 % |
+  | moving, display daemon | vc4d 0.3 % | – | vesad 0.4 % |
+  | drag, orbital | (failed sample) | 90.9 % | 89.4 % |
+  | drag, display daemon | – | rpi-fbd 7.6 % | vesad 10.2 % |
+
+  So pointer moves on the desktop are cheap with every driver. The 92–100 %
+  core of row 256 was orblogin alone: Orbital passes every move to the
+  window under the pointer, and orblogin repaints its whole window
+  (with its full-screen background) for each one. With a hardware cursor
+  Orbital itself only moves the cursor plane (vc4d builds one display
+  list per move). A window drag is the expensive case: Orbital redraws
+  the window and what it uncovers in software, about 90 % of a core.
+  The cursor plane does not help there; a plane per window (step 2)
+  would. Two samples (vc4d drag, rpi-fbd moving) failed as in row 256:
+  `cputop` printed `0.0 s`, because `sleep` came back early right after
+  `pointer-bench` started in the background. It is not a display driver
+  failure: rpi-fbd ran `pointer-bench 5` cleanly (`300 moves in 5.0 s`).
+  cputop now sleeps until the round time has passed (branch
+  `cputop-full-sleep`). `vc4shot` worked on the Pi (both planes, cursor
+  with alpha) and shows no side bars and no top bar, so the bars seen in
+  row 220 come from the HDMI or NanoKVM side, not from vc4d's planes.
+
+  **Noise bands, 2026-11-07 (rows 275 and 276):** at the desktop visit
+  (#275) the lower half of the HDMI picture showed bands of noise, with
+  the desktop faintly showing through, on the NanoKVM and on a monitor.
+  A normal boot and the firmware framebuffer (no vc4d) do not show them,
+  so they come with vc4d, while vc4shot of the same buffer was clean. So
+  the black bars of row 220 may also not be the NanoKVM's. Row 276
+  (experiment `vc4d-diag`: HVS errors every second, buffer contiguity,
+  display list checks) found the HVS side clean while typing and
+  dragging: no underrun, all buffers contiguous, the channel always on
+  vc4d's list. Nobody watched the screen in that run, so it is open
+  whether the bands showed; the next step is the same run with someone
+  at the screen.
+
+## Pi 4 and Pi 400 (BCM2711): what `vc4d` would need
+
+Written 2026-11-17 for the Pi 400 desktop target (December), from Linux v6.12
+`drivers/gpu/drm/vc4/` (`vc4_hvs.c`, `vc4_regs.h`, `vc4_hdmi_regs.h`) and
+the BCM2711 devicetree. Not tested on the board yet.
+
+**Today:** the Pi 400 console on HDMI 0 goes through the framebuffer that U-Boot hands over (UEFI GOP) to `vesad` and `fbcond`, the same as on the 3B+ ([#304](https://github.com/redox-rpi/redox-rpi/issues/304)). Orbital and the desktop can run on that framebuffer unchanged, with no `vc4d`, at CPU speed. So the December desktop doesn't depend on `vc4d`. `vc4d` on the Pi 400 is the speed step after it.
+
+The BCM2711 has VideoCore VI. Linux drives it with the same `vc4` driver, marked "vc5" (`is_vc5`, `brcm,bcm2711-*` compatibles). The differences that matter for `vc4d`:
+
+| Part | BCM2835/7 (3B+, today) | BCM2711 (Pi 4/400) | What `vc4d` needs |
+|---|---|---|---|
+| HVS | `brcm,bcm2835-hvs`, display list memory at 0x2000 | `brcm,bcm2711-hvs` (HVS5), display list memory at 0x4000 (`SCALER5_DLIST_START`) | a second register layout (`SCALER5_*`): `DISPCTRLX` width/height fields, background, interrupt bits |
+| Plane words | `CTL0`, `POS0`, `POS2` (vc4 layout) | `SCALER5_CTL0` (pixel format in bits 4:0, alpha and RGB expand, unity), `SCALER5_POS2` (width 12:0, height 28:16), alpha in `CTL2` | `vc4-hvs::display_list` gets a vc5 variant; the host tests cover both |
+| Channels → outputs | 3 HVS channels, PV0–2, HDMI on PV2 | 3 HVS channels muxed to 5 pixel valves (`DISPECTRL` / `DISPCTRL` mux bits), HDMI 0 on PV2 and HDMI 1 on PV4 in Linux's tables | read the firmware's mux at takeover, like stage 1 reads its channel |
+| HVS clock | fixed by the firmware | Linux raises the core clock through the firmware for big modes (4K needs at least 550 MHz) | keep the firmware's mode first, so no clock change |
+| HDMI | one block plus PLLH | two HDMI controllers (`brcm,bcm2711-hdmi0/1`), each with its registers split over HDMI, DVP, PHY, RM, RAM, CSC and CEC blocks; a different PHY; pixel and HDMI clocks come from the firmware clock driver, not from PLLH writes | stage 3 (mode writing) needs a new HDMI part; the clocks through `rpi-firmwared` (mailbox clock tags) are simpler than PLLH on the 3B+ |
+| Addresses | peripherals at 0x3f000000, RAM bus alias 0xc0000000 | peripherals at 0xfe000000 (low peripheral mode), up to 8 GB RAM; the HVS reads only through `/soc` `dma-ranges` (the first 1 GB) | `soc_phys()` and `ram_bus_offset()` already read the devicetree; dumb buffers must come from below 1 GB |
+| V3D | V3D 2.x, OpenGL ES 2.0 (Mesa `vc4`) | V3D 4.2, a different GPU (Mesa `v3d`, OpenGL ES 3.1, Vulkan through `v3dv`) | stage b for the Pi 4 is a different driver (Linux `v3d`, Mesa `v3d`), not `vc4` |
+
+**Steps, as on the 3B+:**
+
+1. **HVS5 takeover with the firmware's mode** (the stage 1 equivalent): find the enabled channel and its pixel valve, write vc5 display lists with a primary and a cursor plane, and keep the screen-free self check and `vc4shot`. About the size of stage 1 again, mostly the vc5 list encoding and the register layout, with host tests first. QEMU `raspi4b` has no HVS, so `VC4D_FAKE` covers everything but the picture.
+2. Windows as planes, page flips and vertical blank: the same code as on the 3B+, once it exists there.
+3. Modes and HDMI (the stage 3 equivalent): a new HDMI part for the vc5 controllers; clocks through the firmware.
+
+**One gain the Pi 4 has over the 3B+:** V3D 4.2 does OpenGL ES 3.1, which is what wgpu's GL backend needs. With a `v3d` driver and Mesa `v3d`, COSMIC apps could draw on the GPU. That isn't possible on the 3B+ (OpenGL ES 2.0). That's months of work, after display step 1.
 
 ## License rule for `vc4d`
 

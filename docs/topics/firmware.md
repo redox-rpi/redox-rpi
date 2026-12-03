@@ -55,7 +55,7 @@
   which firmware clocks run (Pi tests #231, #232, #234; PR
   [#203](https://github.com/redox-rpi/redox-rpi/pull/203)). `dwc2d` idle
   wakeups: [#211](https://github.com/redox-rpi/redox-rpi/issues/211), USB
-  session, experiment `dwc2d-idle`, draft PR
+  session, base `0121` (from experiment `dwc2d-idle`, #693), draft PR
   [#212](https://github.com/redox-rpi/redox-rpi/pull/212). What wakes it:
   the 1 s hotplug rescan, the 10 ms keyboard poll, netstack's reads on each
   tick, and LAN7800 interrupts (SOF is already masked). The change rescans
@@ -91,6 +91,21 @@
   the `ipv6` experiment has to add its groups (Network). PR
   [#215](https://github.com/redox-rpi/redox-rpi/pull/215) saves about 6
   `dwc2d` wakeups/s (Pi test #245). Then EEE on the LAN7800 and gating clocks that run for nothing.
+
+- `socdump` ([#224](https://github.com/redox-rpi/redox-rpi/issues/224),
+  [tools/socdump](../../tools/socdump/README.md)): a
+  read-only tool that decodes the PLLs, clock manager clocks and GPIO pins
+  (BCM2837 table; chip, address and crystal come from the devicetree) and
+  compares the rates with `/scheme/rpi-firmware/clocks` (`socdump check`).
+  Real Pi (test #261): ARM, EMMC and UART match the firmware exactly; the
+  HDMI pixel clock reads 148.5 MHz (1080p60), the first reference value for
+  HDMI. `vpu`, `h264`, `isp` and `sdram` are driven by the firmware outside
+  the clock manager (`fw`). Reference dump in `tools/socdump/reference/`.
+  Steps 3 and 5 (branch `socdump-display`): `socdump display` decodes the
+  HVS channels and planes, the pixel valves and HDMI; `socdump diff`
+  compares two register dumps. Pi test row 337 took the 1080p display
+  reference; 720p waits for a card visit (`hdmi_mode` in the card's
+  `config.txt`).
 
 ## Bluetooth
 
@@ -139,7 +154,8 @@ throttling garbles it.
   minutes under load); show the measured ARM clock (tag `0x30047`) next to
   the requested one.
 - [#21](https://github.com/redox-rpi/redox-rpi/issues/21) a common DMA plan for the Pi, including the BCM2835 DMA
-  controller and the firmware's channel mask (milestone v0.4.0).
+  controller and the firmware's channel mask (milestone v0.4.0). Draft:
+  [topics/dma.md](dma.md) on branch `dma-plan`.
 - [#7](https://github.com/redox-rpi/redox-rpi/issues/7) power off, v0.5.0 or later (not needed for now).
 - Power domains, GPIO expander, DMA channel mask, display, VCHIQ
   ([wish list](../../ROADMAP.md#wish-list-help-wanted)).
