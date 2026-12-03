@@ -33,6 +33,14 @@ keys(list("password") + ["ret"]); time.sleep(4)
 # touch deyzü: with the German layout, US z gives y, y gives z, [ gives ü
 keys(["t", "o", "u", "c", "h", "spc", "d", "e", "z", "y", "bracket_left", "ret"])
 PY
+    # The desktop opens a welcome terminal with the focus (#814): Return
+    # closes it before tuxtype starts, so the menu keys reach tuxtype.
+    for _ in $(seq 400); do
+        tr -d "\r" < "$log" 2>/dev/null | grep -aq "^CLOSE-WELCOME" && break
+        sleep 1
+    done
+    sleep 5
+    python3 -c 'import socket,sys; m=socket.socket(socket.AF_UNIX); m.connect(sys.argv[1]); m.sendall(b"sendkey ret\n")' "$mon"
     for _ in $(seq 400); do
         [ "$(tr -d '\r' < "$log" | grep -ac "^loud_chunks")" -ge 2 ] && break
         sleep 1
@@ -58,6 +66,7 @@ PY
     --run "sleep 25" \
     --run "ls /home/root/deyz* | od -An -c" \
     --run "desktop --yes" \
+    --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
     --run "grep loud_chunks $H/stats" \
     --run "tuxtype --window --theme deutsch &> /tmp/tuxtype.log &" \
     --run "sleep 30" \
