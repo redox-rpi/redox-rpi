@@ -3,10 +3,9 @@
 # image: people install it with `pkg install tuxtype` (or
 # `pkg-persist install tuxtype` on network and direct boot), see README.md.
 
-[general]
-# The package build installs Tux Typing into its image; with the desktop
-# experiments that needs more than 256 MiB.
-filesystem_size = 384
+# No filesystem_size: the package build fits the default 256 MiB without
+# cosmic-apps-source (about 200 of 222 MB used), and 256 MiB is what the
+# Pi 3B+ network boot can unpack (scripts/netboot.sh).
 
 [packages]
 # From source with t4kcommon (recipes/games/tuxtype and
