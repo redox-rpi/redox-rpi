@@ -4,37 +4,34 @@ User docs, with examples: [docs/time.md](../time.md).
 
 ## State
 
-- The Pi has no battery-backed clock. `tools/timesync` (experiment
-  `timesync`, in v0.2.0) sets the time over NTP at boot; without a network
-  it falls back to the last saved time or the build time. Tested on the
-  Pi 3B+ and the Zero 2 W.
+- The Pi has no battery-backed clock. `tools/timesync` sets the time over
+  NTP at boot, in every image since #781; without a network it falls back
+  to the last saved time or the build time. It waits for the network
+  (default route, DNS with a timeout) and syncs again every hour with
+  `-d`. Tested on the Pi 3B+ and the Zero 2 W.
+- `timerd` runs commands at set times from cron-format timer files, with
+  catch-up after a restart, and waits for `timesync` (#22, PR #59).
+- Time zones: `/etc/localtime` with Europe/Berlin and UTC, `tm_zone`
+  CET/CEST (relibc `0012`), `timerd` in local time, in every image since
+  v0.7.0 (#46, PR #102, Pi test 95).
 
 ## In progress
 
-- [#22](https://github.com/redox-rpi/redox-rpi/issues/22) `timerd`: run
-  commands at set times from cron-format timer files, with catch-up after a
-  restart; waits for `timesync`. Branch `timerd`, experiments `timerd` and
-  `timerd-test` ([README](../../patches/experiments/timerd/README.md)).
-  The same branch makes `timesync` wait for the network (default route,
-  DNS with a timeout) and retry until a server answers. Pi tests #27
-  (`timerd`) and #41 (`timesync` with late DHCP) passed; pull request #59 (v0.4.0).
 - [#51](https://github.com/redox-rpi/redox-rpi/issues/51) `clock_settime`
   / `settimeofday` in relibc (patch `0011`) and `timesync -s` to set the
   clock by hand. Branch `clock-settime` (based on `timerd`); Pi test #66
   passed; merged with #98. Upstream relibc does not have it yet (#51 stays
   open, `waiting-upstream`), so `timesync -s` needs our patch.
-- [#46](https://github.com/redox-rpi/redox-rpi/issues/46) time zones:
-  `/etc/localtime` and zone files (package `zoneinfo`, Europe/Berlin and
-  UTC), relibc patch `0012` (`tm_zone` is CET/CEST), `timerd` in local
-  time and `timerd -t`. In every image since the maintainer decision of
-  2026-11-24 (v0.7.0); before that experiment
-  `timezone` ([README](../../patches/experiments/timezone/README.md)).
-  **Pi test 95 passed** (CET/CEST at both 2026 switches, no freeze in 20
-  minutes); pull request #102 (v0.5.0).
+- `timesync` checks NTP answers (origin time, leap indicator, stratum,
+  kiss-of-death) and uses the median of up to three servers: PR
+  [#875](https://github.com/redox-rpi/redox-rpi/pull/875) (replaces #135),
+  QEMU passed, Test 785.
+- [#859](https://github.com/redox-rpi/redox-rpi/issues/859) a Zero 2 W hung
+  after the first hourly sync; most likely the firmware's clock switch
+  (rpi-open-firmware #139), not timesync.
 
 ## Next
 
-- Move `timesync` from an experiment into the default images.
 - `date -s` on Redox: uutils' `date` has the setting turned off for Redox;
   with #51 it can call `clock_settime` (needs uutils built from source).
 
