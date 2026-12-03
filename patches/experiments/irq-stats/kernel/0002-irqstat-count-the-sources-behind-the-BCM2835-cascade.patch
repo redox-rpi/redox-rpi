@@ -1,4 +1,4 @@
-From 2d9a2862c5e2f8250ac650c448bf91bf56276a5d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 08:23:41 +0000
 Subject: [PATCH] irqstat: count the sources behind the BCM2835 cascade line
