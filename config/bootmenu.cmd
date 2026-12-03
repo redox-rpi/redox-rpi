@@ -8,19 +8,25 @@
 #
 # Variables (override in the environment):
 #   redox_dir           network directory of this script, with a trailing slash
-#   redox_menu_delay    seconds before the default boots (default 3,
-#                       -1 waits for a key, 0 skips the menu)
+#   redox_menu_delay    seconds before the default boots (-1 waits for a
+#                       key, 0 skips the menu). Default 3 on a card with
+#                       Redox on it, 0 on a network-only card: there the
+#                       menu has only network entries and nobody is
+#                       expected at the keyboard (#890). To get the menu
+#                       there: setenv redox_menu_delay 3; saveenv
 #   redox_menu_default  "card" or "net": the default where both exist
 #                       (default card)
 
 if test -z "${redox_menu_done}"; then
     setenv redox_menu_done 1
-    if test -z "${redox_menu_delay}"; then setenv redox_menu_delay 3; fi
 
     # The card U-Boot ran this script from, if it has the Redox bootloader.
     setenv redox_card
     if test -n "${devtype}" && test -e ${devtype} ${devnum}:${distro_bootpart} EFI/BOOT/BOOTAA64.EFI; then
         setenv redox_card ${devnum}:${distro_bootpart}
+    fi
+    if test -z "${redox_menu_delay}"; then
+        if test -n "${redox_card}"; then setenv redox_menu_delay 3; else setenv redox_menu_delay 0; fi
     fi
 
     if test "${redox_dir}" = stable/; then setenv redox_other redox/; else setenv redox_other stable/; fi
