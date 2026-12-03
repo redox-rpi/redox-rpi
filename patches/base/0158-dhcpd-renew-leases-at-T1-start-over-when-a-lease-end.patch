@@ -1,4 +1,4 @@
-From 609bc6d72b207568a74291c6c92c366f12342d8c Mon Sep 17 00:00:00 2001
+From ac0b015de1fc6dc49a03b8a21e02395d9375808d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 3 Dec 2026 16:41:23 +0000
 Subject: [PATCH] dhcpd: renew leases at T1, start over when a lease ends or
@@ -16,14 +16,18 @@ times, so no timer runs while nothing is due.
 testnetd, for the test: /tmp/testnetd.lease sets the lease time,
 /tmp/testnetd.dhcp = off or nak makes its DHCP server quiet or refuse
 every Request.
+
+Also: when the Request after an Offer gets a NAK or no answer, the
+address set for the Offer is removed again; before, it stayed on the
+interface without a lease.
 ---
- dhcpd/src/main.rs                     | 264 +++++++++++++++++++++++---
+ dhcpd/src/main.rs                     | 275 +++++++++++++++++++++++---
  drivers/net/testnetd/src/main.rs      |  23 ++-
  drivers/net/testnetd/src/responder.rs |  47 ++++-
- 3 files changed, 301 insertions(+), 33 deletions(-)
+ 3 files changed, 310 insertions(+), 35 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 3c12538..3f5f4f4 100644
+index 3c12538..ebf207c 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -121,12 +121,30 @@ struct Reply {
@@ -124,10 +128,13 @@ index 3c12538..3f5f4f4 100644
  
      // DHCP Message Type (Discover), End
      try_fmt!(
-@@ -342,25 +388,62 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<Lease, String>
-     let ack = receive(&socket, tid, &mac, 5, timeout, verbose)
-         .map_err(|e| format!("no ack: {e}"))?;
-     let router = ack.router.or(offer.router);
+@@ -339,28 +385,72 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<Lease, String>
+         println!("DHCP: {iface} sent Request");
+     }
+ 
+-    let ack = receive(&socket, tid, &mac, 5, timeout, verbose)
+-        .map_err(|e| format!("no ack: {e}"))?;
+-    let router = ack.router.or(offer.router);
 -    let mut dns = ack.dns.or(offer.dns);
 -    if let Some(d) = dns {
 -        if d[0] == 127 {
@@ -135,9 +142,18 @@ index 3c12538..3f5f4f4 100644
 -                println!("DHCP: {iface}: DNS {} is loopback, using 9.9.9.9", fmt_ip(d));
 -            }
 -            dns = Some([9, 9, 9, 9]);
--        }
++    let ack = match receive(&socket, tid, &mac, 5, timeout, verbose) {
++        Ok(ack) => ack,
++        Err(e) => {
++            // No lease after all (NAK or no answer): the address set for
++            // the offer goes again, with its routes.
++            let _ = set_iface_cfg_value(iface, "addr/rm", "\n");
++            return Err(format!("no ack: {e}"));
+         }
 -    }
 -
++    };
++    let router = ack.router.or(offer.router);
 +    let dns = usable_dns(iface, ack.dns.or(offer.dns), verbose);
      let domain = ack.domain.or(offer.domain);
 +    let times = renew_times(ack.lease_time.or(offer.lease_time), ack.t1.or(offer.t1));
@@ -153,14 +169,7 @@ index 3c12538..3f5f4f4 100644
 +        times,
 +    ))
 +}
- 
--    Ok(Lease {
--        addr: offer.yiaddr,
--        mask_len,
--        router,
--        dns,
--        domain,
--    })
++
 +/// Why a renewal did not work.
 +#[derive(Debug, PartialEq)]
 +enum RenewError {
@@ -169,7 +178,14 @@ index 3c12538..3f5f4f4 100644
 +    /// No answer, or no usable one: ask again until the lease ends.
 +    Other(String),
 +}
-+
+ 
+-    Ok(Lease {
+-        addr: offer.yiaddr,
+-        mask_len,
+-        router,
+-        dns,
+-        domain,
+-    })
 +/// Renews `lease` (RFC 2131 RENEWING, sent as broadcast like the first
 +/// exchange): a Request with the address in `ciaddr`. The ACK gives a new
 +/// lease time; router, name server and domain follow it where it has them.
@@ -204,7 +220,7 @@ index 3c12538..3f5f4f4 100644
  }
  
  /// Wired interfaces before Wi-Fi, then by name: eth0 before eth1 before wlan0.
-@@ -590,6 +673,22 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+@@ -590,6 +680,22 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
  /// After that, how often it asks again, without console lines.
  const RETRY: Duration = Duration::from_secs(30);
  
@@ -227,7 +243,7 @@ index 3c12538..3f5f4f4 100644
  /// An interface with a link but no lease yet.
  struct Waiting {
      /// When the link came up (or the interface appeared with one).
-@@ -609,15 +708,21 @@ impl Waiting {
+@@ -609,15 +715,21 @@ impl Waiting {
  
  /// One DHCP exchange. Failures are printed only with `-v`; `watch` says
  /// once when no answer came within `ANSWER_WITHIN`.
@@ -252,7 +268,7 @@ index 3c12538..3f5f4f4 100644
          }
          Err(err) => {
              if verbose {
-@@ -670,6 +775,20 @@ fn release(iface: &str, lease: &Lease) {
+@@ -670,6 +782,20 @@ fn release(iface: &str, lease: &Lease) {
      }
  }
  
@@ -273,7 +289,7 @@ index 3c12538..3f5f4f4 100644
  /// No lease is left: the name server goes back to the image's
  /// `/etc/net/dns` (what netstack starts with), the domain is cleared.
  fn clear_default(verbose: bool) {
-@@ -787,11 +906,16 @@ impl Events {
+@@ -787,11 +913,16 @@ impl Events {
  /// the name server goes back to the image's. While no link is up dhcpd
  /// blocks on netcfg's link events: no timer, no lines.
  ///
@@ -290,7 +306,7 @@ index 3c12538..3f5f4f4 100644
      let mut links: BTreeMap<String, bool> = BTreeMap::new();
      let mut default: Option<(String, Lease)> = None;
      let mut failed: BTreeSet<String> = BTreeSet::new();
-@@ -835,6 +959,7 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+@@ -835,6 +966,7 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
                  // maybe on another network.
                  Some(true) if !up => {
                      waiting.remove(&iface);
@@ -298,7 +314,7 @@ index 3c12538..3f5f4f4 100644
                      // The default route through it went with addr/rm; the
                      // comparison below moves it or clears the name server.
                      if let Some(lease) = leases.remove(&iface) {
-@@ -851,16 +976,73 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+@@ -851,16 +983,73 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
                  set_status(&mut status, &iface, "no link".into());
                  continue;
              }
@@ -375,7 +391,7 @@ index 3c12538..3f5f4f4 100644
                      let via = lease.router.map_or(String::new(), |r| format!(" via {}", fmt_ip(r)));
                      set_status(&mut status, &iface, format!("bound {}/{}{via}", fmt_ip(lease.addr), lease.mask_len));
                      leases.insert(iface, lease);
-@@ -896,7 +1078,8 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+@@ -896,7 +1085,8 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
                  }
              }
          }
@@ -385,7 +401,7 @@ index 3c12538..3f5f4f4 100644
      }
  }
  
-@@ -916,7 +1099,7 @@ fn main() {
+@@ -916,7 +1106,7 @@ fn main() {
      // `-i eth0`: one interface, one attempt, as dhcpd used to work.
      if let Some(iface) = iface {
          let result = dhcp(&iface, Duration::from_secs(30), verbose)
@@ -394,7 +410,7 @@ index 3c12538..3f5f4f4 100644
          if let Err(err) = result {
              eprintln!("dhcpd: {err}");
              process::exit(1);
-@@ -1037,6 +1220,33 @@ ipv6 = "slaac"
+@@ -1037,6 +1227,33 @@ ipv6 = "slaac"
          assert!(parse_reply(&reply(2, 7, mac.bytes, &[3, 200]), 7, &mac, false).is_some());
      }
  

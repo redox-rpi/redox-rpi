@@ -9,7 +9,9 @@
 # `/tmp/testnetd.dhcp` makes the server quiet (`off`) or refuse every
 # Request (`nak`). As in test-dhcpd-link.sh, testnetd becomes eth1 and a
 # second dhcpd runs with a configuration that names only eth1; its lines
-# go to the serial console.
+# go to the serial console. The boot dhcpd starts late in QEMU (20-60 s
+# after the login); the test waits for it before it writes the
+# configuration, or that dhcpd would read it and take eth1 as well.
 #
 # Needs an image from scripts/build-image.sh (default image).
 #
@@ -24,7 +26,8 @@ timeout=600
 N=/scheme/netcfg
 rc=0
 scripts/qemu-raspi3b.sh --test --timeout "$timeout" \
-    --run "sleep 5" \
+    --run "while test \$(ps | grep -c /usr/bin/dhcpd) = 0; sleep 1; end" \
+    --run "echo BOOT-DHCPD \$(ps | grep -c /usr/bin/dhcpd)" \
     --run "echo 20 > /tmp/testnetd.lease" \
     --run "echo '[interface.eth1]' > /etc/net/config.toml" \
     --run "echo 'ipv4 = \"dhcp\"' >> /etc/net/config.toml" \
@@ -59,6 +62,7 @@ fail=0
 check() { # <name> <extended regex on a whole line>
     if grep -aqE "^$2\$" <<< "$log"; then echo "pass  $1"; else echo "FAIL  $1 (no line matching $2)"; fail=1; fi
 }
+check "boot dhcpd running first"     "BOOT-DHCPD 1"
 check "lease"                         "UP-ADDR 10\.0\.9\.2/24"
 check "log: lease time and T1"        "DHCP: eth1 lease 20 s, renewal after 10 s"
 between="$(sed -n '/^RENEW-A$/,/^RENEW-B$/p' <<< "$log")"
