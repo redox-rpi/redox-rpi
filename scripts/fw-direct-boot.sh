@@ -31,7 +31,7 @@
 #   --boot-only  build nothing: boot the kernel8.img and initramfs already in
 #             --out (scripts/console-image.sh --test); implies --qemu
 #   --card-root  root filesystem on the card instead of in the initramfs;
-#             with --qemu the image's RedoxFS partition is the SD card
+#             with --qemu a copy of the whole image is the SD card
 
 set -euo pipefail
 
@@ -126,11 +126,12 @@ qemu=(qemu-system-aarch64 -M raspi3b -smp 4 -m 1024
     -kernel "$out/kernel8.img" -initrd "$out/initramfs" -dtb "$out/qemu.dtb"
     -display none -usb -device usb-kbd)
 if [ -f "$out/cmdline.txt" ]; then
-    # The card: the image's RedoxFS partition alone is enough, redoxfs finds
-    # it by its UUID. QEMU wants a power-of-two size for an SD card.
+    # The card: the whole image with its partition table, as on a card from
+    # make-sdcard.sh --direct --card-root; redoxfs finds the root partition
+    # by its UUID. The partition alone, with no table, is not found (#839).
+    # QEMU wants a power-of-two size for an SD card.
     [ -f "$image" ] || image="$out/harddrive.img"
-    read -r start sectors < <(partx -g -o START,SECTORS -n 3 "$image")
-    dd if="$image" of="$out/card.img" bs=512 skip="$start" count="$sectors" status=none
+    cp "$image" "$out/card.img"
     size=$(stat -c %s "$out/card.img"); card=1048576
     while [ "$card" -lt "$size" ]; do card=$((card * 2)); done
     truncate -s "$card" "$out/card.img"
