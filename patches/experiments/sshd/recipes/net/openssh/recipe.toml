@@ -1,17 +1,16 @@
 # Upstream's recipes/net/openssh with OpenSSH 10.6p1 instead of 10.5p1 (#190,
 # security fixes). Checked against the release notes' SHA256 and Damien
-# Miller's signature. build-image.sh puts this recipe in after it appended
-# the experiments' patches to upstream's one, so the list below names them
-# itself: exp-sshd-<file> is patches/experiments/sshd/recipes/net/openssh/
-# <file>.
+# Miller's signature. build-image.sh copies this recipe and the patches in
+# its folder under their own names into recipes/net/openssh, so the list
+# below names them itself: a new patch here must go into it too.
 [source]
 tar = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p1.tar.gz"
 blake3 = "5b27910392630fe98eaef74e2ed72ad3416e108ee4234f1be7228c681e515137"
 patches = [
     "redox.patch",
-    "exp-sshd-0001-sshd-auth-no-chroot-on-Redox.patch",
-    "exp-sshd-0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
-    "exp-sshd-0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
+    "0001-sshd-auth-no-chroot-on-Redox.patch",
+    "0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
+    "0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
 ]
 [build]
 template = "custom"

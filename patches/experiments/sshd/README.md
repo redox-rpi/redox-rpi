@@ -247,9 +247,9 @@ killed 4 `sshd-auth`, then `redoxfs`.
 `recipes/net/openssh/recipe.toml` replaces upstream's recipe with one for
 the 10.6p1 tarball (security fixes; SHA256 from the release notes,
 signature checked). Its build part is the same as upstream's. It lists the
-three patches above itself, because `build-image.sh` puts replaced recipes
-in after it appended the experiments' patches; a new patch here must also
-go into that list. `0002` is refreshed for 10.6p1, `0001` and `0003` apply
+three patches above itself: `build-image.sh` copies a folder with its own
+`recipe.toml` and its patches as a whole recipe, without adding them to
+the list. A new patch here must also go into that list. `0002` is refreshed for 10.6p1, `0001` and `0003` apply
 as they are.
 
 Privilege separation: configure finds `sendmsg`/`recvmsg` with
