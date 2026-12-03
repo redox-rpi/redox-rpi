@@ -23,6 +23,9 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
   mouse that stalls it, is gone in `patches/base/0124`.
 - `base/0022`: `usbhubd` tries a port status request again on the next
   pass instead of ending when one fails (pi-tests row 623).
+- `base/0030`: `hwd` starts from the root filesystem (#866). Base 0156
+  took it out of the initfs, and on the BCM2711 it is what starts `pcid`;
+  without it there was no `xhcid`, so no keyboard and no USB network.
 - The external-abort fix (#311) is on main as `patches/kernel/0051`.
 
 The root filesystem runs from RAM (`bootloader-live.efi`), as with network

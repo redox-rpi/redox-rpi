@@ -1,0 +1,296 @@
+From 12c12014039a0e59bc375490694b78d6310131c4 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 3 Dec 2026 12:05:00 +0000
+Subject: [PATCH] memory: out of memory protects init and scheme providers,
+ ends the largest other process
+
+redox-rpi#861: the out of memory kill fell on whichever process faulted,
+also the root redoxfs, and the system died. Now init (PID 1), the
+bootstrap (PID 0) and every process that provides a scheme are protected:
+
+- 1/64 of memory (4 to 32 MiB) is a reserve. Below it, a frame for an
+  unprotected process fails (it is ended as before, or a syscall gets
+  ENOMEM); a protected process still gets one.
+- When a protected process takes from the reserve, or finds no frame at
+  all, the kernel ends the unprotected process with the most private
+  resident pages, waits until its memory is back, and the access faults
+  again. Only with no victim left is a protected process ended.
+---
+ src/context/memory.rs |  12 +++-
+ src/memory/mod.rs     | 144 +++++++++++++++++++++++++++++++++++++++++-
+ src/scheme/mod.rs     |  10 +++
+ src/scheme/proc.rs    |   9 +++
+ 4 files changed, 170 insertions(+), 5 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 71789efc..b99f589d 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -10,7 +10,7 @@ use core::{
+     mem::ManuallyDrop,
+     num::NonZeroUsize,
+     ops::{Bound, Deref},
+-    sync::atomic::{AtomicU32, Ordering},
++    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+ };
+ use rmm::{Arch as _, FrameAllocator, FrameCount, PageFlush};
+ use smallvec::SmallVec;
+@@ -96,6 +96,12 @@ pub struct AddrSpaceWrapper {
+     pub inner: RwLock<L5, AddrSpace>,
+     pub tlb_ack: AtomicU32,
+     pub used_by: LogicalCpuSet,
++    /// Out of memory protection (redox-rpi#861): set for init and for every
++    /// process that provides a scheme (redoxfs, drivers, procmgr, ...). Such a
++    /// process may take frames from the reserve, and the out of memory killer
++    /// never chooses it as a victim. A fork gets a new address space, so it is
++    /// not inherited.
++    pub oom_protected: AtomicBool,
+ }
+ impl AddrSpaceWrapper {
+     pub fn new() -> Result<Arc<Self>> {
+@@ -103,6 +109,7 @@ impl AddrSpaceWrapper {
+             inner: RwLock::new(AddrSpace::new()?),
+             tlb_ack: AtomicU32::new(0),
+             used_by: LogicalCpuSet::empty(),
++            oom_protected: AtomicBool::new(false),
+         }))
+     }
+     pub fn acquire_read<'a>(
+@@ -1820,7 +1827,8 @@ impl Grant {
+                         // TODO: Omit the unnecessary subsequent add_ref call.
+                         let must_be_zero = true;
+                         let new_frame =
+-                            init_frame(RefCount::One, must_be_zero).expect("TODO: handle OOM");
++                            crate::memory::init_frame_unreserved(RefCount::One, must_be_zero)
++                                .expect("TODO: handle OOM");
+                         let src_flush = unsafe {
+                             src_mapper
+                                 .map_phys(src_page.start_address(), new_frame.base(), flags, 0)
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index 4598c0fe..7f88aad3 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -6,7 +6,7 @@ use core::{
+     num::NonZeroUsize,
+     ops::{AddAssign, Deref, DerefMut},
+     slice,
+-    sync::atomic::{AtomicU8, AtomicUsize, Ordering},
++    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+ };
+ 
+ use alloc::sync::Arc;
+@@ -506,7 +506,7 @@ impl RaiiFrame {
+     pub fn allocate() -> Result<Self, Enomem> {
+         let must_be_zero = true;
+ 
+-        init_frame(RefCount::One, must_be_zero)
++        init_frame_unreserved(RefCount::One, must_be_zero)
+             .map_err(|_| Enomem)
+             .map(|inner| Self { inner })
+     }
+@@ -1457,7 +1457,30 @@ pub fn page_fault_handler(
+     if address_is_user && (caused_by_user || is_usercopy) {
+         let mut token = unsafe { CleanLockToken::new() };
+         match context::memory::try_correcting_page_tables(faulting_page, mode, &mut token) {
+-            Ok(()) => return Ok(()),
++            Ok(()) => {
++                if OOM_RECLAIM.swap(false, Ordering::Relaxed) {
++                    oom_reclaim(&mut token);
++                }
++                return Ok(());
++            }
++            Err(PfError::Oom) if current_oom_protected() => {
++                // A protected process found no frame, not even in the reserve.
++                // End the largest unprotected process (or wait for the one
++                // being ended) and let the access fault again. Only when there
++                // is no victim left is the protected process itself ended
++                // (redox-rpi#861).
++                OOM_RECLAIM.store(false, Ordering::Relaxed);
++                if oom_reclaim(&mut token) {
++                    context::switch(&mut token);
++                    return Ok(());
++                }
++                kill_current_process("OUT OF MEMORY", &mut token);
++                if caused_by_kernel {
++                    stack.recover_and_efault();
++                    return Ok(());
++                }
++                crate::syscall::process::exit_this_context(None, &mut token);
++            }
+             Err(PfError::Oom) => {
+                 // Out of memory: end the process that faulted, not the kernel
+                 // (redox-rpi#644).
+@@ -1542,6 +1565,85 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
+     }
+ }
+ 
++/// The out of memory killer (redox-rpi#861). If a process it ended still
++/// holds its memory, wait for it. Otherwise end the unprotected process with
++/// the most private resident pages. Returns false when there is neither: no
++/// process is left that may be ended. Call it with no locks held.
++fn oom_reclaim(token: &mut CleanLockToken) -> bool {
++    let mut victim: Option<(usize, usize)> = None; // (pages, pid)
++    {
++        let mut seen: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
++        let mut contexts_guard = context::contexts(token.downgrade());
++        let (contexts, mut token) = contexts_guard.token_split();
++        for context_ref in contexts.iter() {
++            let context = context_ref.0.read(token.token());
++            let Ok(addr_space) = context.addr_space().cloned() else {
++                continue;
++            };
++            if context.oom_killed {
++                // Ended earlier, its memory is not back yet.
++                return true;
++            }
++            let pid = context.pid;
++            let skip = context.being_sigkilled
++                || addr_space.oom_protected.load(Ordering::Relaxed);
++            drop(context);
++            let key = Arc::as_ptr(&addr_space) as usize;
++            if skip || seen.contains(&key) {
++                continue;
++            }
++            seen.push(key);
++            let guard = addr_space.acquire_read(token.downgrade());
++            let mut pages = 0;
++            for (base, info) in guard.grants.iter() {
++                for i in 0..info.page_count() {
++                    let virt = VirtualAddress::new(base.start_address().data() + i * PAGE_SIZE);
++                    if let Some((phys, _)) = guard.table.utable.translate(virt)
++                        && let Some(page_info) = get_page_info(Frame::containing(phys))
++                        && page_info.refcount() == Some(RefCount::One)
++                    {
++                        pages += 1;
++                    }
++                }
++            }
++            drop(guard);
++            if victim.is_none_or(|(most, _)| pages > most) {
++                victim = Some((pages, pid));
++            }
++        }
++    }
++    let Some((pages, pid)) = victim else {
++        return false;
++    };
++    let mut contexts_guard = context::contexts(token.downgrade());
++    let (contexts, mut token) = contexts_guard.token_split();
++    let mut logged = false;
++    for context_ref in contexts.iter() {
++        let context_lock = &context_ref.0;
++        let cpu_id = {
++            let mut ctxt = context_lock.write(token.token());
++            if ctxt.pid != pid || ctxt.status.is_dead() || ctxt.being_sigkilled {
++                continue;
++            }
++            if !logged {
++                error!(
++                    "OUT OF MEMORY: killing PID {} NAME {} ({} kB private), the largest process that is not protected",
++                    ctxt.pid,
++                    ctxt.name,
++                    pages * PAGE_SIZE / 1024
++                );
++                logged = true;
++            }
++            ctxt.status = context::Status::Runnable;
++            ctxt.being_sigkilled = true;
++            ctxt.oom_killed = true;
++            ctxt.cpu_id
++        };
++        context::wakeup_context(context_lock, cpu_id, &mut token.downgrade());
++    }
++    true
++}
++
+ static THE_ZEROED_FRAME: SyncUnsafeCell<Option<(Frame, &'static PageInfo)>> =
+     SyncUnsafeCell::new(None);
+ 
+@@ -1554,7 +1656,43 @@ pub fn the_zeroed_frame() -> (Frame, &'static PageInfo) {
+     }
+ }
+ 
++/// Frames kept back for protected processes (redox-rpi#861): 1/64 of memory,
++/// 4 to 32 MiB. When no more is free, a frame for an unprotected process fails
++/// (the process is ended, or the syscall gets ENOMEM), while a protected
++/// process (init, scheme providers) takes one and the out of memory killer
++/// ends the largest unprotected process to fill the reserve again.
++static OOM_RESERVE: Once<usize> = Once::new();
++/// A protected process took a frame from the reserve: end a victim at the
++/// next page fault that holds no locks.
++static OOM_RECLAIM: AtomicBool = AtomicBool::new(false);
++
++pub fn oom_reserve_frames() -> usize {
++    *OOM_RESERVE.call_once(|| (total_frames() / 64).clamp(1024, 8192))
++}
++
++/// The current address space is protected, or there is none (kernel).
++fn current_oom_protected() -> bool {
++    match &*crate::percpu::PercpuBlock::current().current_addrsp.borrow() {
++        Some(addr_space) => addr_space.oom_protected.load(Ordering::Relaxed),
++        None => true,
++    }
++}
++
++/// A frame for user memory of the current process. Below the reserve only
++/// a protected process gets one (redox-rpi#861).
+ pub fn init_frame(init_rc: RefCount, must_be_zero: bool) -> Result<Frame, PfError> {
++    if free_frames() <= oom_reserve_frames() {
++        if !current_oom_protected() {
++            return Err(PfError::Oom);
++        }
++        OOM_RECLAIM.store(true, Ordering::Relaxed);
++    }
++    init_frame_unreserved(init_rc, must_be_zero)
++}
++
++/// A frame without the reserve check: kernel memory and paths that cannot
++/// fail yet.
++pub fn init_frame_unreserved(init_rc: RefCount, must_be_zero: bool) -> Result<Frame, PfError> {
+     let new_frame = allocate_frame(must_be_zero).ok_or(PfError::Oom)?;
+     let page_info = get_page_info(new_frame).unwrap_or_else(|| {
+         panic!(
+diff --git a/src/scheme/mod.rs b/src/scheme/mod.rs
+index 117f2185..c126cac3 100644
+--- a/src/scheme/mod.rs
++++ b/src/scheme/mod.rs
+@@ -240,6 +240,16 @@ impl SchemeList {
+ 
+     /// Create a new scheme.
+     fn insert(&self, context: Weak<ContextLock>, token: &mut CleanLockToken) -> Result<SchemeId> {
++        // redox-rpi#861: a process that provides a scheme is protected from the
++        // out of memory killer; other processes depend on it.
++        if let Some(context_lock) = context.upgrade() {
++            let guard = context_lock.read(token.token());
++            if let Ok(addr_space) = guard.addr_space() {
++                addr_space
++                    .oom_protected
++                    .store(true, core::sync::atomic::Ordering::Relaxed);
++            }
++        }
+         let mut handles = handles().write(token.token());
+         let id = loop {
+             let mut id = SCHEME_LIST_NEXT_ID.fetch_add(1, Ordering::Relaxed);
+diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
+index b92382f3..af5d9092 100644
+--- a/src/scheme/proc.rs
++++ b/src/scheme/proc.rs
+@@ -1376,6 +1376,15 @@ impl ContextHandle {
+                 guard.name.push_str(debug_name);
+ 
+                 guard.pid = info.pid as usize;
++                // redox-rpi#861: init and the bootstrap daemons are protected from
++                // the out of memory killer.
++                if guard.pid <= 1
++                    && let Ok(addr_space) = guard.addr_space()
++                {
++                    addr_space
++                        .oom_protected
++                        .store(true, core::sync::atomic::Ordering::Relaxed);
++                }
+                 guard.euid = info.euid;
+                 guard.egid = info.egid;
+                 guard.prio = (info.prio as usize).min(39);
+-- 
+2.53.0
+

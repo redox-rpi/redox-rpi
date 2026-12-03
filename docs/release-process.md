@@ -73,7 +73,8 @@ fallback, the week has no release.
 ## Building
 
 - The build agent builds in its own clone `~/redox-rpi-rel` on the build server,
-  never in the shared clone `~/redox-rpi`.
+  never in the shared clone `~/redox-rpi` (rule for clones:
+  [PMP](process/pmp.md#all-repositories)).
 - It checks out the requested commit on a branch `release-v<version>` and
   runs `scripts/build-image.sh --release v<version>-rc<N>` with the
   requested options. No `--allow-dirty`: a candidate must be reproducible
