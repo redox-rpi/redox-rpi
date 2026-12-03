@@ -7,7 +7,7 @@ Ion's "ended by signal SIGINT". It prints how long that took after the
 Ctrl-C: on Pi test 80 it came only when `sleep` ended by itself.
 
   serial-ctrlc-test.py --qemu <image> [--delays 0,0.1,0.3,1,3]
-  serial-ctrlc-test.py --device /dev/ttyUSB0 [--delays ...]
+  serial-ctrlc-test.py --device "$REDOX_PI_SERIAL" [--delays ...]
 
 --qemu boots the image with scripts/qemu-raspi3b.sh (run it from the
 repository's top directory). --device uses a serial port at 115200 baud;
