@@ -1,0 +1,23 @@
+# Experiment sound (#841): everything that makes sound. An image built
+# without it has no audio driver service, no audiod, no tools and no
+# startup sound. On in the release options and in the desktop and visit
+# images; headless images (homenode-dev) leave it out.
+#
+# The driver binaries stay in base (/usr/bin, base 0156); base patch 0157
+# took their start out of /usr/lib/init.d, and the
+# package startup-sound brings the units back. With the
+# experiment hdmi-audio the HDMI driver replaces the PWM one through
+# /etc/init.d/19_audiohw.service, which init takes over the package's file of
+# the same name in /usr/lib/init.d.
+
+[packages]
+# `tone` writes test sound for /scheme/audio (tools/tone).
+tone = "source"
+# `volume` shows, sets and keeps the volume (tools/volume, #336).
+volume = "source"
+# `audiotop`: live view of the audio driver counters (tools/audiotop, #565).
+audiotop = "source"
+# The audio driver and audiod units and the startup sound
+# (tools/startup-sound); also installable on its own with
+# `pkg install startup-sound`.
+startup-sound = "source"

@@ -142,6 +142,7 @@ failed: fix it before the row. The checks:
 | waitpid | #386 | `waitpid` while only default-action signals arrive returns the child, never EINTR (needs the experiment tcc) |
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
+| kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
@@ -184,6 +185,17 @@ also gets the **test experiments** in `config/test-experiments.conf` (now
 `netstack-watch`, for #92 and #217), and the manifest lists them. Benchmark
 and A/B rows, where the watch thread would count, build with
 `--no-test-experiments`.
+
+## Reporting a bug from the image
+
+`bugreport` (experiments `bugreport` and `bugreport-upload`, #759) writes
+one text file with the system state, `~/bugreport-<date>-<time>.txt`, for
+a tester who has only a keyboard and a screen. In dev images built with
+`bugreport-upload` it also sends the file to the build host and prints an
+ID such as `BR-0007`: pass on the ID, and a session reads the report with
+`scripts/bugreport-receiver.py --list`. Release images keep the file only.
+What goes into the report and what stays out:
+[bugreport/README.md](../patches/experiments/bugreport/README.md).
 
 ## Known problems
 

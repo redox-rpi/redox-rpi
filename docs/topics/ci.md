@@ -28,28 +28,41 @@
   (`scripts/check-upstream-drift.py`) and updates the issue "Upstream drift
   report": per patch applies, 3-way, already upstream or conflicts, with the
   upstream commits behind each conflict. It never fails.
+- The nightly TinyCC VC4 track
+  ([#410](https://github.com/redox-rpi/redox-rpi/issues/410)):
+  `scripts/tcc-track.sh` builds the fat-boot bootcode with GCC and TCC and
+  runs the resim tests; `scripts/tcc-track-pi.py` compares both on the Pi
+  over serial. Not gating.
+- Regression set before a Pi row
+  ([#265](https://github.com/redox-rpi/redox-rpi/issues/265), PR #396):
+  `scripts/regression-set.py` and `scripts/regression-qemu.sh`, 8 checks in
+  QEMU in under 3 minutes with the boot.
+- `scripts/pi-test.py` crash details
+  ([#10](https://github.com/redox-rpi/redox-rpi/issues/10), PR
+  [#74](https://github.com/redox-rpi/redox-rpi/pull/74)): each failed start
+  with its program, exit status and kernel crash dump; `--crash-log` writes
+  JSON lines.
+- Log triage with the local model
+  ([#200](https://github.com/redox-rpi/redox-rpi/issues/200),
+  [below](#log-triage)).
+- Stale packages after an experiment recipe goes away
+  ([#773](https://github.com/redox-rpi/redox-rpi/issues/773)):
+  `scripts/package-origins.py` cleans a recipe whose recipe, patches or
+  rule changed since the last build; the manifest gets
+  `[package_origins]`.
 
 ## In progress
 
-- [#265](https://github.com/redox-rpi/redox-rpi/issues/265) regression set before a Pi row:
-  `scripts/regression-set.py` and `scripts/regression-qemu.sh` (PR #396),
-  8 checks in QEMU in under 3 minutes with the boot; `merge-set-check.sh`
-  could run it instead of `pi-test.py` alone.
-
-- [#10](https://github.com/redox-rpi/redox-rpi/issues/10) crash details in `pi-test.py`, branch `t10-start-loop`,
-  [PR #74](https://github.com/redox-rpi/redox-rpi/pull/74): each failed start with its program, exit
-  status and its own kernel crash dump (FAR, ELR, ESR, LR, SP, PID, stack
-  walk); `--crash-log` writes them as JSON lines for counting start crashes
-  (#1); starts Ion could not run count as failures. Pi tests #48 and #92
-  passed (#92: 1000 starts on the stable image, 6 failures, 6 records).
-
-- [#200](https://github.com/redox-rpi/redox-rpi/issues/200) log triage with the local model, branch `log-triage`
-  ([below](#log-triage)).
-
-## Next
-
-- [#9](https://github.com/redox-rpi/redox-rpi/issues/9) CI with the pinned revisions; [#13](https://github.com/redox-rpi/redox-rpi/issues/13) relibc tests on
-  Redox.
+- [#272](https://github.com/redox-rpi/redox-rpi/issues/272) clippy for our Redox drivers,
+  report-only: `scripts/clippy-redox.py` (PR
+  [#355](https://github.com/redox-rpi/redox-rpi/pull/355)), and the nightly
+  runs it before the KPIs (PR
+  [#360](https://github.com/redox-rpi/redox-rpi/pull/360)).
+- [#309](https://github.com/redox-rpi/redox-rpi/issues/309) upstream drift: a patch that
+  merges 3-way to nothing (already upstream) stopped the script (PR
+  [#879](https://github.com/redox-rpi/redox-rpi/pull/879)).
+- [#872](https://github.com/redox-rpi/redox-rpi/issues/872) the `exp/*` branches of the
+  relibc fork are out of date with `patches/experiments/`.
 
 ## Nightly visit images
 
@@ -77,6 +90,20 @@ tests are built every night.
   `/srv/tftp/visit/<name>/latest`, for `--sdcard` also
   `/srv/tftp/sdcard/redox-rpi-visit-<name>-<build ID>.img.xz` with
   `.sha256`, `.manifest.toml` and `-latest` links. The last 3 stay.
+- **Desktop smoke test** ([#261](https://github.com/redox-rpi/redox-rpi/issues/261)),
+  for an image with `check=desktop` (today `desktop`): after its network-boot
+  build, [`scripts/qemu-desktop-check.sh`](../../scripts/qemu-desktop-check.sh)
+  boots it in QEMU raspi3b, runs `desktop` on the serial console, presses
+  Enter at Orbital's login window through the QEMU monitor and checks: no
+  panic, `orbital` and the launcher still running a minute later, and a
+  screenshot that shows the launcher bar (many colours, not the dark text
+  console). Report-only: the image counts as built whatever it says. The
+  result is the `desktop-check =` line in `visit.txt`; `report.md`, `run.log`,
+  `desktop.png` and `console.png` are in
+  `/srv/tftp/visit/<name>/<build ID>/desktop-check/`. QEMU's framebuffer is
+  the firmware mailbox model, so it checks Orbital, `rpi-fbd`, the launcher
+  and the session, not HDMI. It also runs by hand on any desktop image:
+  `scripts/qemu-desktop-check.sh --image <harddrive.img>`.
 - **For a tester:** `/visit/` on the image server (`index.html` and
   `README.txt`, from `scripts/visit-index.py` after each image): per image
   OK or FAILED, build ID, date, the command to stage it, the SD image with
