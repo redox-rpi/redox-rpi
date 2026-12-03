@@ -1,0 +1,602 @@
+From: stephan-xyz <stephan@zehrer.xyz>
+Subject: [PATCH] netstack, dhcpd: drop an adapter that went away, with its
+ address, routes and lease (redox-rpi #53)
+
+netstack opened adapters that appear after boot, but never dropped one
+whose driver ended (a USB Ethernet adapter pulled, the Wi-Fi driver
+stopped): the interface stayed in ifaces with its address and routes,
+and the default route could keep pointing at it.
+
+The adapter thread now also reports schemes that left /scheme, and a
+link whose network file fails is marked gone. Either way netstack drops
+the device, its address, its routes and its ifaces entry, and tells
+netcfg readers. When the same scheme comes back it gets its old name.
+
+dhcpd drops the lease, the status line and the link watch of an
+interface that left ifaces; the default route then moves as on link
+loss. An unreadable ifaces list counts as no change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index ebf207c..5740829 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -498,16 +498,16 @@ fn apply_default(iface: &str, lease: &Lease, verbose: bool) -> Result<(), String
+     Ok(())
+ }
+ 
+-fn list_ifaces() -> Vec<String> {
+-    get_cfg_value("ifaces")
+-        .map(|list| {
+-            list.lines()
+-                .map(str::trim)
+-                .filter(|l| !l.is_empty())
+-                .map(String::from)
+-                .collect()
+-        })
+-        .unwrap_or_default()
++/// netcfg's interface list; None if it cannot be read (then no interface
++/// counts as gone).
++fn read_ifaces() -> Option<Vec<String>> {
++    get_cfg_value("ifaces").ok().map(|list| {
++        list.lines()
++            .map(str::trim)
++            .filter(|l| !l.is_empty())
++            .map(String::from)
++            .collect()
++    })
+ }
+ 
+ /// Whether `iface` has a link (netstack's `ifaces/<name>/link`). An
+@@ -764,6 +764,30 @@ fn set_status(status: &mut BTreeMap<String, String>, iface: &str, text: String)
+     let _ = std::fs::write(STATUS, all);
+ }
+ 
++/// Removes the status line of an interface that went away.
++fn remove_status(status: &mut BTreeMap<String, String>, iface: &str) {
++    if status.remove(iface).is_some() {
++        let all: String = status.iter().map(|(i, t)| format!("{i}: {t}\n")).collect();
++        let _ = std::fs::write(STATUS, all);
++    }
++}
++
++/// Interfaces dhcpd knows (a link state, a lease or a status line) that
++/// are no longer in `ifaces`.
++fn gone_ifaces(
++    ifaces: &[String],
++    links: &BTreeMap<String, bool>,
++    leases: &BTreeMap<String, Lease>,
++    status: &BTreeMap<String, String>,
++) -> Vec<String> {
++    let known: BTreeSet<&String> = links.keys().chain(leases.keys()).chain(status.keys()).collect();
++    known
++        .into_iter()
++        .filter(|name| !ifaces.contains(name))
++        .cloned()
++        .collect()
++}
++
+ /// One status line per interface (redox-rpi #764, RFC 0004): `no link`,
+ /// `asking`, `no answer`, `bound <address> via <router>`, `fixed <address>`.
+ const STATUS: &str = "/tmp/dhcpd.status";
+@@ -854,6 +878,13 @@ impl Events {
+         Ok(())
+     }
+ 
++    /// Stops watching a netcfg file (its interface went away), so it is
++    /// opened again if the interface comes back.
++    fn unwatch(&mut self, path: &str) {
++        // Closing the handle ends its subscription.
++        self.watched.remove(path);
++    }
++
+     /// Blocks until an event, or until `deadline` if one is given.
+     fn wait(&mut self, deadline: Option<Instant>) {
+         if let Some(deadline) = deadline {
+@@ -896,6 +927,7 @@ impl Events {
+     fn watch(&mut self, _path: &str) -> Result<(), String> {
+         Ok(())
+     }
++    fn unwatch(&mut self, _path: &str) {}
+     fn wait(&mut self, deadline: Option<Instant>) {
+         let left = deadline.map_or(SCAN, |d| d.saturating_duration_since(Instant::now()));
+         thread::sleep(left.min(SCAN));
+@@ -919,6 +951,10 @@ impl Events {
+ ///
+ /// An interface with a fixed address gets it as soon as it appears and
+ /// keeps it when the link goes down.
++///
++/// An interface that leaves `ifaces` (its adapter went away, redox-rpi
++/// #53) loses its lease and its status line; netstack already dropped its
++/// address and routes, and the default route moves as on link loss.
+ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
+@@ -935,9 +971,24 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+         }
+     };
+     loop {
+-        let mut ifaces = list_ifaces();
++        let listed = read_ifaces();
++        let mut ifaces = listed.clone().unwrap_or_default();
+         ifaces.retain(|name| wanted.contains_key(name));
+         ifaces.sort_by_key(|name| iface_order(name));
++        let gone = match &listed {
++            Some(_) => gone_ifaces(&ifaces, &links, &leases, &status),
++            None => Vec::new(),
++        };
++        for iface in gone {
++            eprintln!("dhcpd: {iface} went away, its lease is dropped");
++            leases.remove(&iface);
++            waiting.remove(&iface);
++            renewals.remove(&iface);
++            links.remove(&iface);
++            failed.remove(&iface);
++            events.unwatch(&format!("ifaces/{iface}/link"));
++            remove_status(&mut status, &iface);
++        }
+         for iface in ifaces {
+             if let Some(Start::Static(lease)) = wanted.get(&iface) {
+                 if !leases.contains_key(&iface) {
+@@ -1227,6 +1278,26 @@ ipv6 = "slaac"
+         assert!(parse_reply(&reply(2, 7, mac.bytes, &[3, 200]), 7, &mac, false).is_some());
+     }
+ 
++    #[test]
++    fn gone_ifaces_test() {
++        let lease = Lease {
++            addr: [10, 0, 9, 2],
++            mask_len: 24,
++            router: None,
++            dns: None,
++            domain: None,
++        };
++        let links: BTreeMap<String, bool> =
++            [("eth0".to_string(), true), ("eth1".to_string(), true)].into_iter().collect();
++        let leases: BTreeMap<String, Lease> =
++            [("eth1".to_string(), lease.clone()), ("wlan0".to_string(), lease)].into_iter().collect();
++        let status: BTreeMap<String, String> = [("eth2".to_string(), "no link".to_string())].into_iter().collect();
++        let now = vec!["eth0".to_string()];
++        assert_eq!(gone_ifaces(&now, &links, &leases, &status), vec!["eth1", "eth2", "wlan0"]);
++        let all: Vec<String> = ["eth0", "eth1", "eth2", "wlan0"].iter().map(|s| s.to_string()).collect();
++        assert!(gone_ifaces(&all, &links, &leases, &status).is_empty());
++    }
++
+     #[test]
+     fn renew_times_test() {
+         let s = Duration::from_secs;
+diff --git a/netstack/src/adapters.rs b/netstack/src/adapters.rs
+index 507c14b..3e8816a 100644
+--- a/netstack/src/adapters.rs
++++ b/netstack/src/adapters.rs
+@@ -5,8 +5,13 @@
+ //! USB Ethernet plugged in later) gets its own interface. The `/scheme`
+ //! directory is opened once before netstack enters the null namespace;
+ //! later lookups go through that handle.
++//!
++//! An adapter whose scheme leaves `/scheme` (its driver ended, the USB
++//! adapter was pulled) is reported as gone, and so is one whose network
++//! file fails (see `forget`). When the same scheme comes back, it gets its
++//! old interface name again.
+ 
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ 
+ use libredox::flag::{O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY};
+ use libredox::Fd;
+@@ -31,8 +36,12 @@ pub struct Adapters {
+     /// A copy of the namespace netstack started in; `setrens` closes the
+     /// original.
+     ns: Option<Fd>,
+-    /// Schemes already in use, or that failed to open (logged once).
+-    seen: BTreeSet<String>,
++    /// Schemes that failed to open (logged once; tried again each scan).
++    warned: BTreeSet<String>,
++    /// Schemes in use, with their interface name.
++    in_use: BTreeMap<String, String>,
++    /// Every name given so far, by scheme, for adapters that come back.
++    names: BTreeMap<String, String>,
+     eth: usize,
+     wlan: usize,
+ }
+@@ -50,47 +59,85 @@ impl Adapters {
+         Adapters {
+             root,
+             ns,
+-            seen: BTreeSet::new(),
++            warned: BTreeSet::new(),
++            in_use: BTreeMap::new(),
++            names: BTreeMap::new(),
+             eth: 0,
+             wlan: 0,
+         }
+     }
+ 
+-    /// Opens the adapters that appeared since the last call. Wired ones
+-    /// come first, so the first Ethernet adapter stays `eth0`.
+-    pub fn scan(&mut self) -> Vec<Adapter> {
+-        let mut new: Vec<String> = self
+-            .list()
++    /// Opens the adapters that appeared since the last call, and returns
++    /// them with the interface names of the adapters that went away. Wired
++    /// ones come first, so the first Ethernet adapter stays `eth0`.
++    pub fn scan(&mut self) -> (Vec<Adapter>, Vec<String>) {
++        // If /scheme cannot be read, nothing counts as gone.
++        let Some(listed) = self.list() else {
++            return (Vec::new(), Vec::new());
++        };
++        let listed: BTreeSet<String> = listed
++            .into_iter()
++            .filter(|s| s.starts_with("network"))
++            .collect();
++        let left: Vec<String> = self
++            .in_use
++            .keys()
++            .filter(|s| !listed.contains(*s))
++            .cloned()
++            .collect();
++        let mut gone = Vec::new();
++        for scheme in left {
++            if let Some(name) = self.in_use.remove(&scheme) {
++                info!("adapter {scheme} ({name}) went away");
++                gone.push(name);
++            }
++        }
++        self.warned.retain(|s| listed.contains(s));
++        let mut new: Vec<String> = listed
+             .into_iter()
+-            .filter(|s| s.starts_with("network") && !self.seen.contains(s))
++            .filter(|s| !self.in_use.contains_key(s))
+             .collect();
+         new.sort_by_key(|s| (is_wlan(s), s.clone()));
+         let mut adapters = Vec::new();
+         for scheme in new {
+-            self.seen.insert(scheme.clone());
+             match self.open(&scheme) {
+                 Ok((file, mac, multicast, link)) => {
+-                    let name = if is_wlan(&scheme) {
+-                        self.wlan += 1;
+-                        format!("wlan{}", self.wlan - 1)
+-                    } else {
+-                        self.eth += 1;
+-                        format!("eth{}", self.eth - 1)
++                    let name = match self.names.get(&scheme) {
++                        Some(name) => name.clone(),
++                        None if is_wlan(&scheme) => {
++                            self.wlan += 1;
++                            format!("wlan{}", self.wlan - 1)
++                        }
++                        None => {
++                            self.eth += 1;
++                            format!("eth{}", self.eth - 1)
++                        }
+                     };
+                     info!("adapter {scheme} as {name}, MAC {mac}");
++                    self.warned.remove(&scheme);
++                    self.names.insert(scheme.clone(), name.clone());
++                    self.in_use.insert(scheme.clone(), name.clone());
+                     adapters.push(Adapter { scheme, name, file, mac, multicast, link });
+                 }
+-                Err(e) => warn!("cannot use adapter {scheme}: {e}"),
++                Err(e) => {
++                    if self.warned.insert(scheme.clone()) {
++                        warn!("cannot use adapter {scheme}: {e}");
++                    }
++                }
+             }
+         }
+-        adapters
++        (adapters, gone)
+     }
+ 
+-    /// Names in `/scheme`.
+-    fn list(&self) -> Vec<String> {
+-        let Some(root) = &self.root else {
+-            return Vec::new();
+-        };
++    /// Forgets the adapter of interface `name`, whose network file failed,
++    /// so its scheme is opened again when it is listed (again).
++    pub fn forget(&mut self, name: &str) {
++        self.in_use.retain(|_, n| n != name);
++    }
++
++    /// Names in `/scheme`; None if it cannot be read.
++    fn list(&self) -> Option<Vec<String>> {
++        let root = self.root.as_ref()?;
+         let mut names = Vec::new();
+         let mut buf = [0u8; 4096];
+         let mut opaque = 0;
+@@ -100,7 +147,7 @@ impl Adapters {
+                 Ok(n) => n,
+                 Err(e) => {
+                     warn!("cannot list /scheme: {e}");
+-                    break;
++                    return None;
+                 }
+             };
+             let mut last = None;
+@@ -118,7 +165,7 @@ impl Adapters {
+                 _ => break,
+             }
+         }
+-        names
++        Some(names)
+     }
+ 
+     #[allow(clippy::type_complexity)]
+diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
+index 4dfd4be..41b502a 100644
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -46,6 +46,8 @@ pub struct EthernetLink {
+     link_file: Option<File>,
+     hardware_address: Option<EthernetAddress>,
+     ip_address: Option<Ipv4Cidr>,
++    /// The network file failed or ended: the driver is gone.
++    gone: bool,
+ }
+ 
+ impl EthernetLink {
+@@ -76,6 +78,7 @@ impl EthernetLink {
+             waiting_packets,
+             hardware_address: None,
+             ip_address: None,
++            gone: false,
+             input_buffer: vec![0u8; Self::MTU],
+             output_buffer: Vec::with_capacity(Self::MTU),
+             arp_state: Default::default(),
+@@ -396,12 +399,24 @@ impl LinkDevice for EthernetLink {
+         let Some(hardware_address) = self.hardware_address else {
+             return None;
+         };
++        if self.gone {
++            return None;
++        }
+ 
+         let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
+         loop {
+-            if let Err(e) = self.network_file.read(&mut input_buffer) {
++            let read = self.network_file.read(&mut input_buffer);
++            // End of file: the driver closed its scheme.
++            if let Ok(0) = read {
++                warn!("link {}: the network device ended; dropping it", self.name);
++                self.gone = true;
++                self.input_buffer = input_buffer;
++                return None;
++            }
++            if let Err(e) = read {
+                 if e.kind() != ErrorKind::WouldBlock {
+-                    error!("Failed to read ethernet device on link {}", self.name);
++                    error!("Failed to read ethernet device on link {}: {e}; dropping it", self.name);
++                    self.gone = true;
+                 } else {
+                     // No packet to read but we check if we have arp to send
+                     self.send_arp(now);
+@@ -441,6 +456,10 @@ impl LinkDevice for EthernetLink {
+         &self.name
+     }
+ 
++    fn is_gone(&self) -> bool {
++        self.gone
++    }
++
+     fn link_up(&self) -> bool {
+         let Some(file) = &self.link_file else {
+             return true;
+diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
+index 78abad8..728f96d 100644
+--- a/netstack/src/link/mod.rs
++++ b/netstack/src/link/mod.rs
+@@ -39,6 +39,11 @@ pub trait LinkDevice {
+     fn link_up(&self) -> bool {
+         true
+     }
++
++    /// True once the device cannot be read any more (its driver ended)
++    fn is_gone(&self) -> bool {
++        false
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -65,6 +70,13 @@ impl DeviceList {
+             .map(|device| device.as_mut())
+     }
+ 
++    /// Drops the device named `device_name`; false if there was none.
++    pub fn remove(&mut self, device_name: &str) -> bool {
++        let before = self.inner.len();
++        self.inner.retain(|dev| dev.name().as_ref() != device_name);
++        self.inner.len() != before
++    }
++
+     pub fn iter(&self) -> impl Iterator<Item = &(dyn LinkDevice + 'static)> {
+         self.inner.iter().map(|b| b.as_ref())
+     }
+diff --git a/netstack/src/main.rs b/netstack/src/main.rs
+index e7f02c0..168b0b3 100644
+--- a/netstack/src/main.rs
++++ b/netstack/src/main.rs
+@@ -19,12 +19,24 @@ mod port_set;
+ mod router;
+ mod scheme;
+ 
+-/// How often netstack looks for adapters that came up after it started.
++/// How often netstack looks for adapters that came up after it started,
++/// or went away.
+ const ADAPTER_SCAN: std::time::Duration = std::time::Duration::from_secs(2);
+ 
++/// What the adapter thread found.
++enum AdapterChange {
++    New(adapters::Adapter),
++    /// The interface whose adapter's scheme left `/scheme`.
++    Gone(String),
++}
++
+ fn run(daemon: daemon::Daemon) -> Result<()> {
+     let mut adapters = Adapters::new();
+-    let first = adapters.scan();
++    let (first, _) = adapters.scan();
++    // The network file of each interface, to stop listening to it when its
++    // adapter goes away.
++    let mut adapter_fds: std::collections::BTreeMap<String, usize> =
++        first.iter().map(|a| (a.name.clone(), a.file.raw())).collect();
+     if first.is_empty() {
+         warn!("no network adapter yet");
+     }
+@@ -134,11 +146,22 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+     // /scheme asks the namespace manager, and the namespace manager asks
+     // netstack when a program opens one of its schemes: if the main loop
+     // did the listing, both would wait for each other for good.
+-    let (found, new_adapters) = std::sync::mpsc::channel();
++    // The main loop never waits for this thread either: it tells the thread
++    // which adapters failed over a second channel.
++    let (found, changes) = std::sync::mpsc::channel();
++    let (forget, to_forget) = std::sync::mpsc::channel::<String>();
+     std::thread::spawn(move || loop {
+         std::thread::sleep(ADAPTER_SCAN);
+-        for adapter in adapters.scan() {
+-            if found.send(adapter).is_err() {
++        while let Ok(name) = to_forget.try_recv() {
++            adapters.forget(&name);
++        }
++        let (new, gone) = adapters.scan();
++        let changes = gone
++            .into_iter()
++            .map(AdapterChange::Gone)
++            .chain(new.into_iter().map(AdapterChange::New));
++        for change in changes {
++            if found.send(change).is_err() {
+                 return;
+             }
+         }
+@@ -155,16 +178,40 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+         match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
+             EventSource::Network => smolnetd.on_network_scheme_event(),
+             EventSource::Time => {
+-                while let Ok(adapter) = new_adapters.try_recv() {
+-                    if let Err(e) = event_queue.subscribe(
+-                        adapter.file.raw(),
+-                        EventSource::Network,
+-                        EventFlags::READ,
+-                    ) {
+-                        error!("cannot listen to {}: {:?}", adapter.scheme, e);
+-                        continue;
++                for name in smolnetd.gone_devices() {
++                    if let Some(fd) = adapter_fds.remove(&name) {
++                        let _ = event_queue.unsubscribe(fd);
++                    }
++                    smolnetd.remove_adapter(&name);
++                    let _ = forget.send(name);
++                }
++                while let Ok(change) = changes.try_recv() {
++                    match change {
++                        AdapterChange::Gone(name) => {
++                            if let Some(fd) = adapter_fds.remove(&name) {
++                                let _ = event_queue.unsubscribe(fd);
++                                smolnetd.remove_adapter(&name);
++                            }
++                        }
++                        AdapterChange::New(adapter) => {
++                            // A new handle for a name still in use: the old
++                            // device failed without being seen yet; drop it.
++                            if let Some(fd) = adapter_fds.remove(&adapter.name) {
++                                let _ = event_queue.unsubscribe(fd);
++                                smolnetd.remove_adapter(&adapter.name);
++                            }
++                            if let Err(e) = event_queue.subscribe(
++                                adapter.file.raw(),
++                                EventSource::Network,
++                                EventFlags::READ,
++                            ) {
++                                error!("cannot listen to {}: {:?}", adapter.scheme, e);
++                                continue;
++                            }
++                            adapter_fds.insert(adapter.name.clone(), adapter.file.raw());
++                            smolnetd.add_adapter(adapter);
++                        }
+                     }
+-                    smolnetd.add_adapter(adapter);
+                 }
+                 smolnetd.on_time_event()
+             }
+diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
+index 32d8187..33caba6 100644
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -58,6 +58,7 @@ fn getcfg(key: &str) -> Result<String> {
+ pub struct Smolnetd {
+     router_device: Tracer<Router>,
+     devices: Rc<RefCell<DeviceList>>,
++    route_table: Rc<RefCell<RouteTable>>,
+     iface: Interface,
+     time_file: File,
+ 
+@@ -135,6 +136,7 @@ impl Smolnetd {
+ 
+         Ok(Smolnetd {
+             devices: Rc::clone(&devices),
++            route_table: Rc::clone(&route_table),
+             iface: Rc::clone(&iface),
+             router_device: network_device,
+             socket_set: Rc::clone(&socket_set),
+@@ -189,6 +191,34 @@ impl Smolnetd {
+         self.multicast = None;
+     }
+ 
++    /// Interfaces whose device cannot be read any more.
++    pub fn gone_devices(&self) -> Vec<String> {
++        self.devices
++            .borrow()
++            .iter()
++            .filter(|dev| dev.is_gone())
++            .map(|dev| dev.name().to_string())
++            .collect()
++    }
++
++    /// Drops the interface of an adapter that went away: its address, its
++    /// routes (a default route through it among them) and the device. dhcpd
++    /// sees it leave `ifaces` and moves the default route.
++    pub fn remove_adapter(&mut self, name: &str) {
++        let addr = self.devices.borrow().get(name).and_then(|dev| dev.ip_address());
++        if let Some(addr) = addr {
++            self.iface
++                .borrow_mut()
++                .update_ip_addrs(|addrs| addrs.retain(|a| *a != addr));
++        }
++        self.route_table.borrow_mut().remove_device(name);
++        if self.devices.borrow_mut().remove(name) {
++            info!("interface {name} removed");
++        }
++        self.links.remove(name);
++        self.netcfg_scheme.interface_removed(name);
++    }
++
+     pub fn on_network_scheme_event(&mut self) -> Result<()> {
+         self.poll()?;
+         Ok(())
+diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
+index ddfbf21..934e29c 100644
+--- a/netstack/src/scheme/netcfg/mod.rs
++++ b/netstack/src/scheme/netcfg/mod.rs
+@@ -557,6 +557,19 @@ impl NetCfgScheme {
+         }
+     }
+ 
++    pub fn interface_removed(&mut self, name: &str) {
++        debug!("netcfg: interface {name} removed");
++        let mut notifier = self.inner.notifier.borrow_mut();
++        notifier.schedule_notify("ifaces");
++        notifier.schedule_notify(&format!("ifaces/{name}/link"));
++        notifier.schedule_notify("route/list");
++        let fds_to_notify = notifier.get_notified_fds();
++        drop(notifier);
++        for fd in fds_to_notify {
++            let _ = post_fevent(self.handler.socket(), fd, syscall::EVENT_READ.bits());
++        }
++    }
++
+     pub fn on_scheme_event(&mut self) -> Result<()> {
+         loop {
+             match self

@@ -17,17 +17,11 @@ as well, since then the loop waits for events that do not come. Every
 10 min it writes a heartbeat with the stage and counts of events and
 received frames, so a watchdog that does not run shows too.
 ---
- netstack/src/link/ethernet.rs |  13 +-
- netstack/src/main.rs          |  23 +++-
- netstack/src/watch.rs         | 218 ++++++++++++++++++++++++++++++++++
- 3 files changed, 251 insertions(+), 3 deletions(-)
- create mode 100644 netstack/src/watch.rs
-
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 78dcde0..737cf24 100644
+index 41b502a..c63923f 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -114,7 +114,11 @@ impl EthernetLink {
+@@ -117,7 +117,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
@@ -40,20 +34,19 @@ index 78dcde0..737cf24 100644
              error!(
                  "Dropped outboud packet on {} (failed to write to network file)",
                  self.name
-@@ -399,7 +403,11 @@ impl LinkDevice for EthernetLink {
+@@ -405,7 +409,10 @@ impl LinkDevice for EthernetLink {
  
          let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
          loop {
--            if let Err(e) = self.network_file.read(&mut input_buffer) {
+-            let read = self.network_file.read(&mut input_buffer);
 +            let read = {
 +                let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceRead);
 +                self.network_file.read(&mut input_buffer)
 +            };
-+            if let Err(e) = read {
-                 if e.kind() != ErrorKind::WouldBlock {
-                     error!("Failed to read ethernet device on link {}", self.name);
-                 } else {
-@@ -409,6 +417,7 @@ impl LinkDevice for EthernetLink {
+             // End of file: the driver closed its scheme.
+             if let Ok(0) = read {
+                 warn!("link {}: the network device ended; dropping it", self.name);
+@@ -424,6 +431,7 @@ impl LinkDevice for EthernetLink {
                  self.input_buffer = input_buffer;
                  return None;
              }
@@ -62,7 +55,7 @@ index 78dcde0..737cf24 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index e7f02c0..60583d3 100644
+index 168b0b3..bf74e41 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -71,9 +64,9 @@ index e7f02c0..60583d3 100644
  mod scheme;
 +mod watch;
  
- /// How often netstack looks for adapters that came up after it started.
- const ADAPTER_SCAN: std::time::Duration = std::time::Duration::from_secs(2);
-@@ -128,6 +129,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+ /// How often netstack looks for adapters that came up after it started,
+ /// or went away.
+@@ -140,6 +141,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // and with parallel init dhcpd may start right after this (test 69).
      daemon.ready();
  
@@ -86,7 +79,7 @@ index e7f02c0..60583d3 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -152,7 +159,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -175,7 +182,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          .into_iter()
          .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
      {
@@ -107,8 +100,8 @@ index e7f02c0..60583d3 100644
 +        match source {
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
-                 while let Ok(adapter) = new_adapters.try_recv() {
-@@ -175,6 +195,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+                 for name in smolnetd.gone_devices() {
+@@ -222,6 +242,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));
@@ -340,6 +333,3 @@ index 0000000..e2abd7a
 +        }
 +    });
 +}
--- 
-2.53.0
-
