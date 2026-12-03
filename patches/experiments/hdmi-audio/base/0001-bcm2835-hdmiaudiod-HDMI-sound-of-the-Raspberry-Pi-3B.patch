@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 3b3b6b9a88593138979800a0b4c548f80440feea Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
-Date: Sat, 14 Nov 2026 19:10:26 +0000
-Subject: [PATCH] bcm2835-hdmiaudiod: HDMI sound of the Raspberry Pi 3B+ and
- Zero 2 W
+Date: Mon, 30 Nov 2026 19:01:43 +0000
+Subject: [PATCH] bcm2835-hdmiaudiod: HDMI sound of the Raspberry Pi 3B+
+ and Zero 2 W
 
 A driver for the audio part of the VC4 HDMI block, as Linux vc4_hdmi.c
 programs it, offering the audiohw scheme for audiod in place of
@@ -32,28 +32,28 @@ picture; no display driver is needed.
 across slots, register values, N/CTS, MAI_SMP, info frame and its
 packet RAM layout.
 
-The service replaces bcm2835-pwmaudiod in 40_drivers.target.
+The binary goes to /usr/bin with the Pi root programs of base 0156; no
+unit here: the experiment hdmi-audio starts it from
+/etc/init.d/19_audiohw.service in place of bcm2835-pwmaudiod
+(experiment sound, redox-rpi#841).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Cargo.toml                                    |   1 +
- Makefile                                      |   1 +
+ Makefile                                      |   6 +-
  drivers/audio/bcm2835-hdmiaudiod/Cargo.toml   |  19 +
  drivers/audio/bcm2835-hdmiaudiod/src/dma.rs   | 221 +++++
  drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs  | 499 ++++++++++
  .../audio/bcm2835-hdmiaudiod/src/iec958.rs    | 193 ++++
  drivers/audio/bcm2835-hdmiaudiod/src/main.rs  | 878 ++++++++++++++++++
  drivers/audio/bcm2835-hdmiaudiod/src/ring.rs  | 139 +++
- init.initfs.d/40_drivers.target               |   2 +-
- init.initfs.d/41_bcm2835-hdmiaudiod.service   |  10 +
- 10 files changed, 1962 insertions(+), 1 deletion(-)
+ 8 files changed, 1955 insertions(+), 1 deletion(-)
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/Cargo.toml
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/dma.rs
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/hdmi.rs
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/iec958.rs
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/main.rs
  create mode 100644 drivers/audio/bcm2835-hdmiaudiod/src/ring.rs
- create mode 100644 init.initfs.d/41_bcm2835-hdmiaudiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
 index 95bdbbf4..46baf565 100644
@@ -68,7 +68,7 @@ index 95bdbbf4..46baf565 100644
      "drivers/bcm2835-i2cd",
      "drivers/bcm2835-spid",
 diff --git a/Makefile b/Makefile
-index 51043b28..edf1174e 100644
+index 8c83026f..65d1c6ea 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -32,6 +32,7 @@ endif
@@ -78,7 +78,19 @@ index 51043b28..edf1174e 100644
 +	INITFS_BINS += bcm2835-hdmiaudiod
  endif
  
- # For testing/benchmarking only
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
+@@ -42,7 +43,10 @@ endif
+ # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
+ # byte left out is free memory.
+ ifeq ($(BOARD),raspi3bp)
+-	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod dwc2d
++	# redox-rpi experiment hdmi-audio: its config starts bcm2835-hdmiaudiod
++	# from /etc/init.d/19_audiohw.service instead of the PWM driver.
++	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod \
++		bcm2835-hdmiaudiod dwc2d
+ 	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
+ 		41_bcm2835-spid.service 40_dwc2d.service
+ 	# redox-rpi#841: the audio driver and audiod start only with the
 diff --git a/drivers/audio/bcm2835-hdmiaudiod/Cargo.toml b/drivers/audio/bcm2835-hdmiaudiod/Cargo.toml
 new file mode 100644
 index 00000000..770ac5bf
@@ -2064,32 +2076,6 @@ index 00000000..72c8bec2
 +        assert_eq!(ring.current(), 10);
 +    }
 +}
-diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
-index 7d5ae36a..8cdcc28a 100644
---- a/init.initfs.d/40_drivers.target
-+++ b/init.initfs.d/40_drivers.target
-@@ -7,7 +7,7 @@ requires_weak = [
-     "40_bcm2835-gpiod.service",
-     "41_bcm2835-i2cd.service",
-     "41_bcm2835-spid.service",
--    "41_bcm2835-pwmaudiod.service",
-+    "41_bcm2835-hdmiaudiod.service",
-     "40_bcm2835-sdhostd.service",
-     "40_dwc2d.service",
-     "40_hwd.service",
-diff --git a/init.initfs.d/41_bcm2835-hdmiaudiod.service b/init.initfs.d/41_bcm2835-hdmiaudiod.service
-new file mode 100644
-index 00000000..644a900c
---- /dev/null
-+++ b/init.initfs.d/41_bcm2835-hdmiaudiod.service
-@@ -0,0 +1,10 @@
-+[unit]
-+description = "Raspberry Pi HDMI sound"
-+condition_architecture = ["aarch64"]
-+condition_board = ["raspi3bp"]
-+# rpi-firmwared first: CTS needs the pixel clock.
-+requires_weak = ["40_rpi-firmwared.service"]
-+
-+[service]
-+cmd = "bcm2835-hdmiaudiod"
-+type = { scheme = "audiohw" }
+-- 
+2.53.0
+

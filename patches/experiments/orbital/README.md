@@ -19,6 +19,9 @@ whole core on polling the keyboard.
   packages from `static.redox-os.org` like the rest of the image. Orbital
   runs on VT 3 with `orblogin` and then the launcher; the switch to the
   text console on VT 2 is turned off. The serial console keeps its login.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
+  56620bba; the upstream recipe has no rev and today's master needs
+  libxkbcommon.
 - [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
   (`orblogin`, the launcher) built from source, pinned, with
   [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
