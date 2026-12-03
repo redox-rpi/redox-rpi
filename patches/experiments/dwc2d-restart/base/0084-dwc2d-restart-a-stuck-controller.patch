@@ -1,4 +1,4 @@
-From 42eeac0776cf0ca27ca7cfbd1f3de56ff9a14074 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: dwc2d <dwc2d@localhost>
 Date: Sun, 29 Nov 2026 11:24:07 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller (#151)
@@ -261,10 +261,10 @@ index 076c92be..7d9023fd 100644
                  }
                  if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index b66fad9b..786be320 100644
+index dd0489a4..94d4a815 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -473,6 +473,11 @@ impl Timer {
+@@ -478,6 +478,11 @@ impl Timer {
  /// reads on the LAN7800, a few control transfers each (#126).
  const LINK_INTERVAL: Duration = Duration::from_secs(5);
  
@@ -276,8 +276,8 @@ index b66fad9b..786be320 100644
  /// How often to look for devices plugged in or removed.
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
-@@ -654,6 +659,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-     if keyboard.is_some() || mouse.is_some() || irq_file.is_none() {
+@@ -647,6 +652,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     if !inputs.is_empty() || irq_file.is_none() {
          timer.arm(Duration::ZERO);
      }
 +    let mut restart_tries = 0u32;
@@ -285,7 +285,7 @@ index b66fad9b..786be320 100644
      let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
      events
          .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
-@@ -728,11 +735,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -716,11 +723,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  hotplug.fired();
                  usbdiag::step("scan");
                  let mut cycled = Vec::new();
@@ -299,9 +299,9 @@ index b66fad9b..786be320 100644
 +                        // A controller restart, for tests (see below).
 +                        "restart" => None,
                          "network" => net.active.and_then(|a| bus.port_of(a)),
-                         "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
-                         "mouse" => mouse.as_ref().and_then(|m| bus.port_of(m.address())),
-@@ -755,14 +766,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
+                         "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
+@@ -743,14 +754,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }
@@ -390,6 +390,3 @@ index a4c39792..7ad56d2c 100644
      ] {
          let value = value.load(Relaxed);
          if name.starts_with("last_") && !name.ends_with("_ms") {
--- 
-2.53.0
-
