@@ -28,42 +28,41 @@
   (`scripts/check-upstream-drift.py`) and updates the issue "Upstream drift
   report": per patch applies, 3-way, already upstream or conflicts, with the
   upstream commits behind each conflict. It never fails.
+- The nightly TinyCC VC4 track
+  ([#410](https://github.com/redox-rpi/redox-rpi/issues/410)):
+  `scripts/tcc-track.sh` builds the fat-boot bootcode with GCC and TCC and
+  runs the resim tests; `scripts/tcc-track-pi.py` compares both on the Pi
+  over serial. Not gating.
+- Regression set before a Pi row
+  ([#265](https://github.com/redox-rpi/redox-rpi/issues/265), PR #396):
+  `scripts/regression-set.py` and `scripts/regression-qemu.sh`, 8 checks in
+  QEMU in under 3 minutes with the boot.
+- `scripts/pi-test.py` crash details
+  ([#10](https://github.com/redox-rpi/redox-rpi/issues/10), PR
+  [#74](https://github.com/redox-rpi/redox-rpi/pull/74)): each failed start
+  with its program, exit status and kernel crash dump; `--crash-log` writes
+  JSON lines.
+- Log triage with the local model
+  ([#200](https://github.com/redox-rpi/redox-rpi/issues/200),
+  [below](#log-triage)).
+- Stale packages after an experiment recipe goes away
+  ([#773](https://github.com/redox-rpi/redox-rpi/issues/773)):
+  `scripts/package-origins.py` cleans a recipe whose recipe, patches or
+  rule changed since the last build; the manifest gets
+  `[package_origins]`.
 
 ## In progress
 
-- [#410](https://github.com/redox-rpi/redox-rpi/issues/410) nightly TinyCC VC4 track (WBS 2.15 point 3, branch
-  `tcc-track`): `scripts/tcc-track.sh` builds the fat-boot bootcode with
-  GCC (G) and TCC (T) from `config/tcc-track.lock` and runs the resim tests
-  (20 s on the build host); `scripts/tcc-track-pi.py` loads both over
-  serial into the card's monitor after a watchdog reset (no power cycle, no
-  card writes) and compares their replies; the record goes to `tcc.jsonl`
-  in pi-tests. Not gating; first Pi run by hand through the queue.
-
-- [#265](https://github.com/redox-rpi/redox-rpi/issues/265) regression set before a Pi row:
-  `scripts/regression-set.py` and `scripts/regression-qemu.sh` (PR #396),
-  8 checks in QEMU in under 3 minutes with the boot. The batch check of the
-  merge-next set (`merge-set-check.sh`, PRs #370 and #397) was closed
-  unmerged; the branch `merge-set-check` keeps it.
-
-- [#10](https://github.com/redox-rpi/redox-rpi/issues/10) crash details in `pi-test.py`, branch `t10-start-loop`,
-  [PR #74](https://github.com/redox-rpi/redox-rpi/pull/74): each failed start with its program, exit
-  status and its own kernel crash dump (FAR, ELR, ESR, LR, SP, PID, stack
-  walk); `--crash-log` writes them as JSON lines for counting start crashes
-  (#1); starts Ion could not run count as failures. Pi tests #48 and #92
-  passed (#92: 1000 starts on the stable image, 6 failures, 6 records).
-
-- [#200](https://github.com/redox-rpi/redox-rpi/issues/200) log triage with the local model, branch `log-triage`
-  ([below](#log-triage)).
-
-- [#772](https://github.com/redox-rpi/redox-rpi/issues/773) stale packages after an experiment recipe goes away:
-  `scripts/package-origins.py` cleans a recipe whose recipe, patches or rule
-  changed since the last build in the clone; the manifest gets
-  `[package_origins]` (Quality).
-
-## Next
-
-- [#9](https://github.com/redox-rpi/redox-rpi/issues/9) CI with the pinned revisions; [#13](https://github.com/redox-rpi/redox-rpi/issues/13) relibc tests on
-  Redox.
+- [#272](https://github.com/redox-rpi/redox-rpi/issues/272) clippy for our Redox drivers,
+  report-only: `scripts/clippy-redox.py` (PR
+  [#355](https://github.com/redox-rpi/redox-rpi/pull/355)), and the nightly
+  runs it before the KPIs (PR
+  [#360](https://github.com/redox-rpi/redox-rpi/pull/360)).
+- [#309](https://github.com/redox-rpi/redox-rpi/issues/309) upstream drift: a patch that
+  merges 3-way to nothing (already upstream) stopped the script (PR
+  [#879](https://github.com/redox-rpi/redox-rpi/pull/879)).
+- [#872](https://github.com/redox-rpi/redox-rpi/issues/872) the `exp/*` branches of the
+  relibc fork are out of date with `patches/experiments/`.
 
 ## Nightly visit images
 
