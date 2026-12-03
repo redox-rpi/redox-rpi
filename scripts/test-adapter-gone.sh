@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# QEMU test for adapters that go away (#53, base 0159): when testnetd ends,
+# QEMU test for adapters that go away (#53, base 0165): when testnetd ends,
 # netstack drops eth1 with its address and routes, dhcpd drops its lease
 # and status line, and eth0 keeps the default route. When testnetd starts
 # again, eth1 comes back under the same name and gets a new lease.
@@ -35,20 +35,20 @@ scripts/qemu-raspi3b.sh --test --usb-net --timeout "$timeout" \
     --run "$T" \
     --run "dhcpd -v &" \
     --run "sleep 20" \
-    --run "echo UP-IFACES \$(cat $N/ifaces)" \
+    --run "echo UP-IFACES @(ls $N/ifaces)" \
     --run "echo UP-ADDR \$(cat $N/ifaces/eth1/addr/list)" \
     --run "echo UP-DEFAULT \$(grep default $N/route/list)" \
     --run "echo UP-STATUS \$(grep eth1 /tmp/dhcpd.status)" \
     --run "kill \$(ps | grep $T | cut -d' ' -f1)" \
     --run "sleep 8" \
-    --run "echo GONE-IFACES \$(cat $N/ifaces)" \
+    --run "echo GONE-IFACES @(ls $N/ifaces)" \
     --run "echo GONE-ROUTES \$(grep -c eth1 $N/route/list)" \
     --run "echo GONE-STATUS \$(grep -c eth1 /tmp/dhcpd.status)" \
     --run "echo GONE-DEFAULT \$(grep default $N/route/list)" \
     --run "echo GONE-ETH0 \$(cat $N/ifaces/eth0/addr/list)" \
     --run "$T" \
     --run "sleep 15" \
-    --run "echo BACK-IFACES \$(cat $N/ifaces)" \
+    --run "echo BACK-IFACES @(ls $N/ifaces)" \
     --run "echo BACK-ADDR \$(cat $N/ifaces/eth1/addr/list)" \
     --run "echo BACK-STATUS \$(grep eth1 /tmp/dhcpd.status)" \
     --run "echo BACK-DEFAULT \$(grep default $N/route/list)" \
@@ -64,9 +64,9 @@ check "eth0 and eth1"                "UP-IFACES .*eth0 eth1.*"
 check "eth1 lease"                   "UP-ADDR 10\.0\.9\.2/24"
 check "default route on eth0"        "UP-DEFAULT default via 10\.0\.2\.2 dev eth0 .*"
 check "eth1 status bound"            "UP-STATUS eth1: bound 10\.0\.9\.2/24 via 10\.0\.9\.1"
-check "log: netstack drops eth1"     ".*adapter network\.test0 \(eth1\) went away.*"
+check "log: netstack drops eth1"     ".*(link eth1.*dropping it|adapter network\.test0 \(eth1\) went away).*"
 check "log: dhcpd drops the lease"   "dhcpd: eth1 went away, its lease is dropped"
-check "eth1 gone from ifaces"        "GONE-IFACES [^1]*"
+check "eth1 gone from ifaces"        "GONE-IFACES eth0"
 check "no route through eth1"        "GONE-ROUTES 0"
 check "no eth1 status line"          "GONE-STATUS 0"
 check "default route stays on eth0"  "GONE-DEFAULT default via 10\.0\.2\.2 dev eth0 .*"
