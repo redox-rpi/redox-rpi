@@ -5,7 +5,7 @@
 # name        commit
 redox         e079d707b82e3581ad910843c26d5b2d595f2de8
 kernel        c951af42c02ba6b7e6355923d46650ea4eadb367
-relibc        c303135936e6a7e77812f371b3b9d0aa468ec3bc
+relibc        9668eaf02f7da77699e9ef46b0bbd2099ef08199
 base          eddcaa21fb2d11b4a6bd64478e0639153266dc04
 bootloader    cc922ec0bb3f9dd31cce589bb513ab2f15ac9746
 pkgutils      fe21bfd95d869cafd356bcdec4d1a81739ede5ee
