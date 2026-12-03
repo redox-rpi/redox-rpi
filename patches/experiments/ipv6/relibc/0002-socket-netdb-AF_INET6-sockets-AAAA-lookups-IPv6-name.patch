@@ -1,4 +1,4 @@
-From ae934bf6c37f50e2925656d320dccd633c7067eb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:26:02 +0100
 Subject: [PATCH] socket, netdb: AF_INET6 sockets, AAAA lookups, IPv6 name
@@ -10,13 +10,14 @@ and returns sockaddr_in6. The resolver tries every name server, IPv4 or
 IPv6 from /etc/net/dns, then those from /scheme/netcfg/resolv/nameserver6,
 with a 5 s timeout each, and closes its socket.
 ---
- src/header/netdb/lookup.rs   | 271 +++++++++++++++++++++--------------
- src/header/netdb/mod.rs      |  59 ++++++--
- src/header/netdb/redox.rs    |  21 ++-
- src/platform/redox/socket.rs |  70 ++++++++-
- 4 files changed, 288 insertions(+), 133 deletions(-)
+ src/header/netdb/lookup.rs   | 209 ++++++++++++++++++++++++-----------
+ src/header/netdb/mod.rs      |  54 ++++++---
+ src/header/netdb/redox.rs    |  21 +++-
+ src/platform/redox/socket.rs |  67 ++++++++++-
+ 4 files changed, 264 insertions(+), 87 deletions(-)
+
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index 4dec28c3..cd5a54e5 100644
+index 3f3944cb..c6a8c5dd 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
 @@ -1,7 +1,5 @@
@@ -90,7 +91,7 @@ index 4dec28c3..cd5a54e5 100644
 -    let dns_addr = parse_ipv4_string(&dns_string).ok_or(Errno(EINVAL))?;
  
      // A name without a dot is tried in the local domain first (DHCP option
-     // 15, e.g. "homenodellm" as "homenodellm.fritz.box"), then as it is. A
+     // 15, e.g. "buildhost" as "buildhost.lan"), then as it is. A
 @@ -54,52 +76,72 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
          }
          names.push(host.to_string());
@@ -140,7 +141,7 @@ index 4dec28c3..cd5a54e5 100644
  
 -/// How long to wait for the name server's reply, per try. Without a
 -/// timeout a lost reply (or a server that never answers, like a public
--/// resolver asked for "fritz.box") blocked the caller for good
+-/// resolver asked for "lan") blocked the caller for good
 -/// (redox-rpi #290).
 -const QUERY_TIMEOUTS_MS: [i64; 3] = [1000, 2000, 3000];
 +/// A and/or AAAA records of one name.
@@ -233,7 +234,7 @@ index 4dec28c3..cd5a54e5 100644
 +
 +/// How long to wait for a server's reply, per try. Without a timeout a
 +/// lost reply (or a server that never answers, like a public resolver
-+/// asked for "fritz.box") blocked the caller for good (redox-rpi #290).
++/// asked for "lan") blocked the caller for good (redox-rpi #290).
 +const QUERY_TIMEOUTS_MS: [i64; 3] = [1000, 2000, 3000];
 +
 +/// Sends the query to one server and waits for the reply with transaction
@@ -310,26 +311,19 @@ index 4dec28c3..cd5a54e5 100644
                  // Basically length-prefixed strings for each
                  // subsection of the domain.
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index b731551f..572051a6 100644
+index c729d62f..0c9c41a2 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -17,10 +17,13 @@ use crate::{
+@@ -17,7 +17,7 @@ use crate::{
          bits_safamily_t::sa_family_t,
-         errno::ENOENT,
+         errno::{ENOENT, ETIMEDOUT},
          fcntl::O_RDONLY,
 -        netinet_in::{in_addr, sockaddr_in},
 +        netinet_in::{in_addr, in6_addr, sockaddr_in, sockaddr_in6},
          stdlib::atoi,
          strings::strcasecmp,
--        sys_socket::{constants::AF_INET, sockaddr, socklen_t},
-+        sys_socket::{
-+            constants::{AF_INET, AF_INET6, AF_UNSPEC},
-+            sockaddr, socklen_t,
-+        },
-         unistd::SEEK_SET,
-     },
-     platform::{
-@@ -953,28 +956,54 @@ fn getaddrinfo_inner(
+         sys_socket::{
+@@ -1006,12 +1006,20 @@ fn getaddrinfo_inner(
      });
      let node = str::from_utf8(node_cstr.to_bytes()).map_err(|_| AddrInfoErr::EAI_NONAME)?;
  
@@ -349,10 +343,12 @@ index b731551f..572051a6 100644
 +            })]
 +        }
      } else {
--        lookup_host(node)?
-+        lookup_host_family(node, family_hint)?
-     };
- 
+-        match lookup_host(node) {
++        match lookup_host_family(node, family_hint) {
+             Ok(hosts) => hosts,
+             Err(Errno(ETIMEDOUT)) => {
+                 return Err(AddrInfoErr::EAI_AGAIN);
+@@ -1023,17 +1031,35 @@ fn getaddrinfo_inner(
      let mut first_info: Option<Box<addrinfo>> = None;
      let mut last_info: Option<&mut addrinfo> = None;
  
@@ -398,7 +394,7 @@ index b731551f..572051a6 100644
  
          let ai_canonname = if ai_flags & AI_CANONNAME > 0 {
 diff --git a/src/header/netdb/redox.rs b/src/header/netdb/redox.rs
-index 8d424d19..913801be 100644
+index e213c627..f5fc5702 100644
 --- a/src/header/netdb/redox.rs
 +++ b/src/header/netdb/redox.rs
 @@ -4,7 +4,7 @@ use crate::{
@@ -434,19 +430,19 @@ index 8d424d19..913801be 100644
 +        .collect()
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index b3d0834b..4b867ae6 100644
+index 7d0ab6d8..9d4bd3d2 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,7 @@ use crate::{
+@@ -22,7 +22,7 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
--        netinet_in::{IPPROTO_IP, in_addr, in_port_t, sockaddr_in},
-+        netinet_in::{IPPROTO_IP, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
+-        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, sockaddr_in},
++        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -69,6 +69,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
+@@ -71,6 +71,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
                  _ => unreachable!(),
              }
          }
@@ -473,12 +469,10 @@ index b3d0834b..4b867ae6 100644
          AF_UNIX => {
              log::warn!("bind/connect with AF_UNIX were replaced with SYS_CALL.");
              return Err(Errno(EAFNOSUPPORT));
-@@ -129,7 +149,39 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
-         // Skip the remote part
-         parts.next();
-     }
--    let mut unparsed_addr = Vec::from(parts.next().expect("missing address"));
-+    let part = parts.next().expect("missing address");
+@@ -139,6 +159,37 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
+     // base path (netstack's Handle::Null, e.g. "/scheme/tcp/"): its name is
+     // the unspecified address, as on other systems.
+     let part = parts.next().filter(|p| p.contains(&b':')).unwrap_or(&b"0.0.0.0:0"[..]);
 +
 +    // IPv6: [addr]:port
 +    if let Some(rest) = part.strip_prefix(b"[") {
@@ -510,20 +504,19 @@ index b3d0834b..4b867ae6 100644
 +        return size_of::<sockaddr_in6>().try_into().unwrap();
 +    }
 +
-+    let mut unparsed_addr = Vec::from(part);
+     let mut unparsed_addr = Vec::from(part);
  
      let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
-     let (raw_addr, rest) = unparsed_addr.split_at_mut(sep);
-@@ -557,7 +609,7 @@ impl PalSocket for Sys {
- 
+@@ -582,7 +633,7 @@ impl PalSocket for Sys {
      fn bind(socket: c_int, address_raw: &[u8]) -> Result<()> {
+         let _siglock = tmp_disable_signals();
          match extract_sa_family(address_raw)? {
 -            AF_INET => {
 +            AF_INET | AF_INET6 => {
                  (bind_or_connect_into(SocketCall::Bind, socket, address_raw))?;
              }
              AF_UNIX => {
-@@ -627,7 +679,7 @@ impl PalSocket for Sys {
+@@ -654,7 +705,7 @@ impl PalSocket for Sys {
  
      fn connect(socket: c_int, address_raw: &[u8]) -> Result<c_int> {
          match extract_sa_family(address_raw)? {
@@ -532,7 +525,7 @@ index b3d0834b..4b867ae6 100644
              AF_UNIX => {
                  let path_bytes = address_raw
                      .get(mem::offset_of!(sockaddr_un, sun_path)..)
-@@ -1045,7 +1097,7 @@ impl PalSocket for Sys {
+@@ -1111,7 +1162,7 @@ impl PalSocket for Sys {
  
      // FIXME use protocol variable
      fn socket(domain: c_int, kind: c_int, _protocol: c_int) -> Result<c_int> {
@@ -541,7 +534,7 @@ index b3d0834b..4b867ae6 100644
              return Err(Errno(EAFNOSUPPORT));
          }
          // if protocol != 0 {
-@@ -1058,8 +1110,12 @@ impl PalSocket for Sys {
+@@ -1124,8 +1175,12 @@ impl PalSocket for Sys {
          // The tcp: and udp: schemes allow using no path,
          // and later specifying one using `dup`.
          Ok(match (domain, kind) {
@@ -556,5 +549,3 @@ index b3d0834b..4b867ae6 100644
              (AF_UNIX, SOCK_STREAM) => {
                  redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)? as c_int
              }
--- 
-2.53.0

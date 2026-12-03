@@ -39,16 +39,43 @@ are enough; A3 and polish may follow in a later release.
   shows and sets the volume and keeps it across reboots; restored before
   the startup sound. The driver's `stats` count `loud_chunks` and `peak`,
   so tests tell sound from silence without listening.
-- **Quiet when idle (A3), Pi-tested (332)** (branch `audio-idle`, on top of
-  #292): after 3 s of silence the driver ramps the jack down to 0 V and
-  stops the PWM, so there is no hiss between sounds; the next sound ramps
-  it up again (46 ms). `audiod` keeps writing silence, paced by the
-  clock meanwhile. `stats` shows `idle` and `sleeps`.
+- **Quiet when idle (A3)** (PR #354, base `0158`): after 3 s of silence
+  the driver ramps the jack down to 0 V and stops the PWM, so there is no
+  hiss between sounds; the next sound ramps it up again (46 ms). `audiod`
+  keeps writing silence, paced by the clock meanwhile. `stats` shows
+  `idle` and `sleeps`.
 - **Sound in SDL games, Pi-tested (335)**
   ([#335](https://github.com/redox-rpi/redox-rpi/issues/335)): SDL2's
   Redox audio driver writes to `/scheme/audio` and is already built in;
   Sopwith opens it at start, and its title tune reaches the driver
-  (`loud_chunks` 133 → 1553). No code needed. Nobody has listened yet.
+  (`loud_chunks` 133 → 1553). No code needed. With A3 (PR #354, the PWM
+  sleeps after 3 s of silence) Sopwith wakes the sleeping driver: QEMU
+  `qemu-sdl-check.sh` 6/6 (2026-11-13); Pi row 399: asleep at the
+  desktop, Sopwith wakes it (`loud_chunks` 133 → 5851, `dma_faults 0`),
+  asleep again after Sopwith (SIGTERM does not end Sopwith, #405). Nobody has listened
+  yet: row 315 (new card with #354, step 7 for the hiss and clicks),
+  waiting for a visit.
+- **Sound is a build option** ([#841](https://github.com/redox-rpi/redox-rpi/issues/841),
+  maintainer decision 2026-11-29): the experiment
+  [`sound`](../../patches/experiments/sound/README.md) brings the audio
+  driver unit, `audiod`, `tone`, `volume`, `audiotop` and the startup
+  sound; an image without it has none of them. On in the release options,
+  the nightly stable image and the desktop visit image; off in headless
+  images. The drivers write `output jack`, `output hdmi` or `output none
+  (<why>)` in their `stats`, and the startup sound plays only when an
+  output can be heard, else it writes one line saying why it skipped.
+- **HDMI audio, experiment** ([#423](https://github.com/redox-rpi/redox-rpi/issues/423),
+  high priority: the Zero 2 W has no jack). The plan is in the issue.
+  Branch `hdmi-audio`, experiment `hdmi-audio`: `bcm2835-hdmiaudiod`
+  takes the place of `bcm2835-pwmaudiod` and programs only the audio part
+  of the HDMI block, as Linux `vc4_hdmi.c` does (see
+  [HDMI audio](#hdmi-audio)). The firmware keeps the picture.
+  - Tests so far: 15 host tests; QEMU 18/18 (2026-11-14). QEMU has no
+    HDMI, so the driver plays to the clock there.
+  - Pi row 417 (automated, NanoKVM) checks that the HDMI block takes the
+    samples.
+  - Listening on a monitor with speakers is described in the issue and
+    is not queued yet.
 - **Listened to (#280):** the CPU tone, the tone through `audiod`, 440 Hz
   in the left ear only (so left and right are right), the sweep and
   volume 100 all played; a faint hiss at idle and a little crackle (cheap
@@ -177,10 +204,23 @@ The HDMI output can carry sound next to the picture. Linux has two ways:
   meant.
 - The Linux `vc4` display driver plays HDMI sound **itself**: the samples
   go by DMA into the HDMI block's audio FIFO (MAI), and the driver sets the
-  audio info frames. That needs a driver that owns HDMI: the later part of
-  stage (a) of [`vc4d`](graphics.md), which takes over the pixel valves
-  and HDMI (today `vc4d` takes over the HVS only; HDMI timing stays with
-  the firmware).
+  audio info frames.
+
+The audio registers don't depend on who set the timing. Linux plays sound
+whenever the output is in HDMI mode rather than DVI mode. So
+`bcm2835-hdmiaudiod` (#423) leaves the picture to the firmware and needs
+no `vc4d`. It sets:
+- the MAI FIFO in the HD block (`0x7e808000`): reset, thresholds, format,
+  and the sample clock `MAI_SMP` from the HSM clock
+- in the HDMI core (`0x7e902000`): the channel map, the audio packets,
+  N/CTS from the pixel clock, and the audio info frame in packet RAM
+- DMA channel 0, DREQ 17, into `MAI_DATA`
+
+The samples go as IEC958 subframes: preamble, the 16-bit sample in bits
+12–27, the channel-status bit, and parity.
+
+Open risk: the firmware may program HDMI again on a hotplug. The driver
+checks its registers every 10 ms and sets them again when they change.
 
 ### I2S on the GPIO header
 
@@ -268,14 +308,121 @@ its errata, the devicetree bindings) is fine to use. Code from GPL drivers
 (Linux `pwm-bcm2835`, `bcm2835-audio`, `vc4_hdmi`) and from GPL bare-metal
 libraries (Circle) is not.
 
+## Plan: one driver for the jack and HDMI
+
+Design note for [#617](https://github.com/redox-rpi/redox-rpi/issues/617)
+(v0.8.0), written 2026-11-29 before the work started. The maintainer
+asked (2026-11-29) for one BCM2835 audio driver with both outputs,
+switchable at run time, a boot default, and HDMI only on boards without a
+jack. The sound option it builds on is
+[#841](https://github.com/redox-rpi/redox-rpi/issues/841) (experiment
+`sound`).
+
+### How upstream handles several devices
+
+It doesn't. In upstream `base` (checked at 3f3e9c8, 2026-11-28) every
+audio driver (`ihdad`, `ac97d`, `sb16d`) registers the same scheme
+`audiohw`, and `audiod` opens `/scheme/audiohw` once at start. A second
+driver can't register the name, and nothing picks one device over
+another. `ihdad` picks its output pin inside the driver. So one driver
+that switches its output inside itself fits upstream: `audiod`, `volume`,
+SDL and every program stay unchanged, and nothing needs to go upstream.
+
+### Shape
+
+- **One driver, `bcm2835-audiohwd`**, in place of `bcm2835-pwmaudiod`
+  (base `0086`) and `bcm2835-hdmiaudiod` (experiment `hdmi-audio`). It
+  owns `/scheme/audiohw` for its whole life. Inside:
+  - a **core**: the scheme (2048-byte writes, `EWOULDBLOCK` when full),
+    a queue of chunks, the 10 ms timer, `stats`, `tone`, `stop`, the
+    loudness counters. Both drivers have this today, almost line for line.
+  - two **outputs** behind one trait: `pwm` (the jack: PWM0/1, DMA
+    channel 2, DREQ 5) and `hdmi` (VC4 on the BCM2835/2837, the two vc5
+    ports on the BCM2711; DMA channel 0, MAI). Each keeps its own DMA ring
+    and sample format (PWM words, IEC958 subframes) and turns the core's
+    s16 chunks into it. Only one output runs at a time.
+- **Which outputs a board has:** HDMI on every board. The jack only where
+  the board has one: not on the Zero family, the Pi 400 or the compute
+  modules (the devicetree's root `compatible`, as `0157` of #841 does). On
+  the BCM2711 the jack stays off for now (the Pi 4 audio pins differ),
+  which also replaces the `pwmaudiod` step-aside in experiment `pi400`.
+
+### Switching at run time
+
+`/scheme/audiohw/output`:
+
+| Access | What |
+|---|---|
+| read | `output hdmi` (the active one), `outputs jack hdmi` (what the board has), `default hdmi (<where it came from>)` |
+| write `jack` or `hdmi` | switch now |
+
+A switch ramps the running output down over 50 ms (as `stop` does
+today), stops its DMA channel and block, starts the other output (the
+PWM ramps up from 0 V) and goes on with the queued chunks. A gap of up to
+one ring (93 ms) is fine. Writes that arrive meanwhile wait as when the
+ring is full. Asking for an output the board doesn't have fails with
+`ENODEV`, and the old output keeps playing. `stats` keeps the `output`
+line from #841, so the startup sound and the tests read it as now.
+
+### Boot default
+
+The driver starts before the data partition is mounted, so it takes its
+first choice from what is there at start, and a saved choice comes after:
+
+1. `audio=jack` or `audio=hdmi` on the firmware command line
+   (`cmdline.txt`). The driver reads it from `rpi-firmwared` (tag
+   `0x00050001`), as `rpi-fbd` does for `RPI_FB`.
+2. Else `/etc/audio-output` (one word).
+3. Else **HDMI** (maintainer, 2026-11-29: as in v0.6 and v0.7).
+
+A new small command **`audio-output`** (tools/, in experiment `sound`)
+shows the outputs, switches (`audio-output jack`) and saves the choice
+where `volume` saves the volume: `/scheme/data/audio-output` on images
+with `/` in RAM, else `/etc/audio-output`. `audio-output restore` runs
+in the startup sound script next to `volume restore`, before the chime,
+so a saved choice wins over 1–3. A board without the saved output keeps
+its default and says so in one line.
+
+### What goes away
+
+- The experiment `hdmi-audio` (its driver code becomes the `hdmi`
+  output); `scripts/build-image.sh` keeps accepting the name and does
+  nothing with it, as with `pwm-audio`.
+- The separate `bcm2835-pwmaudiod` and `bcm2835-hdmiaudiod` binaries and
+  the `/etc/init.d/19_audiohw.service` override; `sound` starts the one
+  driver.
+
+### Tests
+
+- Host tests for the core: the switch sequence, the boot-default
+  precedence, the board table; the existing ring, IEC958 and register
+  tests carry over.
+- QEMU: both outputs play to the clock there. Start, `audio-output` both
+  ways while `tone` plays, the chime, `stop`, no lost writes, no panic.
+- Pi 3B+, automated: switch jack → HDMI → jack while sound plays; per
+  output `loud_chunks` grows, `dma_faults` 0, the rate within 1 %; HDMI
+  checked with the NanoKVM. The boot default from `cmdline.txt` and from
+  the saved file.
+- Listening, person: jack and HDMI on the 3B+, switching back and forth
+  (clicks?), the chime after a reboot on the saved output.
+- Zero 2 W card (the maintainer's OK): HDMI only, `audio-output jack`
+  refused with a clear line.
+
+### Open
+
+- An `auto` choice (HDMI when a display with audio is connected, else
+  the jack) and following a hotplug are left for later.
+- The chime goes to the chosen output only. Playing on both at once is
+  not planned.
+
 ## Testing
 
 Nobody can hear the Pi from the test rack, and the NanoKVM captures only
 HDMI. Two ways:
 
 - **Automatic (proposed):** a cheap USB sound card with a line input on
-  homenodellm, a cable from the Pi's jack to it. The test plays a known
-  tone or sweep on the Pi, records it on homenodellm, and checks the
+  the build server, a cable from the Pi's jack to it. The test plays a known
+  tone or sweep on the Pi, records it on the build server, and checks the
   frequency, the level and the noise with a small script. Needs about
   10 euros of hardware and a cable, plugged in once by the maintainer.
 - **By ear:** a person with headphones, bundled with other person tests

@@ -1,10 +1,12 @@
 # Project management plan
 
 How the redox-rpi project is organised: who does what, which documents
-exist, and how work moves from an idea to a release. This plan is owned by
-the project lead and changed by pull request; the maintainer approves it.
+exist, and how work moves from an idea to a release. Its process rules are
+owned by the Process session, the planning parts (sprints, work packages,
+status) by the project lead. It is changed by pull request; the maintainer
+approves it.
 
-Status: draft, 2026-11-08.
+Status: in force; first draft 2026-11-08, last changed 2026-11-24.
 
 ## Goal
 
@@ -28,8 +30,9 @@ Every role below can also be held, or shared, by a contributor who joins.
 | Role | Who | Owns |
 |---|---|---|
 | Maintainer | the maintainer (today one person) | goals and priorities, merging code PRs that change the image, releases and tags, RFC decisions, posts to the Redox community, tests that need a person at the Pi |
-| Project lead | coordinator session | this plan, the coarse work packages and who owns them, overall status (`STATUS.md`), merge readiness (`merge-next`), docs-only merges, reporting to the maintainer |
-| Quality | Quality session | the [QMP](qmp.md): process compliance, bug analysis, KPIs and the KPI dashboard; merging build and test system PRs under the [merge policy](../topics/merge-policy.md) (never its own). Quality does not test |
+| Project lead | coordinator session | the planning parts of this plan (sprints, work packages, status), the coarse work packages and who owns them, overall status (`STATUS.md`), merge readiness (`merge-next`), docs-only merges, reporting to the maintainer |
+| Process | Process session | the process rules: the process parts of this plan and its sub-plans (including the [firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)), [CONTRIBUTING.md](../../CONTRIBUTING.md), issue and PR templates, labels, rulesets, new-repository setup, the RFC procedure, process improvements from the sprint reviews. Process writes the rules; Quality checks them |
+| Quality | Quality session | the [QMP](qmp.md): process compliance, bug analysis, KPIs and the KPI dashboard; merging build and test system PRs (see [Merge rights](#merge-rights), never its own). Quality does not test |
 | Verification and validation (V&V) | Pi test agent, extended | test standards, test plan and reports, automated and special tests on QEMU and the real Pi, the regression set, preparing person tests |
 | Requirements | Requirements session | the requirements, their IDs and their trace to issues, code and tests |
 | Architect | Architect session | architecture, coding standards and coding rules, RFC drafts, cross-topic technical decisions |
@@ -51,7 +54,9 @@ Every role below can also be held, or shared, by a contributor who joins.
 | tcc | TCC |
 | assistant | Log triage (local language model) |
 | quality | Quality |
+| process | Process |
 | open firmware (`topic:boot`, own repository) | Open firmware |
+| VC4 tools (tinycc VC4 backend, resim, vc4-toolchain; own repositories) | VC4 Tools |
 | boards (Pi 4, Pi 5, test lab), dma | no owner yet (project lead) |
 
 A topic without an active owner falls back to the project lead, who hands
@@ -67,22 +72,27 @@ driver `vc4d` and splits it into packages, and keeps the framebuffer driver
 
 | Document | Path | Owner | Status |
 |---|---|---|---|
-| Project management plan | `docs/process/pmp.md` | project lead | this draft |
+| Project management plan | `docs/process/pmp.md` | Process (process rules), project lead (planning) | in force |
+| Firmware project management plan | [rpi-open-firmware `docs/pmp.md`](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md) | Process (process rules), project lead (status) | draft |
 | Product breakdown structure (PBS) | [`docs/process/pbs.md`](pbs.md) | project lead, Architect | draft |
-| Work breakdown structure (WBS) | [`docs/process/wbs.md`](wbs.md) | project lead | draft |
+| Work breakdown structure (WBS) | [`docs/process/wbs.md`](wbs.md) | project lead; process rules in it: Process | draft |
 | Risks and opportunities | issues labelled [`risk`](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Arisk) and [`opportunity`](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Aopportunity) | project lead | live |
 | Join page | [`docs/join.md`](../join.md) | project lead | draft |
-| Quality management plan | `docs/process/qmp.md` | Quality | to write |
-| Requirements management plan (part of this plan) | `docs/process/rmp.md` | Requirements | to write |
-| Requirements | `docs/requirements/` | Requirements | to write |
-| Architecture | `docs/architecture.md` | Architect | exists |
-| Coding standards and rules | `docs/process/coding-standards.md` | Architect | to write |
-| Test standards | `docs/process/test-standards.md` | V&V | to write |
+| Quality management plan and KPI dashboard | `docs/process/qmp.md` | Quality | to write ([#648](https://github.com/redox-rpi/redox-rpi/issues/648)) |
+| Requirements management plan (part of this plan) | [`docs/process/rmp.md`](rmp.md) | Requirements | draft |
+| Requirements | Feature issues `REQ-…` ([RMP](rmp.md#storage)); traces in [`docs/requirements/`](../requirements/) | Requirements | live |
+| Architecture | [`docs/architecture.md`](../architecture.md) | Architect | exists |
+| Coding standards and rules | [`docs/process/coding-standards.md`](coding-standards.md) | Architect | draft, grows by section |
+| Test standards | `docs/process/test-standards.md` | V&V | to write ([#264](https://github.com/redox-rpi/redox-rpi/issues/264)) |
 | Test plan and reports | [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) (`queue.md`, `reports/`, `lab.md`, `releases/`); `docs/test-plan.md` and `docs/test-reports.md` point there | V&V | moved (RFC 0002 phase 2) |
 | Release process and checklists | `docs/release-process.md`, `docs/releases/` | Release and CI | exist |
 | Topic pages | `docs/topics/` | topic owners | exist |
-| Contribution rules | `CONTRIBUTING.md` | project lead | exists; links the documents above |
-| Overall status | `STATUS.md` | project lead | to write (RFC 0002) |
+| Contribution rules | `CONTRIBUTING.md` | Process | exists; links the documents above |
+| Overall status | `STATUS.md` | project lead | to write ([#649](https://github.com/redox-rpi/redox-rpi/issues/649)) |
+
+Every document marked "to write" links its issue. When a document is
+written or its status changes, its author updates this table in the same
+change.
 
 ### What the standards must cover
 
@@ -135,7 +145,7 @@ per week and one release per sprint:
 | Friday evening | Cut-off: what the maintainer has merged by then is in | maintainer |
 | Saturday | Release candidate built from `main`, candidate checks, Pi tests and the regression set | Release and CI, V&V |
 | Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes and known issues. **Monday evening** is the fallback | maintainer, Release and CI |
-| After the release | Sprint review: short report with what shipped, what moved, KPIs, and the risks and opportunities review | project lead, Quality |
+| After the release | Sprint review: short report with what shipped, what moved, KPIs, and the risks and opportunities review; process changes that follow from it | project lead, Quality, Process |
 
 - **The maintainer's OK ends the sprint.** When the maintainer approves the
   release on the exact commit, the release is done and the next sprint
@@ -166,16 +176,188 @@ per week and one release per sprint:
 2. The owner splits it into issues, works on a branch, and tests in QEMU.
 3. V&V runs the Pi test for the exact build and files the report.
 4. The owner opens a pull request (draft until the Pi test passes) with the
-   report linked and the topic page updated.
-5. The project lead checks base, CI and Pi test and sets `merge-next`;
-   Quality may audit the PR against the process.
-6. The maintainer merges code PRs that change the image. Quality merges
-   PRs that only change the build and test system (CI, scripts, regression
-   set, test plan), never its own, under the
-   [merge policy](../topics/merge-policy.md). The project lead may merge
-   docs-only PRs. RFCs (`docs/rfcs/`) are always the maintainer's.
+   report linked and the topic page updated. The description says what the
+   PR changes, why, and what has to be tested (test plan); it carries no
+   test status. Test results, Pi rows and reports go into comments, one
+   per run with date, image and report, so the history stays readable.
+   **Docs move with the code:** a PR that changes what a repository does
+   updates its README and the docs that describe it (topic page, `docs/`,
+   wiki) in the same PR. Only if that is not possible, its author updates
+   them right after the merge. The PR template has a checkbox for this.
+5. The project lead checks base, CI, Pi test and the docs checkbox and sets
+   `merge-next`; Quality may audit the PR against the process.
+6. The PR is merged by whoever holds the merge right for it (see
+   [Merge rights](#merge-rights) below).
 7. Release and CI builds the weekly release candidate; V&V tests it; the
    maintainer approves the tag.
+
+**When a bug or feature issue closes.** An issue closes only when its fix
+or feature is in the default build (the default patches, recipes and
+config on `main`) or in a release. A fix that lives only in an experiment
+(`patches/experiments/`) does not close it: the PR that adds the
+experiment says `Refs #N`, not `Fixes #N`, and the issue stays open until
+a PR moves the fix into the default build. The only exception: the issue
+says explicitly that the fix stays an experiment, and why; then it may be
+closed as "not planned" with that reason.
+
+### Issue types and epics
+
+Every issue in the organisation has one issue type:
+
+| Type | For | Milestone |
+|---|---|---|
+| Epic | a feature area: all present and future Features of one area, for example "Boot picture" | none |
+| Feature | something new the system shall do; requirements (`REQ-…`) are Features ([RMP](rmp.md#issue-format)) | the release it first ships in |
+| Task | a piece of work, including work package parents (`wp`) and risks | the sprint or release it is planned for |
+| Bug | something that does not work as it should | the release that fixes it |
+
+- An **epic is a feature area**, for example "Boot picture" (from a
+  static picture to an animation and ideas nobody has had yet) or "HDMI
+  and display". It collects all present and future Features of that area:
+  a new idea becomes a sub-issue of the matching epic. Tasks and Bugs of
+  the area may hang there too.
+- No epic for a whole component or repository; that is the project
+  board. Epics are never nested: an epic never has an epic as a
+  sub-issue. An area that grows too big becomes two epics side by side.
+- **Boards are not epics.** Which board an issue is about is the
+  single-select field **Board** in the project (Pi 3B+, Pi Zero 2 W,
+  Pi 400, Pi 3, Pi 4, Pi 5/CM5, all). A Feature stays under its area
+  epic and gets the Board field, so one issue never needs two parents.
+  The field is empty when the issue is not about one board.
+- An epic holds no code and has no milestone. Its sub-issues keep their
+  own milestones, so the milestones still show what each release brings.
+  The epic says what the area covers, what is out of scope, and links its
+  decision record if there is one.
+- **Docs and wikis link the epic**, not single Feature issues, so a new
+  idea needs no doc edit. Feature tables have an "Epic" column.
+- An epic stays open while the area is alive. It is closed when the
+  project decides the area is complete, or when the maintainer drops it.
+  The owner of the product proposes an epic; the maintainer approves it.
+- An epic is about the product (what we build, see the [PBS](pbs.md)); a
+  work package parent (`wp`) is about the work (who does it, see the
+  [WBS](wbs.md)). GitHub allows one parent per issue, so a Feature hangs
+  under its epic, and the work package parent links the epic instead.
+
+### Merge rights
+
+In force since 2026-11-13, decided by the maintainer. This is the only
+place these rules are written down; other pages link here.
+
+| Who | Merges | Never |
+|---|---|---|
+| Maintainer | every PR that changes what ends up in an image (kernel, relibc, driver and recipe patches, recipes, `upstream.lock`, experiments' code); in [apps](https://github.com/redox-rpi/apps), every PR that changes what users get (recipes and their patches, `os-release`); PRs by the Quality session, RFCs | — |
+| Quality | PRs that change only the build and test system: CI workflows (`.github/`), build, staging and test scripts (`scripts/`, `build-image.sh`), the regression set and test definitions, the test plan, docs; in apps, build scripts and CI that change no package content | its own PRs (it wrote or pushed to them); a PR that also touches image content or package content |
+| Project lead | docs-only PRs | code PRs |
+
+Docs need no pull request: anyone on the team may push changes to docs
+(`README.md`, `docs/`, topic pages) straight to the default branch, as a
+draft that the owner of the page reviews later. A doc that describes code
+from an open PR goes into that PR instead.
+
+### All repositories
+
+Since 2026-11-14 (maintainer): this plan, the merge rights above and
+[CONTRIBUTING.md](../../CONTRIBUTING.md) apply to **every repository of the
+organisation** ([redox-rpi](https://github.com/redox-rpi)), not only to
+redox-rpi/redox-rpi. Code goes through a branch and a pull request, docs
+straight to the default branch. A repository writes down only what differs
+(for example its licence or build), and links here for the rest.
+
+The repositories (this table is the one list; the organisation profile
+links here):
+
+| Repository | What | Owner session |
+|---|---|---|
+| [redox-rpi](https://github.com/redox-rpi/redox-rpi) | the OS: patches, drivers, init, images, firmware glue, package manager side, driver test tools; process docs | project lead; topics as in [Topic owners](#topic-owners) |
+| [apps](https://github.com/redox-rpi/apps) | ported software and our own applications as packages, built against a pinned redox-rpi release (maintainer decision, 2026-11-24) | Release and CI; each application's topic owner owns its recipe |
+| [pi-tests](https://github.com/redox-rpi/pi-tests) | Pi test queue, reports, lab | V&V |
+| [relibc](https://github.com/redox-rpi/relibc) | relibc with our patches, for analysis and tests | Release and CI |
+| [drivers](https://github.com/redox-rpi/drivers) | drivers | no owner yet (project lead) |
+| [rpi-open-firmware](https://github.com/redox-rpi/rpi-open-firmware) | open VPU boot firmware ([firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)) | Open firmware |
+| [vc4d](https://github.com/redox-rpi/vc4d) | VideoCore IV display and 3D driver | Graphics |
+| [tinycc](https://github.com/redox-rpi/tinycc) | TinyCC fork: Redox on the Pi and the VC4 backend | VC4 Tools (VC4 backend), TCC (TinyCC on Redox) |
+| [resim](https://github.com/redox-rpi/resim) | VC4 simulator | VC4 Tools |
+| [vc4-toolchain](https://github.com/redox-rpi/vc4-toolchain) | GCC toolchain for the VPU | VC4 Tools |
+| [.github](https://github.com/redox-rpi/.github) | organisation profile, shared issue and PR templates | Process |
+
+When the maintainer creates a new repository, the Process session:
+1. asks the maintainer to add the ruleset `protect-main` (a repository
+   setting): target the default branch (`~DEFAULT_BRANCH`), rules "Restrict
+   deletions" and "Block force pushes", enforcement active, no bypass
+2. adds a `CLAUDE.md` that links to this plan and names the owning session,
+   and a README with the licence
+3. adds the repository to the table above and runs the label sync for it
+
+**Labels** are one list for all repositories:
+[`labels.yml`](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml)
+in `.github`, applied with `scripts/sync-labels.py` there (RFC 0002). A new
+label, or a label for a new topic, is a change to that list; nobody creates
+labels by hand in a single repository. Every row of the topic owners table
+has a `topic:` label.
+
+A new agent session gets this plan as the first link in its brief and
+keeps its rules in its own memory.
+
+**Clones and scratch files on the build host** (maintainer, 2026-11-29,
+extended 2026-11-30). The project folder is `~/rpi-project/`. This is the
+only place this rule is written; other pages link here.
+- **Everything a session creates** on the build host lives under
+  `~/rpi-project/`, never directly in the home folder:
+  - its own clone: `~/rpi-project/<session>/` (one per session);
+  - a checkout for a branch: preferably a `git worktree` of that clone,
+    `~/rpi-project/<session>-<topic>/`, not another full clone;
+  - scratch files (logs, scripts, test images, downloads):
+    `~/rpi-project/scratch/<session>/`;
+  - bundles of commits that were never pushed: `~/rpi-project/archive/`.
+- Nobody builds in, or switches the branch of, the shared clone
+  `~/redox-rpi`.
+- **Clean up after merge:** a worktree or checkout made for a branch is
+  removed by its session once that branch's PR is merged or closed. Before
+  removing anything, the session checks for commits that are not on the
+  remote (`git log --branches --not --remotes`); if there are any, it
+  saves them with `git bundle` into `~/rpi-project/archive/` first. The same
+  holds for a whole clone that is no longer needed.
+- **Moving in:** clones made earlier directly in the home folder (for
+  example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
+  session is idle. The session moves its own clone, runs
+  `git worktree repair`. Payloads of an open pi-tests row stay where they
+  are until that row is done (a clone that holds them moves after that). The shared clone `~/redox-rpi`
+  stays where it is for now; it moves once the nightly and the timers are
+  changed (admin session).
+- **Weekly check:** the project lead lists leftover folders (path, size,
+  owner, branch merged or not, unpushed commits) for the maintainer, also
+  when the disk is not full; above 85 % at once. Deletion only after the
+  maintainer's yes to that list.
+- Sessions touch only their own folders under `~/rpi-project/` and the
+  shared clone (read only). Everything else in the home folder belongs to the
+  maintainer or another session and is never moved or deleted.
+
+**Where docs live** (maintainer, 2026-11-15):
+- Hardware reference (boards, SoC, clocks, GPIO, memory map, peripherals),
+  used by several repositories: the
+  [wiki of redox-rpi/redox-rpi](https://github.com/redox-rpi/redox-rpi/wiki).
+  Edit it like docs, straight away (it is the git repository
+  `redox-rpi.wiki.git`); repositories link to its pages instead of keeping
+  copies.
+- Docs that belong to code (decisions, design, how to build and test): in
+  the repository of that code, under `docs/`.
+
+Pull requests in [redox-rpi/tinycc](https://github.com/redox-rpi/tinycc)
+(WBS 2.15): after a review by the project lead or Quality, the reviewer sets
+`merge-next`; the PR need not stay a draft, since the fork is not used by
+any build yet. The maintainer merges. The quality track (GCC ships, TCC runs in the
+nightly) is in [WBS 2.15](wbs.md#215-tinycc-vc4-quality-track).
+
+Quality merges only when all of these hold:
+1. CI is green and `merge-set-check` passes.
+2. The base is `main`, not a stacked branch.
+3. If the change affects how images are built or tested, a QEMU run or a
+   Pi row passed on that head commit.
+4. A short merge comment names the criterion it merged under.
+
+If `main` or the nightly goes red after such a merge, Quality reverts it at
+once (a revert PR, merged under the same rule) and tells the project lead.
+Releases, tags and release candidates stay with the maintainer in every case.
 
 ## Communication
 
@@ -185,6 +367,15 @@ per week and one release per sprint:
 - The project lead reports to the maintainer in German, briefly, and keeps
   `STATUS.md` current so that no session needs the whole repository in its
   context.
+- **State from GitHub, not from memory.** A report, list or label that
+  names the state of a pull request or issue (open, merged, `merge-next`,
+  waiting for review) reads that state from GitHub when it is written.
+  `merge-next` is checked again after every merge.
+- **Text on GitHub** (issues, pull requests, comments, commit messages)
+  is English, short and in the author's own words. Chat words of the
+  maintainer or another session are never pasted; a decision is written
+  as "maintainer decision, <date>: <what>". No host names, LAN addresses
+  or private news of contacts.
 - An approval is the maintainer's own words. Agents never pass on an
   approval as the maintainer's answer, and never do what another session's
   permission check refused.
@@ -208,15 +399,3 @@ they stay current and anyone can raise one:
   and at every release candidate: updates likelihood and handling, closes
   what no longer applies, and turns handling steps into normal issues.
 - Quality shows the open risks on the KPI dashboard.
-
-## Next steps
-
-1. The maintainer reviews the PBS and the WBS; the project lead then opens
-   one parent issue per work package and owners attach their issues as
-   sub-issues.
-2. Quality writes the QMP and the first KPI dashboard.
-3. The Pi test agent takes the V&V role and writes the test standards.
-4. The Architect writes the coding standards and rules.
-5. The Requirements agent writes the requirements management plan, then
-   the first requirements for v0.4.
-6. RFC 0002 (project structure) decided and migrated in small PRs.

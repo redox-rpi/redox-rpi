@@ -3,7 +3,8 @@
 # emulate the PWM block, so bcm2835-pwmaudiod plays its ring to the clock:
 # this checks the start-up, audiod on top of it, the audiohw contract, the
 # stats file, the startup sound (#292), the stop file and the volume
-# command (#336), and that silence lets the PWM sleep (A3), not the sound.
+# command (#336), not the sound. The image needs the experiment sound
+# (#841), which starts the driver, audiod and the startup sound.
 #
 # Usage: patches/experiments/pwm-audio/qemu-check.sh [image]
 
@@ -45,6 +46,7 @@ check "audiohw and audio schemes" "^audiohw$"
 check "audio scheme" "^audio$"
 refute "audiod running (no error)" "audiod: .*(No such device|error)"
 check "stats: clock mode" "^mode clock"
+check "stats: no output in QEMU" "^output none \\(.*QEMU"
 check "stats: range 2834" "^range 2834$"
 check "short write EINVAL" "short write: EINVAL"
 check "full ring EWOULDBLOCK" "accepted before EWOULDBLOCK"
@@ -56,13 +58,14 @@ check "chunks arrive" "^chunks [1-9][0-9]+"
 check "loud chunks counted" "^loud_chunks [1-9]"
 check "rate about 44.1 kHz" "^measured_rate_hz 4[34][0-9]{3}$"
 check "no DMA faults" "^dma_faults 0$"
-check "startup sound played" "startup-sound: played"
+# QEMU has no PWM clock, so nothing can be heard and the chime is skipped (#841).
+check "startup sound skipped: no output" "startup-sound: skipped, no output can be heard: none \\(.*QEMU"
 refute "data partition seen" "startup-sound: no data partition"
 refute "startup script without shell errors" "integer expression expected|^ion: .*(error|not found)"
 check "chime file 317520 bytes" "317520 .*/tmp/c.raw"
 check "volume set, changed and saved" "^50$"
 check "poweroff in the image" "^poweroff 0\.2\.0$"
-check "idle after 3 s of silence" "^IDLE-A idle yes"
+check "idle after 3 s of silence (A3)" "^IDLE-A idle yes"
 check "sound wakes it" "^IDLE-B idle no"
 check "slept at least once" "^sleeps [1-9]"
 check "stop accepted" "^STOP 0$"
