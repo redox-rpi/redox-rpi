@@ -12,8 +12,9 @@ and stays on the build host, outside the repository (for the Pi tests:
 script prints only byte counts, never the values.
 
 Over devshd (<host> <port>) it sends the file as `ssid_hex=` and `psk_hex=`
-lines, so no shell quoting can change it; the shell echoes what it is sent,
-and that output is read and thrown away.
+lines to `cat` on its standard input, so no shell quoting can change it and
+no value lands in the shell history; the terminal echoes what it is sent,
+and that output is read and thrown away. The file is then made mode 600.
 
 Over the serial console (--serial) a root shell must be at its prompt. The
 script runs `wifi-set` on the Pi, which reads both values with the echo
@@ -66,11 +67,18 @@ def over_devsh(host, port, values):
     read_until(sock, re.compile(rb"password: $"), STEP_TIMEOUT)
     sock.sendall(b"password\r")
     read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
-    redirect = ">"
+    # The values go to `cat` on its standard input, not on a command line:
+    # the shell keeps command lines in its history and shows them again as
+    # suggestions in later sessions, whose output may end up in a report.
+    sock.sendall(f"cat > {TARGET}\r".encode())
+    time.sleep(1)
     for key, value in lines.items():
-        sock.sendall(f"echo {key}_hex={value} {redirect} {TARGET}\r".encode())
-        read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
-        redirect = ">>"
+        sock.sendall(f"{key}_hex={value}\r".encode())
+        time.sleep(0.2)
+    sock.sendall(b"\x04")
+    read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
+    sock.sendall(f"chmod 600 {TARGET}\r".encode())
+    read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
     sock.sendall(f"wc -c {TARGET}\r".encode())
     out = read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
     sock.sendall(b"exit\r")
