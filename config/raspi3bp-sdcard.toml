@@ -28,6 +28,16 @@ relibc = "source"
 # netutils from source with patches/netutils: nc errors to stderr with exit
 # status 1 (#407), ifconfig shows the MAC address (#171, #444).
 netutils = "source"
+# ion from source with patches/ion: "Killed: out of memory" when the kernel
+# ended a child for lack of memory (#791). Linked statically
+# (config/static-recipes.conf, #799).
+ion = "source"
+# coreutils from source with patches/coreutils: chown -R, user and group
+# names, chgrp (#827).
+coreutils = "source"
+# userutils (login, sudo, su, passwd) from source, linked statically
+# (config/static-recipes.conf, #799).
+userutils = "source"
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,
@@ -52,6 +62,47 @@ uutils-grep = {}
 tone = "source"
 # `volume` shows, sets and keeps the volume (tools/volume, #336).
 volume = "source"
+# `audiotop`: live view of the audio driver counters (tools/audiotop, #565).
+audiotop = "source"
+# Time zone files for /etc/localtime below (tools/zoneinfo, #46).
+zoneinfo = "source"
+# The clock from the saved time and an NTP server (tools/timesync, service
+# 65_timesync below; #780, maintainer decision 2026-11-28, before that
+# experiment `timesync`). The Pi has no battery-backed clock.
+timesync = "source"
+# The system log on the card, /var/log/boot.log (previous boot in
+# boot.log.1, about 48 h kept), and to a syslog server when LOG_SERVER is
+# set in cmdline.txt or /etc/logsink.conf (tools/logsink, #836,
+# docs/logs.md). No log file on a RAM root.
+logsink = "source"
+
+# Named 65 so that it starts after 60_data.service (network-boot image),
+# which mounts /scheme/data with the saved time. It sets the clock from the
+# build or saved time at once and waits for the network itself
+# (patches/experiments/timesync/README.md, docs/time.md).
+[[files]]
+path = "/usr/lib/init.d/65_timesync.service"
+data = """
+[unit]
+description = "Set the clock from the saved time and an NTP server"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "timesync"
+args = ["-d"]
+type = "oneshot_async"
+"""
+
+# The system's time zone, Europe/Berlin with summer time (#46; maintainer
+# decision 2026-11-24, before that experiment `timezone`). As on Linux,
+# /etc/localtime points to the zone file: relibc (C programs, timerd) takes
+# the zone's name from the link, Rust programs (chrono, `date`) read the
+# file. `env TZ=UTC date` gives UTC for one command. To change the zone,
+# add its file to tools/zoneinfo and change the link (docs/time.md).
+[[files]]
+path = "/etc/localtime"
+data = "/usr/share/zoneinfo/Europe/Berlin"
+symlink = true
 
 # Startup sound (#292): `tone chime`, our own chord, plays once when audiod
 # is up, in the background (oneshot_async), so the boot does not wait for
@@ -63,6 +114,20 @@ volume = "source"
 # still waits up to 5 s if the partition is late.
 # First it restores the volume saved by `volume` (#336), so the chime
 # follows it.
+# How the network starts (#622, docs/network-config.md): DHCP on the first
+# wired interface. Every image built from this file gets it; the minimal
+# console card (scripts/console-image.sh --minimal) removes etc/net.
+[[files]]
+path = "/etc/net/config.toml"
+data = """
+# How the network starts (docs/network-config.md in redox-rpi).
+# No section for an interface: nothing is started on it.
+
+[interface.eth0]
+ipv4 = "dhcp"
+ipv6 = "off"
+"""
+
 [[files]]
 path = "/etc/startup-sound"
 data = """

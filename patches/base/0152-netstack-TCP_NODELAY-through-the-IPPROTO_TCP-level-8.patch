@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 21:24:31 +0000
+Subject: [PATCH] netstack: TCP_NODELAY through the IPPROTO_TCP level (#828)
+
+relibc passes setsockopt/getsockopt of level IPPROTO_TCP with the level
+as third metadata word. TCP sockets map TCP_NODELAY to smoltcp Nagle.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/scheme/socket.rs | 33 +++++++++++++++++++++++++++++++++
+ netstack/src/scheme/tcp.rs    | 30 ++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+)
+
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index 9c8e226b..a6cf87fc 100644
+--- a/netstack/src/scheme/socket.rs
++++ b/netstack/src/scheme/socket.rs
+@@ -33,6 +33,7 @@ const SO_RCVBUF: usize = 8;
+ const SO_SNDBUF: usize = 7;
+ 
+ const IPPROTO_IP: u64 = 0;
++const IPPROTO_TCP: u64 = 6;
+ const IP_ADD_MEMBERSHIP: usize = 35;
+ const IP_DROP_MEMBERSHIP: usize = 36;
+ 
+@@ -281,6 +282,16 @@ where
+         // Return Err for default implementation
+         Err(SyscallError::new(syscall::ENOPROTOOPT))
+     }
++
++    /// Reads an option of level IPPROTO_TCP; only TCP sockets have them.
++    fn get_tcp_opt(&self, _name: usize, _buf: &mut [u8]) -> SyscallResult<usize> {
++        Err(SyscallError::new(syscall::ENOPROTOOPT))
++    }
++
++    /// Sets an option of level IPPROTO_TCP; only TCP sockets have them.
++    fn set_tcp_opt(&mut self, _name: usize, _buf: &[u8]) -> SyscallResult<usize> {
++        Err(SyscallError::new(syscall::ENOPROTOOPT))
++    }
+ }
+ 
+ pub enum Handle<SocketT>
+@@ -550,6 +561,28 @@ where
+             SocketCall::SetSockOpt if metadata.get(2) == Some(&IPPROTO_IP) => {
+                 self.set_ip_option(metadata[1] as usize, payload)
+             }
++            // Options of level IPPROTO_TCP, such as TCP_NODELAY (#828). A
++            // socket that is not connected yet has nothing to keep them in.
++            SocketCall::SetSockOpt | SocketCall::GetSockOpt
++                if metadata.get(2) == Some(&IPPROTO_TCP) =>
++            {
++                let name = metadata[1] as usize;
++                let handle = self.handles.get_mut(fd)?;
++                match *handle {
++                    Handle::File(ref mut file) => {
++                        let mut socket_set = self.socket_set.borrow_mut();
++                        let socket = socket_set.get_mut::<SocketT>(file.socket_handle());
++                        if matches!(verb, SocketCall::SetSockOpt) {
++                            socket.set_tcp_opt(name, payload)
++                        } else {
++                            socket.get_tcp_opt(name, payload)
++                        }
++                    }
++                    Handle::Null(_) if matches!(verb, SocketCall::SetSockOpt) => Ok(0),
++                    Handle::Null(_) => Err(SyscallError::new(syscall::ENOTCONN)),
++                    Handle::SchemeRoot => Err(SyscallError::new(syscall::EBADF)),
++                }
++            }
+             SocketCall::SetSockOpt => {
+                 // currently not used
+                 // self.handle_setsockopt(id, metadata[1] as i32, &payload)
+diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
+index 6e51975a..bc490db5 100644
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -16,6 +16,9 @@ const SO_RCVBUF: usize = 8;
+ 
+ pub type TcpScheme = SchemeWrapper<TcpSocket<'static>>;
+ 
++/// Option of level IPPROTO_TCP: no Nagle delay (#828).
++const TCP_NODELAY: usize = 1;
++
+ impl<'a> SchemeSocket for TcpSocket<'a> {
+     type SchemeDataT = PortSet;
+     type DataT = Option<IpListenEndpoint>;
+@@ -466,4 +469,31 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+             _ => Err(SyscallError::new(syscall::ENOPROTOOPT)),
+         }
+     }
++
++    fn get_tcp_opt(&self, name: usize, buf: &mut [u8]) -> SyscallResult<usize> {
++        match name {
++            TCP_NODELAY => {
++                let bytes = i32::from(!self.nagle_enabled()).to_ne_bytes();
++                let out = buf.get_mut(..bytes.len()).ok_or(SyscallError::new(syscall::EINVAL))?;
++                out.copy_from_slice(&bytes);
++                Ok(bytes.len())
++            }
++            _ => Err(SyscallError::new(syscall::ENOPROTOOPT)),
++        }
++    }
++
++    fn set_tcp_opt(&mut self, name: usize, buf: &[u8]) -> SyscallResult<usize> {
++        match name {
++            // Nagle's algorithm holds back small segments while data is
++            // unacknowledged; interactive programs such as ssh turn it off.
++            TCP_NODELAY => {
++                let Some(&[a, b, c, d]) = buf.get(..4) else {
++                    return Err(SyscallError::new(syscall::EINVAL));
++                };
++                self.set_nagle_enabled(i32::from_ne_bytes([a, b, c, d]) == 0);
++                Ok(0)
++            }
++            _ => Err(SyscallError::new(syscall::ENOPROTOOPT)),
++        }
++    }
+ }
+-- 
+2.53.0
+
