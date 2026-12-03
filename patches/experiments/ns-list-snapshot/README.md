@@ -23,7 +23,7 @@ said "no network adapter found" although `dwc2d` had registered
 
 ## Why it is rare
 
-`model/` is a small host program (`cargo run` in that folder) that does
+[`tools/nslist-model`](../../../tools/nslist-model) is a small host program (`cargo run` in that folder) that does
 what `initnsmgr` did: the names in a hashbrown 0.15.5 map (the version
 `bootstrap` uses), listed in 512-byte pages, with `sudo` registered after
 the first, second or third page. With 15 to 61 schemes, the listing loses
