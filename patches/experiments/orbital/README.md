@@ -19,6 +19,21 @@ whole core on polling the keyboard.
   packages from `static.redox-os.org` like the rest of the image. Orbital
   runs on VT 3 with `orblogin` and then the launcher; the switch to the
   text console on VT 2 is turned off. The serial console keeps its login.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
+  56620bba; the upstream recipe has no rev and today's master needs
+  libxkbcommon.
+- [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
+  (`orblogin`, the launcher) built from source, pinned, with
+  [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
+  upstream's `orblogin` kept its login picture (1024x768) decoded at full
+  size, a clone of it and the copy scaled to cover the window (1920x1440
+  at 1920x1080 in zoom mode) for as long as the login window was open.
+  It now decodes the picture when the window size changes, scales only
+  the visible part straight into a window-sized picture (bilinear) and
+  drops the original. The whole scaled copy is never made: freed memory
+  is not given back to the system, so the peak is what stays (a first
+  version that scaled, cropped and then freed was 3.8 MB larger, pi-tests
+  Test 677). This matters on the Zero 2 W (250 MB for Redox).
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):
@@ -40,7 +55,7 @@ whole core on polling the keyboard.
 ## Results
 
 QEMU `raspi3b` (4 cores, 1 GiB), 2026-10-29, `RPI_FB=1280x720` typed
-into the bootloader's editor, helper `build/fbgui.py` on homenodellm
+into the bootloader's editor, helper `build/fbgui.py` on the build server
 (screenshots, serial commands, keys through QEMU's USB keyboard):
 
 - `v0.3.0-dev-191-g2d7a1b2+xc786` (packages only): Orbital's login window
@@ -132,7 +147,7 @@ into the bootloader's editor, helper `build/fbgui.py` on homenodellm
     (`recipes/gui/orbterm/recipe.toml`, pinned to `5cc7a2d`), and the
     source script sets alpha to 255 and removes the flag. Orbital then
     copies the terminal instead of blending it over what is behind.
-  - **QEMU measurement** (`build/dragbench.sh` on homenodellm, at the
+  - **QEMU measurement** (`build/dragbench.sh` on the build server, at the
     Pi's 1824x984): `orbterm` started from the serial shell over the
     login screen, which has its own full-screen picture, then 40 window
     moves with Super-arrow. `ps` shows Orbital's CPU time before and

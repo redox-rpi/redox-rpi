@@ -1,11 +1,11 @@
-From bcb9c988b0064857fe64ae1c8c16beaee6374472 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 11 Nov 2026 15:27:44 +0000
 Subject: [PATCH] netdb: name server from netcfg, timeout and retries, local
  domain
 
 Name lookups read /etc/net/dns only, so the name server from DHCP was
-never used and local names like "fritz.box" did not resolve; a server
+never used and local names like "buildhost.lan" did not resolve; a server
 that never answered blocked the caller for good (redox-rpi #290).
 
 - The name server comes from /scheme/netcfg/resolv/nameserver (DHCP,
@@ -20,9 +20,9 @@ that never answered blocked the caller for good (redox-rpi #290).
   "www.example.co.uk" was taken for 0.0.0.0.
 ---
  src/header/netdb/linux.rs  |  15 +++
- src/header/netdb/lookup.rs | 225 ++++++++++++++++++++-----------------
- src/header/netdb/redox.rs  |  21 +++-
- 3 files changed, 156 insertions(+), 105 deletions(-)
+ src/header/netdb/lookup.rs | 259 +++++++++++++++++--------------------
+ src/header/netdb/redox.rs  |  21 ++-
+ 3 files changed, 155 insertions(+), 140 deletions(-)
 
 diff --git a/src/header/netdb/linux.rs b/src/header/netdb/linux.rs
 index 26010511..1a4ad1d1 100644
@@ -48,10 +48,10 @@ index 26010511..1a4ad1d1 100644
 +    Err(Errno(errno::EIO).sync())
 +}
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index 361aa8aa..4dec28c3 100644
+index d101fb22..3f3944cb 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
-@@ -1,4 +1,7 @@
+@@ -1,23 +1,26 @@
 -use alloc::{string::ToString, vec::Vec};
 +use alloc::{
 +    string::{String, ToString},
@@ -60,7 +60,10 @@ index 361aa8aa..4dec28c3 100644
  
  use crate::{
      error::Errno,
-@@ -8,15 +11,16 @@ use crate::{
+-    header::{sys_select, sys_socket},
+     out::Out,
+     platform::{Pal, PalSocket, Sys},
+ };
  
  use crate::header::{
      bits_arpainet::htons,
@@ -80,12 +83,12 @@ index 361aa8aa..4dec28c3 100644
  };
  
  pub type LookupHost = Vec<in_addr>;
-@@ -33,6 +37,69 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
+@@ -34,6 +37,69 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
  
      let dns_addr = parse_ipv4_string(&dns_string).ok_or(Errno(EINVAL))?;
  
 +    // A name without a dot is tried in the local domain first (DHCP option
-+    // 15, e.g. "homenodellm" as "homenodellm.fritz.box"), then as it is. A
++    // 15, e.g. "buildhost" as "buildhost.lan"), then as it is. A
 +    // trailing dot means the name is complete.
 +    let mut names = Vec::new();
 +    if let Some(full) = host.strip_suffix('.') {
@@ -140,7 +143,7 @@ index 361aa8aa..4dec28c3 100644
 +
 +/// How long to wait for the name server's reply, per try. Without a
 +/// timeout a lost reply (or a server that never answers, like a public
-+/// resolver asked for "fritz.box") blocked the caller for good
++/// resolver asked for "lan") blocked the caller for good
 +/// (redox-rpi #290).
 +const QUERY_TIMEOUTS_MS: [i64; 3] = [1000, 2000, 3000];
 +
@@ -150,7 +153,7 @@ index 361aa8aa..4dec28c3 100644
      let mut timespec = timespec::default();
      Sys::clock_gettime(
          time::constants::CLOCK_REALTIME,
-@@ -44,13 +111,12 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
+@@ -45,13 +111,12 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
          transaction_id: tid,
          flags: 0x0100,
          queries: vec![DnsQuery {
@@ -166,12 +169,10 @@ index 361aa8aa..4dec28c3 100644
      let packet_data = packet.compile();
  
      let mut dest = [0_u8; size_of::<sockaddr_in>()];
-@@ -62,110 +128,63 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
+@@ -63,145 +128,63 @@ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
      };
  
      let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
--    let _ = Sys::connect(sock, &dest)?;
--    Sys::sendto(sock, &packet_data, 0, None)?;
 +    let result = (|| {
 +        Sys::connect(sock, &dest)?;
 +        let mut buf = vec![0u8; 65536];
@@ -200,19 +201,38 @@ index 361aa8aa..4dec28c3 100644
 +    result
 +}
  
--    let mut buf = vec![0u8; 65536];
+-    let timeout = sys_select::timeval {
+-        tv_sec: 7, // TODO: hardcoded, make it configurable?
+-        tv_usec: 0,
+-    };
 +pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
 +    let dns_string = get_dns_server()?;
 +    let dns_addr = parse_ipv4_string(&dns_string).ok_or(Errno(EINVAL))?;
  
--    let (count, _srcaddr_len) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None)?;
+-    let _ = Sys::connect(sock, &dest)?;
+-    let _ = Sys::setsockopt(
+-        sock,
+-        sys_socket::constants::SOL_SOCKET,
+-        sys_socket::constants::SO_RCVTIMEO,
+-        unsafe {
+-            core::slice::from_raw_parts(
+-                (&raw const timeout).cast::<u8>(),
+-                core::mem::size_of::<sys_select::timeval>(),
+-            )
+-        },
 +    let addr: [u8; 4] = addr.s_addr.to_ne_bytes();
 +    // Address intentionally backwards for reverse lookup
 +    let name = format!(
 +        "{}.{}.{}.{}.in-addr.arpa",
 +        addr[3], addr[2], addr[1], addr[0]
-+    );
+     );
  
+-    Sys::sendto(sock, &packet_data, 0, None)?;
+-
+-    let mut buf = vec![0u8; 65536];
+-
+-    let (count, _srcaddr_len) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None)?;
+-
 -    let response = Dns::parse(&buf[..count]).map_err(|_| Errno(EINVAL))?;
 -    let addrs: Vec<_> = response
 +    let response = query(dns_addr, name, 0x000C)?;
@@ -286,7 +306,24 @@ index 361aa8aa..4dec28c3 100644
 -        };
 -
 -        let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
+-
+-        let timeout = sys_select::timeval {
+-            tv_sec: 7, // TODO: hardcoded, make it configurable?
+-            tv_usec: 0,
+-        };
+-
 -        let _ = Sys::connect(sock, &dest_addr)?;
+-        let _ = Sys::setsockopt(
+-            sock,
+-            sys_socket::constants::SOL_SOCKET,
+-            sys_socket::constants::SO_RCVTIMEO,
+-            unsafe {
+-                core::slice::from_raw_parts(
+-                    (&raw const timeout).cast::<u8>(),
+-                    core::mem::size_of::<sys_select::timeval>(),
+-                )
+-            },
+-        );
 -
 -        let _bytes_sent = Sys::sendto(sock, &packet_data, 0, None)?;
 -
@@ -323,7 +360,7 @@ index 361aa8aa..4dec28c3 100644
  }
  
  fn parse_revdns_answer(data: &[u8]) -> Vec<u8> {
-@@ -202,11 +221,13 @@ fn parse_revdns_answer(data: &[u8]) -> Vec<u8> {
+@@ -238,11 +221,13 @@ fn parse_revdns_answer(data: &[u8]) -> Vec<u8> {
  }
  
  pub fn parse_ipv4_string(ip_string: &str) -> Option<u32> {
@@ -340,7 +377,7 @@ index 361aa8aa..4dec28c3 100644
      if dns_vec.len() != 4 {
          return None;
 diff --git a/src/header/netdb/redox.rs b/src/header/netdb/redox.rs
-index 314dffcd..8d424d19 100644
+index 314dffcd..e213c627 100644
 --- a/src/header/netdb/redox.rs
 +++ b/src/header/netdb/redox.rs
 @@ -6,11 +6,26 @@ use crate::{
@@ -361,7 +398,7 @@ index 314dffcd..8d424d19 100644
 +/// The name server netstack uses: from DHCP once there is a lease, else
 +/// the image's default. /etc/net/dns only when netstack has none to give
 +/// (redox-rpi #290: the DHCP name server was never used, so local names
-+/// like "fritz.box" did not resolve).
++/// like "buildhost.lan" did not resolve).
 +pub fn get_dns_server() -> Result<String, Errno> {
 +    match read_file(c"/scheme/netcfg/resolv/nameserver") {
 +        Ok(server) if !server.trim().is_empty() && server.trim() != "0.0.0.0" => Ok(server),
@@ -373,6 +410,3 @@ index 314dffcd..8d424d19 100644
 +pub fn get_search_domain() -> Result<String, Errno> {
 +    read_file(c"/scheme/netcfg/resolv/domain")
 +}
--- 
-2.53.0
-

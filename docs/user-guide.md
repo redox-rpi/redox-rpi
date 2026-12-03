@@ -27,8 +27,8 @@ Change a password with `passwd`. Log out with `exit`.
 
 Where to type:
 
-- **Keyboard and screen** on the Pi. Plug the USB keyboard in before you
-  power on: a keyboard plugged in later is not found. US layout only.
+- **Keyboard and screen** on the Pi. The USB keyboard can be plugged in
+  at any time. US layout only.
 - **Serial console** (pins 8 and 10 of the Pi header, 115200 baud), for
   example `screen /dev/ttyUSB0 115200` on Linux or macOS.
 - **Over the network**, only with the network-boot image: `devshd` on port
@@ -132,11 +132,56 @@ ifconfig                                  # address of eth0
 cat /scheme/netcfg/ifaces/eth0/addr/list  # the same, raw
 cat /scheme/netcfg/route/list             # routes; "default via" is the router
 cat /scheme/netcfg/resolv/nameserver      # DNS server from DHCP
-ping -c 2 192.168.178.1                   # Ctrl-C stops ping without -c
+ping -c 2 <router>                   # Ctrl-C stops ping without -c
 dns example.com                           # look up a name
 ```
 
 `curl` and `wget` are not in the image.
+
+## USB devices
+
+On the Pi 3B+ and the Zero 2 W, USB is run by one driver, `dwc2d`. On the
+Pi 400, USB is behind PCIe and run by `xhcid`. With `dwc2d`, devices can
+be plugged in and out at any time, also through a USB hub. These work
+today:
+
+| Device | What happens |
+|---|---|
+| USB keyboard | types on the screen console, US layout; plug it in at any time |
+| USB mouse or tablet | pointer input, for example on the desktop; plug it in at any time |
+| Built-in keyboard of the Pi 400 | types on the screen console, US layout |
+| Built-in Ethernet (LAN7800 on the 3B+) | the network at boot |
+| USB Ethernet adapter with an RTL8152 or RTL8153 (e.g. Zero 2 W Ethernet HATs, the Anker 565 hub) | used as soon as it has a link; the network moves to it and keeps its address |
+| USB hubs | devices behind them work like the others |
+
+When several network adapters are plugged in, the network uses an RTL815x
+with a cable first, then the built-in LAN7800, then an RTL815x without a
+cable. The network keeps the same MAC address and DHCP lease when it
+moves.
+
+To see what `dwc2d` found, look at its lines on the screen or the serial
+console at boot and whenever something is plugged in or out:
+
+```
+dwc2d: hub 1 port 2: device connected
+dwc2d:   address 3: 0525:a4a2, USB 2.00, class 0x02, Full speed
+dwc2d: keyboard at address 2
+dwc2d: network on the adapter at address 3
+```
+
+The network adapter in use also shows in `ls /scheme`, as
+`network.usb_lan78xx`, `network.usb_rtl8152` or, in QEMU,
+`network.usb_ecm`.
+
+**Not in the image yet**, each in a pull request: USB sticks and card
+readers ([#25](https://github.com/redox-rpi/redox-rpi/issues/25),
+[#52](https://github.com/redox-rpi/redox-rpi/issues/52)), USB serial
+adapters for Zigbee or Thread sticks and Arduinos
+([#50](https://github.com/redox-rpi/redox-rpi/issues/50)), gamepads and
+several keyboards or mice at once
+([#450](https://github.com/redox-rpi/redox-rpi/issues/450)), and `lsusb`
+([#35](https://github.com/redox-rpi/redox-rpi/issues/35)). Other USB
+devices (sound, cameras, Wi-Fi sticks, printers) are not supported.
 
 ## Time and time zones
 
@@ -150,17 +195,15 @@ date -u           # UTC explicitly
 timesync -n       # ask the time server, do not change the clock
 ```
 
-Time zones are not set up in the stable image: `date` shows UTC. For one
-command a POSIX rule works, for example Germany with summer time:
+`date` shows local time: the image is set to Europe/Berlin with summer
+time (`/etc/localtime`, [#46](https://github.com/redox-rpi/redox-rpi/issues/46)).
+For one command, `TZ` sets another zone:
 
 ```sh
-env TZ=CET-1CEST,M3.5.0,M10.5.0/3 date
+env TZ=UTC date
 ```
 
-Zone names such as `Europe/Berlin` and a system-wide setting
-(`/etc/localtime`) come with
-[#46](https://github.com/redox-rpi/redox-rpi/issues/46) (planned for
-v0.5.0). `date -s` cannot set the clock on Redox; `timesync -s` can
+`date -s` cannot set the clock on Redox; `timesync -s` can
 ([#51](https://github.com/redox-rpi/redox-rpi/issues/51)). All of it, with
 examples: [time.md](time.md).
 
@@ -231,7 +274,8 @@ click; after `shutdown` pulling the power clicks. A proper `poweroff` is
 
 ## Sound
 
-The headphone jack plays sound (beta). At boot a short chime plays once.
+The headphone jack plays sound (beta). At boot a short chime plays once,
+if an output can be heard; otherwise the boot log says why it was skipped.
 To switch it off:
 
 ```sh
@@ -245,18 +289,28 @@ volume 70                                  # set it; also +10, -10, mute
 tone -s 2 > /scheme/audio                  # a test tone
 ```
 
+Images built without sound (headless lab cards) have no audio services,
+no chime and no `tone` or `volume`. On such an image with the redox-rpi
+package repository, `pkg install startup-sound` adds them; they start at
+the next boot (on a card root they stay).
+
 `volume` keeps the volume across reboots (in `/etc/audio-volume`, or on
 network and direct boot in `/scheme/data/audio-volume`).
 
 ## Where the logs are
 
-There are no log files yet. Boot messages and the output of services
-(`timesync`, `dhcpd`, `devshd`, …) appear on the **screen and the serial
-console**, mixed with the login prompt. To keep them, record the serial
-console on another computer, for example with
-`screen -L /dev/ttyUSB0 115200`.
+Boot messages and the output of services (`timesync`, `dhcpd`,
+`devshd`, …) appear on the **screen and the serial console**, mixed with
+the login prompt. On an image with its root on the SD card they are also
+in `/var/log/boot.log`, the previous boot in `/var/log/boot.log.1`;
+`LOG_SERVER=<host>` in `cmdline.txt` sends them to a syslog server. Both
+in [logs.md](logs.md).
 
-`dmesg` exists but fails, and `/var/log` is empty.
+On network boot there is no log file: record the serial console on
+another computer, for example with `screen -L /dev/ttyUSB0 115200`, or
+use `LOG_SERVER`.
+
+`dmesg` exists but fails.
 
 ## What is missing or different
 
@@ -265,7 +319,7 @@ Found while checking this guide on the stable image (QEMU, 2026-10-29):
 | What | State |
 |---|---|
 | `dmesg` | fails: `/scheme/sys/log: Bad file number` |
-| Log files | none; `/var/log` is empty |
+| Log files | only with the root on the card ([logs.md](logs.md)) |
 | Power-off | `shutdown` halts without power-off ([#7](https://github.com/redox-rpi/redox-rpi/issues/7)) |
 | Time zones | UTC only in the stable image ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
 | Timers | `timerd` not in the stable image yet ([#22](https://github.com/redox-rpi/redox-rpi/issues/22)) |
@@ -276,4 +330,4 @@ Found while checking this guide on the stable image (QEMU, 2026-10-29):
 | `pkg search` | lists many packages that do not match |
 | `sudo --help` | not an option: `sudo` runs its first argument as a command |
 | `/etc/hostname` | has no line end, so `cat` runs into the next prompt |
-| Keyboard | US layout only; plug in before power-on |
+| Keyboard | US layout only |
