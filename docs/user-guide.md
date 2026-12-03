@@ -229,7 +229,8 @@ click; after `shutdown` pulling the power clicks. A proper `poweroff` is
 
 ## Sound
 
-The headphone jack plays sound (beta). At boot a short chime plays once.
+The headphone jack plays sound (beta). At boot a short chime plays once,
+if an output can be heard; otherwise the boot log says why it was skipped.
 To switch it off:
 
 ```sh
@@ -242,6 +243,11 @@ volume                                     # the volume, 0 to 100 (default 50)
 volume 70                                  # set it; also +10, -10, mute
 tone -s 2 > /scheme/audio                  # a test tone
 ```
+
+Images built without sound (headless lab cards) have no audio services,
+no chime and no `tone` or `volume`. On such an image with the redox-rpi
+package repository, `pkg install startup-sound` adds them; they start at
+the next boot (on a card root they stay).
 
 `volume` keeps the volume across reboots (in `/etc/audio-volume`, or on
 network and direct boot in `/scheme/data/audio-volume`).

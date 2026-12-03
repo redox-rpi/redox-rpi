@@ -161,6 +161,12 @@ for exp in "${experiments[@]}"; do
         exit 1
     fi
 done
+# hdmi-audio only replaces the driver unit; audiod and the rest come from
+# sound (#841). Without it the HDMI driver would run with nothing above it.
+if has_experiment hdmi-audio && ! has_experiment sound; then
+    echo "experiment hdmi-audio needs experiment sound" >&2
+    exit 1
+fi
 
 image_name=netboot
 [ "$CONFIG_NAME" = minimal ] || image_name="$CONFIG_NAME"
