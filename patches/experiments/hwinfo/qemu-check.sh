@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # QEMU check for lsusb and hwinfo (#35): both over devsh,
 # then a second keyboard plugged in and out through QEMU's monitor; lsusb
-# must follow. Needs an image with base 0053 and the hwinfo package.
+# must follow. Needs an image with base 0162 and the hwinfo package.
 #
 # Usage: patches/experiments/hwinfo/qemu-check.sh [image] [devsh port]
 

@@ -2,12 +2,12 @@
 
 Issue [#35](https://github.com/redox-rpi/redox-rpi/issues/35), planned for
 v0.7.0 (ROADMAP wish list: `lsusb` and hardware info). **Default since the
-merge of this branch:** the patch is base `0053` in `patches/base/` (after
-the `usb-hotplug` patches `0031`–`0033`), and every image installs the
+merge of this branch:** the patch is base `0162` in `patches/base/` (after
+#794, #527 and #70), and every image installs the
 package `hwinfo` (`config/raspi3bp-sdcard.toml`). `--experiment hwinfo` is
 still accepted and adds nothing.
 
-- **Base patch `0053`:** `dwc2d` keeps what it learns during
+- **Base patch `0162`:** `dwc2d` keeps what it learns during
   enumeration and serves it read-only as `/scheme/usb.dwc2/devices`, one
   line per device:
 

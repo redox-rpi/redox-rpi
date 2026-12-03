@@ -7,8 +7,11 @@
 # config/upstream.lock. See docs/versioning.md for how a build is identified.
 #
 # Usage:
-#   scripts/build-image.sh [--sdcard | --zero2w] [--experiment <name>]...
-#                          [--release <name>] [--allow-dirty]
+#   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
+#                          [--experiment <name>]...
+#                          [--release <name>] [--no-test-experiments]
+#                          [--log-server <host[:port]> | --log-server off]
+#                          [--allow-dirty] [--recipes-only]
 #                          [make target]   (default: all)
 #
 #   --sdcard      the image that boots from the SD card
@@ -16,25 +19,49 @@
 #                 image (config/raspi3bp.toml)
 #   --zero2w      the smaller network-boot image for the Pi Zero 2 W
 #                 (config/raspizero2w.toml)
+#   --release-netboot
+#                 the network-boot variant of the SD card image
+#                 (config/raspi3bp-release-netboot.toml): its packages, no
+#                 devshd; for automated rows on a release (T-SEC-1, T-SEC-2)
 #   --experiment  also apply patches/experiments/<name>/ (repeatable): its
 #                 patches (recipes/<category>/<recipe>/*.patch for recipes
 #                 outside core), its config.toml (packages, files) if it has
-#                 one, and its recipes/<path>/recipe.toml, which replace the
-#                 upstream recipes/<path>/recipe.toml
+#                 one, and its recipes/<path>/recipe.toml (at any depth),
+#                 which replace the upstream recipes/<path>/recipe.toml
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
-#                 and as release in the manifest (docs/release-process.md)
+#                 and as release in the manifest (docs/release-process.md);
+#                 leaves out the test experiments and refuses an experiment
+#                 marked test-only
+#   --log-server  send the system log to this syslog server (logsink,
+#                 docs/logs.md): the image gets logsink and /etc/logsink.conf.
+#                 Default for every build but --release: REDOX_LOG_SERVER,
+#                 else REDOX_BUILD_SERVER, from the build host's lab.env
+#                 (scripts/lab-env.sh); none without lab.env (CI). "off": none.
+#                 A --release build never names a log server (#842)
+#   --no-test-experiments
+#                 leave out the experiments in config/test-experiments.conf,
+#                 which every other build gets (diagnostics such as
+#                 netstack-watch); for benchmark rows and A/B comparisons
 #   --allow-dirty build even with uncommitted changes to patches/, config/,
 #                 scripts/ or tools/, or with recipe sources that differ from
 #                 their pinned commit plus patches; the differences are saved
 #                 next to the manifest and the build ID gets "-dirty"
+#   --recipes-only
+#                 pin the recipes and add the patches as a build does, print
+#                 the pinned recipes and stop: no cooking, no image. CI runs
+#                 it, since the QEMU boot test builds only the kernel (#394)
 #
 # Result: upstream/redox/build/aarch64/minimal/harddrive.img (network boot) or
 #         upstream/redox/build/aarch64/sdcard/harddrive.img (--sdcard),
 #         upstream/redox/build/aarch64/zero2w/harddrive.img (--zero2w),
+#         upstream/redox/build/aarch64/release-netboot/harddrive.img
+#         (--release-netboot),
 #         and its manifest in build/manifests/
 
 set -euo pipefail
+# recipes/**/recipe.toml: experiment recipes at any depth (wip/dev/lang/tcc).
+shopt -s globstar
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="$ROOT/upstream"
@@ -49,6 +76,11 @@ CONFIG="$ROOT/config/raspi3bp.toml"
 experiments=()
 allow_dirty=0
 release=""
+log_server="${LOG_SERVER:-}"
+log_server_set=0
+[ -z "${LOG_SERVER+x}" ] || log_server_set=1
+test_experiments=1
+recipes_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --sdcard)
@@ -59,6 +91,10 @@ while [ $# -gt 0 ]; do
             CONFIG_NAME=zero2w
             CONFIG="$ROOT/config/raspizero2w.toml"
             shift ;;
+        --release-netboot)
+            CONFIG_NAME=release-netboot
+            CONFIG="$ROOT/config/raspi3bp-release-netboot.toml"
+            shift ;;
         --experiment)
             [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
             experiments+=("$2")
@@ -67,15 +103,69 @@ while [ $# -gt 0 ]; do
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
             release="$2"
             shift 2 ;;
+        --log-server) log_server="${2:-}"; log_server_set=1; shift 2 ;;
+        --no-test-experiments) test_experiments=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
+        --recipes-only) recipes_only=1; shift ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) break ;;
     esac
 done
+# Release images never name a log server (#842, docs/logs.md).
+if [ -n "$release" ] && [ "$log_server_set" = 1 ] && [ -n "$log_server" ] && [ "$log_server" != off ]; then
+    echo "--release builds never name a log server (#842)" >&2
+    exit 1
+fi
+
+has_experiment() {
+    local exp
+    for exp in "${experiments[@]}"; do [ "$exp" = "$1" ] && return 0; done
+    return 1
+}
+
+# An experiment's conflicts file names experiments its patches do not apply
+# on top of.
+conflict_of() {
+    local c
+    [ -f "$ROOT/patches/experiments/$1/conflicts" ] || return 1
+    for c in $(cat "$ROOT/patches/experiments/$1/conflicts"); do
+        has_experiment "$c" && { echo "$c"; return 0; }
+    done
+    return 1
+}
+
+# Test experiments: diagnostics every image gets, after the chosen
+# experiments, except releases and --no-test-experiments. One that conflicts
+# with a chosen experiment is left out.
+if [ -z "$release" ] && [ "$test_experiments" = 1 ]; then
+    while read -r exp _; do
+        case "$exp" in ''|'#'*) continue ;; esac
+        [ -d "$ROOT/patches/experiments/$exp" ] || { echo "config/test-experiments.conf: no patches/experiments/$exp" >&2; exit 1; }
+        has_experiment "$exp" && continue
+        if c="$(conflict_of "$exp")"; then
+            echo "test experiment $exp left out: it conflicts with $c" >&2
+            continue
+        fi
+        experiments+=("$exp")
+    done < "$ROOT/config/test-experiments.conf"
+fi
+for exp in "${experiments[@]}"; do
+    if c="$(conflict_of "$exp")"; then
+        echo "experiments $exp and $c do not go together" >&2
+        exit 1
+    fi
+    # A test-only experiment (its directory has a test-only file) never goes
+    # into a release.
+    if [ -n "$release" ] && [ -f "$ROOT/patches/experiments/$exp/test-only" ]; then
+        echo "--release with test-only experiment $exp" >&2
+        exit 1
+    fi
+done
+
 image_name=netboot
 [ "$CONFIG_NAME" = minimal ] || image_name="$CONFIG_NAME"
 
-# One build at a time: builds share upstream/ and build/ (docs/test-plan.md).
+# One build at a time: builds share upstream/ and build/ (docs/testing.md).
 # Under scripts/with-build-lock.sh the caller already holds the lock.
 if [ -z "${REDOX_RPI_BUILD_LOCK:-}" ]; then
     mkdir -p "$ROOT/build"
@@ -185,6 +275,23 @@ fi
 }
 check_drift fdt "$FDT" "${fdt_patches[@]}"
 
+# A recipe whose target/ is gone (removed by hand, by `repo clean-target` or
+# `make c.<name>`) has no source_info.toml: cook then resets its source with
+# `git reset --hard` and applies the patches again. That keeps untracked
+# files, so a file one of our patches created is still there and the patch
+# fails with "file already exists" (#447). Reset such a source to its commit
+# here, untracked files included (ignored ones such as target/ stay); cook
+# checks out the pinned commit and patches it, so there is nothing to compare.
+# Returns 1 when it reset the source, 0 when cook keeps the source as it is.
+reset_source() {
+    local recipe="$1"
+    [ -d "$recipe/source/.git" ] || return 0
+    [ -f "$recipe/target/aarch64-unknown-redox/source_info.toml" ] && return 0
+    git -C "$recipe/source" reset -q --hard
+    git -C "$recipe/source" clean -fdq
+    return 1
+}
+
 # Pin a core recipe, copy its patches next to it and check its source.
 # The cookbook does not notice changed patches in an already fetched recipe:
 # drop its source and build when the patch set changed.
@@ -198,7 +305,9 @@ prepare_recipe() {
         rm -rf "$recipe/source" "$recipe/target"
         echo "$sum" > "$stamp"
     fi
-    check_drift "$name" "$recipe/source" "${files[@]}"
+    if reset_source "$recipe"; then
+        check_drift "$name" "$recipe/source" "${files[@]}"
+    fi
     recipe_patches=""
     for patch in "${files[@]}"; do
         cp "$patch" "$recipe/$(recipe_patch_name "$patch")"
@@ -235,12 +344,13 @@ EOF
 # patches/experiments/<name>/<recipe>/ of a selected experiment, which must
 # then have a lock line. A new one needs no change here. The first three
 # keep their old order (it decides the order in the manifest). pkgutils
-# only when an experiment patches it (pkg-hold); otherwise the image takes
-# the upstream binary.
+# and netutils only when patches/<recipe>/ or an experiment has patches for
+# them (netutils, pkg-hold); otherwise the image takes the upstream binary.
+# patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
 recipes=(bootloader base relibc)
 while read -r name; do
-    case " ${recipes[*]} redox kernel fdt experiments recipes " in *" $name "*) continue ;; esac
-    [ "$name" = pkgutils ] && [ -z "$(patch_files pkgutils)" ] && continue
+    case " ${recipes[*]} redox kernel fdt experiments recipes u-boot " in *" $name "*) continue ;; esac
+    case "$name" in pkgutils|netutils) [ -z "$(patch_files "$name")" ] && continue ;; esac
     [ -d "$REDOX/recipes/core/$name" ] || { echo "$name: no recipe recipes/core/$name" >&2; exit 1; }
     recipes+=("$name")
 done < <(
@@ -275,7 +385,9 @@ recipe_dirs() {
     local exp
     for exp in "${experiments[@]}"; do
         [ -d "$ROOT/patches/experiments/$exp/recipes" ] || continue
-        (cd "$ROOT/patches/experiments/$exp/recipes" && find . -name '*.patch' -printf '%h\n')
+        # A folder with its own recipe.toml is a whole new recipe (below).
+        (cd "$ROOT/patches/experiments/$exp/recipes" && find . -name '*.patch' -printf '%h\n' |
+            sort -u | while read -r dir; do [ -f "$dir/recipe.toml" ] || echo "$dir"; done)
     done | sed 's|^\./||' | sort -u
 }
 extra_patch_files() {
@@ -299,6 +411,7 @@ while read -r rel; do
         rm -rf "$recipe/source" "$recipe/target"
         echo "$sum" > "$stamp"
     fi
+    reset_source "$recipe" || true
     names=""
     for patch in "${files[@]}"; do
         cp "$patch" "$recipe/$(recipe_patch_name "$patch")"
@@ -306,9 +419,18 @@ while read -r rel; do
     done
     if grep -q '^patches = \[' "$recipe/recipe.toml"; then
         # Append to a one-line list, or before the "]" of a multi-line one.
+        # The list's last entry gets a comma if it has none (libdrm's
+        # patches = ["redox.patch"]).
         awk -v add="$names" '
-            open && /^]/ { print "    " add; open = 0 }
-            /^patches = \[/ { if (/]/) sub(/]/, add "]"); else open = 1 }
+            open && /^]/ {
+                if (held) { if (prev ~ /"[ \t]*$/) prev = prev ","; print prev }
+                print "    " add; print; open = 0; held = 0; next
+            }
+            open { if (held) print prev; prev = $0; held = 1; next }
+            /^patches = \[/ {
+                if (/]/) { if (/"[ \t]*]/) sub(/"[ \t]*]/, "\", " add "]"); else sub(/]/, add "]") }
+                else open = 1
+            }
             { print }' "$recipe/recipe.toml" > "$recipe/recipe.toml.new"
         mv "$recipe/recipe.toml.new" "$recipe/recipe.toml"
     else
@@ -316,11 +438,21 @@ while read -r rel; do
     fi
 done < <(recipe_dirs)
 
+if [ "$recipes_only" = 1 ]; then
+    echo "recipes: kernel ${recipes[*]}"
+    [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
+    exit 0
+fi
+
 # Our own packages, built from this repository: every tools/<name>/ with a
 # recipe.toml, which holds the [build] part of its recipe. Host tools
 # (redoxfs-file) have none.
 for file in "$ROOT"/tools/*/recipe.toml; do
     tool="$(basename "$(dirname "$file")")"
+    # The cookbook copies a path source into source/ without removing files
+    # that are gone from tools/, so a file from another branch's build can
+    # break this one. Start from a fresh copy; target/ stays for speed.
+    rm -rf "$REDOX/recipes/other/$tool/source"
     mkdir -p "$REDOX/recipes/other/$tool"
     {
         echo "[source]"
@@ -334,18 +466,27 @@ done
 # upstreams first, then the selected experiments versions are put in and
 # their old build is cleaned, so they build from scratch: a static program
 # would otherwise keep the relibc it was first linked with.
-for file in "$ROOT"/patches/experiments/*/recipes/*/*/recipe.toml; do
+for file in "$ROOT"/patches/experiments/*/recipes/**/recipe.toml; do
     [ -e "$file" ] || continue
     rel="${file#"$ROOT"/patches/experiments/*/recipes/}"
+    # A whole new recipe (assistant's llama-cpp) has no upstream version.
+    git -C "$REDOX" ls-files --error-unmatch -- "recipes/$rel" > /dev/null 2>&1 || continue
     git -C "$REDOX" checkout -q -- "recipes/$rel"
 done
 for exp in "${experiments[@]}"; do
-    for file in "$ROOT/patches/experiments/$exp"/recipes/*/*/recipe.toml; do
+    for file in "$ROOT/patches/experiments/$exp"/recipes/**/recipe.toml; do
         [ -e "$file" ] || continue
         rel="${file#"$ROOT/patches/experiments/$exp/recipes/"}"
+        mkdir -p "$(dirname "$REDOX/recipes/$rel")"
         cp "$file" "$REDOX/recipes/$rel"
+        # Its patches go with it under their own names: a whole recipe lists
+        # them in its own [source] (recipe_dirs above leaves its folder out).
+        for patch in "$(dirname "$file")"/*.patch; do
+            [ -e "$patch" ] && cp "$patch" "$(dirname "$REDOX/recipes/$rel")/"
+        done
         if [ -x "$REDOX/target/release/repo" ]; then
             (cd "$REDOX" && ./target/release/repo clean-target "$(basename "$(dirname "$rel")")")
+            reset_source "$(dirname "$REDOX/recipes/$rel")" || true
         fi
     done
 done
@@ -372,7 +513,7 @@ fi
 # the build has unrecorded changes. Shown above the login prompt and in
 # /etc/redox-rpi-release. The same set of experiments, in any order, gives the
 # same hash; their names are in the manifest and on the line below the ID.
-version="${VERSION:-$(git -C "$ROOT" describe --tags --always)}"
+version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)}"
 build_id="$version"
 exp_list=""
 if [ "${#experiments[@]}" -gt 0 ]; then
@@ -389,6 +530,39 @@ build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 title="$build_id"
 [ -n "$release" ] && title="$release ($build_id)"
 
+# Experiment configs may name the build server as @BUILD_SERVER@ (pkg-repo,
+# pkg-persist): filled in from REDOX_BUILD_SERVER (scripts/lab-env.sh, the
+# admins' lab.env on the build server) and recorded in the manifest, so the
+# build stays reproducible. No value, no build: never a guessed address.
+build_server=""
+for exp in "${experiments[@]}"; do
+    conf="$ROOT/patches/experiments/$exp/config.toml"
+    if [ -f "$conf" ] && grep -q '@BUILD_SERVER@' "$conf"; then
+        . "$ROOT/scripts/lab-env.sh"
+        lab_need REDOX_BUILD_SERVER
+        build_server="$REDOX_BUILD_SERVER"
+        [[ "$build_server" =~ ^[A-Za-z0-9.:-]+$ ]] ||
+            { echo "REDOX_BUILD_SERVER is not an address or host name: $build_server" >&2; exit 1; }
+        break
+    fi
+done
+
+# Log server for internal images (#842): the image sends its system log
+# there (logsink). Release images never name one. Without --log-server the
+# value comes from the build host's lab.env: REDOX_LOG_SERVER, else the build
+# server, which runs the receiver. No lab.env (CI): none.
+if [ -n "$release" ]; then
+    log_server=""
+elif [ "$log_server_set" = 0 ]; then
+    . "$ROOT/scripts/lab-env.sh"
+    log_server="${REDOX_LOG_SERVER:-${REDOX_BUILD_SERVER:-}}"
+fi
+[ "$log_server" != off ] || log_server=""
+if [ -n "$log_server" ]; then
+    [[ "$log_server" =~ ^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$ ]] ||
+        { echo "log server is not host[:port]: $log_server" >&2; exit 1; }
+fi
+
 # Manifest: everything that decides what is in the image.
 manifest_head="$(mktemp)"
 {
@@ -400,6 +574,8 @@ manifest_head="$(mktemp)"
     echo "built = \"$build_date\""
     echo "commit = \"$(git -C "$ROOT" rev-parse HEAD)\""
     echo "dirty = \"${dirty_sum:-no}\""
+    [ -n "$build_server" ] && echo "build_server = \"$build_server\""
+    [ -n "$log_server" ] && echo "log_server = \"$log_server\""
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
     echo ' ]'
@@ -421,7 +597,7 @@ manifest_head="$(mktemp)"
     for exp in "${experiments[@]}"; do
         conf="$ROOT/patches/experiments/$exp/config.toml"
         [ -f "$conf" ] && echo "\"experiments/$exp/config.toml\" = \"$(sha256sum < "$conf" | cut -c1-16)\""
-        for file in "$ROOT/patches/experiments/$exp"/recipes/*/*/recipe.toml; do
+        for file in "$ROOT/patches/experiments/$exp"/recipes/**/recipe.toml; do
             [ -e "$file" ] && echo "\"${file#"$ROOT/patches/"}\" = \"$(sha256sum < "$file" | cut -c1-16)\""
         done
     done
@@ -435,7 +611,7 @@ cat > "$ROOT/build/redox-rpi-version.toml" <<EOF
 path = "/etc/redox-rpi-release"
 data = """
 NAME="redox-rpi, for the Redox OS operating system"
-VERSION="$version"
+VERSION="${release:-$version}"
 BUILD_ID="$build_id"
 ${release:+RELEASE=\"$release\"
 }IMAGE="$image_name"
@@ -466,13 +642,40 @@ ${exp_list:+experiments: $exp_list
 EOF
 
 # Experiments may add packages and files with a config.toml. A generated
-# config includes them after the image's own config, so they win.
+# config includes them after the image's own config, so they win. Every
+# image but the Zero 2 W's also gets curl (config/raspi3bp-http-client.toml
+# says why it is not in the image configs).
 fs_config="$CONFIG"
 exp_configs=()
+[ "$CONFIG_NAME" = zero2w ] || exp_configs+=("$ROOT/config/raspi3bp-http-client.toml")
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
-    [ -f "$conf" ] && exp_configs+=("$conf")
+    [ -f "$conf" ] || continue
+    if grep -q '@BUILD_SERVER@' "$conf"; then
+        mkdir -p "$ROOT/build/experiments"
+        sed "s/@BUILD_SERVER@/$build_server/g" "$conf" > "$ROOT/build/experiments/$exp.toml"
+        conf="$ROOT/build/experiments/$exp.toml"
+    fi
+    exp_configs+=("$conf")
 done
+if [ -n "$log_server" ]; then
+    # logsink with the server; each board sends under its own name, the
+    # image name plus the end of its MAC address (LOG_HOSTNAME, {mac}).
+    mkdir -p "$ROOT/build/experiments"
+    cat > "$ROOT/build/experiments/log-server.toml" <<EOF
+# Generated by scripts/build-image.sh (#842): system log to the log server.
+[packages]
+logsink = "source"
+
+[[files]]
+path = "/etc/logsink.conf"
+data = """
+LOG_SERVER=$log_server
+LOG_HOSTNAME=rpi-$image_name-{mac}
+"""
+EOF
+    exp_configs+=("$ROOT/build/experiments/log-server.toml")
+fi
 if [ ${#exp_configs[@]} -gt 0 ]; then
     fs_config="$ROOT/build/experiments-$CONFIG_NAME.toml"
     {
@@ -484,18 +687,162 @@ if [ ${#exp_configs[@]} -gt 0 ]; then
 fi
 
 cd "$REDOX"
+make_vars=(
+    PODMAN_BUILD=0
+    ARCH=aarch64
+    BOARD=raspi3bp
+    CONFIG_NAME="$CONFIG_NAME"
+    REPO_BINARY=1
+    FILESYSTEM_CONFIG="$fs_config"
+)
+
+# The prefix's sysroot gets a copy of relibc (libc.a, crt*.o, headers) when
+# it is first built, and make never builds it again. Statically linked
+# programs (base with the initfs drivers, redoxfs, extrautils, ...) link
+# against that copy, so in a clone that built before they kept the relibc
+# of its first build while /usr/lib/libc.so was current: the same build ID,
+# another image (#447). When relibc's commit or patches differ from the ones
+# the sysroot was built with, upstream's static_clean removes the sysroot
+# and the static recipes, and make builds them again with this relibc.
+sysroot="prefix/aarch64-unknown-redox/sysroot"
+sysroot_stamp="prefix/aarch64-unknown-redox/.redox-rpi-sysroot-relibc"
+sysroot_relibc="$(pin relibc) $(cat recipes/core/relibc/.redox-rpi-patches)"
+if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_relibc" ]; then
+    echo "relibc differs from the prefix sysroot's: rebuilding the sysroot and static recipes" >&2
+    CI="${CI:-1}" make static_clean "${make_vars[@]}"
+    # static_clean removed their target/: reset the sources we patch, as
+    # above, or cook trips over the files our patches created.
+    for name in kernel "${recipes[@]}"; do
+        reset_source "recipes/core/$name" || true
+    done
+    while read -r rel; do
+        [ -n "$rel" ] && { reset_source "recipes/$rel" || true; }
+    done < "$extra_list"
+fi
+mkdir -p "$(dirname "$sysroot_stamp")"
+echo "$sysroot_relibc" > "$sysroot_stamp"
+
+# When a recipe's patch set changes, the cookbook resets its source with
+# `git reset --hard` and applies the new patches. That keeps untracked files,
+# so a file the old patches created (Orbital's src/compositor/gl.rs) makes
+# the new patch fail with "already exists" (#734). reset_source above covers
+# only recipes whose target/ is gone. Here every recipe with a git source
+# gets a stamp of its patch list (names, contents, script) as the cookbook
+# sees it; when the stamp changed since the last build, its source goes back
+# to its commit without untracked files and its source_info.toml goes, so
+# the cookbook applies the patches again to a clean tree. A recipe without a
+# stamp yet (the first build with this check) only gets its stamp: its
+# untracked files may be the ones its current patches made.
+python3 - <<'PY'
+import glob, hashlib, json, os, subprocess, tomllib
+for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
+    recipe = os.path.dirname(toml)
+    source = os.path.join(recipe, "source")
+    if not os.path.isdir(os.path.join(source, ".git")):
+        continue
+    try:
+        src = tomllib.load(open(toml, "rb")).get("source", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        continue
+    parts = []
+    for patch in src.get("patches", []):
+        try:
+            data = open(os.path.join(recipe, patch), "rb").read()
+        except OSError:
+            data = b"missing"
+        parts.append([patch, hashlib.sha256(data).hexdigest()])
+    ident = hashlib.sha256(json.dumps([parts, src.get("script", "")]).encode()).hexdigest()
+    stamp = os.path.join(recipe, ".redox-rpi-cook-patches")
+    try:
+        old = open(stamp).read().strip()
+    except OSError:
+        old = None
+    if old is not None and old != ident:
+        subprocess.run(["git", "-C", source, "reset", "-q", "--hard"], check=False)
+        subprocess.run(["git", "-C", source, "clean", "-fdq"], check=False)
+        try:
+            os.remove(os.path.join(recipe, "target/aarch64-unknown-redox/source_info.toml"))
+        except OSError:
+            pass
+        print(f"{recipe}: patch set changed since the last build, source reset for a clean patch")
+    with open(stamp, "w") as f:
+        f.write(ident + "\n")
+PY
+
+# A recipe's target/ keeps the package of the recipe that built it, and the
+# cookbook publishes it again even when that recipe is gone: an experiment's
+# recipe, its patches or its "source" rule (#772, Test 685). Clean every
+# recipe whose target/ was made from another recipe, patches or rule than
+# this build wants; after the build, stamp what each target/ was made from.
+exp_touched=()
+for dir in "$ROOT"/patches/experiments/*/recipes/**/; do
+    compgen -G "$dir"recipe.toml > /dev/null || compgen -G "$dir"'*.patch' > /dev/null || continue
+    rel="${dir#"$ROOT"/patches/experiments/*/recipes/}"
+    exp_touched+=(--touched "${rel%/}")
+done
+exp_applied=()
+for exp in "${experiments[@]}"; do
+    for file in "$ROOT/patches/experiments/$exp"/recipes/**/recipe.toml; do
+        [ -e "$file" ] || continue
+        rel="${file#"$ROOT/patches/experiments/$exp/recipes/"}"
+        exp_applied+=(--applied "$exp:$(dirname "$rel")")
+    done
+done
+python3 "$ROOT/scripts/package-origins.py" check --config "$fs_config" "${exp_touched[@]}"
+
 # make only rebuilds packages when repo.tag is older than what it tracks,
 # which does not include our patches. The cookbook itself skips unchanged
 # recipes, so letting it check every time is cheap.
-rm -f "build/aarch64/$CONFIG_NAME/repo.tag"
+repo_tag="build/aarch64/$CONFIG_NAME/repo.tag"
+rm -f "$repo_tag"
 # CI disables the cookbook's terminal UI, which needs a real terminal.
-CI="${CI:-1}" make "${1:-all}" \
-    PODMAN_BUILD=0 \
-    ARCH=aarch64 \
-    BOARD=raspi3bp \
-    CONFIG_NAME="$CONFIG_NAME" \
-    REPO_BINARY=1 \
-    FILESYSTEM_CONFIG="$fs_config"
+export CI="${CI:-1}"
+
+# A package from upstream's binary repository can depend on packages its
+# recipe does not name: cook --with-package-deps follows only the recipe,
+# so they never reach the local repository and the installer stops with
+# "Package ... not found" (#519: extrautils of 2026-11-16 needs bzip2).
+# Cook first, then fetch what the configured packages need, as often as new
+# dependencies come in, then build the image (make does not cook again
+# while repo.tag is newer than what it tracks).
+fetch_package_deps() {
+    local repo="repo/aarch64-unknown-redox" round missing
+    for round in 1 2 3 4 5; do
+        missing="$(
+            build/fstools/bin/redox_installer --config="$fs_config" --list-packages 2> /dev/null |
+            awk -v repo="$repo" '
+                function visit(name,   file, line, deps, n, i) {
+                    if (name in seen) return
+                    seen[name] = 1
+                    file = repo "/" name ".toml"
+                    if ((getline line < file) < 0) { missing[name] = 1; return }
+                    close(file)
+                    while ((getline line < file) > 0) {
+                        if (line !~ /^depends = \[/) continue
+                        gsub(/^depends = \[|\]|"| /, "", line)
+                        n = split(line, deps, ",")
+                        for (i = 1; i <= n; i++) if (deps[i] != "") visit(deps[i])
+                    }
+                    close(file)
+                }
+                { visit($1) }
+                END { for (name in missing) print name }' | sort | paste -sd, -
+        )"
+        [ -n "$missing" ] || return 0
+        echo "packages the binary packages need, not in the local repository: $missing" >&2
+        make "r.$missing" "${make_vars[@]}"
+    done
+    echo "still missing after 5 rounds: $missing" >&2
+    return 1
+}
+if [ "${1:-all}" = all ]; then
+    make "$repo_tag" "${make_vars[@]}"
+    fetch_package_deps
+    # r.<name> republished the repository after repo.tag was written.
+    touch "$repo_tag"
+fi
+make "${1:-all}" "${make_vars[@]}"
+python3 "$ROOT/scripts/package-origins.py" stamp --config "$fs_config"
 
 # The full manifest next to the image: the build inputs, hashes of the main
 # outputs and the packages the image was installed from.
@@ -504,6 +851,52 @@ image="$REDOX/build/aarch64/$CONFIG_NAME/harddrive.img"
 stage_file() {
     find "$REDOX/recipes/core/$1/target" -path "*/stage/$2" 2>/dev/null | head -1
 }
+# The packages installed in the image: the installer records each one as
+# /var/lib/packages/<name>.pkgar_head. Read them from a copy of the image
+# through the RedoxFS FUSE tool; without FUSE, fall back to the installer's
+# own list (the configured packages, without runtime dependencies).
+# (Until 2026-11-11 the manifest listed every package in the cookbook's
+# repository, which also has packages of other builds: row 326.)
+installed_packages() {
+    local mnt copy
+    packages=""
+    if command -v fusermount > /dev/null && [ -x build/fstools/bin/redoxfs ]; then
+        mnt="$(mktemp -d)"
+        copy="$(mktemp)"
+        cp "$image" "$copy"
+        build/fstools/bin/redoxfs -d "$copy" "$mnt" > /dev/null 2>&1 &
+        fuse_pid=$!
+        for _ in $(seq 1 20); do
+            [ -d "$mnt/var/lib/packages" ] && break
+            sleep 0.5
+        done
+        [ -d "$mnt/var/lib/packages" ] &&
+            packages="$(ls "$mnt/var/lib/packages" | sed -n 's/\.pkgar_head$//p')"
+        fusermount -u "$mnt" 2> /dev/null
+        wait "$fuse_pid" 2> /dev/null
+        rm -rf "$mnt" "$copy"
+    fi
+    packages_source="installed in the image (/var/lib/packages)"
+    if [ -z "$packages" ]; then
+        packages="$(build/fstools/bin/redox_installer --config="$fs_config" --list-packages 2> /dev/null)"
+        packages_source="configured (redox_installer --list-packages, without runtime dependencies; no FUSE to read the image)"
+    fi
+}
+installed_packages
+[ -n "$packages" ] || { echo "cannot tell the packages in $image" >&2; exit 1; }
+# Every configured package must be in the image. The installer can list a
+# package and still install nothing for it, when its entry in the local
+# repository has no hash (#365: curl = "ignore" in another config).
+if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
+    missing="$(comm -23 <(build/fstools/bin/redox_installer --config="$fs_config" --list-packages 2> /dev/null | sort) \
+        <(sort <<< "$packages") | tr '\n' ' ')"
+    if [ -n "${missing// }" ]; then
+        echo "configured but not installed in $image: $missing" >&2
+        echo "(check their entries in $REDOX/repo/aarch64-unknown-redox/repo.toml)" >&2
+        exit 1
+    fi
+fi
+
 mkdir -p "$MANIFESTS"
 manifest="$MANIFESTS/$image_name-$build_id.toml"
 {
@@ -518,18 +911,28 @@ manifest="$MANIFESTS/$image_name-$build_id.toml"
     done
     libc="$(stage_file relibc usr/lib/libc.so)"
     [ -n "$libc" ] && echo "libc_build_id = \"$(readelf -n "$libc" | awk '/Build ID/ { print $3 }')\""
+    # The relibc the static programs were linked with (see static_clean above).
+    echo "sysroot_relibc = \"$sysroot_relibc\""
+    sysroot_libc="$REDOX/$sysroot/aarch64-unknown-redox/lib/libc.a"
+    [ -f "$sysroot_libc" ] && echo "\"sysroot libc.a\" = \"$(sha256sum < "$sysroot_libc" | cut -d' ' -f1)\""
     echo
-    echo "# Packages of the repository the image was installed from:"
+    echo "# Packages in the image, $packages_source:"
     echo "# version, upstream source commit, package hash."
     echo "[packages]"
-    for toml in "$REDOX"/repo/aarch64-unknown-redox/*.toml; do
-        [ "$(basename "$toml")" = repo.toml ] && continue
-        awk -v name="$(basename "$toml" .toml)" -F' = ' '
+    for name in $(sort <<< "$packages"); do
+        toml="$REDOX/repo/aarch64-unknown-redox/$name.toml"
+        if [ ! -f "$toml" ]; then
+            echo "$name = \"? (not in the local repository)\""
+            continue
+        fi
+        awk -v name="$name" -F' = ' '
             $1 == "version" { gsub(/"/, "", $2); v = $2 }
             $1 == "source_identifier" { gsub(/"/, "", $2); s = substr($2, 1, 12) }
             $1 == "blake3" { gsub(/"/, "", $2); b = substr($2, 1, 16) }
             END { printf "%s = \"%s %s %s\"\n", name, v, s, b }' "$toml"
     done
+    echo
+    python3 "$ROOT/scripts/package-origins.py" manifest "${exp_applied[@]}" $(sort <<< "$packages")
 } > "$manifest"
 if [ "$dirty" = 1 ]; then
     cp "$drift_report" "${manifest%.toml}.diff"
