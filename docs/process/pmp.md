@@ -191,6 +191,15 @@ per week and one release per sprint:
 7. Release and CI builds the weekly release candidate; V&V tests it; the
    maintainer approves the tag.
 
+**When a bug or feature issue closes.** An issue closes only when its fix
+or feature is in the default build (the default patches, recipes and
+config on `main`) or in a release. A fix that lives only in an experiment
+(`patches/experiments/`) does not close it: the PR that adds the
+experiment says `Refs #N`, not `Fixes #N`, and the issue stays open until
+a PR moves the fix into the default build. The only exception: the issue
+says explicitly that the fix stays an experiment, and why; then it may be
+closed as "not planned" with that reason.
+
 ### Issue types and epics
 
 Every issue in the organisation has one issue type:
@@ -289,24 +298,38 @@ has a `topic:` label.
 A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
-**Clones and scratch files on the build host** (maintainer, 2026-11-29).
-This is the only place this rule is written; other pages link here.
-- Each session builds in **one clone of its own**, named after its work
-  package: `~/redox-wt/<package>` (for example `~/redox-wt/graphics`). Clones
-  that already exist as `~/redox-rpi-<package>` keep their name until they
-  are no longer needed; new ones go under `~/redox-wt/`.
+**Clones and scratch files on the build host** (maintainer, 2026-11-29,
+extended 2026-11-30). The project folder is `~/rpi-project/`. This is the
+only place this rule is written; other pages link here.
+- **Everything a session creates** on the build host lives under
+  `~/rpi-project/`, never directly in the home folder:
+  - its own clone: `~/rpi-project/<session>/` (one per session);
+  - a checkout for a branch: preferably a `git worktree` of that clone,
+    `~/rpi-project/<session>-<topic>/`, not another full clone;
+  - scratch files (logs, scripts, test images, downloads):
+    `~/rpi-project/scratch/<session>/`;
+  - bundles of commits that were never pushed: `~/rpi-project/archive/`.
 - Nobody builds in, or switches the branch of, the shared clone
   `~/redox-rpi`.
-- Scratch files (logs, test images, downloads) go under
-  `~/redox-wt/scratch/<session>/`, never loose in the home folder.
-- The owner deletes its clone and scratch folder when they are no longer
-  needed, after the work is pushed or merged (local-only commits first go
-  into a `git bundle` under `~/redox-rpi-archive/`).
-- The project lead checks the disk once a week. Above 85 %, it makes a
-  delete list (path, size, owner, pushed or not); deletion only after the
+- **Clean up after merge:** a worktree or checkout made for a branch is
+  removed by its session once that branch's PR is merged or closed. Before
+  removing anything, the session checks for commits that are not on the
+  remote (`git log --branches --not --remotes`); if there are any, it
+  saves them with `git bundle` into `~/rpi-project/archive/` first. The same
+  holds for a whole clone that is no longer needed.
+- **Moving in:** clones made earlier directly in the home folder (for
+  example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
+  session is idle. The session moves its own clone, runs
+  `git worktree repair`. Payloads of an open pi-tests row stay where they
+  are until that row is done (a clone that holds them moves after that). The shared clone `~/redox-rpi`
+  stays where it is for now; it moves once the nightly and the timers are
+  changed (admin session).
+- **Weekly check:** the project lead lists leftover folders (path, size,
+  owner, branch merged or not, unpushed commits) for the maintainer, also
+  when the disk is not full; above 85 % at once. Deletion only after the
   maintainer's yes to that list.
-- Sessions touch only their own clone, their scratch folder and the shared
-  clone (read only). Everything else in the home folder belongs to the
+- Sessions touch only their own folders under `~/rpi-project/` and the
+  shared clone (read only). Everything else in the home folder belongs to the
   maintainer or another session and is never moved or deleted.
 
 **Where docs live** (maintainer, 2026-11-15):

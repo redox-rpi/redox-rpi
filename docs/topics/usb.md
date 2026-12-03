@@ -35,6 +35,14 @@
   port is connected, enabled and powered, and halts the channels instead.
   An empty port gets a port reset, then a power cycle. Pi test 568: 30 of
   30 reboots with USB (18 of 30 without).
+- USB mouse and tablet ([#48](https://github.com/redox-rpi/redox-rpi/issues/48),
+  base `0059`): events go to inputd like the keyboard's, for Orbital.
+  `scripts/test-usb-mouse.sh` in QEMU; Pi test #56.
+- No `sleep` in dwc2d ([#151](https://github.com/redox-rpi/redox-rpi/issues/151),
+  base `0090`): a `nanosleep` that never returned stalled downloads into
+  the SD card (Pi tests 326, 342); dwc2d waits with `delay()`. Hub drop
+  diagnosis and the controller restart stay experiments
+  (`dwc2d-netstats`, `usb-hub-drop`, `dwc2d-restart`).
 - The boot does not wait for USB (#787, base `0137`): dwc2d reports ready
   once the controller is in host mode and registers its network scheme
   after enumeration; netstack and dhcpd take the adapter when it comes. On
@@ -51,13 +59,6 @@
   mounts it. **QEMU test passes** (`scripts/test-usb-storage.sh`: read,
   write, unplug, plug in again); not yet on the Pi.
 
-- [#48](https://github.com/redox-rpi/redox-rpi/issues/48) USB mouse and
-  tablet, branch [`t48-mouse`](https://github.com/redox-rpi/redox-rpi/tree/t48-mouse)
-  (on main, PR #149), base `0059`, a default patch since PR #223
-  (was experiment `usb-mouse`). Events go
-  to inputd like the keyboard's, for Orbital (graphics topic). **QEMU
-  passes** (`scripts/test-usb-mouse.sh` 18/18); Pi test #56 with a person,
-  same visit as #50.
 - [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
   and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)
   several keyboards, mice and pads at once, branch
@@ -103,43 +104,6 @@
   hotplug 15/15, keyboard), but sticks are slower there (128 instead of
   182 MB/s), since QEMU finishes a chunk at once; the real check is Pi test
   #135, like for like against #71's image, no person needed.
-
-- [#151](https://github.com/redox-rpi/redox-rpi/issues/151) **Download
-  stall, cause found (2026-11-11), fix base `0090`** (branch
-  `dwc2d-no-sleep`): a `nanosleep` in dwc2d that never returns. dwc2d's
-  1 s LAN7800 link check polls the MII with 1 ms sleeps. When one does not
-  come back, the main loop waits for good without CPU use, and netstack,
-  served by that loop, hangs in its read from the network device. Pi test
-  326: a 382 MB download into the SD card stalled 3 of 3 times on main,
-  2 of 3 on stable, 0 of 3 on row 319's image (it had `usb-hub-drop`). In
-  Pi test 342, main + `usb-hub-drop` completed 3 of 3, and in a stall on
-  main dwc2d's main thread was `US` with its CPU time frozen. `0090` takes
-  the `sleep`-to-`delay()` part of `usb-hub-drop` into base. The lost
-  wakeup itself (kernel timer or scheduler) is still open. QEMU does not
-  show it: its CDC Ethernet adapter has no link check.
-  Earlier: the Pi's inner USB hub (LAN7515, with the LAN7800 and the keyboard) dropped off
-  during a download into the SD card, once with dwc2d stuck afterwards:
-  branch [`usb-hub-drop`](https://github.com/redox-rpi/redox-rpi/tree/usb-hub-drop)
-  (on main, PR #156), experiments `dwc2d-netstats` (`0052`) and
-  `usb-hub-drop` (`0083`). No `sleep` in dwc2d any more (a `nanosleep`
-  could hang it); a removal logs the hub port's status and change bits and
-  the channel errors; a disabled or unpowered port is brought back, a
-  failed device gets three more tries; counters in `/tmp/dwc2d-usbstats`,
-  the hotplug step in `/tmp/dwc2d-step`. **Pi: 0 hub drops in 4 downloads**
-  (tests [172](https://github.com/redox-rpi/redox-rpi/blob/main/https://github.com/redox-rpi/pi-tests/blob/main/reports/archive-before-v0.4.0-dev.md#2026-10-31-v030-dev-857-g7ed9070xa901-dwc2d-hub-drop-fix-the-171-download-again),
-  [174](https://github.com/redox-rpi/redox-rpi/blob/main/https://github.com/redox-rpi/pi-tests/blob/main/reports/archive-before-v0.4.0-dev.md#2026-10-3111-01-hub-drop-fix-v030-dev-857-g7ed9070xa901-new-against-v030-dev-838-g64fa695x8116-old-alternating)),
-  against 8, 12 and 4 on the old image (171, 174); no undervoltage. Why
-  the drops stop without `sleep` is not known. The download stalls that
-  remain are a lost wakeup in the scheduler (#181, relibc topic), not
-  dwc2d.
-  A different case came in test 189: the controller itself got stuck
-  (channels that do not halt, every request timing out). Branch
-  [`usb-restart`](https://github.com/redox-rpi/redox-rpi/tree/usb-restart)
-  (on `usb-hub-drop`), experiment `dwc2d-restart` (`0084`): after four
-  timeouts in a row dwc2d logs the registers, resets the controller, powers
-  the root port and finds the devices again (up to 5 tries, 10 s apart).
-  **Pi 191: forced restarts recover**; a real stall did not come in 6
-  downloads.
 
 ## Next
 
