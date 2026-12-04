@@ -74,6 +74,34 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   <ssid>`, `link up (<bssid>)` and `joined <ssid>`. `bcm2835-sdiod debug`
   (alone or with `standard` or `fw=<name>`) adds names, BSSIDs and
   security, for a run at home, never for a report.
+- base `0117`: SDPCM superframes (glom channel 3) are split into their
+  frames; SET_SSID success plus the WPA2 keys count as link up when the
+  firmware sends no LINK event.
+- base `0118`: without settings the boot driver keeps the radio up and
+  waits for them instead of exiting (a copy started from a login shell is
+  in another namespace, and netstack does not see it).
+- base `0119`: data frames never wait for firmware credit; up to 64 queue
+  and go out when credit comes.
+- base `0120`: between polls the driver waits on an event queue (scheme
+  requests or a 2 ms timer of the time scheme), not in `thread::sleep`.
+- base `0121` and `0122`: Wi-Fi is switched in `/etc/net/config.toml`
+  (#927), the network setup file (`docs/network-config.md`):
+
+  ```toml
+  [interface.wlan0]
+  ipv4 = "dhcp"
+  wifi = "on"              # default and image template: "off"
+  ssid = "<network name>"
+  psk = "<passphrase>"     # empty for an open network
+  ```
+
+  dhcpd accepts these keys (`0121`). The driver reads them when it starts
+  (`0122`): with `wifi = "off"`, no `wlan0` section or no file it prints
+  one line (`bcm2835-sdiod: Wi-Fi off (…)`) and exits before it touches
+  the hardware. `boards` applies as in dhcpd. With Wi-Fi on and an empty
+  `ssid` it takes `/etc/net/wifi` (`ssid=`, `psk=`, `ssid_hex=`,
+  `psk_hex=`; written by `wifi-config.py` over devsh) or waits for either.
+  The image's file has mode 600, since it can hold the passphrase.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
@@ -81,13 +109,16 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   redistributed in binary form only, unchanged; they never go into this
   repository.
 - `wifi-set` (`tools/wifi-set/`): asks for the network name and the
-  passphrase with the terminal echo off and writes `/etc/net/wifi` (mode
-  600, hex lines). It prints only the lengths.
+  passphrase with the terminal echo off and writes them with
+  `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`
+  (mode 600; comments and other sections stay). It prints only the
+  lengths. `wifi-set on` and `wifi-set off` only switch Wi-Fi. The driver
+  reads the file when it starts: reboot after a change.
 
 It prints lines starting with `bcm2835-sdiod:` and ends with
 `bcm2835-sdiod: OK` or `bcm2835-sdiod: FAILED` and the reason. Without the
-firmware files it stops after the chip ID (still `OK`). With
-`/etc/net/wifi` it prints `OK` after the join and keeps running. In QEMU
+firmware files it stops after the chip ID (still `OK`). With the
+settings it prints `OK` after the join and keeps running. In QEMU
 the Arasan has no card behind it, so the probe ends with a CMD5 timeout.
 
 ## Settings for the Pi tests
@@ -98,10 +129,12 @@ tests the settings stay in `~/.config/redox-rpi/wifi` on the build host
 [`wifi-config.py`](wifi-config.py) writes them to a running Pi and prints
 only byte counts:
 
-- over devshd: `wifi-config.py <host> 2323 ~/.config/redox-rpi/wifi`;
+- over devshd: `wifi-config.py <host> 2323 ~/.config/redox-rpi/wifi`
+  writes `/etc/net/wifi`; Wi-Fi must be on (`wifi-set on`, then reboot);
 - over the serial console, with a root shell at its prompt:
   `wifi-config.py --serial <tty> <serial log> ~/.config/redox-rpi/wifi`.
-  It runs `wifi-set` and sends each value only after its prompt appears in
+  It runs `wifi-set`, which writes `/etc/net/config.toml` with Wi-Fi on
+  (reboot, then the driver joins), and sends each value only after its prompt appears in
   the serial log (the logger keeps reading the console; the script writes
   to the tty and reads the log). At the end it checks that neither value
   reached the log.
@@ -113,7 +146,10 @@ Pi 3B+ (branch `wifi`/`wifi-sdio`, 2026-10-29 to 2026-11-04): chip ID
 started with version and MAC (Test 60), CLM loaded, radio up and 10-15
 networks scanned (Tests 77, 91). The join (Test 110) has not run yet.
 
-Pi Zero 2 W: not run yet.
+Pi 3B+ with `0110`-`0120`: join, `wlan0` lease and gateway ping (Test
+834). Pi Zero 2 W (CYW43436S): chip ID `0xa9a6` rev 1, firmware
+7.45.96.s1, scan, settings over serial, join, `wlan0` lease and gateway
+ping (Test 713).
 
 Not yet: rejoining after the link drops, the chip's interrupt, scanning
 from netstack or a settings tool, a host-side WPA2 handshake for firmware

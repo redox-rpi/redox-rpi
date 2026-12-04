@@ -18,7 +18,8 @@ and that output is read and thrown away. The file is then made mode 600.
 
 Over the serial console (--serial) a root shell must be at its prompt. The
 script runs `wifi-set` on the Pi, which reads both values with the echo
-switched off, and sends each value only after its prompt has appeared in
+switched off and writes them with `wifi = "on"` into /etc/net/config.toml
+(the driver takes them at the next boot), and sends each value only after its prompt has appeared in
 the serial log: the logger keeps reading the console, this script only
 writes to the tty and reads the log file. Without the prompt it sends
 nothing. At the end it checks that neither value reached the log.
@@ -33,6 +34,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../scripts"))
 
 TARGET = "/etc/net/wifi"
+SET_TARGET = "/etc/net/config.toml"
 SSID_PROMPT = b"wifi-set: network name (not shown): "
 PSK_PROMPT = b"wifi-set: passphrase (not shown, empty for an open network): "
 WRITTEN = re.compile(rb"wifi-set: \S+ written: network name (\d+) bytes, passphrase (\d+) bytes")
@@ -176,11 +178,11 @@ def over_serial(tty, log_path, values):
     leaked = any(v in text for v in values.values())
     sizes = (len(values["ssid"]), len(values.get("psk", b"")))
     if not found:
-        print(f"{TARGET}: no confirmation from wifi-set; values in the log: {'YES' if leaked else 'no'}")
+        print(f"{SET_TARGET}: no confirmation from wifi-set; values in the log: {'YES' if leaked else 'no'}")
         return 1
     got = (int(found.group(1)), int(found.group(2)))
     print(
-        f"{TARGET}: network name {got[0]} of {sizes[0]} bytes, passphrase {got[1]} of {sizes[1]} bytes; "
+        f"{SET_TARGET}: network name {got[0]} of {sizes[0]} bytes, passphrase {got[1]} of {sizes[1]} bytes; "
         f"values in the log: {'YES' if leaked else 'no'}"
     )
     return 0 if got == sizes and not leaked else 1
