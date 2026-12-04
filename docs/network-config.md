@@ -7,7 +7,7 @@ section per interface.
 ```toml
 [interface.eth0]
 ipv4 = "dhcp"
-ipv6 = "off"
+ipv6 = "slaac"
 ```
 
 ## Keys
@@ -18,7 +18,7 @@ Per `[interface.<name>]` section:
 |---|---|---|
 | `boards` | list of board names, e.g. `["raspi3bp"]` | used: the section applies only on these boards (see Board names); missing means every board |
 | `ipv4` | `"dhcp"`, `"static"`, `"off"` (default `"off"`) | used |
-| `ipv6` | `"slaac"`, `"static"`, `"off"` (default `"off"`) | accepted, not used yet |
+| `ipv6` | `"slaac"`, `"off"` (default `"off"`) | used, on `eth0` only; any other value (`"static"` too, not there yet) gives one line and no IPv6 |
 | `address` | `"192.168.1.20/24"` | with `ipv4 = "static"`: needed, address and prefix length |
 | `router` | `"192.168.1.1"` | with `ipv4 = "static"`: optional, the default route |
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
@@ -60,9 +60,20 @@ adapter on the Zero 2 W.
   DHCP lease: the first wired interface with a router gets the default
   route and the name server. A missing or malformed `address`, `router` or
   `dns` gives one line and nothing starts on that interface.
+- `ipv6 = "slaac"` on `eth0`: dhcpd switches IPv6 on as soon as the
+  interface appears (netcfg `ifaces/eth0/ipv6`, see below). netstack then
+  takes the link-local address, sends a router solicitation and takes the
+  addresses and default route from router advertisements (#27). On any
+  other interface: one line, nothing starts.
+- `ipv6 = "off"` or no `ipv6` key: no IPv6 on that interface, not even a
+  link-local address.
 - `ipv4 = "off"`, or no section for the interface: nothing.
-- No file, or no interface with DHCP or a fixed address: dhcpd exits at
-  once, without a line.
+- No file, or no interface with DHCP, a fixed address or SLAAC: dhcpd
+  exits at once, without a line.
+
+IPv6 can also be switched at run time: `cat /scheme/netcfg/ifaces/eth0/ipv6`
+gives `slaac` or `off`; `echo off > /scheme/netcfg/ifaces/eth0/ipv6` drops
+the IPv6 addresses and routes, `echo slaac > …` starts SLAAC again.
 
 The file is read once, when dhcpd starts. A change needs a reboot (or
 `dhcpd` started again by hand).
@@ -71,7 +82,7 @@ The file is read once, when dhcpd starts. A change needs a reboot (or
 
 - Every image built from `config/raspi3bp-sdcard.toml` (the 3B+ card and
   network-boot images, the Zero 2 W image, the Pi 400 images): `eth0` with
-  `ipv4 = "dhcp"`.
+  `ipv4 = "dhcp"` and `ipv6 = "slaac"`.
 - The minimal console card (`scripts/console-image.sh --minimal`, the
   open-firmware release card): no file (it removes `etc/net`), so no
   network starts.
@@ -88,14 +99,23 @@ router = "192.168.1.1"
 dns = ["192.168.1.1"]
 ```
 
-No DHCP on this image: remove the file, or set
+No network on this image: remove the file, or set
 
 ```toml
 [interface.eth0]
 ipv4 = "off"
+ipv6 = "off"
 ```
 
-IPv6 only, for the smart home node (later, needs the IPv6 work):
+IPv4 only, no IPv6:
+
+```toml
+[interface.eth0]
+ipv4 = "dhcp"
+ipv6 = "off"
+```
+
+IPv6 only:
 
 ```toml
 [interface.eth0]
