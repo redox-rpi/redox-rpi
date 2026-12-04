@@ -1,7 +1,8 @@
-From da0e125d8dd01ccb5f1b9e04621d2db58e262f16 Mon Sep 17 00:00:00 2001
+From d5801981c8aff9fb8d6ecbd374a96d092ac0e4c2 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 13:41:35 +0000
-Subject: [PATCH] bcm2835-sdiod: data frames never wait for firmware credit
+Subject: [PATCH 119/120] bcm2835-sdiod: data frames never wait for firmware
+ credit
 
 Test 827: once wlan0 had its lease, netstack hung in its timer event for
 over 200 s. netstack writes frames to network.wlan0 from its main loop,
@@ -16,7 +17,7 @@ Control commands keep their short wait.
  2 files changed, 62 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 54259324..d99d2e82 100644
+index 3cb7eb39..34dd6b4d 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -47,6 +47,9 @@ impl Wlan {
@@ -29,7 +30,7 @@ index 54259324..d99d2e82 100644
          self.rx_frames += self.control.rx.len().saturating_sub(before) as u64;
          for e in self.control.take_events() {
              match e.kind {
-@@ -149,8 +152,14 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+@@ -136,8 +139,14 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
                  if (a.rx_frames, a.tx_frames) != logged {
                      logged = (a.rx_frames, a.tx_frames);
                      println!(
