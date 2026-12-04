@@ -64,9 +64,12 @@ address 0x37).
   which takes the bus from the firmware. The monitor needs DDC/CI switched
   on in its menu.
 - Input codes are the monitor's own: the lab's HP 27 uses 15 for DVI,
-  17 for HDMI and 19 for USB, not the MCCS table. It answers DDC/CI on
-  HDMI in standby and while it shows another input, so the Pi can switch
-  it back.
+  17 for HDMI and 19 for USB, not the MCCS table (`/etc/ddc-inputs`
+  names them for the `monitor` app, [#917](https://github.com/redox-rpi/redox-rpi/issues/917)).
+  It answers DDC/CI on HDMI in standby and while it shows another input,
+  so the Pi can switch it away and back. Some monitors take DDC/CI only
+  on the input they show: after switching away, the way back is the
+  monitor's buttons or the other computer.
 - The NanoKVM on the lab 3B+ does not pass DDC/CI through (no answer at
   0x37).
 
