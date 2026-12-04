@@ -1,4 +1,4 @@
-From d60ffedf64bf876c88b2a31735db7d0c795fc064 Mon Sep 17 00:00:00 2001
+From 47568672f447dc09e6d7e7aebd27cdf7525d1578 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 12:33:19 +0000
 Subject: [PATCH] bcm2835-sdiod: wait for /etc/net/wifi instead of exiting
@@ -13,12 +13,12 @@ there, so the settings can be written after boot (wifi-config.py,
 wifi-set) and network.wlan0 comes up in the namespace of init. "once"
 keeps the old probe-and-exit behaviour.
 ---
- drivers/net/bcm2835-sdiod/src/main.rs | 46 +++++++++++++++++++++++++--
- drivers/net/bcm2835-sdiod/src/wifi.rs |  6 ++++
- 2 files changed, 49 insertions(+), 3 deletions(-)
+ drivers/net/bcm2835-sdiod/src/main.rs | 53 +++++++++++++++++++++++++--
+ drivers/net/bcm2835-sdiod/src/wifi.rs |  6 +++
+ 2 files changed, 56 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 9716925b..a167fa3a 100644
+index 9716925b..4ba2878e 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -16,8 +16,14 @@
@@ -38,7 +38,7 @@ index 9716925b..a167fa3a 100644
  //!
  //! `bcm2835-sdiod standard` loads the standard firmware instead of the
  //! minimal one (CYW43455). `bcm2835-sdiod fw=<name>` loads
-@@ -356,12 +362,46 @@ fn probe() -> Result<(), String> {
+@@ -356,12 +362,53 @@ fn probe() -> Result<(), String> {
              println!("bcm2835-sdiod: OK");
              netif::serve(bus, control, mac);
          }
@@ -50,6 +50,9 @@ index 9716925b..a167fa3a 100644
 +                station::CONFIG_PATH
 +            );
 +            println!("bcm2835-sdiod: OK");
++            // The file is read once its size has stayed the same over one
++            // round, so a file still being written is not taken half.
++            let mut last_len = None;
 +            let (ssid, psk) = loop {
 +                // Take what the firmware sends meanwhile, so its queue does
 +                // not fill; events and frames from before the join are not
@@ -61,9 +64,13 @@ index 9716925b..a167fa3a 100644
 +                }
 +                control.take_events();
 +                control.drop_received();
-+                if let Some(config) = station::read_config() {
-+                    break config.map_err(|e| format!("{}: {e}", station::CONFIG_PATH))?;
++                let len = fs::metadata(station::CONFIG_PATH).ok().map(|m| m.len());
++                if len.is_some_and(|n| n > 0) && len == last_len {
++                    if let Some(config) = station::read_config() {
++                        break config.map_err(|e| format!("{}: {e}", station::CONFIG_PATH))?;
++                    }
 +                }
++                last_len = len;
 +                thread::sleep(Duration::from_secs(2));
 +            };
 +            println!("bcm2835-sdiod: {} is there", station::CONFIG_PATH);
