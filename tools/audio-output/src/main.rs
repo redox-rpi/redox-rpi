@@ -10,9 +10,10 @@
 //!
 //! Switching needs root. The choice is kept in `/etc/audio-output`; on
 //! network and direct boot, where `/` lives in RAM, in
-//! `/scheme/data/audio-output` when the data partition is there. `audio=`
-//! on the firmware command line (`cmdline.txt`) wins over a kept choice:
-//! `restore` then leaves the output alone.
+//! `/scheme/data/audio-output` when the data partition is there. A kept
+//! choice wins over the driver's boot default (`audio=` in `cmdline.txt`,
+//! `/etc/audio-output`, HDMI); a board without the kept output keeps its
+//! default and `restore` says so in one line.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -59,11 +60,13 @@ fn run(arg: Option<&str>) -> Result<(), String> {
             return Err(format!("{path}: not jack or hdmi: {name}"));
         }
         let state = read_state()?;
-        if state.lines().any(|line| line.starts_with("default ") && line.contains("(cmdline.txt")) {
-            println!("audio-output: audio= in cmdline.txt, {path} ({name}) left alone");
+        let active = state.lines().next().and_then(|line| line.strip_prefix("output ")).unwrap_or("?");
+        if active == name {
             return Ok(());
         }
-        if state.lines().next() == Some(format!("output {name}").as_str()) {
+        let outputs = state.lines().find_map(|line| line.strip_prefix("outputs ")).unwrap_or("");
+        if !outputs.split_whitespace().any(|o| o == name) {
+            println!("audio-output: {path} says {name}, not on this board; staying on {active}");
             return Ok(());
         }
         switch(name)?;
