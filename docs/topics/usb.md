@@ -43,6 +43,11 @@
   the SD card (Pi tests 326, 342); dwc2d waits with `delay()`. Hub drop
   diagnosis and the controller restart stay experiments
   (`dwc2d-netstats`, `usb-hub-drop`, `dwc2d-restart`).
+- The boot does not wait for USB (#787, base `0137`): dwc2d reports ready
+  once the controller is in host mode and registers its network scheme
+  after enumeration; netstack and dhcpd take the adapter when it comes. On
+  boards whose root port is the USB socket (Zero, A family) an empty port
+  is no fault: no #576 recovery there.
 
 ## In progress
 
