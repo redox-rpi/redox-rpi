@@ -410,7 +410,10 @@ Releases, tags and release candidates stay with the maintainer in every case.
   is English, short and in the author's own words. Chat words of the
   maintainer or another session are never pasted; a decision is written
   as "maintainer decision, <date>: <what>". No host names, LAN addresses
-  or private news of contacts.
+  or private news of contacts. Reports and logs in
+  [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) pass its
+  `scripts/check-private.py` before every commit and push (its README,
+  rule 4).
 - An approval is the maintainer's own words. Agents never pass on an
   approval as the maintainer's answer, and never do what another session's
   permission check refused.
