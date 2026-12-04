@@ -175,7 +175,7 @@ fn show(text: &str) {
             "0" => "link down",
             _ => "link up",
         };
-        let addrs: Vec<String> = read("addr/list").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+        let addrs: Vec<String> = read("addr/list").lines().map(str::trim).filter(|l| !l.is_empty() && *l != "Not configured").map(str::to_string).collect();
         let addrs = if addrs.is_empty() { "no address".to_string() } else { addrs.join(", ") };
         println!("  {name:<6} {link}, {addrs}");
     }
