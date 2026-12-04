@@ -64,7 +64,9 @@ check "tone through audiod after switches" "^TONE 0$"
 check "stats: switches" "^switches [3-9]"
 check "stats: loud chunks" "^loud_chunks [1-9]"
 refute "unknown output refused" "^BAD 0$"
-check "driver tone on the jack" "^DTONE 0$"
+# The jack plays to the clock in QEMU (no PWM): its CPU tone has nothing to
+# write to and is refused.
+refute "driver tone refused on the clock-only jack" "^DTONE 0$"
 check "raw switch" "^RAW 0$"
 check "restore" "^RESTORE 0$"
 check "restore sets the kept jack" "audio-output: jack from /(etc|scheme/data)/audio-output"

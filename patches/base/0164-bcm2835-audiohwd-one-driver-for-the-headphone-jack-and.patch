@@ -29,8 +29,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/pwm.rs                                |   0
  .../src/ring.rs                               |  51 +-
  drivers/audio/bcm2835-pwmaudiod/src/main.rs   | 754 ---------------
+ init.initfs.d/40_drivers.target               |   2 +-
  ...od.service => 41_bcm2835-audiohwd.service} |   4 +-
- 16 files changed, 3118 insertions(+), 828 deletions(-)
+ 17 files changed, 3119 insertions(+), 829 deletions(-)
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/Cargo.toml (74%)
  create mode 100644 drivers/audio/bcm2835-audiohwd/src/choice.rs
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/src/dma.rs (75%)
@@ -4278,6 +4279,19 @@ index 050f53ba..00000000
 -    }
 -    process::exit(0);
 -}
+diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
+index 7d5ae36a..deacff0c 100644
+--- a/init.initfs.d/40_drivers.target
++++ b/init.initfs.d/40_drivers.target
+@@ -7,7 +7,7 @@ requires_weak = [
+     "40_bcm2835-gpiod.service",
+     "41_bcm2835-i2cd.service",
+     "41_bcm2835-spid.service",
+-    "41_bcm2835-pwmaudiod.service",
++    "41_bcm2835-audiohwd.service",
+     "40_bcm2835-sdhostd.service",
+     "40_dwc2d.service",
+     "40_hwd.service",
 diff --git a/init.initfs.d/41_bcm2835-pwmaudiod.service b/init.initfs.d/41_bcm2835-audiohwd.service
 similarity index 65%
 rename from init.initfs.d/41_bcm2835-pwmaudiod.service
