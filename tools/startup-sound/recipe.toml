@@ -17,4 +17,5 @@ cp "${COOKBOOK_SOURCE}/startup-sound.ion" "${COOKBOOK_STAGE}/usr/lib/startup-sou
 dependencies = [
     "tone",
     "volume",
+    "audio-output",
 ]
