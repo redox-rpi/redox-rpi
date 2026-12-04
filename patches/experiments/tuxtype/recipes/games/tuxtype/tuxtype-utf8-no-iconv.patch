@@ -1,0 +1,165 @@
+Plain UTF-8 to wide-character conversion instead of iconv(..., "wchar_t"),
+which does not convert on Redox: every lesson character then missed
+keyboard.lst (GetIndex -1) and every key counted as a mistake (Pi test 829).
+
+--- a/src/convert_utf.c
++++ b/src/convert_utf.c
+@@ -30,21 +30,16 @@
+ #include "convert_utf.h"
+ #include "globals.h"
+ 
+-#include <iconv.h>
+-
+ #define UTF_BUF_LENGTH 1024
+ 
+-/* GNU iconv()-based implementation:   */
++/* Redox: plain UTF-8 <-> UCS-4 (wchar_t is 32 bits) instead of
++   iconv(..., "wchar_t"), which does not convert on Redox: every lesson
++   character then missed keyboard.lst (GetIndex -1, Pi test 829). */
+ 
+ int ConvertFromUTF8(wchar_t* wide_word, const char* UTF8_word, int max_length)
+ {
+-  wchar_t temp_wchar[UTF_BUF_LENGTH];
+-  wchar_t* wchar_start = temp_wchar;
+-
+-  iconv_t conv_descr;
+-  size_t bytes_converted;
+-  size_t in_length = (size_t)UTF_BUF_LENGTH;
+-  size_t out_length = (size_t)UTF_BUF_LENGTH;
++  const unsigned char* p = (const unsigned char*)UTF8_word;
++  int n = 0;
+ 
+   if(max_length > UTF_BUF_LENGTH)
+   {
+@@ -52,51 +47,46 @@
+             max_length, UTF_BUF_LENGTH);
+     return 0;
+   }
++  if(max_length < 1)
++    return 0;
+ 
+-  DEBUGCODE {fprintf(stderr, "ConvertFromUTF8(): UTF8_word = %s\n", UTF8_word);}
++  while(*p && n < max_length - 1)
++  {
++    unsigned int c = *p++;
++    int extra;
+ 
+-  /* NOTE although we *should* be just able to pass "wchar_t" as the out_type, */
+-  /* iconv_open() segfaults on Windows if this is done - grrr....             */
+-#ifdef WIN32
+-  conv_descr = iconv_open("UTF-16LE", "UTF-8");
+-#else
+-  conv_descr = iconv_open("wchar_t", "UTF-8");
+-#endif
+-
+-  bytes_converted = iconv(conv_descr,
+-                          (char**) &UTF8_word, &in_length,
+-                          (char**) &wchar_start, &out_length);
+-  iconv_close(conv_descr);
+-  wcsncpy(wide_word, temp_wchar, max_length);
++    if(c < 0x80)
++      extra = 0;
++    else if((c & 0xE0) == 0xC0) { c &= 0x1F; extra = 1; }
++    else if((c & 0xF0) == 0xE0) { c &= 0x0F; extra = 2; }
++    else if((c & 0xF8) == 0xF0) { c &= 0x07; extra = 3; }
++    else
++      continue;                 /* stray continuation byte */
++
++    while(extra-- > 0)
++    {
++      if((*p & 0xC0) != 0x80)
++        break;
++      c = (c << 6) | (*p++ & 0x3F);
++    }
++    if(extra >= 0)
++      continue;                 /* sequence cut short */
+ 
+-  DEBUGCODE {fprintf(stderr, "ConvertToUTF8(): wide_word = %S\n", wide_word);}
++    wide_word[n++] = (wchar_t)c;
++  }
++  wide_word[n] = 0;
+ 
+-  return wcslen(wide_word);
+-}
++  DEBUGCODE {fprintf(stderr, "ConvertFromUTF8(): wide_word = %S\n", wide_word);}
+ 
++  return n;
++}
+ 
+-/* Now this uses GNU iconv and works correctly!   */
+-/* This probably could be simplified - not certain */
+-/* we have to copy into and out of the buffers     */
+ 
+ /******************To be used for savekeyboard*************/
+ /***Converts wchar_t string to char string*****************/
+ int ConvertToUTF8(const wchar_t* wide_word, char* UTF8_word, int max_length)
+ {
+-  char temp_UTF8[UTF_BUF_LENGTH];
+-  /* NOTE we need this because iconv_open() needs a char**.  We can't   */
+-  /* just pass "&temp_UTF8" because "temp_UTF8" is really a shorthand   */
+-  /* for "&temp_UTF8[0]", not its own memory location, so it doesn't    */
+-  /* have its own address. We ought to be able to do this directly into */
+-  /* into the argument UTF8_word string, but so far have had errors.    */
+-  char* UTF8_Start = temp_UTF8;
+-
+-  iconv_t conv_descr;
+-  size_t bytes_converted;
+-  size_t in_length = (size_t)UTF_BUF_LENGTH;
+-  size_t out_length = (size_t)UTF_BUF_LENGTH;
+-
+-  DEBUGCODE {fprintf(stderr, "ConvertToUTF8(): wide_word = %S\n", wide_word);}
++  int n = 0;
+ 
+   if(max_length > UTF_BUF_LENGTH)
+   {
+@@ -104,22 +94,36 @@
+             max_length, UTF_BUF_LENGTH);
+     return 0;
+   }
++  if(max_length < 1)
++    return 0;
+ 
+-  /* NOTE although we *should* be just able to pass "wchar_t" as the in_type, */
+-  /* iconv_open() segfaults on Windows if this is done - grrr....             */
+-#ifdef WIN32
+-  conv_descr = iconv_open("UTF-8", "UTF-16LE");
+-#else
+-  conv_descr = iconv_open("UTF-8", "wchar_t");
+-#endif
+-
+-  bytes_converted = iconv(conv_descr,
+-                          (char**) &wide_word, &in_length,
+-                          (char**) &UTF8_Start, &out_length);
+-  iconv_close(conv_descr);
+-  strncpy(UTF8_word, temp_UTF8, max_length);
++  for(; *wide_word; wide_word++)
++  {
++    unsigned int c = (unsigned int)*wide_word;
++    char buf[4];
++    int len, i;
++
++    if(c < 0x80)
++    { buf[0] = c; len = 1; }
++    else if(c < 0x800)
++    { buf[0] = 0xC0 | (c >> 6); buf[1] = 0x80 | (c & 0x3F); len = 2; }
++    else if(c < 0x10000)
++    { buf[0] = 0xE0 | (c >> 12); buf[1] = 0x80 | ((c >> 6) & 0x3F);
++      buf[2] = 0x80 | (c & 0x3F); len = 3; }
++    else if(c < 0x110000)
++    { buf[0] = 0xF0 | (c >> 18); buf[1] = 0x80 | ((c >> 12) & 0x3F);
++      buf[2] = 0x80 | ((c >> 6) & 0x3F); buf[3] = 0x80 | (c & 0x3F); len = 4; }
++    else
++      continue;
++
++    if(n + len > max_length - 1)
++      break;
++    for(i = 0; i < len; i++)
++      UTF8_word[n++] = buf[i];
++  }
++  UTF8_word[n] = '\0';
+ 
+   DEBUGCODE {fprintf(stderr, "ConvertToUTF8(): UTF8_word = %s\n", UTF8_word);}
+ 
+-  return strlen(UTF8_word);
++  return n;
+ }
