@@ -53,9 +53,11 @@ address 0x37, and the image gets vc4d's `ddc` tool
 `ddc caps`, and the `monitor` app in the desktop launcher
 ([#917](https://github.com/redox-rpi/redox-rpi/issues/917)): input
 buttons, brightness and volume sliders, standby. Root and the members of
-the group `display` (here `user`) may use them. Monitors with their own
-input numbers get names from `/etc/ddc-inputs` (`17=Pi (HDMI)`, one per
-line). The monitor needs DDC/CI switched on in its menu. On
+the group `display` (here `user`) may use them, and `/etc/login_schemes.toml`
+puts `ddc` on the user's scheme list. The input buttons show the MCCS
+names; the app's Rename button gives them names of one's own, kept in
+`~/.config/monitor-inputs` (`/etc/ddc-inputs` in the same format names
+them for all users). The monitor needs DDC/CI switched on in its menu. On
 the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`), which
 takes the DDC bus from the firmware. `VC4D_DDCCI=off` leaves the scheme
 out.
