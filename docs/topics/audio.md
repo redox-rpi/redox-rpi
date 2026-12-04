@@ -76,6 +76,10 @@ are enough; A3 and polish may follow in a later release.
   installs everything; the names `hdmi-audio` and `pwm-audio` are
   accepted and do nothing. Design: [the plan below](#plan-one-driver-for-the-jack-and-hdmi);
   QEMU check: [`sound/qemu-check.sh`](../../patches/experiments/sound/qemu-check.sh).
+  Pi test 839 (3B+, `v0.8.0-dev-107-g4f1a894e+x3ab3`) passed: jack/HDMI
+  switches while a tone plays (rate within 0.12 %, no DMA, PWM or MAI
+  faults), the kept choice across a reboot, `audio=jack` from the command
+  line. The Zero 2 W card (Test 840) waits.
 - **HDMI audio** ([#423](https://github.com/redox-rpi/redox-rpi/issues/423),
   high priority: the Zero 2 W has no jack), now the HDMI output of
   `bcm2835-audiohwd`; before #617 the experiment `hdmi-audio` with its own
