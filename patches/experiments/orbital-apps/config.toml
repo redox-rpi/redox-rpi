@@ -9,7 +9,8 @@
 # borrowed"), see README.md.
 # File manager (libcosmic). No text editor: COSMIC Text Editor took 40 s
 # to start and its save dialog did not open (Pi tests 275, 287).
-cosmic-files = {}
+# Pi 400 play image (test only): cosmic-files and cosmic-icons left out to fit 256 MiB netboot.
+# cosmic-files = {}
 # A small game instead: SDL Sopwith (GPL-2.0, a biplane, keyboard),
 # built from source with SDL2 (no aarch64 binaries upstream).
 sopwith = "source"
@@ -25,7 +26,7 @@ libmodplug1 = "source"
 # prebuilt curl and openssl3 need libz.so.1 from the binary package (#608).
 zlib = "binary"
 # Icons the COSMIC apps look up.
-cosmic-icons = {}
+# cosmic-icons = {}
 hicolor-icon-theme = {}
 
 # Sopwith on the launcher bar: its own .desktop entry has categories, so
