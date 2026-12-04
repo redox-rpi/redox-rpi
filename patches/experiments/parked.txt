@@ -4,4 +4,3 @@
 # Remove the line in the pull request that makes the experiment apply again.
 boot-time      base patch 0111 (#614) broke it; refreshed on the upstream bump (#309, #696)
 driver-status  base patch 0111 (#614) broke it; refreshed on the upstream bump (#309, #696)
-ipv6           base patch 0111 (#614) broke it; refreshed on the upstream bump (#309, #696)
