@@ -40,14 +40,33 @@ WAIT = 20
 
 
 def read_settings(text):
-    """The values as bytes; raises ValueError for a bad file."""
+    """The values as bytes; raises ValueError for a bad file.
+
+    Accepts `ssid=...` and `psk=...` lines as in /etc/net/wifi, and also what
+    a hand-written file often has: upper-case keys, spaces around `=`, an
+    indented line, a value in double or single quotes (as in a
+    wpa_supplicant `network={...}` block), a byte order mark, CRLF line ends
+    and `#` comment lines. Errors name line counts only, never file text.
+    """
     values = {}
-    for line in text.splitlines():
-        for key in ("ssid", "psk"):
-            if line.startswith(key + "="):
-                values[key] = line[len(key) + 1:].encode()
+    lines = text.lstrip("\ufeff").splitlines()
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().lower()
+        if key not in ("ssid", "psk"):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key] = value.encode()
     if "ssid" not in values:
-        raise ValueError("no ssid= line")
+        with_eq = sum(1 for line in lines if "=" in line)
+        raise ValueError(
+            f"no ssid= line ({len(lines)} lines, {with_eq} with '='; "
+            "expected ssid=<network name> and psk=<passphrase>)")
     if not 1 <= len(values["ssid"]) <= 32:
         raise ValueError(f"network name of {len(values['ssid'])} bytes, needs 1 to 32")
     if "psk" in values and not 8 <= len(values["psk"]) <= 63:
