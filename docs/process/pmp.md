@@ -299,7 +299,7 @@ A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
 **Clones and scratch files on the build host** (maintainer, 2026-11-29,
-extended 2026-11-30 and 2026-12-03). The project folder is `~/rpi-project/`. This is the
+extended 2026-11-30, 2026-12-03 and 2026-12-04). The project folder is `~/rpi-project/`. This is the
 only place this rule is written; other pages link here.
 - **Everything a session creates** on the build host lives under
   `~/rpi-project/`, never directly in the home folder:
@@ -312,28 +312,40 @@ only place this rule is written; other pages link here.
     `~/rpi-project/<area>-<topic>/`, not another full clone;
   - scratch files (logs, scripts, test images, downloads):
     `~/rpi-project/scratch/<session>/`;
-  - bundles of commits that were never pushed: `~/rpi-project/archive/`.
+  - bundles of commits that were never pushed: `~/rpi-project/archive/`;
+  - plain upstream checkouts that are only read, not built:
+    `~/rpi-project/upstream/<repo>/`, owner the project lead.
+- **(c) Shared folders** are used by several sessions. Each has one named
+  owner and a list of its users, below. A cleanup never deletes one; it is
+  moved or removed only by a plan in an issue, with the maintainer's yes.
+
+  | Folder | What for | Owner | Users |
+  |---|---|---|---|
+  | `~/redox-rpi` | lab logs and serial logs; nobody builds in it or switches its branch; the move is planned in [#910](https://github.com/redox-rpi/redox-rpi/issues/910) | Release and CI | nightly, admin session (the units that write the logs), V&V, all sessions that read logs |
+  | `~/pi-tests`, `~/pi-tests-stable` | pi-tests queue, reports, nightly | V&V | V&V, nightly |
+  | `rbc-build` | VC4 builds; reports point at its paths | VC4 Tools | VC4 Tools, Open firmware |
+  | `rpi-open-firmware/toolchains/prefix` | the VC4 toolchain that every VC4 build uses | Open firmware | Open firmware, VC4 Tools, Graphics |
+  | `~/rpi-project/archive/` | bundles of commits that were never pushed | project lead | all sessions |
+  | `~/bin` (`pi-serial`, `conlog`) | host tools | admin session | all sessions on the build host |
 
   Every folder has one owner session: its name is in the folder name, or
   a `README` in the folder says who owns it.
-- Nobody builds in, or switches the branch of, the shared clone
-  `~/redox-rpi`.
-- **Clean up after merge:** when a work branch is done (its PR merged,
-  or its content in the default branch another way), its owner session
-  deletes the remote branch and the worktree or checkout made for it, as
-  part of closing that work. A PR closed without merge counts the same once
-  nobody picks it up. A (b) checkout goes with its branch. The (a) clone
-  stays, but merged branches and worktrees in it are deleted as they finish,
-  and its scratch logs are cleaned regularly; an (a) clone goes only when
-  its owner's area ends.
-  Before removing anything, the session checks for commits that are not on
-  the remote (`git log --branches --not --remotes`); if there are any, it
-  saves them with `git bundle` into `~/rpi-project/archive/` first. Kept
-  only: what an open pi-tests row or an open PR still needs (payloads stay
-  put until that row is done or that PR is merged).
-- **Standing permission:** a session deletes its own folders and branches
-  under this rule without asking. Everything else on the build host is
-  deleted only after the maintainer's yes to a list (weekly check below).
+- **Clean up after merge:** sessions do not delete build-host folders or
+  branches on their own. When a work branch is done (its PR merged, or its
+  content in the default branch another way; a PR closed without merge
+  once nobody picks it up), its owner session tells the project lead which
+  remote branch and which (b) checkout can go. In an (a) clone the same
+  holds for merged branches and worktrees as they finish; an (a) clone
+  goes only when its owner's area ends. The project lead checks that
+  - its PR is merged, or its content is in the default branch;
+  - `git log --branches --not --remotes` is empty, or a bundle of those
+    commits is in `~/rpi-project/archive/`;
+  - no open pi-tests row and no open PR uses it (payloads stay put);
+  - no running process uses it;
+
+  then deletes it, or tells the session to delete it. (c) shared folders
+  and anything without an owner are deleted only after the maintainer's yes
+  to a list (weekly check below).
 - **Moving in:** clones made earlier directly in the home folder (for
   example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
   session is idle. The session moves its own clone, runs
