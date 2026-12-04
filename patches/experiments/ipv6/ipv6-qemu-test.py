@@ -19,6 +19,10 @@ from the guest for its SLAAC address and echo replies from both addresses
 within --seconds; with --udp also an AAAA query and a UDP echo over IPv6
 (`net6 resolve matter.test`, `net6 udp [2001:db8:1::1]:7 hello` in the
 guest).
+
+It stops as soon as every check is seen; with --keep it goes on answering
+until --seconds, e.g. to see SLAAC start again after
+`echo off` / `echo slaac > /scheme/netcfg/ifaces/eth0/ipv6` (#622).
 """
 
 import argparse
@@ -139,6 +143,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", default="239.255.77.77:17777")
     ap.add_argument("--seconds", type=int, default=900)
+    ap.add_argument("--keep", action="store_true",
+                    help="keep answering until --seconds, not only until every check is seen")
     ap.add_argument("--udp", action="store_true", help="also require a DNS query and a UDP echo")
     ap.add_argument("--ula", action="store_true",
                     help="a ULA prefix too, a second router with lifetime 0, and a ping from off-link")
@@ -165,7 +171,7 @@ def main():
     guest_mac = None
     end, next_probe, seq = time.time() + args.seconds, 0, 0
     next_ra = time.time() + 240
-    while time.time() < end and not all(seen.values()):
+    while time.time() < end and (args.keep or not all(seen.values())):
         now = time.time()
         if now >= next_ra:
             advert()

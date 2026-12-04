@@ -1,0 +1,383 @@
+From b61e9db87cf33cbf95de0f0c8d8a03287e692a19 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 4 Dec 2026 00:02:56 +0000
+Subject: [PATCH] netstack, dhcpd: ipv6 = "slaac" in /etc/net/config.toml
+ starts IPv6
+
+IPv6 on an Ethernet link now starts only when netcfg's
+ifaces/<name>/ipv6 says "slaac"; until then the link has no IPv6
+address, sends no router solicitation, answers no neighbor discovery
+and leaves the IPv6 groups out of the adapter's multicast list.
+Writing "off" drops what router advertisements set up.
+
+dhcpd reads ipv6 from /etc/net/config.toml (redox-rpi #622) and writes
+"slaac" when the interface appears, again after it was gone. It keeps
+running for that alone, so ipv4 = "off", ipv6 = "slaac" gives an
+IPv6-only interface. Only eth0 so far, as before (redox-rpi #27).
+---
+ dhcpd/src/main.rs                 | 116 +++++++++++++++++++++++++++---
+ netstack/src/link/ethernet.rs     |  41 ++++++++++-
+ netstack/src/link/mod.rs          |   8 +++
+ netstack/src/scheme/netcfg/mod.rs |  30 ++++++++
+ 4 files changed, 184 insertions(+), 11 deletions(-)
+
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 3c125382..2348028f 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -438,9 +438,9 @@ struct NetConfig {
+     interface: BTreeMap<String, IfaceConfig>,
+ }
+ 
+-/// One `[interface.<name>]` section. The IPv6 key is part of the format
+-/// already; dhcpd uses `boards`, `ipv4` and, with `ipv4 = "static"`,
+-/// `address`, `router` and `dns`.
++/// One `[interface.<name>]` section. dhcpd uses `boards`, `ipv4` and,
++/// with `ipv4 = "static"`, `address`, `router` and `dns`; `ipv6` it hands
++/// to netstack (see [`ipv6_ifaces`]).
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ #[allow(dead_code)]
+@@ -450,7 +450,7 @@ struct IfaceConfig {
+     /// `dhcp`, `static` or `off`.
+     #[serde(default = "off")]
+     ipv4: String,
+-    /// `slaac`, `static` or `off`; not dhcpd's part.
++    /// `slaac` or `off` (`static` later).
+     #[serde(default = "off")]
+     ipv6: String,
+     address: Option<String>,
+@@ -580,6 +580,66 @@ fn parse_start(text: &str, board: &[String]) -> BTreeMap<String, Start> {
+         .collect()
+ }
+ 
++/// The interfaces the configuration starts IPv6 on (`ipv6 = "slaac"`), for
++/// this board. netstack runs SLAAC itself once dhcpd writes `slaac` to
++/// `ifaces/<name>/ipv6`; until then the interface has no IPv6. Errors in
++/// the file were reported by [`start_ifaces`] already.
++fn ipv6_ifaces() -> BTreeSet<String> {
++    let text = std::fs::read_to_string(CONFIG).unwrap_or_default();
++    parse_ipv6(&text, &board_names())
++}
++
++fn parse_ipv6(text: &str, board: &[String]) -> BTreeSet<String> {
++    let Ok(config) = toml::from_str::<NetConfig>(text) else {
++        return BTreeSet::new();
++    };
++    config
++        .interface
++        .into_iter()
++        .filter(|(_, cfg)| {
++            cfg.boards
++                .as_ref()
++                .is_none_or(|boards| boards.iter().any(|b| board.contains(b)))
++        })
++        .filter_map(|(name, cfg)| match cfg.ipv6.as_str() {
++            "off" => None,
++            // netstack runs IPv6 on eth0 only so far (redox-rpi #27).
++            "slaac" if name == "eth0" => Some(name),
++            "slaac" => {
++                eprintln!("dhcpd: {CONFIG}: {name}: ipv6 = \"slaac\" works only on eth0 so far");
++                None
++            }
++            other => {
++                eprintln!("dhcpd: {CONFIG}: {name}: ipv6 = {other:?}, expected \"slaac\" or \"off\"");
++                None
++            }
++        })
++        .collect()
++}
++
++/// Switches IPv6 on for the interfaces in `ipv6` that are there and not
++/// switched yet; `on` remembers them. An interface that went away is
++/// switched again when it is back.
++fn start_ipv6(ifaces: &[String], ipv6: &BTreeSet<String>, on: &mut BTreeSet<String>, failed: &mut BTreeSet<String>) {
++    for iface in ipv6_to_switch(ifaces, ipv6, on) {
++        match set_iface_cfg_value(&iface, "ipv6", "slaac") {
++            Ok(()) => {
++                on.insert(iface.clone());
++            }
++            // An older netstack has no such file: one line, then quiet.
++            Err(err) if failed.insert(format!("{iface}/ipv6")) => eprintln!("dhcpd: {err}"),
++            Err(_) => {}
++        }
++    }
++}
++
++/// Forgets the switched interfaces that are gone and returns those to
++/// switch now.
++fn ipv6_to_switch(ifaces: &[String], ipv6: &BTreeSet<String>, on: &mut BTreeSet<String>) -> Vec<String> {
++    on.retain(|name| ifaces.contains(name));
++    ifaces.iter().filter(|name| ipv6.contains(*name) && !on.contains(*name)).cloned().collect()
++}
++
+ /// How long one DHCP exchange waits for each reply.
+ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+ /// How often the interface list is read.
+@@ -789,13 +849,14 @@ impl Events {
+ ///
+ /// An interface with a fixed address gets it as soon as it appears and
+ /// keeps it when the link goes down.
+-fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
++fn watch(verbose: bool, wanted: BTreeMap<String, Start>, ipv6: BTreeSet<String>) -> ! {
+     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
+     let mut links: BTreeMap<String, bool> = BTreeMap::new();
+     let mut default: Option<(String, Lease)> = None;
+     let mut failed: BTreeSet<String> = BTreeSet::new();
+     let mut status: BTreeMap<String, String> = BTreeMap::new();
++    let mut ipv6_on: BTreeSet<String> = BTreeSet::new();
+     let mut events = match Events::new() {
+         Ok(events) => events,
+         Err(err) => {
+@@ -805,6 +866,7 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+     };
+     loop {
+         let mut ifaces = list_ifaces();
++        start_ipv6(&ifaces, &ipv6, &mut ipv6_on, &mut failed);
+         ifaces.retain(|name| wanted.contains_key(name));
+         ifaces.sort_by_key(|name| iface_order(name));
+         for iface in ifaces {
+@@ -924,13 +986,14 @@ fn main() {
+         return;
+     }
+ 
+-    // Only the interfaces /etc/net/config.toml asks DHCP or a fixed address
+-    // for; none: done, silently (the minimal card has no file, #622).
++    // Only the interfaces /etc/net/config.toml asks DHCP, a fixed address
++    // or IPv6 for; none: done, silently (the minimal card has no file, #622).
+     let wanted = start_ifaces();
+-    if wanted.is_empty() {
++    let ipv6 = ipv6_ifaces();
++    if wanted.is_empty() && ipv6.is_empty() {
+         return;
+     }
+-    watch(verbose, wanted)
++    watch(verbose, wanted, ipv6)
+ }
+ 
+ #[cfg(test)]
+@@ -1077,4 +1140,39 @@ ipv6 = "slaac"
+         assert_eq!(mac, MacAddr::from_str(&mac.to_string()));
+         assert_eq!(empty_mac, MacAddr::from_str(&empty_mac.to_string()));
+     }
++
++    #[test]
++    fn ipv6_from_config() {
++        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
++        let b3 = super::names_for(["raspberrypi,3-model-b-plus", "brcm,bcm2837"].into_iter());
++        let zero = super::names_for(["raspberrypi,model-zero-2-w", "brcm,bcm2837"].into_iter());
++        let text = "[interface.eth0]\nipv4 = \"dhcp\"\nipv6 = \"slaac\"\n";
++        assert_eq!(super::parse_ipv6(text, &b3), names(&["eth0"]));
++        // IPv6 only, as for the smart home node
++        assert_eq!(super::parse_ipv6("[interface.eth0]\nipv4 = \"off\"\nipv6 = \"slaac\"\n", &b3), names(&["eth0"]));
++        // default, off, other boards, other interfaces, bad values, no file
++        assert_eq!(super::parse_ipv6("[interface.eth0]\nipv4 = \"dhcp\"\n", &b3), names(&[]));
++        assert_eq!(super::parse_ipv6("[interface.eth0]\nipv6 = \"off\"\n", &b3), names(&[]));
++        let only = "[interface.eth0]\nboards = [\"raspi3bp\"]\nipv6 = \"slaac\"\n";
++        assert_eq!(super::parse_ipv6(only, &zero), names(&[]));
++        assert_eq!(super::parse_ipv6("[interface.wlan0]\nipv6 = \"slaac\"\n", &b3), names(&[]));
++        assert_eq!(super::parse_ipv6("[interface.eth0]\nipv6 = \"static\"\n", &b3), names(&[]));
++        assert_eq!(super::parse_ipv6("", &b3), names(&[]));
++    }
++
++    #[test]
++    fn ipv6_again_after_the_interface_is_back() {
++        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
++        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
++        let want = set(&["eth0"]);
++        let mut on = BTreeSet::new();
++        assert_eq!(super::ipv6_to_switch(&list(&[]), &want, &mut on), list(&[]));
++        assert_eq!(super::ipv6_to_switch(&list(&["eth0", "eth1"]), &want, &mut on), list(&["eth0"]));
++        on.insert("eth0".to_string());
++        assert_eq!(super::ipv6_to_switch(&list(&["eth0", "eth1"]), &want, &mut on), list(&[]));
++        // eth0 went away (#53) and came back: switched again.
++        assert_eq!(super::ipv6_to_switch(&list(&["eth1"]), &want, &mut on), list(&[]));
++        assert!(on.is_empty());
++        assert_eq!(super::ipv6_to_switch(&list(&["eth0"]), &want, &mut on), list(&["eth0"]));
++    }
+ }
+diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
+index 014b6427..ad2fde9a 100644
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -42,6 +42,9 @@ const EMPTY_MAC: EthernetAddress = EthernetAddress([0; 6]);
+ /// what stateless address autoconfiguration (RFC 4862) learned from router
+ /// advertisements.
+ struct Ipv6State {
++    /// IPv6 runs only when netcfg's `ifaces/<name>/ipv6` says `slaac`
++    /// (dhcpd, from `ipv6 = "slaac"` in /etc/net/config.toml, #622).
++    on: bool,
+     link_local: Option<Ipv6Address>,
+     /// SLAAC addresses, one per prefix, global ones first.
+     addrs: Vec<Ipv6Cidr>,
+@@ -54,6 +57,7 @@ struct Ipv6State {
+ impl Default for Ipv6State {
+     fn default() -> Self {
+         Self {
++            on: false,
+             link_local: None,
+             addrs: Vec::new(),
+             router: None,
+@@ -77,6 +81,9 @@ pub struct EthernetLink {
+     hardware_address: Option<EthernetAddress>,
+     ip_address: Option<Ipv4Cidr>,
+     ipv6: Ipv6State,
++    /// The multicast groups last given, so the list can be written again
++    /// when IPv6 is switched on or off.
++    multicast_groups: Vec<IpAddress>,
+ }
+ 
+ /// The interface identifier from a MAC address (modified EUI-64, RFC 4291).
+@@ -239,6 +246,7 @@ impl EthernetLink {
+             arp_state: Default::default(),
+             neighbor_cache: Default::default(),
+             ipv6: Default::default(),
++            multicast_groups: Vec::new(),
+         }
+     }
+ 
+@@ -405,6 +413,9 @@ impl EthernetLink {
+         let Some(hardware_address) = self.hardware_address else {
+             return false;
+         };
++        if !self.ipv6.on {
++            return false;
++        }
+         let Ok(ip) = Ipv6Packet::new_checked(packet) else {
+             return false;
+         };
+@@ -514,6 +525,9 @@ impl EthernetLink {
+         let (Some(mac), Some(link_local)) = (self.hardware_address, self.ipv6.link_local) else {
+             return;
+         };
++        if !self.ipv6.on {
++            return;
++        }
+         if self.ipv6.router.is_some()
+             || self.ipv6.solicitations >= Self::MAX_ROUTER_SOLICITATIONS
+             || now < self.ipv6.next_solicitation
+@@ -832,6 +846,8 @@ impl LinkDevice for EthernetLink {
+     }
+ 
+     fn set_multicast(&mut self, groups: &[IpAddress]) {
++        self.multicast_groups = groups.to_vec();
++        let ipv6_on = self.ipv6.on;
+         let Some(file) = &mut self.multicast_file else {
+             return;
+         };
+@@ -844,14 +860,15 @@ impl LinkDevice for EthernetLink {
+                     let [_, b1, b2, b3] = group.octets();
+                     list.extend_from_slice(&[0x01, 0x00, 0x5e, b1 & 0x7f, b2, b3]);
+                 }
+-                IpAddress::Ipv6(group) => list.extend_from_slice(&ipv6_multicast_mac(*group).0),
++                IpAddress::Ipv6(group) if ipv6_on => list.extend_from_slice(&ipv6_multicast_mac(*group).0),
++                IpAddress::Ipv6(_) => {}
+             }
+         }
+         // IPv6 needs all-nodes (ff02::1: router advertisements) and the
+         // solicited-node group of its addresses (neighbor solicitations).
+         // Every address here is EUI-64 from the MAC address, so the
+         // link-local one stands for all of them.
+-        if let Some(link_local) = self.ipv6.link_local {
++        if let Some(link_local) = self.ipv6.link_local.filter(|_| ipv6_on) {
+             list.extend_from_slice(&ipv6_multicast_mac(Ipv6Address::new(0xff02, 0, 0, 0, 0, 0, 0, 1)).0);
+             list.extend_from_slice(&ipv6_multicast_mac(solicited_node(link_local)).0);
+         }
+@@ -888,6 +905,9 @@ impl LinkDevice for EthernetLink {
+     }
+ 
+     fn ipv6_config(&self) -> Option<Ipv6Config> {
++        if !self.ipv6.on {
++            return None;
++        }
+         Some(Ipv6Config {
+             link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
+             addrs: self.ipv6.addrs.clone(),
+@@ -899,6 +919,23 @@ impl LinkDevice for EthernetLink {
+     fn clear_ip_address(&mut self) {
+         self.ip_address = None;
+     }
++
++    fn ipv6_on(&self) -> bool {
++        self.ipv6.on
++    }
++
++    fn set_ipv6(&mut self, on: bool) {
++        if on == self.ipv6.on {
++            return;
++        }
++        // Off forgets what router advertisements taught; on starts with
++        // router solicitations again. The link-local address stays: it
++        // comes from the MAC address.
++        let link_local = self.ipv6.link_local;
++        self.ipv6 = Ipv6State { on, link_local, ..Default::default() };
++        let groups = std::mem::take(&mut self.multicast_groups);
++        self.set_multicast(&groups);
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
+index 3edd0981..2da706a5 100644
+--- a/netstack/src/link/mod.rs
++++ b/netstack/src/link/mod.rs
+@@ -50,6 +50,14 @@ pub trait LinkDevice {
+         None
+     }
+ 
++    /// Whether IPv6 runs on this link (netcfg `ifaces/<name>/ipv6`)
++    fn ipv6_on(&self) -> bool {
++        false
++    }
++
++    /// Switches IPv6 on (SLAAC) or off; links without IPv6 ignore it
++    fn set_ipv6(&mut self, _on: bool) {}
++
+     /// The joined IPv4 multicast groups, for devices that filter in hardware
+     fn set_multicast(&mut self, _groups: &[IpAddress]) {}
+ 
+diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
+index 6bfd2e27..a9dfdec0 100644
+--- a/netstack/src/scheme/netcfg/mod.rs
++++ b/netstack/src/scheme/netcfg/mod.rs
+@@ -253,6 +253,36 @@ fn mk_iface_node(
+                         Ok(())
+                     }
+                 },
++                "ipv6" => {
++                    rw [notifier, devices, name] (Option<bool>, None)
++                    || {
++                        match devices.borrow().get(&name) {
++                            Some(dev) if dev.ipv6_on() => "slaac\n".into(),
++                            Some(_) => "off\n".into(),
++                            None => "Device not found\n".into(),
++                        }
++                    }
++                    |cur_value, line| {
++                        // IPv6 runs on eth0 only for now (redox-rpi #27).
++                        let on = match line.trim() {
++                            "slaac" if &*name == "eth0" => true,
++                            "off" => false,
++                            _ => return Err(SyscallError::new(syscall::EINVAL)),
++                        };
++                        *cur_value = Some(on);
++                        Ok(())
++                    }
++                    |cur_value| {
++                        if let Some(on) = *cur_value {
++                            if let Some(dev) = devices.borrow_mut().get_mut(&name) {
++                                dev.set_ipv6(on);
++                                notifier.borrow_mut().schedule_notify(&format!("ifaces/{name}/ipv6"));
++                                notifier.borrow_mut().schedule_notify(&format!("ifaces/{name}/addr/list"));
++                            }
++                        }
++                        Ok(())
++                    }
++                },
+                 "link" => {
+                     ro [devices, name]
+                     || {
+-- 
+2.53.0
+
