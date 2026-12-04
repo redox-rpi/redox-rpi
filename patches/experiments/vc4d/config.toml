@@ -18,3 +18,20 @@ cmd = "vc4d"
 inherit_envs = ["VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
 type = "notify"
 """
+
+# DDC/CI (#913, #917): besides root, the members of the group display may
+# open vc4d's /scheme/ddc, so the monitor app runs as the logged-in user.
+[groups.display]
+members = ["user"]
+
+# The monitor app in the desktop launcher (#917). No display icon in
+# orbdata yet; the photo viewer's stands in.
+[[files]]
+path = "/usr/share/ui/apps/40_monitor"
+data = """
+name=Monitor
+binary=/usr/bin/monitor
+icon=/usr/share/icons/apps/multimedia-photo-viewer.png
+author=redox-rpi
+description=Switch the monitor's input, set brightness and volume, standby (DDC/CI)
+"""
