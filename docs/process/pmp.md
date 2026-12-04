@@ -299,24 +299,41 @@ A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
 **Clones and scratch files on the build host** (maintainer, 2026-11-29,
-extended 2026-11-30). The project folder is `~/rpi-project/`. This is the
+extended 2026-11-30 and 2026-12-03). The project folder is `~/rpi-project/`. This is the
 only place this rule is written; other pages link here.
 - **Everything a session creates** on the build host lives under
   `~/rpi-project/`, never directly in the home folder:
-  - its own clone: `~/rpi-project/<session>/` (one per session);
-  - a checkout for a branch: preferably a `git worktree` of that clone,
-    `~/rpi-project/<session>-<topic>/`, not another full clone;
+  - **(a) one long-lived build clone** per session or area, at most one per
+    owner: `~/rpi-project/<area>/` (for example the Pi Tests clone, or
+    Network's clone for its standing work). It stays; inside it the owner
+    switches branches or adds worktrees;
+  - **(b) short-lived checkouts** for one branch or experiment, as many as
+    the owner has in flight: preferably a `git worktree` of its (a) clone,
+    `~/rpi-project/<area>-<topic>/`, not another full clone;
   - scratch files (logs, scripts, test images, downloads):
     `~/rpi-project/scratch/<session>/`;
   - bundles of commits that were never pushed: `~/rpi-project/archive/`.
+
+  Every folder has one owner session: its name is in the folder name, or
+  a `README` in the folder says who owns it.
 - Nobody builds in, or switches the branch of, the shared clone
   `~/redox-rpi`.
-- **Clean up after merge:** a worktree or checkout made for a branch is
-  removed by its session once that branch's PR is merged or closed. Before
-  removing anything, the session checks for commits that are not on the
-  remote (`git log --branches --not --remotes`); if there are any, it
-  saves them with `git bundle` into `~/rpi-project/archive/` first. The same
-  holds for a whole clone that is no longer needed.
+- **Clean up after merge:** when a work branch is done (its PR merged,
+  or its content in the default branch another way), its owner session
+  deletes the remote branch and the worktree or checkout made for it, as
+  part of closing that work. A PR closed without merge counts the same once
+  nobody picks it up. A (b) checkout goes with its branch. The (a) clone
+  stays, but merged branches and worktrees in it are deleted as they finish,
+  and its scratch logs are cleaned regularly; an (a) clone goes only when
+  its owner's area ends.
+  Before removing anything, the session checks for commits that are not on
+  the remote (`git log --branches --not --remotes`); if there are any, it
+  saves them with `git bundle` into `~/rpi-project/archive/` first. Kept
+  only: what an open pi-tests row or an open PR still needs (payloads stay
+  put until that row is done or that PR is merged).
+- **Standing permission:** a session deletes its own folders and branches
+  under this rule without asking. Everything else on the build host is
+  deleted only after the maintainer's yes to a list (weekly check below).
 - **Moving in:** clones made earlier directly in the home folder (for
   example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
   session is idle. The session moves its own clone, runs
@@ -324,7 +341,8 @@ only place this rule is written; other pages link here.
   are until that row is done (a clone that holds them moves after that). The shared clone `~/redox-rpi`
   stays where it is for now; it moves once the nightly and the timers are
   changed (admin session).
-- **Weekly check:** the project lead lists leftover folders (path, size,
+- **Weekly check:** the project lead lists leftover folders that the rule
+  above did not clear (path, size,
   owner, branch merged or not, unpushed commits) for the maintainer, also
   when the disk is not full; above 85 % at once. Deletion only after the
   maintainer's yes to that list.
