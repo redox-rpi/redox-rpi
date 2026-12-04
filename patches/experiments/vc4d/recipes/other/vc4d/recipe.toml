@@ -2,7 +2,7 @@
 # only builds a pinned commit of it. No vc4d source in redox-rpi.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "f9772c6826a673f1d2a9da971b1edee1456ba91d"
+rev = "5e8f81afac000dfa6d41f181f925a8e6bfe511dd"
 
 [build]
 template = "cargo"
