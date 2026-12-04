@@ -24,6 +24,53 @@ type = "notify"
 [groups.display]
 members = ["user"]
 
+# Login (login, orblogin) gives a user only the schemes listed here, so
+# /scheme/ddc must be on the user's list, or the monitor app gets ENODEV.
+# Upstream's list from config/base.toml, plus "ddc"; keep it in step.
+[[files]]
+path = "/etc/login_schemes.toml"
+data = """
+[user_schemes.root]
+schemes = ["*"]
+[user_schemes.user]
+schemes = [
+  # Kernel schemes
+  "debug",
+  "event",
+  "memory",
+  "pipe",
+  "time",
+  "sys",
+  # Base schemes
+  "rand",
+  "null",
+  "zero",
+  "log",
+  # Network schemes
+  "ip",
+  "icmp",
+  "tcp",
+  "udp",
+  # IPC schemes
+  "shm",
+  "chan",
+  "uds_stream",
+  "uds_dgram",
+  # File schemes
+  "file",
+  # Display schemes
+  "display*",
+  # Other schemes
+  "proc",
+  "pty",
+  "sudo",
+  "audio",
+  "orbital",
+  # DDC/CI (#917): vc4d's /scheme/ddc checks the group display itself
+  "ddc",
+]
+"""
+
 # The monitor app in the desktop launcher (#917). No display icon in
 # orbdata yet; the photo viewer's stands in.
 [[files]]
