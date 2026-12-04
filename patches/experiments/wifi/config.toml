@@ -17,7 +17,7 @@ data = """
 ipv4 = "dhcp"
 ipv6 = "off"
 
-# Wi-Fi (experiment wifi-sdio): the driver registers it after the join.
+# Wi-Fi (experiment wifi): the driver registers it after the join.
 [interface.wlan0]
 ipv4 = "dhcp"
 ipv6 = "off"

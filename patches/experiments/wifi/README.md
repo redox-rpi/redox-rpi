@@ -1,4 +1,4 @@
-# Wi-Fi over SDIO (experiment `wifi-sdio`)
+# Wi-Fi over SDIO (experiment `wifi`)
 
 Wi-Fi on the Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436 family),
 issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
@@ -7,8 +7,8 @@ the chip to GPIO 34-39; ALT3 connects them to the Arasan controller, which
 is free because the SD card runs on sdhost (default since base `0027`).
 
 ```bash
-scripts/build-image.sh --experiment wifi-sdio            # Pi 3B+
-scripts/build-image.sh --zero2w --experiment wifi-sdio   # Pi Zero 2 W
+scripts/build-image.sh --experiment wifi            # Pi 3B+
+scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
 ```
 
 - base `0110`: `rpi-firmwared` gets `/scheme/rpi-firmware/wifi_power`, the

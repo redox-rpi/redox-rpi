@@ -3,8 +3,8 @@
 name or passphrase.
 
 Usage:
-    patches/experiments/wifi-sdio/wifi-config.py <host> <port> <file>
-    patches/experiments/wifi-sdio/wifi-config.py --serial <tty> <serial log> <file>
+    patches/experiments/wifi/wifi-config.py <host> <port> <file>
+    patches/experiments/wifi/wifi-config.py --serial <tty> <serial log> <file>
 
 <file> is in the format of /etc/net/wifi (`ssid=…`, `psk=…`, one per line)
 and stays on the build host, outside the repository (for the Pi tests:

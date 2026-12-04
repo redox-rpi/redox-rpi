@@ -65,7 +65,7 @@ patches/experiments/ha-bridge/*         network
 patches/experiments/late-dhcp/*         network,time
 patches/experiments/timerd*             time
 patches/experiments/timesync/*          time
-patches/experiments/wifi-sdio/*         network,zero2w
+patches/experiments/wifi/*         network,zero2w
 patches/experiments/timezone/*          time
 patches/experiments/sdhost-*            sdcard
 patches/experiments/redoxfs-*           sdcard

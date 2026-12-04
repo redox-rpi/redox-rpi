@@ -1,5 +1,5 @@
 //! `wifi-set`: writes the Wi-Fi settings file `/etc/net/wifi` for the
-//! Wi-Fi driver (`bcm2835-sdiod`, experiment `wifi-sdio`, redox-rpi #26).
+//! Wi-Fi driver (`bcm2835-sdiod`, experiment `wifi`, redox-rpi #26).
 //!
 //! It asks for the network name and the passphrase with the terminal echo
 //! switched off, so neither shows on the console or in a serial log, and

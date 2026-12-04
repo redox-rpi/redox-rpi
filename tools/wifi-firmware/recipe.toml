@@ -2,7 +2,7 @@
 # bcm2835-sdiod: the Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436 or
 # CYW43436S, depending on the board). Downloaded at build time from pinned
 # commits and checked; never kept in this repository (Cypress and Broadcom
-# licences, see patches/experiments/wifi-sdio/README.md).
+# licences, see patches/experiments/wifi/README.md).
 #
 # Installed to /usr/lib/firmware/brcm/:
 #   cyfmac43455-sdio-minimal.bin   firmware with the in-chip WPA supplicant
