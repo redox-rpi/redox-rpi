@@ -321,7 +321,7 @@ only place this rule is written; other pages link here.
 
   | Folder | What for | Owner | Users |
   |---|---|---|---|
-  | `~/redox-rpi` | lab logs and serial logs; nobody builds in it or switches its branch; the move is planned in [#910](https://github.com/redox-rpi/redox-rpi/issues/910) | admin session | V&V, nightly, all sessions that read logs |
+  | `~/redox-rpi` | lab logs and serial logs; nobody builds in it or switches its branch; the move is planned in [#910](https://github.com/redox-rpi/redox-rpi/issues/910) | Release and CI | nightly, admin session (the units that write the logs), V&V, all sessions that read logs |
   | `~/pi-tests`, `~/pi-tests-stable` | pi-tests queue, reports, nightly | V&V | V&V, nightly |
   | `rbc-build` | VC4 builds; reports point at its paths | VC4 Tools | VC4 Tools, Open firmware |
   | `rpi-open-firmware/toolchains/prefix` | the VC4 toolchain that every VC4 build uses | Open firmware | Open firmware, VC4 Tools, Graphics |
