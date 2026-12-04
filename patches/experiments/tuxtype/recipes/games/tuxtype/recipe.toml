@@ -6,6 +6,7 @@
 git = "https://github.com/tux4kids/tuxtype"
 rev = "fa9fc6ce86e7de0cb7eb43bd87201b5d130dd9ec"
 shallow_clone = true
+patches = ["tuxtype-de-menu-desc.patch"]
 script = """
 DYNAMIC_INIT
 # $(LTLIBINTL) is libtool syntax (-R for the run path), but tuxtype links

@@ -8,6 +8,7 @@
 git = "https://github.com/tux4kids/t4kcommon"
 rev = "9fd11c1bd1b78fc84141fc32cd9755f373eafae3"
 shallow_clone = true
+patches = ["t4k-multiline.patch"]
 script = """
 DYNAMIC_INIT
 if ! grep -q "Build without speech" configure.ac; then
