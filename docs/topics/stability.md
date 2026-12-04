@@ -76,8 +76,8 @@
   faults that copy a frame (`0002`). **Pi test 162: the gap is real.**
   Without it, the new stress test `icachetest` ran stale code in about a
   third of the rounds on a fresh page and half on a reused one; with it,
-  0 on both boots, 0 of 1000 failed starts and no measurable cost. Pull
-  request #148; upstream note in `docs/upstream/kernel.md`. Found on the way: RedoxFS maps the old data of a freed disk block
+  0 on both boots, 0 of 1000 failed starts and no measurable cost. PR #153
+  makes them default kernel `0068` and `0069`; upstream note in `docs/upstream/kernel.md`. Found on the way: RedoxFS maps the old data of a freed disk block
   (a file deleted or truncated, then a new one written), in QEMU too.
 
 - [#55](https://github.com/redox-rpi/redox-rpi/issues/55) (v0.7.0, branch `pty-sigint`): a Ctrl-C while a
