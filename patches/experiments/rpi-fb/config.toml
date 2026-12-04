@@ -1,11 +1,5 @@
 # Experiment rpi-fb: files for the image.
 
-# The screenshot tool (patch 0073): rpi-fbd lives in the initfs, outside
-# PATH.
-[[files]]
-path = "/usr/bin/fbshot"
-mode = 0o755
-data = """
-#!/usr/bin/env ion
-/scheme/initfs/bin/rpi-fbd shot @args[1..]
-"""
+# The screenshot tool fbshot is a copy of rpi-fbd in /usr/bin (patch 0075):
+# rpi-fbd itself lives in the initfs, which is given back after boot
+# (base 0150, #883), so a script that runs it from there fails.

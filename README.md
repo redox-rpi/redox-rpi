@@ -28,10 +28,15 @@ Zero 2 W. Since
 start reliably, USB devices can be plugged in at any time, the SD card has a
 faster driver, the CPU clock follows the load (600 to 1400 MHz), and there
 are first drivers for GPIO, I2C and SPI; v0.5.0 brought a game on the
-desktop and a C compiler on the Pi (TinyCC, beta). The current release is
-[v0.6.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.6.0): the
-SD card starts without U-Boot and the system runs from RAM, sound plays
-over HDMI, `poweroff` halts the Pi, and USB comes back after a reboot. See [docs/status.md](docs/status.md),
+desktop and a C compiler on the Pi (TinyCC, beta); v0.6.0 started the SD
+card without U-Boot and played sound over HDMI;
+[v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
+shows local time, starts the network from one config file, and ends a
+program that runs out of memory instead of the whole system. The current
+release is
+[v0.7.1](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.1), a
+card for the Zero 2 W with the root filesystem on the card instead of in
+memory. See [docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the

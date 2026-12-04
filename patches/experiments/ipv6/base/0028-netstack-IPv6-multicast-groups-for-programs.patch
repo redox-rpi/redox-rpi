@@ -7,16 +7,25 @@ IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP join and leave IPv6 groups on the
 interface, counted like the IPv4 ones; smoltcp sends the MLD reports.
 Other IPPROTO_IPV6 options are accepted and ignored.
 ---
- netstack/src/link/ethernet.rs | 14 +++++++++----
+ netstack/src/link/ethernet.rs | 16 +++++++++-----
  netstack/src/link/mod.rs      |  4 ++--
  netstack/src/scheme/mod.rs    |  6 +++---
  netstack/src/scheme/socket.rs | 39 ++++++++++++++++++++++++++++++-----
- 4 files changed, 49 insertions(+), 14 deletions(-)
+ 4 files changed, 50 insertions(+), 15 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 7be1966..84a183f 100644
+index fd84f9f6..c69baab8 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
+@@ -10,7 +10,7 @@ use smoltcp::storage::PacketMetadata;
+ use smoltcp::time::{Duration, Instant};
+ use smoltcp::wire::{
+     ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
+-    EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpProtocol, Ipv4Address, Ipv4Cidr,
++    EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpProtocol, Ipv4Cidr,
+     Ipv6Address, Ipv6Cidr, Ipv6Packet, Ipv6Repr, NdiscNeighborFlags, NdiscPrefixInfoFlags,
+     NdiscRepr, RawHardwareAddress,
+ };
 @@ -767,15 +767,21 @@ impl LinkDevice for EthernetLink {
          !matches!(file.read_at(&mut state, 0), Ok(1) if state[0] == b'0')
      }
@@ -44,7 +53,7 @@ index 7be1966..84a183f 100644
          if let Err(err) = file.write(&list) {
              warn!("Failed to set the multicast list on link {}: {}", self.name, err);
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index 85dab78..f69ccf9 100644
+index 812e36dc..49a62098 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -4,7 +4,7 @@ pub mod loopback;
@@ -56,7 +65,7 @@ index 85dab78..f69ccf9 100644
  
  /// IPv6 addresses of a link: its link-local address and what stateless
  /// autoconfiguration learned from router advertisements
-@@ -47,7 +47,7 @@ pub trait LinkDevice {
+@@ -49,7 +49,7 @@ pub trait LinkDevice {
      }
  
      /// The joined IPv4 multicast groups, for devices that filter in hardware
@@ -66,19 +75,19 @@ index 85dab78..f69ccf9 100644
      /// Whether the device has a link; devices that cannot tell say yes
      fn link_up(&self) -> bool {
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 67aca58..8b998c7 100644
+index 104bef1e..050d132b 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -74,7 +74,7 @@ pub struct Smolnetd {
+@@ -75,7 +75,7 @@ pub struct Smolnetd {
      netcfg_scheme: NetCfgScheme,
  
      /// The groups last given to the link devices
 -    multicast: Option<Vec<Ipv4Address>>,
 +    multicast: Option<Vec<IpAddress>>,
- }
- 
- impl Smolnetd {
-@@ -365,7 +365,7 @@ impl Smolnetd {
+     /// The link state last told to netcfg readers, per device (#764)
+     links: BTreeMap<Rc<str>, bool>,
+     /// When the links were read last
+@@ -397,7 +397,7 @@ impl Smolnetd {
  
      /// Give the link devices the joined multicast groups when they changed.
      fn update_multicast(&mut self) {
@@ -87,7 +96,7 @@ index 67aca58..8b998c7 100644
              .ip_scheme
              .multicast_groups()
              .chain(self.udp_scheme.multicast_groups())
-@@ -627,7 +627,7 @@ where
+@@ -659,7 +659,7 @@ where
          Ok(result)
      }
  
@@ -97,7 +106,7 @@ index 67aca58..8b998c7 100644
      }
  
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 6515b68..bd9a29d 100644
+index 43525d1c..4b5731a9 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
 @@ -14,7 +14,7 @@ use redox_scheme::scheme::{register_scheme_inner, Op, SchemeSync};
@@ -109,8 +118,8 @@ index 6515b68..bd9a29d 100644
  use syscall::data::TimeSpec;
  use syscall::flag::{EVENT_READ, EVENT_WRITE};
  use syscall::schemev2::NewFdFlags;
-@@ -35,12 +35,15 @@ const SO_SNDBUF: usize = 7;
- const IPPROTO_IP: u64 = 0;
+@@ -36,12 +36,15 @@ const IPPROTO_IP: u64 = 0;
+ const IPPROTO_TCP: u64 = 6;
  const IP_ADD_MEMBERSHIP: usize = 35;
  const IP_DROP_MEMBERSHIP: usize = 36;
 +const IPPROTO_IPV6: u64 = 41;
@@ -127,7 +136,7 @@ index 6515b68..bd9a29d 100644
  }
  
  pub struct NullFile {
-@@ -338,8 +341,8 @@ where
+@@ -349,8 +352,8 @@ where
          Ok(scheme)
      }
  
@@ -138,7 +147,7 @@ index 6515b68..bd9a29d 100644
          self.context.multicast_groups.keys()
      }
  
-@@ -517,7 +520,30 @@ where
+@@ -528,7 +531,30 @@ where
          if !group.is_multicast() || group.is_broadcast() {
              return Err(SyscallError::new(EINVAL));
          }
@@ -169,9 +178,9 @@ index 6515b68..bd9a29d 100644
          let mut iface = self.context.iface.borrow_mut();
          let groups = &mut self.context.multicast_groups;
          if join {
-@@ -560,6 +586,9 @@ where
-             SocketCall::SetSockOpt if metadata.get(2) == Some(&IPPROTO_IP) => {
-                 self.set_ip_option(metadata[1] as usize, payload)
+@@ -593,6 +619,9 @@ where
+                     Handle::SchemeRoot => Err(SyscallError::new(syscall::EBADF)),
+                 }
              }
 +            SocketCall::SetSockOpt if metadata.get(2) == Some(&IPPROTO_IPV6) => {
 +                self.set_ipv6_option(metadata[1] as usize, payload)
@@ -179,6 +188,3 @@ index 6515b68..bd9a29d 100644
              SocketCall::SetSockOpt => {
                  // currently not used
                  // self.handle_setsockopt(id, metadata[1] as i32, &payload)
--- 
-2.53.0
-

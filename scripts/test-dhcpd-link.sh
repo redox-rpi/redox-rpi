@@ -8,6 +8,9 @@
 # link, nothing on the USB port), so testnetd becomes eth1. A second dhcpd
 # runs with a configuration that names only eth1 (the boot dhcpd reads its
 # configuration once and keeps eth0); its lines go to the serial console.
+# The boot dhcpd starts 20-60 s after the login in QEMU; the test waits for
+# it before it writes the configuration, or that dhcpd would read it and
+# take eth1 as well (#881).
 # Checks: lease, default route and status line; after link down no
 # address, no route through eth1, status "no link" and no dhcpd line for
 # 30 s; after link up a new lease and route.
@@ -25,7 +28,8 @@ timeout=600
 N=/scheme/netcfg
 rc=0
 scripts/qemu-raspi3b.sh --test --timeout "$timeout" \
-    --run "sleep 5" \
+    --run "while test \$(ps | grep -c /usr/bin/dhcpd) = 0; sleep 1; end" \
+    --run "echo BOOT-DHCPD \$(ps | grep -c /usr/bin/dhcpd)" \
     --run "echo '[interface.eth1]' > /etc/net/config.toml" \
     --run "echo 'ipv4 = \"dhcp\"' >> /etc/net/config.toml" \
     --run "dhcpd -v &" \
@@ -57,6 +61,7 @@ fail=0
 check() { # <name> <extended regex on a whole line>
     if grep -aqE "^$2\$" <<< "$log"; then echo "pass  $1"; else echo "FAIL  $1 (no line matching $2)"; fail=1; fi
 }
+check "boot dhcpd running first"      "BOOT-DHCPD 1"
 check "lease on link up"              "UP1-ADDR 10\.0\.9\.2/24"
 check "default route via eth1"       "default via 10\.0\.9\.1 dev eth1 .*"
 check "status bound"                  "UP1-STATUS eth1: bound 10\.0\.9\.2/24 via 10\.0\.9\.1"
@@ -68,6 +73,8 @@ check "link down: status no link"     "DOWN-STATUS eth1: no link"
 between="$(sed -n '/^DOWN-LINES-A$/,/^DOWN-LINES-B$/p' <<< "$log")"
 lines="$(grep -acE '^(DHCP|dhcpd):' <<< "$between" || true)"
 if grep -aq '^DOWN-LINES-B$' <<< "$between" && [ "$lines" = 0 ]; then echo "pass  no dhcpd line in 30 s without link"; else echo "FAIL  dhcpd lines without link: $lines"; fail=1; fi
+two="$(grep -ac "Address already in use" <<< "$log" || true)"
+if [ "$two" = 0 ]; then echo "pass  one dhcpd on eth1 (no port 68 clash)"; else echo "FAIL  $two port 68 clashes: two dhcpd on eth1"; fail=1; fi
 check "new lease on link up again"    "UP2-ADDR 10\.0\.9\.2/24"
 check "default route back"            "UP2-DEFAULT default via 10\.0\.9\.1 dev eth1 .*"
 check "status bound again"            "UP2-STATUS eth1: bound 10\.0\.9\.2/24 via 10\.0\.9\.1"

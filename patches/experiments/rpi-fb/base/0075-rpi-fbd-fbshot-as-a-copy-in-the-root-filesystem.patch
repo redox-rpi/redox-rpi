@@ -1,0 +1,28 @@
+From: stephan-xyz <stephan@zehrer.net>
+Subject: [PATCH] rpi-fbd: fbshot as a copy in the root filesystem
+
+fbshot ran /scheme/initfs/bin/rpi-fbd, but since base 0150 the initfs
+gives its file data back once the root filesystem runs, so the path is
+gone after boot (redox-rpi#883). rpi-fbd already acts as the screenshot
+tool when it is started as fbshot (0073), so install a copy of it as
+/usr/bin/fbshot.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -125,6 +125,13 @@
+ 	@for bin in $(DRIVERS_BINS); do \
+ 		cp -v "$(TARGET_DIR)/$$bin" "$(DESTDIR)/usr/lib/drivers"; \
+ 	done
++ifeq ($(TARGET),aarch64-unknown-redox)
++# redox-rpi#883: fbshot is rpi-fbd under another name (it asks the running
++# rpi-fbd for a screenshot). rpi-fbd itself is in the initfs, which gives its
++# file data back once the root filesystem runs (base 0150), so the copy
++# lives in the root filesystem.
++	cp -v "$(TARGET_DIR)/rpi-fbd" "$(DESTDIR)/usr/bin/fbshot"
++endif
+ # Copy configurations
+ 	@mkdir -pv "$(DESTDIR)/usr/lib/init.d/" "$(DESTDIR)/usr/lib/pcid.d/" "$(DESTDIR)/usr/lib/xhcid.d/"
+ 	@cp -v "$(SRC_DIR)/init.d"/* "$(DESTDIR)/usr/lib/init.d/"

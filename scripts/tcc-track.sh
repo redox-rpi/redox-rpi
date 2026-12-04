@@ -9,7 +9,8 @@
 #
 #   --out   writes G.bin, T.bin, host.json and the logs there
 #   --work  clones of redox-rpi/tinycc and rpi-open-firmware (default
-#           ~/tcc-track); only this script uses them
+#           ~/rpi-project/tcc-vc4/tcc-track); only this script and
+#           tcc-track-pi.py (its rbc-load.sh) use them
 #
 # host.json: {"tinycc", "fat_boot", "gcc", "resim_pass", "size_g", "size_t",
 # "sha256_g", "sha256_t", "checks": {name: "pass"|"fail"}}. resim_pass is
@@ -29,7 +30,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/config/tcc-track.lock"
-out="" work="$HOME/tcc-track"
+out="" work="$HOME/rpi-project/tcc-vc4/tcc-track"
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;

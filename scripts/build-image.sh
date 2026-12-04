@@ -361,9 +361,15 @@ while read -r name; do
     recipes+=("$name")
 done < <(
     awk '!/^#/ && NF == 2 { print $1 }' "$LOCK"
-    for dir in "$ROOT"/patches/*/; do basename "$dir"; done
+    # Only folders with patches name a recipe: a helper's __pycache__/ or
+    # another folder without .patch files is no recipe (#895).
+    for dir in "$ROOT"/patches/*/; do
+        if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+    done
     for exp in "${experiments[@]}"; do
-        for dir in "$ROOT/patches/experiments/$exp"/*/; do [ -d "$dir" ] && basename "$dir"; done
+        for dir in "$ROOT/patches/experiments/$exp"/*/; do
+            if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+        done
     done | sort -u
 )
 

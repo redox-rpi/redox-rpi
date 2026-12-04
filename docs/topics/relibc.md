@@ -12,6 +12,15 @@
   once upstream has the fix and `config/upstream.lock` points past it, drop
   `0004`.
 
+- Relibc `0013` and kernel `0009` ([#127](https://github.com/redox-rpi/redox-rpi/issues/127)): the aarch64 signal return
+  goes through `svc` and no longer overwrites x18 (start crashes, [#1](https://github.com/redox-rpi/redox-rpi/issues/1)).
+- Relibc tests on Redox ([#13](https://github.com/redox-rpi/redox-rpi/issues/13)): experiment `relibc-tests` runs
+  upstream's suite in QEMU; `scripts/relibc-tests.sh` compares the result
+  with `config/relibc-tests-expected.txt`.
+- Kernel `0013` ([#108](https://github.com/redox-rpi/redox-rpi/issues/108)): `pthread/exit` exits with 0, not SIGKILL.
+- redoxfs is pinned since PR #146 ([#145](https://github.com/redox-rpi/redox-rpi/issues/145)): the Unix socket tests
+  (`sys_socket/unixrecv` and others) pass again.
+
 ## Next
 
 - [#4](https://github.com/redox-rpi/redox-rpi/issues/4) signal mask bug after `pthread_kill` (experiment
@@ -21,11 +30,10 @@
   `0008` and `0009` (stacked on #62).
 - [#40](https://github.com/redox-rpi/redox-rpi/issues/40) prebuilt programs (bash, vim, …) from the Redox package
   repository: experiment `prebuilt-programs`, with experiment
-  `sigreturn-svc` ([#1](https://github.com/redox-rpi/redox-rpi/issues/1)) so the signal return no longer overwrites x18,
+  `sigreturn-svc` so the signal return no longer overwrites x18,
   which these programs use. Pi test #45 passed (2026-10-29): nine
-  programs, 450 of 450 starts. Merged with PR #61. Branch
-  `sigreturn-default` makes `sigreturn-svc` default patches, relibc `0013`
-  and kernel `0009` ([#127](https://github.com/redox-rpi/redox-rpi/issues/127)). Installing them with `pkg` instead (branch `t40-prebuilt`,
+  programs, 450 of 450 starts. Merged with PR #61. `sigreturn-svc` is default
+  patches now (relibc `0013`, kernel `0009`). Installing them with `pkg` instead (branch `t40-prebuilt`,
   2026-10-31): upstream's packages use our `libc.so` through
   `/lib/ld.so.1`, so the relibc version gap (ad0c479 against our c303135)
   does not matter for them. 71 of 82 packages resolve every library and
@@ -41,15 +49,6 @@
 - Static programs (`sigregs`) carry the relibc they were linked with;
   `build-image.sh` now relinks `sigregs` on every build (branch
   `t1-sigreturn`), before that a relibc-only change kept the old binary.
-- [#13](https://github.com/redox-rpi/redox-rpi/issues/13) relibc tests on Redox: experiment `relibc-tests` (branch
-  `t13-relibc-tests`) runs upstream's suite in QEMU. `scripts/relibc-tests.sh`
-  builds, runs it and compares with `config/relibc-tests-expected.txt`
-  (new failure: exit 1; fixed test reported). 319 tests, 25 known failures
-  on main, 16 with `tls-variant1` and `sigentry-thread-signals`. Nightly
-  unit for the build host ready (01:30 UTC, issue on a change), not
-  installed: needs the branch on main. dash as `/bin/sh` makes
-  `stdio/popen`, `stdlib/system` and `unistd/exec` pass (22 known
-  failures). Draft PR #62.
 - [#14](https://github.com/redox-rpi/redox-rpi/issues/14) deeper analysis: `ld.so` laid out static TLS like x86_64 on
   aarch64 (TLS aligned to more than 16 lost its initial values,
   initial-exec TLS of libraries pointed below the thread pointer). Fixed
@@ -70,10 +69,7 @@
     (ctx-leak fix, #31) makes a process whose last thread ends with
     `pthread_exit` report SIGKILL instead of 0. Every image with main
     merged has it; without `0008` the test passes 20 of 20.
-    Fix: kernel patch `0013` (was experiment `self-exit-status`,
-    [#108](https://github.com/redox-rpi/redox-rpi/issues/108)); in QEMU
-    10 of 10 runs exit 0 and the #31 leak stays fixed. Pi test 133
-    passed (10 of 10 exit 0, no new suite failures).
+    Fixed by kernel `0013` (default).
   - `pthread/rwlock_randtest` does not hang: 1,000,000 lock operations
     take 11-17 s in QEMU, more than the verifier's 10 s. It passes.
   - `signals/kill-child`, `kill-permission`, `killpg0-self`: 45 of 45
@@ -92,10 +88,6 @@
     `t14-ring-call`), QEMU: `redox_ring_ramfs` passes, nothing else
     changes. Pi row 166. Same bug in the DRM `PRIME_FD_TO_HANDLE` ioctl and in
     libredox calls with two fds.
-  - `sys_socket/unixrecv`, `unixrecvfrom`, `unixnonblock` fail in every
-    build since 2026-10-31 midday (`connect` gives `EINVAL`): redoxfs was
-    not pinned and upstream `5ba45a6` changed Unix socket connect.
-    [#145](https://github.com/redox-rpi/redox-rpi/issues/145), redoxfs is pinned since PR #146 (Pi test 160 passed).
   - For sshd, bash, nano and MQTT, next in this order: (1) the TLS layout
     (`tls-variant1`), since stdio locking across threads is broken without
     it; (2) the signal tests under load (job control in
