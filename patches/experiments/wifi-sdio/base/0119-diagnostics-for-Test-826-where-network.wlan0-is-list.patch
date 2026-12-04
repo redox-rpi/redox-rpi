@@ -1,0 +1,101 @@
+From 7e1d3a03c2f0138e63f3001b54ea6438ae5fe812 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 4 Dec 2026 13:18:51 +0000
+Subject: [PATCH] Diagnostics for Test 826: where network.wlan0 is listed
+
+Test 826: the boot driver joined and registered network.wlan0, but
+netstack never made wlan0. netstack prints the network schemes it lists
+in /scheme whenever they change and what happens when it opens a new
+one; the driver prints the network schemes in its own /scheme listing
+right after it registers. For the experiment only, to be dropped once
+the cause is fixed.
+---
+ drivers/net/bcm2835-sdiod/src/netif.rs | 13 +++++++++++++
+ netstack/src/adapters.rs               | 22 +++++++++++++++++++---
+ 2 files changed, 32 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 3cb7eb39..54259324 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -121,6 +121,19 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+         let adapter = Wlan { bus, control, mac, rx_frames: 0, tx_frames: 0, tx_errors: 0, link: true };
+         let mut scheme = NetworkScheme::new(move || adapter, daemon, SCHEME.to_string());
+         println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
++        // Diagnostics (redox-rpi #783, Test 826): is the scheme in this
++        // process's own namespace listing?
++        match std::fs::read_dir("/scheme") {
++            Ok(dir) => {
++                let names: Vec<String> = dir
++                    .filter_map(|e| e.ok())
++                    .map(|e| e.file_name().to_string_lossy().into_owned())
++                    .filter(|n| n.starts_with("network"))
++                    .collect();
++                println!("bcm2835-sdiod: network schemes in /scheme here: {}", names.join(", "));
++            }
++            Err(e) => println!("bcm2835-sdiod: cannot list /scheme: {e}"),
++        }
+         let mut logged = (0, 0);
+         let mut next_stats = Instant::now() + STATS_EVERY;
+         loop {
+diff --git a/netstack/src/adapters.rs b/netstack/src/adapters.rs
+index 507c14be..65c691f3 100644
+--- a/netstack/src/adapters.rs
++++ b/netstack/src/adapters.rs
+@@ -33,6 +33,9 @@ pub struct Adapters {
+     ns: Option<Fd>,
+     /// Schemes already in use, or that failed to open (logged once).
+     seen: BTreeSet<String>,
++    /// Diagnostics (redox-rpi #783, Test 826): the network schemes of the
++    /// last scan, printed when they change.
++    listed: Vec<String>,
+     eth: usize,
+     wlan: usize,
+ }
+@@ -51,6 +54,7 @@ impl Adapters {
+             root,
+             ns,
+             seen: BTreeSet::new(),
++            listed: Vec::new(),
+             eth: 0,
+             wlan: 0,
+         }
+@@ -59,10 +63,18 @@ impl Adapters {
+     /// Opens the adapters that appeared since the last call. Wired ones
+     /// come first, so the first Ethernet adapter stays `eth0`.
+     pub fn scan(&mut self) -> Vec<Adapter> {
+-        let mut new: Vec<String> = self
++        let listed: Vec<String> = self
+             .list()
+             .into_iter()
+-            .filter(|s| s.starts_with("network") && !self.seen.contains(s))
++            .filter(|s| s.starts_with("network"))
++            .collect();
++        if listed != self.listed {
++            println!("netstack: network schemes in /scheme: {}", listed.join(", "));
++            self.listed = listed.clone();
++        }
++        let mut new: Vec<String> = listed
++            .into_iter()
++            .filter(|s| !self.seen.contains(s))
+             .collect();
+         new.sort_by_key(|s| (is_wlan(s), s.clone()));
+         let mut adapters = Vec::new();
+@@ -78,9 +90,13 @@ impl Adapters {
+                         format!("eth{}", self.eth - 1)
+                     };
+                     info!("adapter {scheme} as {name}, MAC {mac}");
++                    println!("netstack: adapter {scheme} as {name}");
+                     adapters.push(Adapter { scheme, name, file, mac, multicast, link });
+                 }
+-                Err(e) => warn!("cannot use adapter {scheme}: {e}"),
++                Err(e) => {
++                    warn!("cannot use adapter {scheme}: {e}");
++                    println!("netstack: cannot use adapter {scheme}: {e}");
++                }
+             }
+         }
+         adapters
+-- 
+2.53.0
+
