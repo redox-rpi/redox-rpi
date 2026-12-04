@@ -20,13 +20,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 184 insertions(+), 37 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 84a183f..3378681 100644
+index c69baab8..f8a8ac4a 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -11,7 +11,7 @@ use smoltcp::time::{Duration, Instant};
  use smoltcp::wire::{
      ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
-     EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpProtocol, Ipv4Address, Ipv4Cidr,
+     EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpProtocol, Ipv4Cidr,
 -    Ipv6Address, Ipv6Cidr, Ipv6Packet, Ipv6Repr, NdiscNeighborFlags, NdiscPrefixInfoFlags,
 +    Ipv6Address, Ipv6Cidr, Ipv6Packet, Ipv6Repr, NdiscNeighborFlags,
      NdiscRepr, RawHardwareAddress,
@@ -187,7 +187,7 @@ index 84a183f..3378681 100644
                              .map(|cidr| cidr.address());
                          let Some(src) = on_link_global.or(self.ipv6.link_local) else {
                              return;
-@@ -818,9 +882,87 @@ impl LinkDevice for EthernetLink {
+@@ -818,7 +882,7 @@ impl LinkDevice for EthernetLink {
      fn ipv6_config(&self) -> Option<Ipv6Config> {
          Some(Ipv6Config {
              link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
@@ -196,6 +196,8 @@ index 84a183f..3378681 100644
              router: self.ipv6.router,
              dns: self.ipv6.dns,
          })
+@@ -828,3 +892,81 @@ impl LinkDevice for EthernetLink {
+         self.ip_address = None;
      }
  }
 +
@@ -277,7 +279,7 @@ index 84a183f..3378681 100644
 +    }
 +}
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index f69ccf9..566d2fc 100644
+index 49a62098..3edd0981 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -8,10 +8,12 @@ use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, Ipv6Address, Ipv6Cidr};
@@ -296,10 +298,10 @@ index f69ccf9..566d2fc 100644
      /// Name server from the router advertisement (RDNSS)
      pub dns: Option<Ipv6Address>,
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 8b998c7..cd6d063 100644
+index 050d132b..d12b6507 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -265,7 +265,7 @@ impl Smolnetd {
+@@ -272,7 +272,7 @@ impl Smolnetd {
          if current == self.ipv6_applied {
              return;
          }
@@ -308,7 +310,7 @@ index 8b998c7..cd6d063 100644
          let mut iface = self.iface.borrow_mut();
          let mut route_table = self.route_table.borrow_mut();
  
-@@ -278,9 +278,9 @@ impl Smolnetd {
+@@ -285,9 +285,9 @@ impl Smolnetd {
              IpCidr::Ipv6(Ipv6Cidr::new(Ipv6Address::from(octets), cidr.prefix_len()))
          };
  
@@ -320,7 +322,7 @@ index 8b998c7..cd6d063 100644
              iface.update_ip_addrs(|addrs| addrs.retain(|addr| !cidrs.contains(addr)));
              iface
                  .routes_mut()
-@@ -288,27 +288,30 @@ impl Smolnetd {
+@@ -295,27 +295,30 @@ impl Smolnetd {
              route_table.remove_rule(link_local_net);
              route_table.remove_rule(multicast_net);
              route_table.remove_rule(default_net);
@@ -361,7 +363,7 @@ index 8b998c7..cd6d063 100644
              if let Some(router) = new.router {
                  route_table.insert_rule(Rule::new(
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 98b7822..12afff6 100644
+index 96a6f10f..6bfd2e27 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -275,8 +275,8 @@ fn mk_iface_node(
@@ -375,6 +377,3 @@ index 98b7822..12afff6 100644
                                          }
                                      }
                                      res
--- 
-2.53.0
-

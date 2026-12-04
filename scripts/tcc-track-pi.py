@@ -145,7 +145,7 @@ def main():
     ap.add_argument("--g", required=True)
     ap.add_argument("--t", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--rbc-load", default=os.path.expanduser("~/tcc-track/rpi-open-firmware/bootcode/rbc-load.sh"))
+    ap.add_argument("--rbc-load", default=os.path.expanduser("~/rpi-project/tcc-vc4/tcc-track/rpi-open-firmware/bootcode/rbc-load.sh"))
     ap.add_argument("--pi", default=lab_value("REDOX_PI"), help="the test Pi (default: REDOX_PI from lab.env)")
     ap.add_argument("--serial", default=lab_value("REDOX_PI_SERIAL"),
                     help="its serial console (default: REDOX_PI_SERIAL from lab.env)")
