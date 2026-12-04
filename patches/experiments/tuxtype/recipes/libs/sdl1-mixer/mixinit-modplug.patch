@@ -1,0 +1,15 @@
+Mix_Init(MIX_INIT_MOD) reports MOD support when MOD files play through
+libmodplug (MODPLUG_MUSIC), not only through MikMod (#899).
+
+--- a/mixer.c
++++ b/mixer.c
+@@ -171,6 +171,9 @@
+ 		if ((initialized & MIX_INIT_MOD) || Mix_InitMOD() == 0) {
+ 			result |= MIX_INIT_MOD;
+ 		}
++#elif defined(MODPLUG_MUSIC)
++		/* MOD files play through libmodplug, linked in: nothing to load. */
++		result |= MIX_INIT_MOD;
+ #else
+ 		Mix_SetError("Mixer not built with MOD support");
+ #endif
