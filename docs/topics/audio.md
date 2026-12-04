@@ -39,7 +39,7 @@ are enough; A3 and polish may follow in a later release.
   shows and sets the volume and keeps it across reboots; restored before
   the startup sound. The driver's `stats` count `loud_chunks` and `peak`,
   so tests tell sound from silence without listening.
-- **Quiet when idle (A3)** (PR #354, base `0158`): after 3 s of silence
+- **Quiet when idle (A3)** (PR #354, base `0170`): after 3 s of silence
   the driver ramps the jack down to 0 V and stops the PWM, so there is no
   hiss between sounds; the next sound ramps it up again (46 ms). `audiod`
   keeps writing silence, paced by the clock meanwhile. `stats` shows
