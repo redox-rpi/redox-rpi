@@ -39,6 +39,15 @@ WRITTEN = re.compile(rb"wifi-set: \S+ written: network name (\d+) bytes, passphr
 WAIT = 20
 
 
+# Key names taken for the network name and the passphrase, compared in
+# lower case with `-` read as `_`.
+KEY_NAMES = {
+    "ssid": ("ssid", "wifi_ssid", "wlan_ssid", "network", "network_name", "name"),
+    "psk": ("psk", "wifi_psk", "wlan_psk", "password", "wifi_password", "wlan_password",
+            "passphrase", "wpa_passphrase", "wifi_passphrase", "pass", "key", "wpa_psk"),
+}
+
+
 def read_settings(text):
     """The values as bytes; raises ValueError for a bad file.
 
@@ -46,7 +55,9 @@ def read_settings(text):
     a hand-written file often has: upper-case keys, spaces around `=`, an
     indented line, a value in double or single quotes (as in a
     wpa_supplicant `network={...}` block), a byte order mark, CRLF line ends
-    and `#` comment lines. Errors name line counts only, never file text.
+    and `#` comment lines, an `export ` in front (a shell file), and other
+    common key names (KEY_NAMES). Errors name line counts only, never file
+    text.
     """
     values = {}
     lines = text.lstrip("\ufeff").splitlines()
@@ -55,8 +66,11 @@ def read_settings(text):
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        key = key.strip().lower()
-        if key not in ("ssid", "psk"):
+        key = key.strip().lower().replace("-", "_")
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
+        key = next((k for k, names in KEY_NAMES.items() if key in names), None)
+        if key is None:
             continue
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
@@ -66,7 +80,8 @@ def read_settings(text):
         with_eq = sum(1 for line in lines if "=" in line)
         raise ValueError(
             f"no ssid= line ({len(lines)} lines, {with_eq} with '='; "
-            "expected ssid=<network name> and psk=<passphrase>)")
+            "expected ssid=<network name> and psk=<passphrase>; also taken: "
+            + ", ".join(KEY_NAMES["ssid"][1:] + KEY_NAMES["psk"][1:]) + ")")
     if not 1 <= len(values["ssid"]) <= 32:
         raise ValueError(f"network name of {len(values['ssid'])} bytes, needs 1 to 32")
     if "psk" in values and not 8 <= len(values["psk"]) <= 63:
