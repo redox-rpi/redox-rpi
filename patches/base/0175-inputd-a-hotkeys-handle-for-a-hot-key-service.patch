@@ -8,37 +8,38 @@ VT, so a service cannot see a key combination on its own, at the console
 and on the desktop alike.
 
 /scheme/input/hotkeys (root only) takes a list of key combinations, one
-"<modifiers> <scancode>" per line (1 Shift, 2 Ctrl, 4 Alt, 8 Super). When
-a listed combination is pressed, on any VT, its press, repeats and
-release become empty events (EVENT_NONE, which every consumer ignores)
-before anything else sees them, and the handle gets the line
-"<modifiers> <scancode>". The modifier keys always pass; Super+F1..F12
-(VT switching) and modifier keys cannot be listed. Without a hotkeys
-handle nothing changes.
+"<modifiers> <scancode>" per line (1 Shift, 2 Ctrl, 4 Alt, 8 Super, left
+or right). When a listed combination is pressed, on any VT, its press,
+repeats and release are taken out of the producer's events before
+anything else sees them, and the handle gets the line
+"<modifiers> <scancode>". The rest of the write goes on as before, and
+the producer is told the whole write was taken. The modifier keys always
+pass; Super+F1..F12 (VT switching) and modifier keys cannot be listed.
+Without a hotkeys handle nothing changes.
 
 The code is in hotkeys.rs, with only a few lines in main.rs, so the
-keyboard-de and quiet-boot experiments still apply. For the hotkeys
-package in redox-rpi/apps (redox-rpi #936, apps#3).
+keyboard-de and quiet-boot experiments still apply. Prototype for
+redox-rpi RFC 0009 (#936); the hotkeys package is redox-rpi/apps#3.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/inputd/src/hotkeys.rs | 135 ++++++++++++++++++++++++++++++++++
- drivers/inputd/src/main.rs    |  54 +++++++++++++-
- 2 files changed, 187 insertions(+), 2 deletions(-)
+ drivers/inputd/src/hotkeys.rs | 137 ++++++++++++++++++++++++++++++++++
+ drivers/inputd/src/main.rs    |  58 +++++++++++++-
+ 2 files changed, 193 insertions(+), 2 deletions(-)
  create mode 100644 drivers/inputd/src/hotkeys.rs
 
 diff --git a/drivers/inputd/src/hotkeys.rs b/drivers/inputd/src/hotkeys.rs
 new file mode 100644
-index 00000000..f9cc08be
+index 00000000..e96abab5
 --- /dev/null
 +++ b/drivers/inputd/src/hotkeys.rs
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,137 @@
 +//! Hot keys for a hot key service ("hotkeys" handle, redox-rpi #936).
 +//!
 +//! The service writes the key combinations it wants, one per line: `<modifiers> <scancode>`,
 +//! both decimal, modifiers a sum of [`SHIFT`], [`CTRL`], [`ALT`] and [`SUPER`]. When one is
-+//! pressed, on any VT, its press, repeats and release become empty events (`EVENT_NONE`, which
-+//! every consumer ignores) and the handle gets the line `<modifiers> <scancode>`.
++//! pressed, on any VT, its press, repeats and release are taken out of the producer's events
++//! before anything else sees them, and the handle gets the line `<modifiers> <scancode>`.
 +
 +use std::collections::{BTreeMap, BTreeSet};
 +
@@ -91,7 +92,7 @@ index 00000000..f9cc08be
 +pub struct Hotkeys {
 +    /// The key combinations of each "hotkeys" handle.
 +    lists: BTreeMap<usize, Vec<(u8, u8)>>,
-+    /// Keys whose press was a hot key: their repeats and release are blanked too.
++    /// Keys whose press was a hot key: their repeats and release are taken out too.
 +    down: BTreeSet<u8>,
 +    lshift: bool,
 +    rshift: bool,
@@ -117,15 +118,17 @@ index 00000000..f9cc08be
 +            | (if self.lsuper || self.rsuper { SUPER } else { 0 })
 +    }
 +
-+    /// Looks at a producer's write. Returns its events with the hot keys blanked, or None
-+    /// when there are none, and adds a line to `report` for each hot key press: (handle, line).
++    /// Looks at a producer's write. Returns its events without the hot keys, or None when
++    /// it has none, and adds a line to `report` for each hot key press: (handle, line).
 +    pub fn filter(&mut self, buf: &[u8], report: &mut Vec<(usize, String)>) -> Option<Vec<u8>> {
 +        let size = size_of::<Event>();
-+        let mut out: Option<Vec<u8>> = None;
-+        for (i, chunk) in buf.chunks_exact(size).enumerate() {
++        let mut kept: Vec<u8> = Vec::with_capacity(buf.len());
++        let mut taken = false;
++        for chunk in buf.chunks_exact(size) {
 +            // SAFETY: a chunk is one Event's size; read_unaligned copes with the alignment.
 +            let event = unsafe { (chunk.as_ptr() as *const Event).read_unaligned() };
 +            let EventOption::Key(key) = event.to_option() else {
++                kept.extend_from_slice(chunk);
 +                continue;
 +            };
 +            match key.scancode {
@@ -137,7 +140,7 @@ index 00000000..f9cc08be
 +                orbclient::K_RIGHT_SUPER => self.rsuper = key.pressed,
 +                _ => {}
 +            }
-+            let blank = if !key.pressed {
++            let take = if !key.pressed {
 +                self.down.remove(&key.scancode)
 +            } else if self.down.contains(&key.scancode) {
 +                true
@@ -155,13 +158,13 @@ index 00000000..f9cc08be
 +                }
 +                found
 +            };
-+            if blank {
-+                let out = out.get_or_insert_with(|| buf.to_vec());
-+                // EVENT_NONE: code 0, no data.
-+                out[i * size..(i + 1) * size].fill(0);
++            if take {
++                taken = true;
++            } else {
++                kept.extend_from_slice(chunk);
 +            }
 +        }
-+        out
++        taken.then_some(kept)
 +    }
 +
 +    pub fn is_empty(&self) -> bool {
@@ -169,7 +172,7 @@ index 00000000..f9cc08be
 +    }
 +}
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index c5da0720..5d724262 100644
+index c5da0720..6dcd3306 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -15,6 +15,10 @@
@@ -191,7 +194,7 @@ index c5da0720..5d724262 100644
  
  use keymap::KeymapKind;
  
-@@ -79,9 +84,13 @@ enum ActiveDisplay {
+@@ -79,9 +84,15 @@ enum ActiveDisplay {
      },
  }
  
@@ -202,18 +205,21 @@ index c5da0720..5d724262 100644
      socket: &'a Socket,
      handles: HandleMap<Handle>,
 +    hotkeys: hotkeys::Hotkeys,
++    /// Set while the events left after taking out hot keys go through write again.
++    hotkeys_kept: bool,
  
      next_vt_id: usize,
  
-@@ -108,6 +117,7 @@ impl<'a> InputScheme<'a> {
+@@ -108,6 +119,8 @@ impl<'a> InputScheme<'a> {
          Self {
              socket,
              handles: HandleMap::new(),
 +            hotkeys: hotkeys::Hotkeys::default(),
++            hotkeys_kept: false,
  
              next_vt_id: 2, // VT 1 is reserved for the bootlog
  
-@@ -230,7 +240,7 @@ impl SchemeSync for InputScheme<'_> {
+@@ -230,7 +243,7 @@ impl SchemeSync for InputScheme<'_> {
          path: &str,
          _flags: usize,
          _fcntl_flags: u32,
@@ -222,7 +228,7 @@ index c5da0720..5d724262 100644
      ) -> syscall::Result<OpenResult> {
          match self.handles.get(dirfd)? {
              Handle::SchemeRoot => {}
-@@ -299,6 +309,15 @@ impl SchemeSync for InputScheme<'_> {
+@@ -299,6 +312,15 @@ impl SchemeSync for InputScheme<'_> {
                  notified: false,
                  vt: CONTROLLERS_VT,
              },
@@ -238,7 +244,7 @@ index c5da0720..5d724262 100644
              "consumer_bootlog" => {
                  if !self.vts.insert(1) {
                      return Err(SysError::new(EEXIST));
-@@ -423,6 +442,14 @@ impl SchemeSync for InputScheme<'_> {
+@@ -423,6 +445,14 @@ impl SchemeSync for InputScheme<'_> {
      ) -> syscall::Result<usize> {
          self.has_new_events = true;
  
@@ -253,36 +259,37 @@ index c5da0720..5d724262 100644
          let handle = self.handles.get_mut(id)?;
  
          match handle {
-@@ -462,6 +489,28 @@ impl SchemeSync for InputScheme<'_> {
+@@ -462,6 +492,29 @@ impl SchemeSync for InputScheme<'_> {
              return Ok(1);
          }
  
-+        // Hot keys become empty events here, before anything else sees them.
-+        let hotkey_buf;
-+        let buf = if self.hotkeys.is_empty() {
-+            buf
-+        } else {
++        // Hot keys are taken out here, before anything else sees them. The rest of the
++        // write goes through this function again; the producer is told the whole write
++        // was taken, as it expects.
++        if !self.hotkeys.is_empty() && !self.hotkeys_kept {
 +            let mut report = Vec::new();
-+            let blanked = self.hotkeys.filter(buf, &mut report);
++            let kept = self.hotkeys.filter(buf, &mut report);
 +            for (handle, line) in report {
 +                if let Ok(Handle::Consumer { pending, notified, .. }) = self.handles.get_mut(handle) {
 +                    pending.extend_from_slice(line.as_bytes());
 +                    *notified = false;
 +                }
 +            }
-+            match blanked {
-+                Some(b) => {
-+                    hotkey_buf = b;
-+                    &hotkey_buf[..]
++            if let Some(kept) = kept {
++                if !kept.is_empty() {
++                    self.hotkeys_kept = true;
++                    let result = self.write(id, &kept, _offset, _fcntl_flags, _ctx);
++                    self.hotkeys_kept = false;
++                    result?;
 +                }
-+                None => buf,
++                return Ok(buf.len());
 +            }
-+        };
++        }
 +
          let mut events = Cow::from(unsafe {
              core::slice::from_raw_parts(
                  buf.as_ptr() as *const Event,
-@@ -630,7 +679,7 @@ impl SchemeSync for InputScheme<'_> {
+@@ -630,7 +683,7 @@ impl SchemeSync for InputScheme<'_> {
                          notified,
                          vt,
                          ..
@@ -291,7 +298,7 @@ index c5da0720..5d724262 100644
                          *needs_handoff = true;
                          *notified = false;
                      }
-@@ -675,6 +724,7 @@ impl SchemeSync for InputScheme<'_> {
+@@ -675,6 +728,7 @@ impl SchemeSync for InputScheme<'_> {
      }
  
      fn on_close(&mut self, id: usize) {
