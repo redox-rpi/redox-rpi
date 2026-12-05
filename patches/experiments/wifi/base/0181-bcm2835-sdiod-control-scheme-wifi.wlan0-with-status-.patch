@@ -1,4 +1,4 @@
-From d4f09ab78cfab352972a37c80f82e1eeb4987fc6 Mon Sep 17 00:00:00 2001
+From 71967963817d62a93eb66d04348f735dbc73987d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 5 Dec 2026 20:39:01 +0000
 Subject: [PATCH] bcm2835-sdiod: control scheme wifi.wlan0 with status and scan
@@ -17,9 +17,9 @@ never the log.
  drivers/net/bcm2835-sdiod/src/main.rs    |  36 +++-
  drivers/net/bcm2835-sdiod/src/netif.rs   |  31 ++-
  drivers/net/bcm2835-sdiod/src/station.rs |  15 ++
- drivers/net/bcm2835-sdiod/src/wifi.rs    |   7 +
+ drivers/net/bcm2835-sdiod/src/wifi.rs    |  24 ++-
  drivers/net/bcm2835-sdiod/src/wifictl.rs | 249 +++++++++++++++++++++++
- 6 files changed, 335 insertions(+), 5 deletions(-)
+ 6 files changed, 349 insertions(+), 8 deletions(-)
  create mode 100644 drivers/net/bcm2835-sdiod/src/wifictl.rs
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
@@ -241,10 +241,55 @@ index da60e0e..c29e19b 100644
          Some(event::STATUS_SUCCESS) => {}
          Some(status) => return Err(format!("scan ended with status {status}")),
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 6ce9f18..ac60afa 100644
+index 6ce9f18..ed5f335 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
-@@ -354,6 +354,13 @@ impl Control {
+@@ -155,6 +155,17 @@ pub struct Control {
+     pub tx_waited: usize,
+ }
+ 
++/// Waits a little between polls of the chip. It yields instead of sleeping:
++/// once the driver serves network.wlan0, thread::sleep in its main thread
++/// does not return (Test 831, see netif), and a scan for wifi.wlan0 runs
++/// there (Test 857 hung on its first scan after the join).
++fn nap(d: Duration) {
++    let start = Instant::now();
++    while start.elapsed() < d {
++        thread::yield_now();
++    }
++}
++
+ /// Data frames kept while the firmware has no credit.
+ const TX_QUEUE: usize = 64;
+ 
+@@ -265,7 +276,7 @@ impl Control {
+                 return Err(CmdError::Bus(format!("no reply to command {cmd}")));
+             }
+             if !self.pump(bus)? {
+-                thread::sleep(Duration::from_millis(1));
++                nap(Duration::from_millis(1));
+             }
+         }
+     }
+@@ -279,7 +290,7 @@ impl Control {
+             let deadline = Instant::now() + Duration::from_millis(500);
+             while self.max_seq.wrapping_sub(self.seq).wrapping_sub(1) & 0x80 != 0 && Instant::now() < deadline {
+                 if !self.pump(bus)? {
+-                    thread::sleep(Duration::from_millis(1));
++                    nap(Duration::from_millis(1));
+                 }
+             }
+         }
+@@ -342,7 +353,7 @@ impl Control {
+                 return Ok(None);
+             }
+             if !self.pump(bus)? {
+-                thread::sleep(Duration::from_millis(2));
++                nap(Duration::from_millis(2));
+             }
+         }
+     }
+@@ -354,6 +365,13 @@ impl Control {
      }
  
      /// Events that came in since the last call (after a join: link changes).

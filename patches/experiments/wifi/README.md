@@ -115,7 +115,9 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   settings and after the join, from the same event loop as
   `network.wlan0`; requests wait while it joins. `net-setup wifi`
   shows the list numbered; `net-setup wifi scan` prints it. The log
-  still names no networks.
+  still names no networks. The control path waits by yielding, not with
+  thread::sleep, which does not return in the driver once it serves
+  network.wlan0 (Test 831; Test 857 hung on a scan after the join).
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
