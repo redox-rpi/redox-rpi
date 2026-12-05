@@ -102,6 +102,11 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   `ssid` it takes `/etc/net/wifi` (`ssid=`, `psk=`, `ssid_hex=`,
   `psk_hex=`; written by `wifi-config.py` over devsh) or waits for either.
   The image's file has mode 600, since it can hold the passphrase.
+- base `0180`: a join the access point does not take (no answer to the
+  first AUTH, link down or deauth during the handshake, no link in 20 s)
+  is tried again (#953): the driver disassociates, waits 5 s, doubling up
+  to 60 s, and joins again, without end, logging each try as
+  `join failed (…), try N; again in S s`. Setup errors still end it.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
