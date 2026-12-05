@@ -1,0 +1,92 @@
+From 2e332f7e625d0421345c7ed76ebb1e3c2a1a4a6f Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 17:36:50 +0000
+Subject: [PATCH] inputd: keyboard layout from the Pi firmware rpi-country-code
+ (#821)
+
+The Pi 400 keyboard sends HID country code 0; its country is in the
+devicetree, /chosen rpi-country-code, set by the firmware, as Raspberry
+Pi OS reads it. inputd --keymap-boot takes it after KEYMAP= on the
+command line and before /etc/keymap: 1 gb, 2 azerty, 4 us, 5 de, 6 it.
+It logs the value, also when no layout matches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/inputd/src/main.rs | 35 +++++++++++++++++++++++++++++++++--
+ init.d/05_keymap.service   |  2 +-
+ 2 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index c65a27ae..4314c872 100644
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -718,8 +718,9 @@ inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keyma
+    --keymap-boot [file]
+                : set the keyboard mapping from KEYMAP= in the environment or
+                  on the kernel command line (on a Raspberry Pi: cmdline.txt
+-                 on the card's FAT partition), else from file (default
+-                 /etc/keymap); nothing if neither names one
++                 on the card's FAT partition), else from the firmware's
++                 rpi-country-code (Pi 400), else from file (default
++                 /etc/keymap); nothing if none names one
+    --keymap    : print the active keyboard mapping
+    --keymaps   : list available keyboard mappings
+ "#;
+@@ -754,6 +755,35 @@ fn keymap_from_command_line() -> Option<(String, &'static str)> {
+     Some((name.to_owned(), "the command line"))
+ }
+ 
++/// The layout the Raspberry Pi firmware names in the devicetree's `/chosen
++/// rpi-country-code`: on the Pi 400 the country of its built-in keyboard
++/// (#821). The values are those of Raspberry Pi OS (piwiz): 1 UK, 2 French,
++/// 4 US, 5 German, 6 Italian; others have no layout here. Logs the value
++/// when the property is there.
++fn keymap_from_firmware() -> Option<(String, String)> {
++    let dtb = std::fs::read("/scheme/kernel.dtb").ok()?;
++    let fdt = fdt::Fdt::new(&dtb).ok()?;
++    let value = fdt.find_node("/chosen")?.property("rpi-country-code")?.value;
++    // One byte, or one 32-bit big-endian cell.
++    let code = match value {
++        [a, b, c, d] => u32::from_be_bytes([*a, *b, *c, *d]),
++        [first, ..] => u32::from(*first),
++        [] => return None,
++    };
++    let name = match code {
++        1 => "gb",
++        2 => "azerty",
++        4 => "us",
++        5 => "de",
++        6 => "it",
++        _ => {
++            println!("inputd: rpi-country-code {code}, no keyboard layout for it");
++            return None;
++        }
++    };
++    Some((name.to_owned(), format!("the firmware (rpi-country-code {code})")))
++}
++
+ fn main() {
+     let mut args = std::env::args().skip(1);
+ 
+@@ -776,6 +806,7 @@ fn main() {
+                     let file = args.next().unwrap_or_else(|| "/etc/keymap".to_owned());
+                     let found = keymap_from_command_line()
+                         .map(|(name, from)| (name, from.to_owned()))
++                        .or_else(keymap_from_firmware)
+                         .or_else(|| keymap_from_file(&file).map(|name| (name, file)));
+                     let Some((name, from)) = found else {
+                         std::process::exit(0);
+diff --git a/init.d/05_keymap.service b/init.d/05_keymap.service
+index beebaf57..0750745a 100644
+--- a/init.d/05_keymap.service
++++ b/init.d/05_keymap.service
+@@ -1,5 +1,5 @@
+ [unit]
+-description = "Keyboard layout: KEYMAP= in cmdline.txt, else /etc/keymap"
++description = "Keyboard layout: KEYMAP= in cmdline.txt, else the firmware, else /etc/keymap"
+ 
+ [service]
+ cmd = "inputd"
+-- 
+2.53.0
+
