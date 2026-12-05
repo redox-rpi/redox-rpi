@@ -12,6 +12,13 @@
   passes; a failure goes to the issue "Nightly: main fails on the Pi"
   ([test-plan.md](../test-plan.md#nightly-update)). The Pi may reboot at
   night.
+- On a pass, `scripts/update-stable-pi400.sh` builds the same commit for
+  the lab Pi 400 (`config/stable-image-pi400.conf`), boots it twice over
+  the Pi 400's serial console (no network under Redox yet) and makes it
+  the Pi 400's stable image `/srv/tftp/stable-pi400` if both boots pass; a
+  failure stages the previous one again and goes to the issue "Nightly:
+  main fails on the Pi 400" (#939). The Pi 400 has no power plug: if it
+  hangs, a person brings it back.
 - After it, the images in `config/visit-images.conf` for tests with a
   person at the Pi are built on the build host, never on the Pi
   ([below](#nightly-visit-images)).
