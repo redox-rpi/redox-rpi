@@ -1,0 +1,142 @@
+From d5801981c8aff9fb8d6ecbd374a96d092ac0e4c2 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 4 Dec 2026 13:41:35 +0000
+Subject: [PATCH 119/120] bcm2835-sdiod: data frames never wait for firmware
+ credit
+
+Test 827: once wlan0 had its lease, netstack hung in its timer event for
+over 200 s. netstack writes frames to network.wlan0 from its main loop,
+and without firmware credit each send waited up to 500 ms. Data frames
+now go out at once while there is credit and otherwise wait in a queue
+of 64 (dropped beyond that), sent as credit comes back; the minute log
+line counts frames that waited and frames dropped without credit.
+Control commands keep their short wait.
+---
+ drivers/net/bcm2835-sdiod/src/netif.rs | 13 ++++++-
+ drivers/net/bcm2835-sdiod/src/wifi.rs  | 53 +++++++++++++++++++++++++-
+ 2 files changed, 62 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 3cb7eb39..34dd6b4d 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -47,6 +47,9 @@ impl Wlan {
+                 false
+             }
+         };
++        if let Err(e) = self.control.flush_tx(&mut self.bus) {
++            println!("bcm2835-sdiod: sending queued frames: {e}");
++        }
+         self.rx_frames += self.control.rx.len().saturating_sub(before) as u64;
+         for e in self.control.take_events() {
+             match e.kind {
+@@ -136,8 +139,14 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+                 if (a.rx_frames, a.tx_frames) != logged {
+                     logged = (a.rx_frames, a.tx_frames);
+                     println!(
+-                        "bcm2835-sdiod: {} frames in, {} out, {} dropped, {} send errors",
+-                        a.rx_frames, a.tx_frames, a.control.rx_dropped, a.tx_errors
++                        "bcm2835-sdiod: {} frames in, {} out, {} dropped, {} send errors; \
++                         {} waited for credit, {} dropped without credit",
++                        a.rx_frames,
++                        a.tx_frames,
++                        a.control.rx_dropped,
++                        a.tx_errors,
++                        a.control.tx_waited,
++                        a.control.tx_dropped
+                     );
+                 }
+             }
+diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
+index d783084b..6ce9f18d 100644
+--- a/drivers/net/bcm2835-sdiod/src/wifi.rs
++++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
+@@ -145,8 +145,19 @@ pub struct Control {
+     pub rx: VecDeque<Vec<u8>>,
+     /// Frames dropped because `rx` was full.
+     pub rx_dropped: usize,
++    /// Data frames (SDPCM payloads) waiting for firmware credit. netstack
++    /// writes from its main loop, so a send must not wait (Test 827: 500 ms
++    /// per frame without credit stalled netstack for minutes).
++    tx_queue: VecDeque<Vec<u8>>,
++    /// Data frames dropped because `tx_queue` was full.
++    pub tx_dropped: usize,
++    /// Data frames that had to wait for credit.
++    pub tx_waited: usize,
+ }
+ 
++/// Data frames kept while the firmware has no credit.
++const TX_QUEUE: usize = 64;
++
+ /// A firmware command failed or got no reply.
+ #[derive(Debug)]
+ pub enum CmdError {
+@@ -186,7 +197,27 @@ impl Control {
+             events: VecDeque::new(),
+             rx: VecDeque::new(),
+             rx_dropped: 0,
++            tx_queue: VecDeque::new(),
++            tx_dropped: 0,
++            tx_waited: 0,
++        }
++    }
++
++    /// True when the firmware takes another frame now.
++    fn has_credit(&self) -> bool {
++        let credit = self.max_seq.wrapping_sub(self.seq);
++        credit != 0 && credit & 0x80 == 0
++    }
++
++    /// Sends queued data frames while the firmware has credit.
++    pub fn flush_tx(&mut self, bus: &mut Bus) -> Result<(), String> {
++        while self.has_credit() {
++            let Some(payload) = self.tx_queue.pop_front() else {
++                break;
++            };
++            self.send_now(bus, sdpcm::CHANNEL_DATA, |seq| sdpcm::frame(seq, sdpcm::CHANNEL_DATA, &payload))?;
+         }
++        Ok(())
+     }
+ 
+     /// Reads firmware variable `name` (WLC_GET_VAR) into at most `len`
+@@ -252,6 +283,11 @@ impl Control {
+                 }
+             }
+         }
++        self.send_now(bus, channel, build)
++    }
++
++    /// Sends a frame without looking at the credit.
++    fn send_now(&mut self, bus: &mut Bus, channel: u8, build: impl FnOnce(u8) -> Vec<u8>) -> Result<(), String> {
+         let mut frame = build(self.seq);
+         self.seq = self.seq.wrapping_add(1);
+         if frame.len() <= F2_BLOCK as usize {
+@@ -265,10 +301,23 @@ impl Control {
+         }
+     }
+ 
+-    /// Sends an Ethernet frame on the data channel.
++    /// Sends an Ethernet frame on the data channel, or queues it while the
++    /// firmware has no credit; never waits.
+     pub fn send_data(&mut self, bus: &mut Bus, ether: &[u8]) -> Result<(), String> {
+         let payload = event::data_payload(ether);
+-        self.send(bus, sdpcm::CHANNEL_DATA, |seq| sdpcm::frame(seq, sdpcm::CHANNEL_DATA, &payload))
++        if self.tx_queue.is_empty() && self.has_credit() {
++            return self.send_now(bus, sdpcm::CHANNEL_DATA, |seq| sdpcm::frame(seq, sdpcm::CHANNEL_DATA, &payload));
++        }
++        self.tx_waited += 1;
++        if self.tx_queue.len() >= TX_QUEUE {
++            self.tx_dropped += 1;
++            return Ok(());
++        }
++        self.tx_queue.push_back(payload);
++        // Credit comes with the firmware's frames: look once, then send
++        // what it allows.
++        self.pump(bus)?;
++        self.flush_tx(bus)
+     }
+ 
+     /// Waits up to `timeout` for an event `f` accepts (returns `Some`);
+-- 
+2.53.0
+

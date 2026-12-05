@@ -1,0 +1,9 @@
+[package]
+name = "wifi-set"
+description = "Puts the Wi-Fi settings into /etc/net/config.toml, read without echo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"

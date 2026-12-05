@@ -22,8 +22,11 @@ Per `[interface.<name>]` section:
 | `address` | `"192.168.1.20/24"` | with `ipv4 = "static"`: needed, address and prefix length |
 | `router` | `"192.168.1.1"` | with `ipv4 = "static"`: optional, the default route |
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
+| `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver starts and joins; off, it prints one line and leaves the chip alone. Read at boot |
+| `ssid` | `"<network name>"` | with `wifi = "on"`: the network to join; empty: the driver takes `/etc/net/wifi` or waits |
+| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `wifi-set` (as root) asks for name and passphrase without showing them and writes all three keys |
 
-Any other key is an error: dhcpd prints one line and starts nothing from
+A file with `ssid` and `psk` is readable by root only (the experiment image ships it with mode 600). Any other key is an error: dhcpd prints one line and starts nothing from
 the file, so a key from a newer image is not silently ignored.
 
 ## Board names
