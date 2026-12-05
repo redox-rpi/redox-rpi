@@ -1,18 +1,20 @@
 # Experiment: hdmi-audio
 
+**In `sound` since #617:** the HDMI code of this experiment's base patches
+`0001`-`0004` is the HDMI output of the one sound driver
+`bcm2835-audiohwd` (base `0171`), which the experiment `sound` starts on
+every board. The name `hdmi-audio` is still accepted and does nothing;
+`qemu-check.sh` stays here and checks an image built with `sound`. How to
+switch between the jack and HDMI is in
+[docs/topics/audio.md](../../../docs/topics/audio.md).
+
 Sound over HDMI on the Pi 3B+ and Zero 2 W, issue
 [#423](https://github.com/redox-rpi/redox-rpi/issues/423). The Zero 2 W has
-no headphone jack, so HDMI is its only sound output. The plan is in the
-issue; the background is in [docs/topics/audio.md](../../../docs/topics/audio.md).
+no headphone jack, so HDMI is its only sound output. What the former
+patches did, now in `drivers/audio/bcm2835-audiohwd/src/hdmi.rs` and
+`hdmi_out.rs`:
 
-**Needs the experiment `sound`** (#841), which starts `audiod`, the tools
-and the startup sound. `config.toml` here starts `bcm2835-hdmiaudiod`
-from `/etc/init.d/19_audiohw.service`, which init takes over the PWM
-driver's unit of the same name in `/usr/lib/init.d`, so with this
-experiment the jack is silent. `scripts/build-image.sh` refuses
-`hdmi-audio` without `sound`.
-
-- **Base `0001`, `bcm2835-hdmiaudiod`.** A new driver in
+- **Base `0001`, the HDMI driver.** A new driver in
   `/usr/bin`, with the Pi root programs of base 0156. It programs only the audio part of the
   VC4 HDMI block, as Linux `vc4_hdmi.c` does. The firmware keeps the
   picture.
@@ -58,7 +60,7 @@ experiment the jack is silent. `scripts/build-image.sh` refuses
     `config.txt` makes the firmware drive HDMI0 (Test 494). A port whose
     DVP reset is held or whose clock is stopped is never read, because its
     registers can hang the bus. QEMU raspi4b aborts any read of the DVP
-    block, so a child process (`bcm2835-hdmiaudiod --probe-dvp`) reads it
+    block, so a child process (`bcm2835-audiohwd --probe-dvp`) reads it
     first; when the child dies, the driver plays to the clock.
   - **Registers** from Linux `vc5_hdmi_hdmi0_fields`/`_hdmi1_fields`:
     - MAI per port in the shared HD block (`0x7ef20000`)
@@ -122,8 +124,3 @@ It can't check the HDMI path, since QEMU has none.
   switch after boot (rpi-fbd or the desktop to the monitor's mode, a
   monitor plugged in later) keeps the sound at its rate. `stats` shows
   `pixel_changes`.
-
-`0001` adds `bcm2835-hdmiaudiod` to `INITFS_BINS` (built) and to
-`PI_ROOT_BINS` (installed to `/usr/bin`, base 0156) in the base
-`Makefile`; it adds no unit, the experiment's `config.toml` writes
-`/etc/init.d/19_audiohw.service`.
