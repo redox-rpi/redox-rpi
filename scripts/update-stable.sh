@@ -39,6 +39,9 @@
 #      reports/stable-<date>.md, commit and push to its main.
 #   6. Fail: stage the previous stable image again, reset the Pi, and open or
 #      update the issue "Nightly: main fails on the Pi".
+#   After 5: scripts/update-stable-pi400.sh builds the same commit for the
+#   lab Pi 400, boots it twice over its serial console and makes it the
+#   Pi 400's stable image (/srv/tftp/stable-pi400) if it passes (#939).
 #   After 1 (nothing new) or 5: start redox-visit.service, the images in
 #   config/visit-images.conf (scripts/build-visit-images.sh).
 #   Every night (1, 5 and 6): scripts/quality-kpis.py at the checked-out
@@ -555,6 +558,10 @@ scripts/pi-test.py on the real Pi: $summary."
         log "--no-push: commit $(git -C "$TESTS" rev-parse --short HEAD) in $TESTS not pushed"
         git -C "$TESTS" show --stat HEAD | cat
     fi
+    # The lab Pi 400 on the same commit (#939); never fails this script.
+    pi400_args=()
+    [ "$push" = 1 ] || pi400_args+=(--no-push)
+    scripts/update-stable-pi400.sh "${pi400_args[@]}" || log "the Pi 400 image did not pass (see above)"
     start_visit_images
     exit 0
 fi
