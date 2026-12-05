@@ -1,0 +1,32 @@
+[packages]
+# Firmware, CLM and NVRAM files, downloaded at build time (tools/wifi-firmware).
+wifi-firmware = "source"
+# Network name and passphrase without echo into /etc/net/config.toml
+# (tools/wifi-set).
+wifi-set = "source"
+
+# The image's network settings plus wlan0: Wi-Fi off until the user sets
+# wifi = "on" with the network name and passphrase (or runs wifi-set),
+# then dhcpd asks for a lease once the driver has joined (#927). Mode 600:
+# the file can hold the passphrase. Replaces the file of
+# config/raspi3bp-sdcard.toml; keep its eth0 section the same.
+[[files]]
+path = "/etc/net/config.toml"
+mode = 0o600
+data = """
+# How the network starts (docs/network-config.md in redox-rpi).
+# No section for an interface: nothing is started on it.
+
+[interface.eth0]
+ipv4 = "dhcp"
+ipv6 = "off"
+
+# Wi-Fi (experiment wifi): off by default. Set wifi = "on" and the
+# network name and passphrase here, or run wifi-set as root, then reboot.
+[interface.wlan0]
+ipv4 = "dhcp"
+ipv6 = "off"
+wifi = "off"
+ssid = ""
+psk = ""
+"""

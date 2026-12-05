@@ -1,11 +1,11 @@
 # Roadmap: Redox OS (server) on the Raspberry Pi Zero 2 W
 
-> **Current state (2026-11-22):** [v0.6.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.6.0)
+> **Current state (2026-12-03):** [v0.7.1](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.1)
 > runs on a real Pi 3B+ and a Zero 2 W, from an SD card that starts
-> without U-Boot and runs the system from RAM, or over the network, with
-> an optional desktop (beta) with a game, a C compiler on the Pi (TinyCC,
-> beta), a startup sound, sound over HDMI, `poweroff`, and every network
-> adapter at once. We release
+> without U-Boot, or over the network, with an optional desktop (beta)
+> with a game, a C compiler on the Pi (TinyCC, beta), sound over HDMI,
+> local time, and every network adapter at once; the Pi 400 runs as an
+> experiment. We release
 > every week ([PMP](docs/process/pmp.md#sprints-and-weekly-releases)).
 > The state of each topic is in [docs/topics/](docs/topics/README.md), the
 > tasks are [GitHub issues](https://github.com/redox-rpi/redox-rpi/issues).
@@ -48,17 +48,19 @@ The main hurdles:
 
 ---
 
-## Last release: v0.6.0
+## Last release: v0.7.1
 
-Released Sunday 2026-11-22
-([release](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.6.0),
-[notes](docs/releases/v0.6.0.md)): the SD card starts without U-Boot and
-runs the system from RAM ([#324](https://github.com/redox-rpi/redox-rpi/issues/324)),
-sound over HDMI on the Pi 3B+ and the Zero 2 W ([#423](https://github.com/redox-rpi/redox-rpi/issues/423);
-the jack is silent for now, [#617](https://github.com/redox-rpi/redox-rpi/issues/617)),
-`poweroff` halts the Pi ([#418](https://github.com/redox-rpi/redox-rpi/issues/418)),
-USB after a warm reboot ([#576](https://github.com/redox-rpi/redox-rpi/issues/576)),
-and fixes for signals, TCP and the kernel's TLB handling.
+v0.7.0 and v0.7.1 were released Saturday 2026-11-28.
+[v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
+([notes](docs/releases/v0.7.0.md)): local time
+([#46](https://github.com/redox-rpi/redox-rpi/issues/46)), the network
+starts only on a connected adapter from one config file, a program that
+runs out of memory ends instead of the whole system, steadier downloads
+on the Pi 3B+, and the Pi 400 as an experiment (not in the release image).
+[v0.7.1](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.1)
+([notes](docs/releases/v0.7.1.md)) is a card-only release for the Zero 2 W:
+the same programs, with the root filesystem on the card instead of in
+memory ([#786](https://github.com/redox-rpi/redox-rpi/issues/786)).
 The next sprint's plan is set at planning.
 
 ## Themes
@@ -73,7 +75,7 @@ parts land in whichever weekly release they are ready for.
 
 | Theme | Contents |
 |---|---|
-| Done in v0.3.0 to v0.6.0 | stable starts, sdhost, clean boot, USB hotplug, clock follows the load, RedoxFS small writes, sound from the headphone jack (beta), optional desktop (beta), every network adapter at once, multicast, a game on the desktop, TinyCC (beta), startup sound and volume, DNS from DHCP, SD card without U-Boot, sound over HDMI, `poweroff` |
+| Done in v0.3.0 to v0.7.1 | stable starts, sdhost, clean boot, USB hotplug, clock follows the load, RedoxFS small writes, sound from the headphone jack (beta), optional desktop (beta), every network adapter at once, multicast, a game on the desktop, TinyCC (beta), startup sound and volume, DNS from DHCP, SD card without U-Boot, sound over HDMI, `poweroff`, local time, one network config, out of memory ends only the program, root filesystem on the card |
 | Devices | `poweroff` and reboot ([#7](https://github.com/redox-rpi/redox-rpi/issues/7)), USB sticks with `redox-fatfs2` ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)), `pkg install` for Pi packages, keyboard layouts (German first) |
 | More boards | Raspberry Pi 400 and Pi 4 (BCM2711), wanted for v1.0 ([pi400.md](docs/topics/pi400.md), [boards.md](docs/topics/boards.md)); Pi 5 later |
 | [Network](https://github.com/redox-rpi/redox-rpi/milestone/4) | Wi-Fi ([#26](https://github.com/redox-rpi/redox-rpi/issues/26)), IPv6 ([#27](https://github.com/redox-rpi/redox-rpi/issues/27)), first steps of [RFC 0001](docs/rfcs/0001-identity-and-secure-channels.md): key store `keys:` and encrypted connections `secure:` |

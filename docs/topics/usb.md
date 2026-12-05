@@ -77,7 +77,7 @@
 - [#887](https://github.com/redox-rpi/redox-rpi/issues/887) the same pads
   on the Pi 400, where input goes through `xhcid` and `usbhidd`, branch
   [`usbhid-pad-887`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-pad-887)
-  (on `usb-multi`), base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
+  base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
   so Joystick-usage pads count, sticks get the dead zone and the quirk
   table maps pads by VID:PID, as on the Pi 3 and Zero. Each `usbhidd`
   has its own inputd handle, so each pad gets its own controller id.
