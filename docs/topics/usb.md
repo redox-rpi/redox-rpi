@@ -59,6 +59,30 @@
   mounts it. **QEMU test passes** (`scripts/test-usb-storage.sh`: read,
   write, unplug, plug in again); not yet on the Pi.
 
+- [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
+  and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)
+  several keyboards, mice and pads at once, branch
+  [`usb-multi`](https://github.com/redox-rpi/redox-rpi/tree/usb-multi),
+  base `0159` and `0160`. Each keyboard, mouse or pad polls on a host
+  channel of its own (3 to 7), with the polling of #787. A HID device whose application collection says Joystick or
+  Gamepad is no longer taken for a mouse (the DragonRise pad moved the
+  cursor); its axes, buttons and hat go to inputd as controller events,
+  which SDL2 reads as the Redox joystick (Sopwith, other SDL games). X/Y
+  pushed half way and the hat also press the D-pad. dwc2d prints the
+  report descriptor of each pad. Host tests for the parser
+  (`hidreport.rs`); QEMU has no USB gamepad, so `scripts/test-usb-mouse.sh`
+  checks only that mice and tablets still work;
+  `scripts/test-usb-multi.sh` checks two keyboards and two mice at once.
+  Person test with the DragonRise pad at a visit.
+- [#887](https://github.com/redox-rpi/redox-rpi/issues/887) the same pads
+  on the Pi 400, where input goes through `xhcid` and `usbhidd`, branch
+  [`usbhid-pad-887`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-pad-887)
+  base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
+  so Joystick-usage pads count, sticks get the dead zone and the quirk
+  table maps pads by VID:PID, as on the Pi 3 and Zero. Each `usbhidd`
+  has its own inputd handle, so each pad gets its own controller id.
+  QEMU's raspi4b has no USB: the check is the build, the boot to login
+  and the parser's host tests. Person test with a pad on the Pi 400.
 - [#50](https://github.com/redox-rpi/redox-rpi/issues/50) USB serial
   adapters (CDC-ACM, FTDI, CP210x, CH340: Zigbee/Thread sticks, Arduino),
   branch [`usb-serial`](https://github.com/redox-rpi/redox-rpi/tree/usb-serial)
