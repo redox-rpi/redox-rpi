@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 5 Dec 2026 11:11:55 +0000
+Subject: [PATCH] inputd: a hotkeys handle for a hot key service
+
+Every key goes through inputd and only to the consumers of the active
+VT, so a service cannot see a key combination on its own, at the console
+and on the desktop alike.
+
+/scheme/input/hotkeys (root only) takes a list of key combinations, one
+"<modifiers> <scancode>" per line (1 Shift, 2 Ctrl, 4 Alt, 8 Super). When
+a listed combination is pressed, on any VT, its press, repeats and
+release become empty events (EVENT_NONE, which every consumer ignores)
+before anything else sees them, and the handle gets the line
+"<modifiers> <scancode>". The modifier keys always pass; Super+F1..F12
+(VT switching) and modifier keys cannot be listed. Without a hotkeys
+handle nothing changes.
+
+The code is in hotkeys.rs, with only a few lines in main.rs, so the
+keyboard-de and quiet-boot experiments still apply. For the hotkeys
+package in redox-rpi/apps (redox-rpi #936, apps#3).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/inputd/src/hotkeys.rs | 132 ++++++++++++++++++++++++++++++++++
+ drivers/inputd/src/main.rs    |  54 +++++++++++++-
+ 2 files changed, 184 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/inputd/src/hotkeys.rs
+
+diff --git a/drivers/inputd/src/hotkeys.rs b/drivers/inputd/src/hotkeys.rs
+new file mode 100644
+index 00000000..08ae30ec
+--- /dev/null
++++ b/drivers/inputd/src/hotkeys.rs
+@@ -0,0 +1,132 @@
++//! Hot keys for a hot key service ("hotkeys" handle, redox-rpi #936).
++//!
++//! The service writes the key combinations it wants, one per line: `<modifiers> <scancode>`,
++//! both decimal, modifiers a sum of [`SHIFT`], [`CTRL`], [`ALT`] and [`SUPER`]. When one is
++//! pressed, on any VT, its press, repeats and release become empty events (`EVENT_NONE`, which
++//! every consumer ignores) and the handle gets the line `<modifiers> <scancode>`.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use orbclient::{Event, EventOption};
++
++pub const SHIFT: u8 = 1;
++pub const CTRL: u8 = 2;
++pub const ALT: u8 = 4;
++pub const SUPER: u8 = 8;
++
++/// Whether a key may be a hot key: not a modifier key, and not Super+F1..F12 (VT switching).
++pub fn allowed(mods: u8, code: u8) -> bool {
++    let modifier = matches!(
++        code,
++        orbclient::K_SUPER
++            | orbclient::K_LEFT_SHIFT
++            | orbclient::K_RIGHT_SHIFT
++            | orbclient::K_CTRL
++            | orbclient::K_ALT
++            | orbclient::K_ALT_GR
++    );
++    let vt_switch = mods & SUPER != 0
++        && matches!(code, orbclient::K_F1..=orbclient::K_F10 | orbclient::K_F11 | orbclient::K_F12);
++    code != 0 && mods <= 15 && !modifier && !vt_switch
++}
++
++/// Parses a "hotkeys" handle's list. Lines that are not `<modifiers> <scancode>` or name a
++/// key that may not be a hot key are left out.
++pub fn parse(text: &str) -> Vec<(u8, u8)> {
++    let mut list = Vec::new();
++    for line in text.lines() {
++        let mut parts = line.split_whitespace();
++        let (Some(mods), Some(code), None) = (parts.next(), parts.next(), parts.next()) else {
++            continue;
++        };
++        let (Ok(mods), Ok(code)) = (mods.parse::<u8>(), code.parse::<u8>()) else {
++            continue;
++        };
++        if !allowed(mods, code) {
++            log::warn!("hotkeys: {mods} {code} cannot be a hot key");
++            continue;
++        }
++        list.push((mods, code));
++    }
++    list
++}
++
++#[derive(Default)]
++pub struct Hotkeys {
++    /// The key combinations of each "hotkeys" handle.
++    lists: BTreeMap<usize, Vec<(u8, u8)>>,
++    /// Keys whose press was a hot key: their repeats and release are blanked too.
++    down: BTreeSet<u8>,
++    lshift: bool,
++    rshift: bool,
++    ctrl: bool,
++    alt: bool,
++    super_key: bool,
++}
++
++impl Hotkeys {
++    pub fn set(&mut self, handle: usize, list: Vec<(u8, u8)>) {
++        self.lists.insert(handle, list);
++    }
++
++    pub fn remove(&mut self, handle: usize) {
++        self.lists.remove(&handle);
++    }
++
++    fn mods(&self) -> u8 {
++        (if self.lshift || self.rshift { SHIFT } else { 0 })
++            | (if self.ctrl { CTRL } else { 0 })
++            | (if self.alt { ALT } else { 0 })
++            | (if self.super_key { SUPER } else { 0 })
++    }
++
++    /// Looks at a producer's write. Returns its events with the hot keys blanked, or None
++    /// when there are none, and adds a line to `report` for each hot key press: (handle, line).
++    pub fn filter(&mut self, buf: &[u8], report: &mut Vec<(usize, String)>) -> Option<Vec<u8>> {
++        let size = size_of::<Event>();
++        let mut out: Option<Vec<u8>> = None;
++        for (i, chunk) in buf.chunks_exact(size).enumerate() {
++            // SAFETY: a chunk is one Event's size; read_unaligned copes with the alignment.
++            let event = unsafe { (chunk.as_ptr() as *const Event).read_unaligned() };
++            let EventOption::Key(key) = event.to_option() else {
++                continue;
++            };
++            match key.scancode {
++                orbclient::K_LEFT_SHIFT => self.lshift = key.pressed,
++                orbclient::K_RIGHT_SHIFT => self.rshift = key.pressed,
++                orbclient::K_CTRL => self.ctrl = key.pressed,
++                orbclient::K_ALT => self.alt = key.pressed,
++                orbclient::K_SUPER => self.super_key = key.pressed,
++                _ => {}
++            }
++            let blank = if !key.pressed {
++                self.down.remove(&key.scancode)
++            } else if self.down.contains(&key.scancode) {
++                true
++            } else {
++                let combo = (self.mods(), key.scancode);
++                let mut found = false;
++                for (&handle, list) in &self.lists {
++                    if list.contains(&combo) {
++                        report.push((handle, format!("{} {}\n", combo.0, combo.1)));
++                        found = true;
++                    }
++                }
++                if found {
++                    self.down.insert(key.scancode);
++                }
++                found
++            };
++            if blank {
++                let out = out.get_or_insert_with(|| buf.to_vec());
++                // EVENT_NONE: code 0, no data.
++                out[i * size..(i + 1) * size].fill(0);
++            }
++        }
++        out
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.lists.is_empty() && self.down.is_empty()
++    }
++}
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index c5da0720..5d724262 100644
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -15,6 +15,10 @@
+ //! Read the controller (gamepad) events of every producer from `input:controllers`, whichever VT
+ //! is active, for example in a text console tool. It gets no key or mouse events, has no VT and
+ //! no display.
++//!
++//! ## Hot keys ("hotkeys")
++//! A hot key service (root only) opens `input:hotkeys` and writes the key combinations it wants;
++//! inputd keeps them from every consumer and reports each press to the handle (hotkeys.rs).
+ 
+ use std::borrow::Cow;
+ use std::collections::BTreeSet;
+@@ -36,6 +40,7 @@ use syscall::{
+ };
+ 
+ pub mod keymap;
++mod hotkeys;
+ 
+ use keymap::KeymapKind;
+ 
+@@ -79,9 +84,13 @@ enum ActiveDisplay {
+     },
+ }
+ 
++/// The `vt` of a "hotkeys" handle: it belongs to no VT either.
++const HOTKEYS_VT: usize = usize::MAX - 1;
++
+ struct InputScheme<'a> {
+     socket: &'a Socket,
+     handles: HandleMap<Handle>,
++    hotkeys: hotkeys::Hotkeys,
+ 
+     next_vt_id: usize,
+ 
+@@ -108,6 +117,7 @@ impl<'a> InputScheme<'a> {
+         Self {
+             socket,
+             handles: HandleMap::new(),
++            hotkeys: hotkeys::Hotkeys::default(),
+ 
+             next_vt_id: 2, // VT 1 is reserved for the bootlog
+ 
+@@ -230,7 +240,7 @@ impl SchemeSync for InputScheme<'_> {
+         path: &str,
+         _flags: usize,
+         _fcntl_flags: u32,
+-        _ctx: &CallerCtx,
++        ctx: &CallerCtx,
+     ) -> syscall::Result<OpenResult> {
+         match self.handles.get(dirfd)? {
+             Handle::SchemeRoot => {}
+@@ -299,6 +309,15 @@ impl SchemeSync for InputScheme<'_> {
+                 notified: false,
+                 vt: CONTROLLERS_VT,
+             },
++            // It changes what every program gets from the keyboard: root only.
++            "hotkeys" if ctx.uid != 0 => return Err(SysError::new(EACCES)),
++            "hotkeys" => Handle::Consumer {
++                events: EventFlags::empty(),
++                pending: Vec::new(),
++                needs_handoff: false,
++                notified: false,
++                vt: HOTKEYS_VT,
++            },
+             "consumer_bootlog" => {
+                 if !self.vts.insert(1) {
+                     return Err(SysError::new(EEXIST));
+@@ -423,6 +442,14 @@ impl SchemeSync for InputScheme<'_> {
+     ) -> syscall::Result<usize> {
+         self.has_new_events = true;
+ 
++        if matches!(self.handles.get(id)?, Handle::Consumer { vt: HOTKEYS_VT, .. }) {
++            let text = core::str::from_utf8(buf).map_err(|_| SysError::new(EINVAL))?;
++            let list = hotkeys::parse(text);
++            log::info!("hotkeys: {} key combinations", list.len());
++            self.hotkeys.set(id, list);
++            return Ok(buf.len());
++        }
++
+         let handle = self.handles.get_mut(id)?;
+ 
+         match handle {
+@@ -462,6 +489,28 @@ impl SchemeSync for InputScheme<'_> {
+             return Ok(1);
+         }
+ 
++        // Hot keys become empty events here, before anything else sees them.
++        let hotkey_buf;
++        let buf = if self.hotkeys.is_empty() {
++            buf
++        } else {
++            let mut report = Vec::new();
++            let blanked = self.hotkeys.filter(buf, &mut report);
++            for (handle, line) in report {
++                if let Ok(Handle::Consumer { pending, notified, .. }) = self.handles.get_mut(handle) {
++                    pending.extend_from_slice(line.as_bytes());
++                    *notified = false;
++                }
++            }
++            match blanked {
++                Some(b) => {
++                    hotkey_buf = b;
++                    &hotkey_buf[..]
++                }
++                None => buf,
++            }
++        };
++
+         let mut events = Cow::from(unsafe {
+             core::slice::from_raw_parts(
+                 buf.as_ptr() as *const Event,
+@@ -630,7 +679,7 @@ impl SchemeSync for InputScheme<'_> {
+                         notified,
+                         vt,
+                         ..
+-                    } if *vt != CONTROLLERS_VT => {
++                    } if *vt != CONTROLLERS_VT && *vt != HOTKEYS_VT => {
+                         *needs_handoff = true;
+                         *notified = false;
+                     }
+@@ -675,6 +724,7 @@ impl SchemeSync for InputScheme<'_> {
+     }
+ 
+     fn on_close(&mut self, id: usize) {
++        self.hotkeys.remove(id);
+         if let Handle::Consumer { vt, .. } = self.handles.remove(id).unwrap() {
+             self.vts.remove(&vt);
+             if self.active_vt == Some(vt) {
