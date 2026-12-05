@@ -26,7 +26,8 @@
 #   --direct <dir>    no U-Boot: kernel8.img and initramfs from
 #                     scripts/fw-direct-boot.sh in <dir> (issue #15), loaded
 #                     the way the Pi firmware does; --image is then only the
-#                     SD card, e.g. build/sdcard-direct.img
+#                     SD card, e.g. build/sdcard-direct.img; a cmdline.txt in
+#                     <dir> (from a --card-root card) goes to the kernel too
 #   --usb-net         attach QEMU's USB network card (CDC Ethernet), with
 #                     user networking: guest 10.0.2.15, host 10.0.2.2;
 #                     host port 12323 forwards to devshd in the guest,
@@ -153,6 +154,9 @@ case "$uboot" in
         fdtput -t s qemu-3bp.dtb /soc/mmc@7e202000 status disabled
         if [ "$uboot" = direct ]; then
             firmware=(-kernel "$direct/kernel8.img" -initrd "$direct/initramfs" -dtb qemu-3bp.dtb)
+            # A card-root card names its root in cmdline.txt (REDOXFS_UUID),
+            # which the Pi firmware passes in the devicetree.
+            [ ! -f "$direct/cmdline.txt" ] || firmware+=(-append "$(cat "$direct/cmdline.txt")")
         else
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi

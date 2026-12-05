@@ -1,6 +1,6 @@
-From d0ec652ea66819c145186c873d481f113705eee4 Mon Sep 17 00:00:00 2001
-From: stephan-xyz <stephan@zehrer.net>
-Date: Sun, 1 Nov 2026 10:25:06 +0000
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dwc2d <dwc2d@localhost>
+Date: Sun, 29 Nov 2026 11:24:07 +0000
 Subject: [PATCH] dwc2d: restart a stuck controller (#151)
 
 In Pi test 189 every hub request timed out for good after a network
@@ -20,7 +20,7 @@ next rescan enumerates the devices anew. "restart" in
  5 files changed, 184 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 2ef1434..cfd0a09 100644
+index 98296ff5..7537acb4 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -96,6 +96,14 @@ impl Dwc2 {
@@ -71,7 +71,7 @@ index 2ef1434..cfd0a09 100644
              delay(Duration::from_millis(1));
          }
  
-@@ -400,15 +416,74 @@ impl Dwc2 {
+@@ -398,9 +414,8 @@ impl Dwc2 {
                  return Ok(status);
              }
              if start.elapsed() > timeout {
@@ -82,7 +82,8 @@ index 2ef1434..cfd0a09 100644
                  return Err(Error::Timeout("channel halt"));
              }
              std::hint::spin_loop();
-         }
+@@ -454,6 +469,66 @@ impl Dwc2 {
+         })
      }
  
 +    /// Stop a channel whose transfer timed out and wait until it halts, so
@@ -148,7 +149,7 @@ index 2ef1434..cfd0a09 100644
      /// Bytes moved by the last transfer on a channel and the data PID for
      /// the next one.
      fn moved(&self, ch: usize, len: usize) -> (usize, u32) {
-@@ -571,9 +646,8 @@ impl Dwc2 {
+@@ -620,9 +695,8 @@ impl Dwc2 {
              }
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
@@ -160,7 +161,7 @@ index 2ef1434..cfd0a09 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 495f084..fe8cfd3 100644
+index 076c92be..7d9023fd 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -116,8 +116,14 @@ pub struct Bus {
@@ -214,7 +215,7 @@ index 495f084..fe8cfd3 100644
      /// The lowest address no device uses.
      fn free_address(&self) -> Result<u8, Error> {
          (1..=127)
-@@ -169,12 +201,20 @@ impl Bus {
+@@ -169,7 +201,10 @@ impl Bus {
                  &mut self.setup,
                  &mut self.data,
              ) {
@@ -223,8 +224,10 @@ index 495f084..fe8cfd3 100644
 +                    self.timeouts_in_a_row = 0;
 +                    return Ok(self.data[..len].to_vec());
 +                }
-                 Err(Error::Stall) if attempt < ATTEMPTS => {
-                     attempt += 1;
+                 // HID SET_IDLE (class request 0x0A to an interface): the HID
+                 // spec lets a device stall it when it does not support idle
+                 // rates. That is its answer, not an error: no retry, no line.
+@@ -181,6 +216,11 @@ impl Bus {
                      delay(Duration::from_millis(10));
                  }
                  Err(err) => {
@@ -236,7 +239,7 @@ index 495f084..fe8cfd3 100644
                      println!(
                          "dwc2d: request {:02x?} to address {address} (max packet {max_packet}, {speed:?} speed) failed: {err:?}",
                          *self.setup
-@@ -498,6 +538,11 @@ impl Bus {
+@@ -504,6 +544,11 @@ impl Bus {
  
      /// Leave the root port alone until its device is unplugged: it failed
      /// to enumerate.
@@ -248,7 +251,7 @@ index 495f084..fe8cfd3 100644
      pub fn give_up_root(&mut self) {
          self.failed.insert(None);
      }
-@@ -554,7 +599,7 @@ impl Bus {
+@@ -560,7 +605,7 @@ impl Bus {
          hubs.sort_by_key(|h| h.depth);
          for hub in hubs {
              for port in 1..=hub.ports {
@@ -258,10 +261,10 @@ index 495f084..fe8cfd3 100644
                  }
                  if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 7ebca1a..5d75066 100644
+index dd0489a4..94d4a815 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -465,6 +465,11 @@ impl Timer {
+@@ -478,6 +478,11 @@ impl Timer {
  /// reads on the LAN7800, a few control transfers each (#126).
  const LINK_INTERVAL: Duration = Duration::from_secs(5);
  
@@ -273,8 +276,8 @@ index 7ebca1a..5d75066 100644
  /// How often to look for devices plugged in or removed.
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
-@@ -625,6 +630,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-     if keyboard.is_some() || mouse.is_some() || irq_file.is_none() {
+@@ -647,6 +652,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     if !inputs.is_empty() || irq_file.is_none() {
          timer.arm(Duration::ZERO);
      }
 +    let mut restart_tries = 0u32;
@@ -282,7 +285,7 @@ index 7ebca1a..5d75066 100644
      let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
      events
          .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
-@@ -699,11 +706,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -716,11 +723,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  hotplug.fired();
                  usbdiag::step("scan");
                  let mut cycled = Vec::new();
@@ -296,9 +299,9 @@ index 7ebca1a..5d75066 100644
 +                        // A controller restart, for tests (see below).
 +                        "restart" => None,
                          "network" => net.active.and_then(|a| bus.port_of(a)),
-                         "keyboard" => keyboard.as_ref().and_then(|k| bus.port_of(k.address())),
-                         "mouse" => mouse.as_ref().and_then(|m| bus.port_of(m.address())),
-@@ -726,14 +737,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
+                         "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
+@@ -743,14 +754,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }
@@ -347,7 +350,7 @@ index 7ebca1a..5d75066 100644
                  for &address in &changes.removed {
                      net.remove(address);
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index 5482565..517a907 100644
+index 54825659..517a9071 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -40,6 +40,12 @@ pub const GHWCFG2_NUM_HOST_CHAN_MASK: u32 = 0xF;
@@ -364,7 +367,7 @@ index 5482565..517a907 100644
  pub const HPRT0: usize = 0x440;
  
 diff --git a/drivers/usb/dwc2d/src/usbdiag.rs b/drivers/usb/dwc2d/src/usbdiag.rs
-index a4c3979..7ad56d2 100644
+index a4c39792..7ad56d2c 100644
 --- a/drivers/usb/dwc2d/src/usbdiag.rs
 +++ b/drivers/usb/dwc2d/src/usbdiag.rs
 @@ -31,6 +31,10 @@ static LAST_PORT_MS: AtomicU64 = AtomicU64::new(0);
@@ -387,6 +390,3 @@ index a4c3979..7ad56d2 100644
      ] {
          let value = value.load(Relaxed);
          if name.starts_with("last_") && !name.ends_with("_ms") {
--- 
-2.53.0
-

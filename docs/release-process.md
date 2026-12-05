@@ -73,7 +73,8 @@ fallback, the week has no release.
 ## Building
 
 - The build agent builds in its own clone `~/redox-rpi-rel` on the build server,
-  never in the shared clone `~/redox-rpi`.
+  never in the shared clone `~/redox-rpi` (rule for clones:
+  [PMP](process/pmp.md#all-repositories)).
 - It checks out the requested commit on a branch `release-v<version>` and
   runs `scripts/build-image.sh --release v<version>-rc<N>` with the
   requested options. No `--allow-dirty`: a candidate must be reproducible
@@ -165,6 +166,10 @@ agreed with V&V on 2026-11-08).
      names it. A control file such as `/usr/bin/ion` must be found. (On a
      U-Boot card, the fallback, the root filesystem is partition 2 of the
      card and partition 3 of the `--sdcard` build's `harddrive.img`.)
+     On a `--card-root` card (v0.7.1 on, #786/#843) the root is the card's
+     partition 2, rebuilt with free space, so it is no byte copy and the
+     initramfs holds only the initfs: skip the `cmp` and check instead that
+     the string `devshd` occurs neither in partition 1 nor in partition 2.
   2. In the visit, on the booted SD image: `nc -z -w 3 <pi> 2323` from the
      build host fails, and `ps` on the console shows no `devshd`.
 - **Green CI on the commit ([#257](https://github.com/redox-rpi/redox-rpi/issues/257)).**
@@ -205,7 +210,9 @@ dd if=$d/card.img bs=512 skip=$cs count=$cn status=none > $d/p1
 mcopy -i $d/p1 ::initramfs $d/initramfs
 read hs hn < <(partx -g -o START,SECTORS -n 3 $hd)
 cmp <(tail -c $((hn * 512)) $d/initramfs) \
-    <(dd if=$hd bs=512 skip=$hs count=$hn status=none)  # same root filesystem
+    <(dd if=$hd bs=512 skip=$hs count=$hn status=none)  # same root filesystem (not --card-root)
+read rs rn < <(partx -g -o START,SECTORS -n 2 $d/card.img)
+dd if=$d/card.img bs=512 skip=$rs count=$rn status=none | grep -c -a devshd  # --card-root: must print 0
 $tool $hd get /usr/bin/devshd $d/x                      # REQ-REL-1: must fail
 $tool $hd get /usr/bin/ion $d/ion                       # control: must work
 grep -c -a devshd $d/p1                                 # must print 0

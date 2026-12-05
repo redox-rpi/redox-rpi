@@ -10,6 +10,7 @@
 #   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
 #                          [--experiment <name>]...
 #                          [--release <name>] [--no-test-experiments]
+#                          [--log-server <host[:port]> | --log-server off]
 #                          [--allow-dirty] [--recipes-only]
 #                          [make target]   (default: all)
 #
@@ -32,6 +33,12 @@
 #                 and as release in the manifest (docs/release-process.md);
 #                 leaves out the test experiments and refuses an experiment
 #                 marked test-only
+#   --log-server  send the system log to this syslog server (logsink,
+#                 docs/logs.md): the image gets logsink and /etc/logsink.conf.
+#                 Default for every build but --release: REDOX_LOG_SERVER,
+#                 else REDOX_BUILD_SERVER, from the build host's lab.env
+#                 (scripts/lab-env.sh); none without lab.env (CI). "off": none.
+#                 A --release build never names a log server (#842)
 #   --no-test-experiments
 #                 leave out the experiments in config/test-experiments.conf,
 #                 which every other build gets (diagnostics such as
@@ -69,6 +76,9 @@ CONFIG="$ROOT/config/raspi3bp.toml"
 experiments=()
 allow_dirty=0
 release=""
+log_server="${LOG_SERVER:-}"
+log_server_set=0
+[ -z "${LOG_SERVER+x}" ] || log_server_set=1
 test_experiments=1
 recipes_only=0
 while [ $# -gt 0 ]; do
@@ -93,6 +103,7 @@ while [ $# -gt 0 ]; do
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
             release="$2"
             shift 2 ;;
+        --log-server) log_server="${2:-}"; log_server_set=1; shift 2 ;;
         --no-test-experiments) test_experiments=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
@@ -100,6 +111,11 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
+# Release images never name a log server (#842, docs/logs.md).
+if [ -n "$release" ] && [ "$log_server_set" = 1 ] && [ -n "$log_server" ] && [ "$log_server" != off ]; then
+    echo "--release builds never name a log server (#842)" >&2
+    exit 1
+fi
 
 has_experiment() {
     local exp
@@ -339,9 +355,15 @@ while read -r name; do
     recipes+=("$name")
 done < <(
     awk '!/^#/ && NF == 2 { print $1 }' "$LOCK"
-    for dir in "$ROOT"/patches/*/; do basename "$dir"; done
+    # Only folders with patches name a recipe: a helper's __pycache__/ or
+    # another folder without .patch files is no recipe (#895).
+    for dir in "$ROOT"/patches/*/; do
+        if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+    done
     for exp in "${experiments[@]}"; do
-        for dir in "$ROOT/patches/experiments/$exp"/*/; do [ -d "$dir" ] && basename "$dir"; done
+        for dir in "$ROOT/patches/experiments/$exp"/*/; do
+            if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+        done
     done | sort -u
 )
 
@@ -351,6 +373,34 @@ for name in "${recipes[@]}"; do
     prepare_recipe "$name"
     sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" \
         "$REDOX/recipes/core/$name/recipe.toml"
+done
+
+# Recipes in config/static-recipes.conf are linked statically: their build
+# runs without DYNAMIC_INIT, so Rust keeps crt-static and the program does
+# not load its own private copy of libc.so (#799: about 3 MB per running
+# process). A change of that choice cleans the old build, which would
+# otherwise stay linked the old way.
+static_recipes=" $(awk '!/^#/ && NF { print $1 }' "$ROOT/config/static-recipes.conf" | paste -sd' ') "
+for name in "${recipes[@]}"; do
+    recipe="$REDOX/recipes/core/$name"
+    mode=dynamic
+    case "$static_recipes" in *" $name "*) mode=static ;; esac
+    if [ "$mode" = static ]; then
+        if grep -q '^template = "cargo"' "$recipe/recipe.toml"; then
+            sed -i 's/^template = "cargo"$/template = "custom"\nscript = """\ncookbook_cargo\n"""/' "$recipe/recipe.toml"
+        else
+            sed -i '/^DYNAMIC_INIT$/d' "$recipe/recipe.toml"
+        fi
+        if grep -q 'DYNAMIC_INIT\|^template = "cargo"' "$recipe/recipe.toml"; then
+            echo "$name: cannot make the recipe static (config/static-recipes.conf)" >&2
+            exit 1
+        fi
+    fi
+    # No stamp yet: the recipe was built the upstream way, dynamically.
+    if [ "$(cat "$recipe/.redox-rpi-link" 2>/dev/null || echo dynamic)" != "$mode" ]; then
+        rm -rf "$recipe/target"
+        echo "$mode" > "$recipe/.redox-rpi-link"
+    fi
 done
 
 # Other recipes patched by an experiment: patches/experiments/<name>/recipes/
@@ -444,6 +494,12 @@ for file in "$ROOT"/tools/*/recipe.toml; do
         echo
         cat "$file"
     } > "$REDOX/recipes/other/$tool/recipe.toml"
+    # A changed recipe (static or dynamic linking, #799) builds from scratch.
+    sum="$(sha256sum < "$file" | cut -d' ' -f1)"
+    if [ "$(cat "$REDOX/recipes/other/$tool/.redox-rpi-recipe" 2>/dev/null)" != "$sum" ]; then
+        rm -rf "$REDOX/recipes/other/$tool/target"
+        echo "$sum" > "$REDOX/recipes/other/$tool/.redox-rpi-recipe"
+    fi
 done
 
 # Upstream recipes replaced by an experiment: every such recipe goes back to
@@ -531,6 +587,22 @@ for exp in "${experiments[@]}"; do
     fi
 done
 
+# Log server for internal images (#842): the image sends its system log
+# there (logsink). Release images never name one. Without --log-server the
+# value comes from the build host's lab.env: REDOX_LOG_SERVER, else the build
+# server, which runs the receiver. No lab.env (CI): none.
+if [ -n "$release" ]; then
+    log_server=""
+elif [ "$log_server_set" = 0 ]; then
+    . "$ROOT/scripts/lab-env.sh"
+    log_server="${REDOX_LOG_SERVER:-${REDOX_BUILD_SERVER:-}}"
+fi
+[ "$log_server" != off ] || log_server=""
+if [ -n "$log_server" ]; then
+    [[ "$log_server" =~ ^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$ ]] ||
+        { echo "log server is not host[:port]: $log_server" >&2; exit 1; }
+fi
+
 # Manifest: everything that decides what is in the image.
 manifest_head="$(mktemp)"
 {
@@ -543,6 +615,7 @@ manifest_head="$(mktemp)"
     echo "commit = \"$(git -C "$ROOT" rev-parse HEAD)\""
     echo "dirty = \"${dirty_sum:-no}\""
     [ -n "$build_server" ] && echo "build_server = \"$build_server\""
+    [ -n "$log_server" ] && echo "log_server = \"$log_server\""
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
     echo ' ]'
@@ -578,7 +651,7 @@ cat > "$ROOT/build/redox-rpi-version.toml" <<EOF
 path = "/etc/redox-rpi-release"
 data = """
 NAME="redox-rpi, for the Redox OS operating system"
-VERSION="$version"
+VERSION="${release:-$version}"
 BUILD_ID="$build_id"
 ${release:+RELEASE=\"$release\"
 }IMAGE="$image_name"
@@ -625,6 +698,24 @@ for exp in "${experiments[@]}"; do
     fi
     exp_configs+=("$conf")
 done
+if [ -n "$log_server" ]; then
+    # logsink with the server; each board sends under its own name, the
+    # image name plus the end of its MAC address (LOG_HOSTNAME, {mac}).
+    mkdir -p "$ROOT/build/experiments"
+    cat > "$ROOT/build/experiments/log-server.toml" <<EOF
+# Generated by scripts/build-image.sh (#842): system log to the log server.
+[packages]
+logsink = "source"
+
+[[files]]
+path = "/etc/logsink.conf"
+data = """
+LOG_SERVER=$log_server
+LOG_HOSTNAME=rpi-$image_name-{mac}
+"""
+EOF
+    exp_configs+=("$ROOT/build/experiments/log-server.toml")
+fi
 if [ ${#exp_configs[@]} -gt 0 ]; then
     fs_config="$ROOT/build/experiments-$CONFIG_NAME.toml"
     {

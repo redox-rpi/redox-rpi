@@ -34,6 +34,7 @@ patches/base/*                          boot
 patches/kernel/*                        stability
 patches/relibc/*                        relibc,stability
 patches/redoxfs/*                       sdcard
+patches/coreutils/*                     quality
 patches/bootloader/*                    boot
 patches/fdt/*                           boot
 
@@ -64,6 +65,7 @@ patches/experiments/ha-bridge/*         network
 patches/experiments/late-dhcp/*         network,time
 patches/experiments/timerd*             time
 patches/experiments/timesync/*          time
+patches/experiments/wifi/*         network,zero2w
 patches/experiments/timezone/*          time
 patches/experiments/sdhost-*            sdcard
 patches/experiments/redoxfs-*           sdcard
@@ -78,7 +80,9 @@ patches/experiments/rpi-fb/*            graphics
 patches/experiments/vc4d/*              graphics
 patches/experiments/pointer-bench/*     graphics
 tools/pointer-bench/*                   graphics
+tools/desktop-runas/*                   graphics
 patches/experiments/orbital/*           graphics
+patches/experiments/desktop/*           graphics
 patches/experiments/relibc-tests/*      relibc
 patches/experiments/sig*                relibc,stability
 patches/experiments/ldso-*              stability
@@ -89,6 +93,7 @@ patches/experiments/pty-sigint*         stability
 patches/experiments/chaos/*             stability
 patches/experiments/bugreport*          quality
 tools/bugreport/*                       quality
+tools/logsink/*                         quality
 
 # Scripts and tools
 scripts/check-patches.sh                ci
@@ -122,6 +127,8 @@ tools/sigregs/*                         relibc,stability
 tools/chaos/*                           stability
 tools/timerd/*                          time
 tools/timesync/*                        time
+tools/wifi-firmware/*                   network,zero2w
+tools/net-setup/*                       network,zero2w
 tools/redoxfs-file/*                    sdcard
 tools/reboot/*                          boot
 tools/tcc-bench/*                       tcc

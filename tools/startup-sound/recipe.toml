@@ -1,0 +1,21 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# Package startup-sound (#841): the audio services and the startup sound.
+# The experiment sound installs it, and on an image without that option
+# `pkg install startup-sound` adds it (README.md). No program of its own:
+# the driver and audiod are in base, the chime comes from `tone`.
+[build]
+template = "custom"
+script = """
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+for unit in 19_audiohw.service 20_audiod.service 21_startup-sound.service; do
+    cp "${COOKBOOK_SOURCE}/$unit" "${COOKBOOK_STAGE}/usr/lib/init.d/"
+done
+cp "${COOKBOOK_SOURCE}/startup-sound.ion" "${COOKBOOK_STAGE}/usr/lib/startup-sound.ion"
+"""
+
+[package]
+dependencies = [
+    "tone",
+    "volume",
+    "audio-output",
+]

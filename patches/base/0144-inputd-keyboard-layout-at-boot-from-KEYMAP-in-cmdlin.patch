@@ -1,4 +1,4 @@
-From f5c2fdc3b0fe13d5d86a8535363e4daa5dae3786 Mon Sep 17 00:00:00 2001
+From 20d3ba515f9acae85cff693e03667f51f8e6c508 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 16:44:47 +0000
 Subject: [PATCH] inputd: keyboard layout at boot from KEYMAP= in cmdline.txt
@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.d/05_keymap.service
 
 diff --git a/drivers/inputd/Cargo.toml b/drivers/inputd/Cargo.toml
-index 8c1b9990..27d067c7 100644
+index 8c1b999..27d067c 100644
 --- a/drivers/inputd/Cargo.toml
 +++ b/drivers/inputd/Cargo.toml
 @@ -11,6 +11,7 @@ log.workspace = true
@@ -37,7 +37,7 @@ index 8c1b9990..27d067c7 100644
  common = { path = "../common" }
  daemon = { path = "../../daemon" }
 diff --git a/drivers/inputd/src/lib.rs b/drivers/inputd/src/lib.rs
-index 3cff9136..badf9f1f 100644
+index 3cff913..badf9f1 100644
 --- a/drivers/inputd/src/lib.rs
 +++ b/drivers/inputd/src/lib.rs
 @@ -150,6 +150,13 @@ impl ControlHandle {
@@ -55,18 +55,18 @@ index 3cff9136..badf9f1f 100644
  
  #[derive(Debug)]
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 787daeef..c65a27ae 100644
+index 6364ad4..024cce8 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
-@@ -317,6 +317,7 @@ impl SchemeSync for InputScheme<'_> {
-         _fcntl_flags: u32,
+@@ -357,6 +357,7 @@ impl SchemeSync for InputScheme<'_> {
          _ctx: &CallerCtx,
      ) -> syscall::Result<usize> {
+         let release_bootlog = self.release_bootlog;
 +        let keymap = self.active_keymap.get_kind().to_string();
          let handle = self.handles.get_mut(id)?;
  
          match handle {
-@@ -348,9 +349,11 @@ impl SchemeSync for InputScheme<'_> {
+@@ -396,9 +397,11 @@ impl SchemeSync for InputScheme<'_> {
                  log::error!("producer tried to read");
                  Err(SysError::new(EINVAL))
              }
@@ -80,7 +80,7 @@ index 787daeef..c65a27ae 100644
              }
              Handle::SchemeRoot => Err(SysError::new(EBADF)),
          }
-@@ -706,15 +709,51 @@ fn daemon_runner(redox_daemon: daemon::SchemeDaemon) -> ! {
+@@ -759,15 +762,51 @@ fn daemon_runner(redox_daemon: daemon::SchemeDaemon) -> ! {
  }
  
  const HELP: &str = r#"
@@ -133,7 +133,7 @@ index 787daeef..c65a27ae 100644
  fn main() {
      let mut args = std::env::args().skip(1);
  
-@@ -732,29 +771,30 @@ fn main() {
+@@ -785,29 +824,30 @@ fn main() {
                      .expect("inputd: failed to activate VT");
              }
              // Activates a keymap.
@@ -184,7 +184,7 @@ index 787daeef..c65a27ae 100644
                  };
  
                  let vt: KeymapKind = arg.to_ascii_lowercase().parse().unwrap_or_else(|_| {
-@@ -768,6 +808,18 @@ fn main() {
+@@ -821,6 +861,18 @@ fn main() {
                      .activate_keymap(vt as usize)
                      .expect("inputd: failed to activate keymap");
              }
@@ -205,7 +205,7 @@ index 787daeef..c65a27ae 100644
                  // TODO: configurable KeymapKind using files
 diff --git a/init.d/05_keymap.service b/init.d/05_keymap.service
 new file mode 100644
-index 00000000..beebaf57
+index 0000000..beebaf5
 --- /dev/null
 +++ b/init.d/05_keymap.service
 @@ -0,0 +1,7 @@
@@ -217,7 +217,7 @@ index 00000000..beebaf57
 +args = ["--keymap-boot", "/etc/keymap"]
 +type = "oneshot"
 diff --git a/init.d/30_console.target b/init.d/30_console.target
-index acd3e3c3..a49c3ca6 100644
+index acd3e3c..a49c3ca 100644
 --- a/init.d/30_console.target
 +++ b/init.d/30_console.target
 @@ -2,6 +2,7 @@
@@ -228,6 +228,3 @@ index acd3e3c3..a49c3ca6 100644
      "30_getty_debug.service",
      "getty@2.service",
  ]
--- 
-2.53.0
-
