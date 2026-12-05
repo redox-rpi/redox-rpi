@@ -16,6 +16,9 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
   the card is on EMMC2 and USB is behind PCIe. The sound driver
   `bcm2835-audiohwd` needs nothing here: on the BCM2711 it offers HDMI
   only (#617).
+- `base/0002`: `bcmgenetd`, the Ethernet port (GENET v5 with the BCM54213PE
+  PHY) as `network.genet` (step e, #306), and a `mac` line (firmware
+  mailbox) in rpi-firmwared's board file.
 - `base/0021`: a control transfer in `xhcid` times out after 5 s (as in
   Linux), stops endpoint 0 and returns `ETIMEDOUT`. Before, a mouse whose
   request never completed held up every other USB device, the built-in
