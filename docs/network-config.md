@@ -24,10 +24,27 @@ Per `[interface.<name>]` section:
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
 | `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver starts and joins; off, it prints one line and leaves the chip alone. Read at boot |
 | `ssid` | `"<network name>"` | with `wifi = "on"`: the network to join; empty: the driver takes `/etc/net/wifi` or waits |
-| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `wifi-set` (as root) asks for name and passphrase without showing them and writes all three keys |
+| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` or `wifi-set` (as root) asks for name and passphrase without showing them and writes all three keys |
 
 A file with `ssid` and `psk` is readable by root only (the experiment image ships it with mode 600). Any other key is an error: dhcpd prints one line and starts nothing from
 the file, so a key from a newer image is not silently ignored.
+
+## Editing on the Pi
+
+With the experiment `wifi`, `net-setup` (as root, #928) shows the file and
+what runs now, and edits it without touching comments or other sections:
+
+```
+net-setup                          # setup and state
+net-setup dhcp eth0
+net-setup static eth0 192.168.1.20/24 router 192.168.1.1 dns 192.168.1.1
+net-setup off eth1
+net-setup wifi                     # network name and passphrase, not shown; Wi-Fi on
+net-setup wifi off
+```
+
+dhcpd and the Wi-Fi driver read the file when they start: a change takes
+effect at the next boot.
 
 ## Board names
 

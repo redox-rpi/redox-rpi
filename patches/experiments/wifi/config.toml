@@ -1,9 +1,9 @@
 [packages]
 # Firmware, CLM and NVRAM files, downloaded at build time (tools/wifi-firmware).
 wifi-firmware = "source"
-# Network name and passphrase without echo into /etc/net/config.toml
-# (tools/wifi-set).
-wifi-set = "source"
+# net-setup and wifi-set: edit /etc/net/config.toml, Wi-Fi name and
+# passphrase without echo (tools/net-setup, #928).
+net-setup = "source"
 
 # The image's network settings plus wlan0: Wi-Fi off until the user sets
 # wifi = "on" with the network name and passphrase (or runs wifi-set),

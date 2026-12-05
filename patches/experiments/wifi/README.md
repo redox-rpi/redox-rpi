@@ -108,7 +108,13 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   SHA-256 and installs them to `/usr/lib/firmware/brcm/`. The files may be
   redistributed in binary form only, unchanged; they never go into this
   repository.
-- `wifi-set` (`tools/wifi-set/`): asks for the network name and the
+- `net-setup` (`tools/net-setup/`, #928): shows the setup file and what
+  runs now, and edits it: `net-setup dhcp|off <iface>`, `net-setup static
+  <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (name
+  and passphrase without echo, Wi-Fi on) and `net-setup wifi on|off`.
+  Changes take effect at the next boot. It never prints network names or
+  passphrases.
+- `wifi-set` (in `tools/net-setup/`, the same as `net-setup wifi`): asks for the network name and the
   passphrase with the terminal echo off and writes them with
   `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`
   (mode 600; comments and other sections stay). It prints only the
