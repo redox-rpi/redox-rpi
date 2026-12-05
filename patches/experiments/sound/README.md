@@ -61,7 +61,7 @@ line of `/scheme/audiohw/stats` (base `0171`). Otherwise it writes one line and 
 |---|---|
 | `startup-sound: played (jack)` / `(hdmi)` | an output that can be heard |
 | `startup-sound: skipped, no output can be heard: none (hdmi: no display)` | HDMI without a display |
-| `startup-sound: skipped, no output can be heard: none (PWM clock does not start (CM_PWMCTL 0x00000016) (QEMU?))` | QEMU (raspi3b keeps the PWM registers, not its clock) |
+| `startup-sound: skipped, no output can be heard: none (no HDMI output at 0x3f902000 (QEMU, or no display at boot?))` | QEMU (raspi3b has no HDMI block; HDMI is the boot default) |
 | `startup-sound: skipped, no output can be heard: none (no audio driver)` | no `/scheme/audiohw` |
 | `startup-sound: off (<file>)` | switched off |
 
