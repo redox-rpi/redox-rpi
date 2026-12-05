@@ -22,17 +22,17 @@ package in redox-rpi/apps (redox-rpi #936, apps#3).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/inputd/src/hotkeys.rs | 132 ++++++++++++++++++++++++++++++++++
+ drivers/inputd/src/hotkeys.rs | 135 ++++++++++++++++++++++++++++++++++
  drivers/inputd/src/main.rs    |  54 +++++++++++++-
- 2 files changed, 184 insertions(+), 2 deletions(-)
+ 2 files changed, 187 insertions(+), 2 deletions(-)
  create mode 100644 drivers/inputd/src/hotkeys.rs
 
 diff --git a/drivers/inputd/src/hotkeys.rs b/drivers/inputd/src/hotkeys.rs
 new file mode 100644
-index 00000000..08ae30ec
+index 00000000..f9cc08be
 --- /dev/null
 +++ b/drivers/inputd/src/hotkeys.rs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,135 @@
 +//! Hot keys for a hot key service ("hotkeys" handle, redox-rpi #936).
 +//!
 +//! The service writes the key combinations it wants, one per line: `<modifiers> <scancode>`,
@@ -54,6 +54,7 @@ index 00000000..08ae30ec
 +    let modifier = matches!(
 +        code,
 +        orbclient::K_SUPER
++            | orbclient::K_RIGHT_SUPER
 +            | orbclient::K_LEFT_SHIFT
 +            | orbclient::K_RIGHT_SHIFT
 +            | orbclient::K_CTRL
@@ -96,7 +97,8 @@ index 00000000..08ae30ec
 +    rshift: bool,
 +    ctrl: bool,
 +    alt: bool,
-+    super_key: bool,
++    lsuper: bool,
++    rsuper: bool,
 +}
 +
 +impl Hotkeys {
@@ -112,7 +114,7 @@ index 00000000..08ae30ec
 +        (if self.lshift || self.rshift { SHIFT } else { 0 })
 +            | (if self.ctrl { CTRL } else { 0 })
 +            | (if self.alt { ALT } else { 0 })
-+            | (if self.super_key { SUPER } else { 0 })
++            | (if self.lsuper || self.rsuper { SUPER } else { 0 })
 +    }
 +
 +    /// Looks at a producer's write. Returns its events with the hot keys blanked, or None
@@ -131,7 +133,8 @@ index 00000000..08ae30ec
 +                orbclient::K_RIGHT_SHIFT => self.rshift = key.pressed,
 +                orbclient::K_CTRL => self.ctrl = key.pressed,
 +                orbclient::K_ALT => self.alt = key.pressed,
-+                orbclient::K_SUPER => self.super_key = key.pressed,
++                orbclient::K_SUPER => self.lsuper = key.pressed,
++                orbclient::K_RIGHT_SUPER => self.rsuper = key.pressed,
 +                _ => {}
 +            }
 +            let blank = if !key.pressed {
