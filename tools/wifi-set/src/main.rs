@@ -1,72 +1,148 @@
-//! `wifi-set`: writes the Wi-Fi settings file `/etc/net/wifi` for the
-//! Wi-Fi driver (`bcm2835-sdiod`, experiment `wifi`, redox-rpi #26).
+//! `wifi-set`: puts the Wi-Fi settings into the network setup file
+//! `/etc/net/config.toml` for the Wi-Fi driver (`bcm2835-sdiod`, experiment
+//! `wifi`, redox-rpi #26 and #927).
 //!
-//! It asks for the network name and the passphrase with the terminal echo
-//! switched off, so neither shows on the console or in a serial log, and
-//! writes them as `ssid_hex=` and `psk_hex=` lines, readable by root only.
-//! It prints only their lengths. An empty passphrase means an open network.
-//! A test script on the build host can feed the two lines over the serial
-//! console once each prompt has appeared (`wifi-config.py --serial`).
+//! `wifi-set` asks for the network name and the passphrase with the
+//! terminal echo switched off, so neither shows on the console or in a
+//! serial log, and writes `wifi = "on"`, `ssid` and `psk` into the
+//! `[interface.wlan0]` section. Comments and the other sections stay as
+//! they are; the file is written readable by root only. It prints only the
+//! lengths. An empty passphrase means an open network. A test script on
+//! the build host can feed the two lines over the serial console once each
+//! prompt has appeared (`wifi-config.py --serial`).
+//!
+//! `wifi-set on` and `wifi-set off` only switch Wi-Fi. The driver reads the
+//! switch when it starts, so a change takes effect at the next boot.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process;
 
-const WIFI: &str = "/etc/net/wifi";
+const CONFIG: &str = "/etc/net/config.toml";
+const SECTION: &str = "[interface.wlan0]";
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| WIFI.to_string());
-    let Some(ssid) = ask_hidden("wifi-set: network name (not shown)") else {
-        eprintln!("wifi-set: no input");
-        process::exit(1);
-    };
-    let Some(psk) = ask_hidden("wifi-set: passphrase (not shown, empty for an open network)") else {
-        eprintln!("wifi-set: no input");
-        process::exit(1);
-    };
-    let text = match settings(ssid.as_bytes(), psk.as_bytes()) {
+    let arg = std::env::args().nth(1);
+    let old = match fs::read_to_string(CONFIG) {
         Ok(text) => text,
-        Err(err) => {
-            eprintln!("wifi-set: {err}");
-            process::exit(2);
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => fail(&format!("{CONFIG}: {e}"), 1),
+    };
+    let (keys, done) = match arg.as_deref() {
+        Some(state @ ("on" | "off")) => (
+            vec![("wifi", quote(state))],
+            format!("wifi-set: Wi-Fi {state} in {CONFIG}; it takes effect at the next boot"),
+        ),
+        Some(other) => fail(&format!("unknown argument {other:?}; use no argument, on or off"), 2),
+        None => {
+            let Some(ssid) = ask_hidden("wifi-set: network name (not shown)") else {
+                fail("no input", 1)
+            };
+            let Some(psk) = ask_hidden("wifi-set: passphrase (not shown, empty for an open network)") else {
+                fail("no input", 1)
+            };
+            if let Err(err) = check(ssid.as_bytes(), psk.as_bytes()) {
+                fail(&err, 2);
+            }
+            (
+                vec![("wifi", quote("on")), ("ssid", quote(&ssid)), ("psk", quote(&psk))],
+                format!(
+                    "wifi-set: {CONFIG} written: network name {} bytes, passphrase {} bytes",
+                    ssid.len(),
+                    psk.len()
+                ),
+            )
         }
     };
-    if let Err(err) = write_private(&path, &text) {
-        eprintln!("wifi-set: {path}: {err}");
-        process::exit(1);
+    if let Err(err) = write_private(CONFIG, &set_keys(&old, &keys)) {
+        fail(&format!("{CONFIG}: {err}"), 1);
     }
-    println!(
-        "wifi-set: {path} written: network name {} bytes, passphrase {} bytes",
-        ssid.len(),
-        psk.len()
-    );
+    println!("{done}");
 }
 
-/// The settings file's text; checks the lengths the driver accepts.
-fn settings(ssid: &[u8], psk: &[u8]) -> Result<String, String> {
+fn fail(msg: &str, code: i32) -> ! {
+    eprintln!("wifi-set: {msg}");
+    process::exit(code);
+}
+
+/// Checks the lengths the driver accepts.
+fn check(ssid: &[u8], psk: &[u8]) -> Result<(), String> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(format!("network name of {} bytes, needs 1 to 32", ssid.len()));
     }
-    let mut text = format!("ssid_hex={}\n", hex(ssid));
-    if !psk.is_empty() {
-        if !(8..=63).contains(&psk.len()) {
-            return Err(format!("passphrase of {} characters, needs 8 to 63", psk.len()));
-        }
-        text.push_str(&format!("psk_hex={}\n", hex(psk)));
+    if !psk.is_empty() && !(8..=63).contains(&psk.len()) {
+        return Err(format!("passphrase of {} characters, needs 8 to 63", psk.len()));
     }
-    Ok(text)
+    Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// A TOML basic string.
+fn quote(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
-/// Writes the file with mode 600 from the start.
+/// The key of a `key = value` line, if it is one.
+fn key_of(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once('=')?;
+    let key = key.trim();
+    (!key.is_empty() && !key.starts_with('#')).then_some(key)
+}
+
+/// `text` with `keys` set in `[interface.wlan0]`: an existing line of a key
+/// is replaced, a missing one goes after the section's last setting, and a
+/// missing section is added with `ipv4 = "dhcp"`.
+fn set_keys(text: &str, keys: &[(&str, String)]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let start = match lines.iter().position(|l| l.trim() == SECTION) {
+        Some(i) => i,
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(SECTION.to_string());
+            lines.push("ipv4 = \"dhcp\"".to_string());
+            lines.len() - 2
+        }
+    };
+    for (key, value) in keys {
+        let end = (start + 1..lines.len())
+            .find(|&i| lines[i].trim_start().starts_with('['))
+            .unwrap_or(lines.len());
+        let line = format!("{key} = {value}");
+        match (start + 1..end).find(|&i| key_of(&lines[i]) == Some(key)) {
+            Some(i) => lines[i] = line,
+            None => {
+                let last = (start..end).rev().find(|&i| !lines[i].trim().is_empty()).unwrap_or(start);
+                lines.insert(last + 1, line);
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Writes the file readable by root only, through a new file renamed over
+/// the old one, so a cut write never leaves half a setup file.
 fn write_private(path: &str, text: &str) -> io::Result<()> {
-    let _ = fs::remove_file(path);
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(text.as_bytes())
+    let new = format!("{path}.new");
+    let _ = fs::remove_file(&new);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&new, path)
 }
 
 /// Asks without echoing the typed characters; None at the end of input.
@@ -119,24 +195,53 @@ impl Drop for Echo {
 mod tests {
     use super::*;
 
+    const IMAGE: &str = "# How the network starts.\n\n[interface.eth0]\nipv4 = \"dhcp\"\n\n\
+                         [interface.wlan0]\n# Wi-Fi: see wifi-set.\nipv4 = \"dhcp\"\nwifi = \"off\"\nssid = \"\"\npsk = \"\"\n";
+
     #[test]
-    fn wpa2_network() {
+    fn fills_the_template() {
+        let keys = [("wifi", quote("on")), ("ssid", quote("Lab \"net\"")), ("psk", quote("12345678"))];
         assert_eq!(
-            settings(b"Lab net", b"12345678").unwrap(),
-            "ssid_hex=4c6162206e6574\npsk_hex=3132333435363738\n"
+            set_keys(IMAGE, &keys),
+            "# How the network starts.\n\n[interface.eth0]\nipv4 = \"dhcp\"\n\n\
+             [interface.wlan0]\n# Wi-Fi: see wifi-set.\nipv4 = \"dhcp\"\nwifi = \"on\"\nssid = \"Lab \\\"net\\\"\"\npsk = \"12345678\"\n"
         );
     }
 
     #[test]
-    fn open_network() {
-        assert_eq!(settings(b"x", b"").unwrap(), "ssid_hex=78\n");
+    fn switch_only() {
+        let on = set_keys(IMAGE, &[("wifi", quote("on"))]);
+        assert!(on.contains("wifi = \"on\"\nssid = \"\"\n"));
+        assert_eq!(set_keys(&on, &[("wifi", quote("off"))]), IMAGE);
+    }
+
+    #[test]
+    fn missing_keys_and_section() {
+        let old = "[interface.wlan0]\nipv4 = \"dhcp\"\n\n[interface.eth1]\nipv4 = \"off\"\n";
+        assert_eq!(
+            set_keys(old, &[("wifi", quote("on"))]),
+            "[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"on\"\n\n[interface.eth1]\nipv4 = \"off\"\n"
+        );
+        assert_eq!(
+            set_keys("[interface.eth0]\nipv4 = \"dhcp\"\n", &[("wifi", quote("on"))]),
+            "[interface.eth0]\nipv4 = \"dhcp\"\n\n[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"on\"\n"
+        );
+        assert_eq!(set_keys("", &[("wifi", quote("off"))]), "[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"off\"\n");
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote("a\\b\"c"), "\"a\\\\b\\\"c\"");
+        assert_eq!(quote("tab\there"), "\"tab\\u0009here\"");
+        assert_eq!(quote("Käse"), "\"Käse\"");
     }
 
     #[test]
     fn bad_lengths() {
-        assert!(settings(b"", b"12345678").is_err());
-        assert!(settings(&[b'a'; 33], b"12345678").is_err());
-        assert!(settings(b"x", b"1234567").is_err());
-        assert!(settings(b"x", &[b'p'; 64]).is_err());
+        assert!(check(b"", b"12345678").is_err());
+        assert!(check(&[b'a'; 33], b"12345678").is_err());
+        assert!(check(b"x", b"1234567").is_err());
+        assert!(check(b"x", &[b'p'; 64]).is_err());
+        assert!(check(b"x", b"").is_ok());
     }
 }
