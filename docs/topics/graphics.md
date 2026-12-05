@@ -17,8 +17,9 @@ Three display paths exist; each image uses one of them:
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
-VT 3 for that user, and "Quit desktop" in the launcher ends the session and
-returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)).
+VT 3 for that user, and "Exit" in the launcher's menu ends the session and
+returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805),
+[#943](https://github.com/redox-rpi/redox-rpi/issues/943)).
 
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can

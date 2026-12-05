@@ -38,6 +38,10 @@ whole core on polling the keyboard.
   (#941): the launcher's panel clock showed UTC (the time modulo one
   day), while `date` shows the time zone of `/etc/localtime`. It now
   uses relibc's `localtime_r`, with UTC as the fallback.
+  [`0003`](recipes/gui/orbutils/0003-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch)
+  (#943): the menu's last entry, which ends the launcher and with it the
+  session, takes its name from `LAUNCHER_EXIT_LABEL` (unset: "Logout").
+  Experiment `desktop` sets it to "Exit".
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):

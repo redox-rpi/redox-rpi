@@ -28,10 +28,16 @@ accepted and changes nothing. Keys and menu:
 
 - **Super+F2**: back to the text console (Orbital keeps running);
 - **Super+F3**: to the desktop again (or run `desktop` again);
-- **Quit desktop** in the launcher: ends the desktop's programs and the
-  launcher (`desktop-quit`). The session ends, Orbital ends with it
-  (`ORBITAL_EXIT_WITH_SESSION`), and inputd gives the display back to the
-  console, where the shell that ran `desktop` is still open.
+- **Exit** in the launcher's menu (upstream calls it Logout; the session
+  sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0003 in experiment
+  `orbital`, #943): the launcher ends, and `desktop-session` runs
+  `desktop-quit`: it ends the desktop's other programs and gives the
+  display back to the console (`inputd -A 2`), where the shell that ran
+  `desktop` is still open. The session ends, and Orbital ends with it
+  (`ORBITAL_EXIT_WITH_SESSION`). Before, the display stayed on the
+  desktop's VT with nothing on it (Test 829). There is no separate
+  "Quit desktop" entry any more; `desktop-quit` typed in a terminal does
+  the same.
 
 Orbital's log goes to `/tmp/desktop.log`. After each login on the console
 `/etc/motd` points to it: "Type `desktop` to start the graphical desktop
@@ -87,7 +93,7 @@ Most of it is the COSMIC editor and files apps and their icons and fonts.
   software.
 - No browser and no cosmic-term (orbterm is the terminal, Super+T).
 - One resolution: the firmware's mode at power-on. No HDMI hotplug.
-- Quit desktop in the launcher ends Orbital and frees its memory (#805).
+- Exit in the launcher's menu ends Orbital and frees its memory (#805).
 
 ## Results
 
