@@ -39,9 +39,14 @@ net-setup                          # setup and state
 net-setup dhcp eth0
 net-setup static eth0 192.168.1.20/24 router 192.168.1.1 dns 192.168.1.1
 net-setup off eth1
-net-setup wifi                     # network name and passphrase, not shown; Wi-Fi on
+net-setup wifi                     # network name (shown), passphrase (not shown); Wi-Fi on
 net-setup wifi off
 ```
+
+`net-setup` shows the network name, which is not secret; Enter at the
+name question keeps the current one. The passphrase is never shown.
+`wifi-set`, for scripts over the serial console, asks for both without
+echo (#942).
 
 Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it

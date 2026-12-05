@@ -110,10 +110,10 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   repository.
 - `net-setup` (`tools/net-setup/`, #928): shows the setup file and what
   runs now, and edits it: `net-setup dhcp|off <iface>`, `net-setup static
-  <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (name
-  and passphrase without echo, Wi-Fi on) and `net-setup wifi on|off`.
-  Changes take effect at the next boot. It never prints network names or
-  passphrases.
+  <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (the
+  current name shown, a new name typed visibly, the passphrase without
+  echo, Wi-Fi on) and `net-setup wifi on|off`. Changes take effect at the
+  next boot. It shows the network name (#942), never the passphrase.
 - `wifi-set` (in `tools/net-setup/`, the same as `net-setup wifi`): asks for the network name and the
   passphrase with the terminal echo off and writes them with
   `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`
