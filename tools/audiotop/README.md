@@ -1,6 +1,6 @@
 # audiotop
 
-A live view of the audio driver's counters, for #565. It reads `/scheme/audiohw/stats` every interval and prints one line per interval: the rate and how much each counter grew. It works with `bcm2835-hdmiaudiod` (HDMI) and with `bcm2835-pwmaudiod` (headphone jack).
+A live view of the audio driver's counters, for #565. It reads `/scheme/audiohw/stats` every interval and prints one line per interval: the rate and how much each counter grew. It works with `bcm2835-audiohwd` on either output (headphone jack or HDMI, #617); the header names the selected output. After a switch some lines of the new output start over; a counter that went down counts from zero.
 
 ```text
 audiotop [-i seconds] [-n rounds] [-c file.csv] [-f stats-file] [-q]

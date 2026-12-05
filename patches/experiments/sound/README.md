@@ -8,13 +8,13 @@ sound. **On in the release options and in the desktop and visit images;
 headless images (homenode-dev) leave it out.** Background:
 [docs/topics/audio.md](../../../docs/topics/audio.md).
 
-`config.toml` installs the packages `tone`, `volume`, `audiotop` and
+`config.toml` installs the packages `tone`, `volume`, `audio-output`, `audiotop` and
 **`startup-sound`** ([tools/startup-sound](../../../tools/startup-sound/README.md)),
 which brings:
 
 | What | Where |
 |---|---|
-| The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `bcm2835-pwmaudiod` (`/usr/bin`) |
+| The sound driver as `/scheme/audiohw`: headphone jack and HDMI | `/usr/lib/init.d/19_audiohw.service`, runs `bcm2835-audiohwd` (`/usr/bin`) |
 | `audiod` (`/scheme/audio`), after the driver | `/usr/lib/init.d/20_audiod.service` |
 | The startup sound | `/usr/lib/startup-sound.ion`, `/usr/lib/init.d/21_startup-sound.service` |
 
@@ -23,13 +23,28 @@ startup-sound` adds the same files from the redox-rpi package repository
 (maintainer, 2026-11-30: release images keep it built in; the package is
 for images without the option).
 
-The driver binaries stay in base, in `/usr/bin` with the other Pi root
+The driver binary stays in base, in `/usr/bin` with the other Pi root
 programs (base `0156`); base patch `0157` took the driver and `audiod`
-units out of base, so only this experiment starts
-them. The experiment `hdmi-audio` replaces the jack driver with the HDMI
-one through `/etc/init.d/19_audiohw.service`, which init takes over the
-file of the same name in `/usr/lib/init.d`; it needs `sound`
-(`scripts/build-image.sh` refuses it alone).
+units out of base, so only this experiment starts them.
+
+## Jack or HDMI
+
+Since #617 one driver, `bcm2835-audiohwd` (base `0171`), serves every
+output the board has: the headphone jack and HDMI on the 3B+, HDMI only on
+the Zero 2 W and the Pi 400. One output plays at a time:
+
+```
+audio-output          # output, outputs of this board, boot default
+sudo audio-output jack
+sudo audio-output hdmi
+```
+
+A switch takes effect at once and is kept (`/etc/audio-output`, or
+`/scheme/data/audio-output` on images with `/` in RAM); the startup sound
+runs `audio-output restore` at boot. `audio=jack` or `audio=hdmi` in
+`cmdline.txt` sets the output after boot and wins over a kept choice.
+Without either, HDMI plays. The former experiments `pwm-audio` and
+`hdmi-audio` are still accepted as names and do nothing.
 
 ## Startup sound
 
@@ -40,13 +55,11 @@ in `/etc/startup-sound` switches it off (no file: on); on images with `/` in RAM
 that partition. It first restores the saved volume.
 
 It plays only when the driver says the sound can be heard: the `output`
-line of `/scheme/audiohw/stats` (base `0157` for the jack, hdmi-audio
-`0003` for HDMI). Otherwise it writes one line and plays nothing:
+line of `/scheme/audiohw/stats` (base `0171`). Otherwise it writes one line and plays nothing:
 
 | Line | When |
 |---|---|
 | `startup-sound: played (jack)` / `(hdmi)` | an output that can be heard |
-| `startup-sound: skipped, no output can be heard: none (no headphone jack on this board (raspberrypi,model-zero-2-w))` | the jack driver on a board without a jack |
 | `startup-sound: skipped, no output can be heard: none (hdmi: no display)` | HDMI without a display |
 | `startup-sound: skipped, no output can be heard: none (PWM clock does not start (CM_PWMCTL 0x00000016) (QEMU?))` | QEMU (raspi3b keeps the PWM registers, not its clock) |
 | `startup-sound: skipped, no output can be heard: none (no audio driver)` | no `/scheme/audiohw` |
