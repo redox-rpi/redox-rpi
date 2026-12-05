@@ -1,0 +1,83 @@
+--- a/drivers/usb/host/dwc2.c	2026-12-05 20:48:00.384267400 +0000
++++ b/drivers/usb/host/dwc2.c	2026-12-05 20:48:00.399077094 +0000
+@@ -7,6 +7,7 @@
+ #include <clk.h>
+ #include <cpu_func.h>
+ #include <dm.h>
++#include <env.h>
+ #include <errno.h>
+ #include <generic-phy.h>
+ #include <log.h>
+@@ -820,6 +821,52 @@
+ 	return ret;
+ }
+ 
++/*
++ * redox-rpi experiment uboot-r8152-diag: say why a bulk IN read failed.
++ * ret is -ETIMEDOUT (-110) when the channel did not halt within 2 s,
++ * -EAGAIN (-11) on a NAK or frame overrun halt, -EINVAL (-22) on a
++ * transaction, babble or data toggle error. Repeats of the same reason are
++ * counted and printed at 1, 2, 4, 8, ... to keep the screen readable.
++ * With the env variable dwc2_halt=1, a channel that is still enabled is
++ * halted and the data toggle is taken from the channel, so the next read
++ * does not reprogram a running channel.
++ */
++static void dwc2_rx_diag(struct dwc2_hc_regs *hc_regs, u8 *pid, int ret,
++			 int done, int len)
++{
++	static int last_ret;
++	static u32 last_hcint;
++	static unsigned int count;
++	u32 hcchar = readl(&hc_regs->hcchar);
++	u32 hcint = readl(&hc_regs->hcint);
++	const char *halt = "";
++
++	if ((hcchar & HCCHAR_CHENA) && env_get_yesno("dwc2_halt") == 1) {
++		setbits_le32(&hc_regs->hcchar, HCCHAR_CHDIS | HCCHAR_CHENA);
++		if (wait_for_bit_le32(&hc_regs->hcint, HCINTMSK_CHHLTD, true,
++				      100, false)) {
++			halt = " halt-fail";
++		} else {
++			halt = " halted";
++			*pid = FIELD_GET(TSIZ_SC_MC_PID_MASK,
++					 readl(&hc_regs->hctsiz));
++		}
++	}
++
++	if (ret == last_ret && hcint == last_hcint) {
++		count++;
++	} else {
++		last_ret = ret;
++		last_hcint = hcint;
++		count = 1;
++	}
++	if (count & (count - 1))
++		return;
++	printf("dwc2 rx: ret %d hcint %03x ch %s got %d/%d x%u%s\n", ret,
++	       hcint, (hcchar & HCCHAR_CHENA) ? "on" : "off", done, len,
++	       count, halt);
++}
++
+ int chunk_msg(struct dwc2_priv *priv, struct usb_device *dev,
+ 	      unsigned long pipe, u8 *pid, int in, void *buffer, int len)
+ {
+@@ -937,6 +984,9 @@
+ 	 */
+ 	} while (((done < len) && !stop_transfer) || complete_split);
+ 
++	if (ret && in && eptype == HCCHAR_EPTYPE_BULK)
++		dwc2_rx_diag(hc_regs, pid, ret, done, len);
++
+ 	writel(0, &hc_regs->hcintmsk);
+ 	writel(0xFFFFFFFF, &hc_regs->hcint);
+ 
+--- a/drivers/usb/eth/r8152.c	2026-12-05 20:48:00.385383824 +0000
++++ b/drivers/usb/eth/r8152.c	2026-12-05 20:48:00.399162963 +0000
+@@ -1127,6 +1127,7 @@
+ 
+ 	if (tp->version == RTL_VER_UNKNOWN)
+ 		debug("r8152 Unknown tcr version 0x%04x\n", tcr);
++	printf("r8152: tcr %04x version %d\n", tcr, tp->version);
+ }
+ 
+ static void r8152b_enable_fc(struct r8152 *tp)
