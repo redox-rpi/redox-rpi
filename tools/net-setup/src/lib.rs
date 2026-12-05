@@ -137,6 +137,16 @@ pub fn sections(text: &str) -> Vec<Section> {
 
 /// Writes the file readable by root only, through a new file renamed over
 /// the old one, so a cut write never leaves half a setup file.
+/// Wi-Fi on without IPv4 joins but never gets an address (#952): when
+/// wlan0 has no `ipv4` key or has it off, switching Wi-Fi on also sets
+/// DHCP. A static address stays as it is.
+pub fn needs_dhcp(text: &str) -> bool {
+    match sections(text).into_iter().find(|s| s.name == "wlan0") {
+        Some(s) => matches!(s.text("ipv4"), None | Some("off")),
+        None => true,
+    }
+}
+
 pub fn write_config(text: &str) -> io::Result<()> {
     let new = format!("{CONFIG}.new");
     let _ = fs::remove_file(&new);

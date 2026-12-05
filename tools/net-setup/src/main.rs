@@ -19,7 +19,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::process;
 
-use net_setup::{ask_hidden, check_wifi, edit, quote, read_config, sections, write_config, Section, CONFIG};
+use net_setup::{ask_hidden, check_wifi, edit, needs_dhcp, quote, read_config, sections, write_config, Section, CONFIG};
 
 const USAGE: &str = "usage: net-setup
        net-setup dhcp <iface>
@@ -63,7 +63,8 @@ fn main() {
             }
             (iface, set, remove)
         }
-        ["wifi", state @ ("on" | "off")] => ("wlan0", vec![("wifi", quote(state))], vec![]),
+        ["wifi", "off"] => ("wlan0", vec![("wifi", quote("off"))], vec![]),
+        ["wifi", "on"] => ("wlan0", with_dhcp(&old, vec![("wifi", quote("on"))]), vec![]),
         ["wifi"] => {
             let Some(ssid) = ask_hidden("net-setup: network name (not shown)") else {
                 fail("no input", 1)
@@ -73,7 +74,8 @@ fn main() {
             };
             check_wifi(ssid.as_bytes(), psk.as_bytes()).unwrap_or_else(|e| fail(&e, 2));
             println!("net-setup: network name {} bytes, passphrase {} bytes", ssid.len(), psk.len());
-            ("wlan0", vec![("wifi", quote("on")), ("ssid", quote(&ssid)), ("psk", quote(&psk))], vec![])
+            let set = vec![("wifi", quote("on")), ("ssid", quote(&ssid)), ("psk", quote(&psk))];
+            ("wlan0", with_dhcp(&old, set), vec![])
         }
         _ => fail(USAGE, 2),
     };
@@ -117,6 +119,15 @@ fn check_address(address: &str) -> Result<(), String> {
 }
 
 /// One line for a section; no network name or passphrase, only lengths.
+/// Switching Wi-Fi on also sets DHCP when wlan0 has no IPv4 (#952).
+fn with_dhcp<'a>(old: &str, mut set: Vec<(&'a str, String)>) -> Vec<(&'a str, String)> {
+    if needs_dhcp(old) {
+        println!("net-setup: wlan0 had no IPv4; DHCP switched on with Wi-Fi");
+        set.push(("ipv4", quote("dhcp")));
+    }
+    set
+}
+
 fn describe(s: &Section) -> String {
     let mut out = format!("{:<6} IPv4 ", s.name);
     match s.text("ipv4").unwrap_or("off") {
@@ -194,6 +205,20 @@ mod tests {
         assert!(check_ip("192.168.1.1").is_ok());
         assert!(!valid_iface("eth0]"));
         assert!(valid_iface("wlan0"));
+    }
+
+    #[test]
+    fn wifi_on_switches_dhcp_on() {
+        assert!(needs_dhcp(""));
+        assert!(needs_dhcp("[interface.eth0]\nipv4 = \"dhcp\"\n"));
+        assert!(needs_dhcp("[interface.wlan0]\nwifi = \"off\"\n"));
+        assert!(needs_dhcp("[interface.wlan0]\nipv4 = \"off\"\nwifi = \"off\"\n"));
+        assert!(!needs_dhcp("[interface.wlan0]\nipv4 = \"dhcp\"\n"));
+        assert!(!needs_dhcp("[interface.wlan0]\nipv4 = \"static\"\naddress = \"192.0.2.2/24\"\n"));
+        let old = "[interface.wlan0]\nwifi = \"off\"\n";
+        let new = edit(old, "wlan0", &with_dhcp(old, vec![("wifi", quote("on"))]), &[]);
+        let s = &sections(&new)[0];
+        assert_eq!((s.text("wifi"), s.text("ipv4")), (Some("on"), Some("dhcp")));
     }
 
     #[test]
