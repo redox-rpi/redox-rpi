@@ -73,7 +73,7 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   the Pi can show it; QEMU still passes the DMA test and the bench.
 - [`0073`](base/0073-rpi-fbd-screenshots-on-request-fbshot.patch)
   (branch `pi400-fbshot`): screenshots on request. `fbshot [file.ppm]`
-  (`config.toml`; it runs `/scheme/initfs/bin/rpi-fbd shot`) asks the
+  (a copy of `rpi-fbd` in `/usr/bin`, see `0075`) asks the
   running `rpi-fbd` for the buffer on screen as a PPM file (default
   `/tmp/fbshot.ppm`) and prints one line: size, the share of the most
   common colour and the number of colours. The Pi 400 and QEMU's `raspi4b`
@@ -87,6 +87,16 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   (1824x984 is 7 MiB, 1920x1200 9 MiB) never get DMA memory, however much
   is free, and fall back to CPU blits (`dumb buffer … in normal memory:
   Out of memory`).
+- [`0074`](base/0074-rpi-fbd-under-QUIET-keep-the-firmware-s-picture-unti.patch)
+  (quiet boot I5, #517): with `QUIET` set, a new framebuffer is not
+  cleared when the console sets its mode, and the first frame covers the
+  whole screen, so the login replaces the firmware picture without a black
+  frame. See [experiment `quiet-boot`](../quiet-boot/README.md).
+- [`0075`](base/0075-rpi-fbd-fbshot-as-a-copy-in-the-root-filesystem.patch)
+  (#883): `fbshot` is a copy of `rpi-fbd` in `/usr/bin`. It used to be a
+  script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
+  since base 0150 the initfs gives its file data back once the root
+  filesystem runs, so that path is gone after boot.
 
 ## What `rpi-fbd` does
 

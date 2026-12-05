@@ -19,8 +19,9 @@ or the experiment's README. QEMU results alone are not enough. Docs may
 go to `main` directly; everything else, scripts included, goes through a
 pull request (see [Merging](#merging)).
 
-On the shared build host, do not switch the branch of the shared clone:
-build a branch in a clone of your own.
+On the shared build host, build only in a clone of your own; where clones
+and scratch files go is in the
+[project management plan](docs/process/pmp.md#all-repositories).
 
 Release candidates and releases are built by one build agent only; see
 [docs/release-process.md](docs/release-process.md) for how to request one.
@@ -53,6 +54,10 @@ Release candidates and releases are built by one build agent only; see
      `patches/experiments/<name>/<component>/` with a README that states the
      idea and, once tested, the result. Experiments that did not help stay
      in the repository: say so in the README.
+   - A change to a default patch must not break an experiment. Run
+     `scripts/check-patches.sh` before and after your change: every
+     experiment that applied before and fails now is refreshed in the same
+     pull request.
 5. **Test.** Build with `scripts/build-image.sh` (it refuses uncommitted
    changes, so commit first) and run the tests that fit your change. Name
    the build ID in your results.
@@ -72,12 +77,18 @@ Release candidates and releases are built by one build agent only; see
   link a file).
 - **Topic pages** in [docs/topics/](docs/topics/README.md) say what works,
   what is in progress and what comes next, per topic. Update the page of
-  your topic in the same commit or pull request as your change.
-- **Labels:** `topic:<name>` for the topic, `needs:pi`, `needs:qemu`,
-  `needs:zero2w` or `needs:nothing` for the hardware, `in-progress` while
-  someone works on it. Release plans are milestones, for example
-  [v0.3.0](https://github.com/redox-rpi/redox-rpi/milestone/1).
-- **Pull requests** name their issue (`Fixes #12`), so it closes on merge.
+  your topic in the same commit or pull request as your change. When an
+  issue closes, it leaves **In progress** and **Next**: one line under
+  **State** if it added something, otherwise it goes.
+- **Labels:** `topic:<name>` for the topic, `needs:pi`, `needs:zero2w`,
+  `needs:qemu`, `needs:person` or `needs:nothing` for what a test needs,
+  `in-progress` while someone works on it. The full list is
+  [labels.yml](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml).
+  Each sprint is a [milestone](https://github.com/redox-rpi/redox-rpi/milestones)
+  named after its release.
+- **Pull requests** name their issue: `Fixes #12` when the change goes into
+  the default build, `Refs #12` when it only adds or changes an experiment
+  ([when an issue closes](docs/process/pmp.md#workflow)).
 
 ## Merging
 

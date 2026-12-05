@@ -1,0 +1,223 @@
+From e134a220d3204cf2e05802341f174b105277ec48 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 4 Dec 2026 12:13:25 +0000
+Subject: [PATCH] bcm2835-sdiod: read superframes; SET_SSID plus WPA2 keys is
+ link up
+
+Test 806 part B: after the join the firmware sent the next events as a
+superframe on the glom channel (3), which the driver logged and dropped,
+so the LINK event never arrived (no link within 20 s, keyed true).
+Superframes are now split into their event and data frames. As in
+brcmfmac (brcmf_is_linkup with the firmware supplicant), SET_SSID success
+plus PSK_SUP keyed also counts as link up.
+---
+ drivers/net/bcm2835-sdiod/src/sdpcm.rs   | 76 ++++++++++++++++++++++++
+ drivers/net/bcm2835-sdiod/src/station.rs | 10 +++-
+ drivers/net/bcm2835-sdiod/src/wifi.rs    | 34 +++++++++--
+ 3 files changed, 115 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+index 94d3827b..2796bef1 100644
+--- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
++++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+@@ -14,6 +14,11 @@ pub const BCDC_LEN: usize = 16;
+ pub const CHANNEL_CONTROL: u8 = 0;
+ pub const CHANNEL_EVENT: u8 = 1;
+ pub const CHANNEL_DATA: u8 = 2;
++/// Superframes: several event and data frames in one read ("glom").
++pub const CHANNEL_GLOM: u8 = 3;
++/// Flag in the channel byte of a glom descriptor, the frame with the
++/// subframe lengths that the firmware may send before a superframe.
++const GLOM_DESCRIPTOR: u8 = 0x80;
+ 
+ const BCDC_FLAG_ERROR: u32 = 0x01;
+ const BCDC_FLAG_SET: u32 = 0x02;
+@@ -73,6 +78,8 @@ pub struct Frame<'a> {
+     pub channel: u8,
+     /// Highest sequence number the firmware takes now.
+     pub max_seq: u8,
++    /// A glom descriptor (subframe lengths), not a superframe.
++    pub glom_descriptor: bool,
+     pub payload: &'a [u8],
+ }
+ 
+@@ -90,10 +97,34 @@ pub fn parse(frame: &[u8]) -> Result<Frame<'_>, String> {
+         seq: frame[4],
+         channel: frame[5] & 0x0f,
+         max_seq: frame[9],
++        glom_descriptor: frame[5] & GLOM_DESCRIPTOR != 0,
+         payload: &frame[offset..len],
+     })
+ }
+ 
++/// The subframes of a superframe's payload, each a whole SDPCM frame.
++///
++/// A superframe is a header on the glom channel followed by event and
++/// data frames, each with its own header and padded to an alignment the
++/// glom descriptor gives (brcmfmac `brcmf_sdio_rxglom`, DHD `sfdoff`).
++/// The descriptor is not needed: after each subframe the next one starts
++/// at the next 4-byte boundary where the length and its complement match;
++/// padding in between is skipped.
++pub fn subframes(payload: &[u8]) -> Vec<&[u8]> {
++    let mut frames = Vec::new();
++    let mut at = 0;
++    while at + HEADER_LEN <= payload.len() {
++        match frame_len(&payload[at..]) {
++            Some(len) if at + len <= payload.len() => {
++                frames.push(&payload[at..at + len]);
++                at = (at + len).next_multiple_of(4);
++            }
++            _ => at += 4,
++        }
++    }
++    frames
++}
++
+ #[derive(Debug, PartialEq, Eq)]
+ pub struct Reply<'a> {
+     pub cmd: u32,
+@@ -169,4 +200,49 @@ mod tests {
+         assert_eq!(frame_len(&[36, 0, 0, 0]), None);
+         assert_eq!(frame_len(&[8, 0, 0xf7, 0xff]), None);
+     }
++
++    fn frame(channel: u8, payload: &[u8]) -> Vec<u8> {
++        let len = HEADER_LEN + payload.len();
++        let mut f = (len as u16).to_le_bytes().to_vec();
++        f.extend_from_slice(&(!(len as u16)).to_le_bytes());
++        f.extend_from_slice(&[0, channel, 0, HEADER_LEN as u8, 0, 0x20, 0, 0]);
++        f.extend_from_slice(payload);
++        f
++    }
++
++    #[test]
++    fn superframe_with_two_subframes() {
++        // As in Test 806: a descriptor (two lengths), then the superframe
++        // with an event and a data frame, padded to 8 bytes.
++        let desc = frame(CHANNEL_GLOM | GLOM_DESCRIPTOR, &[40, 0, 32, 0]);
++        let d = parse(&desc).unwrap();
++        assert!(d.glom_descriptor);
++        assert_eq!(d.channel, CHANNEL_GLOM);
++        let event = frame(CHANNEL_EVENT, b"link event");
++        let data = frame(CHANNEL_DATA, b"dhcp");
++        let mut body = event.clone();
++        body.resize(event.len().next_multiple_of(8), 0);
++        body.extend_from_slice(&data);
++        body.resize(body.len().next_multiple_of(8), 0);
++        let sf = frame(CHANNEL_GLOM, &body);
++        let s = parse(&sf).unwrap();
++        assert!(!s.glom_descriptor);
++        assert_eq!(s.channel, CHANNEL_GLOM);
++        let subs = subframes(s.payload);
++        assert_eq!(subs.len(), 2);
++        let (a, b) = (parse(subs[0]).unwrap(), parse(subs[1]).unwrap());
++        assert_eq!((a.channel, a.payload), (CHANNEL_EVENT, &b"link event"[..]));
++        assert_eq!((b.channel, b.payload), (CHANNEL_DATA, &b"dhcp"[..]));
++        assert_eq!(a.max_seq, 0x20);
++    }
++
++    #[test]
++    fn superframe_junk_and_short_tail() {
++        assert!(subframes(&[]).is_empty());
++        assert!(subframes(&[0; 40]).is_empty());
++        // A header that claims more than is there is dropped.
++        let mut f = frame(CHANNEL_EVENT, &[1; 20]);
++        f.truncate(24);
++        assert!(subframes(&f).is_empty());
++    }
+ }
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index 09dcd1a3..11d629cb 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -209,11 +209,15 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
+ 
+     let mut link = false;
+     let mut keyed = psk.is_none();
++    // With the firmware supplicant, brcmfmac (brcmf_is_linkup) takes
++    // SET_SSID success plus PSK_SUP keyed as link up, without a LINK event.
++    let mut associated = false;
+     let result = control.wait_event(bus, Duration::from_secs(20), |e: &Event| {
+         match e.kind {
+             event::E_SET_SSID if e.status != event::STATUS_SUCCESS => {
+                 return Some(Err(format!("join failed: SET_SSID status {}", e.status)))
+             }
++            event::E_SET_SSID => associated = true,
+             event::E_LINK => {
+                 link = e.flags & event::LINK_UP != 0;
+                 println!(
+@@ -241,11 +245,15 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
+             }
+             _ => return None,
+         }
++        if !link && associated && keyed && psk.is_some() {
++            link = true;
++            println!("bcm2835-sdiod: link up (SET_SSID and WPA2 keys, no LINK event)");
++        }
+         (link && keyed).then_some(Ok(()))
+     })?;
+     match result {
+         Some(r) => r,
+-        None => Err(format!("no link within 20 s (link {link}, keyed {keyed})")),
++        None => Err(format!("no link within 20 s (link {link}, keyed {keyed}, associated {associated})")),
+     }
+ }
+ 
+diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
+index 349793cc..680f73d6 100644
+--- a/drivers/net/bcm2835-sdiod/src/wifi.rs
++++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
+@@ -321,12 +321,38 @@ impl Control {
+         }
+         while let Some(frame) = self.read_frame(bus)? {
+             let parsed = sdpcm::parse(&frame)?;
++            if parsed.channel != sdpcm::CHANNEL_GLOM {
++                self.take(parsed)?;
++                continue;
++            }
+             self.max_seq = parsed.max_seq;
+-            // A frame without payload only updates the credit (max_seq);
+-            // the firmware sends one right after it starts (#63).
+-            if parsed.payload.is_empty() {
++            // The descriptor only gives the subframe lengths; subframes()
++            // finds them without it.
++            if parsed.glom_descriptor {
+                 continue;
+             }
++            // A superframe: event and data frames read in one go (Test 806:
++            // the LINK event after a join came this way).
++            for sub in sdpcm::subframes(parsed.payload) {
++                match sdpcm::parse(sub) {
++                    Ok(f) if f.channel != sdpcm::CHANNEL_GLOM => self.take(f)?,
++                    Ok(f) => println!("bcm2835-sdiod: glom frame inside a superframe, {} bytes", f.payload.len()),
++                    Err(e) => println!("bcm2835-sdiod: superframe: {e}"),
++                }
++            }
++        }
++        Ok(true)
++    }
++
++    /// Handles one frame that is not a superframe.
++    fn take(&mut self, parsed: sdpcm::Frame<'_>) -> Result<(), String> {
++        self.max_seq = parsed.max_seq;
++        // A frame without payload only updates the credit (max_seq);
++        // the firmware sends one right after it starts (#63).
++        if parsed.payload.is_empty() {
++            return Ok(());
++        }
++        {
+             match parsed.channel {
+                 sdpcm::CHANNEL_CONTROL => {
+                     let reply = sdpcm::parse_reply(parsed.payload)?;
+@@ -352,7 +378,7 @@ impl Control {
+                 other => println!("bcm2835-sdiod: frame on channel {other}, {} bytes", parsed.payload.len()),
+             }
+         }
+-        Ok(true)
++        Ok(())
+     }
+ 
+     /// Reads one frame from function 2, or `None` when there is none.
+-- 
+2.53.0
+
