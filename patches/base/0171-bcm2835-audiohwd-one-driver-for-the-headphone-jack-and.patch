@@ -14,7 +14,7 @@ now). After boot plays audio= from the firmware command line
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- Cargo.lock                                    |  13 +-
+ Cargo.lock                                    |   8 +-
  Cargo.toml                                    |   2 +-
  Makefile                                      |   6 +-
  .../Cargo.toml                                |   4 +-
@@ -31,7 +31,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  drivers/audio/bcm2835-pwmaudiod/src/main.rs   | 754 ---------------
  init.initfs.d/40_drivers.target               |   2 +-
  ...od.service => 41_bcm2835-audiohwd.service} |   4 +-
- 17 files changed, 3119 insertions(+), 829 deletions(-)
+ 17 files changed, 3114 insertions(+), 829 deletions(-)
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/Cargo.toml (74%)
  create mode 100644 drivers/audio/bcm2835-audiohwd/src/choice.rs
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/src/dma.rs (75%)
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  rename init.initfs.d/{41_bcm2835-pwmaudiod.service => 41_bcm2835-audiohwd.service} (65%)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index e1f3d85d..b3bd6dc2 100644
+index e1f3d85d..8a4b822e 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -253,7 +253,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -91,25 +91,6 @@ index e1f3d85d..b3bd6dc2 100644
   "redox_syscall 0.9.5",
   "scheme-utils",
  ]
-@@ -681,6 +681,7 @@ name = "dhcpd"
- version = "0.0.0"
- dependencies = [
-  "fdt 0.2.0-alpha1",
-+ "redox_event",
-  "serde",
-  "toml",
- ]
-@@ -1125,6 +1126,10 @@ dependencies = [
-  "libc",
- ]
- 
-+[[package]]
-+name = "growfs"
-+version = "0.1.0"
-+
- [[package]]
- name = "hash32"
- version = "0.3.1"
 diff --git a/Cargo.toml b/Cargo.toml
 index 95bdbbf4..b3bc2157 100644
 --- a/Cargo.toml

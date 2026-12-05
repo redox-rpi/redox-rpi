@@ -5,7 +5,7 @@
 #
 # The driver binary stays in base (/usr/bin, base 0156); base patch 0157
 # took its start out of /usr/lib/init.d, and the package startup-sound
-# brings the units back. One driver, bcm2835-audiohwd (base 0164, #617),
+# brings the units back. One driver, bcm2835-audiohwd (base 0171, #617),
 # serves every output the board has: the headphone jack and HDMI, switched
 # at run time with `audio-output`.
 

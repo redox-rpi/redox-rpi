@@ -29,7 +29,7 @@ units out of base, so only this experiment starts them.
 
 ## Jack or HDMI
 
-Since #617 one driver, `bcm2835-audiohwd` (base `0164`), serves every
+Since #617 one driver, `bcm2835-audiohwd` (base `0171`), serves every
 output the board has: the headphone jack and HDMI on the 3B+, HDMI only on
 the Zero 2 W and the Pi 400. One output plays at a time:
 
@@ -55,7 +55,7 @@ in `/etc/startup-sound` switches it off (no file: on); on images with `/` in RAM
 that partition. It first restores the saved volume.
 
 It plays only when the driver says the sound can be heard: the `output`
-line of `/scheme/audiohw/stats` (base `0164`). Otherwise it writes one line and plays nothing:
+line of `/scheme/audiohw/stats` (base `0171`). Otherwise it writes one line and plays nothing:
 
 | Line | When |
 |---|---|

@@ -2,7 +2,7 @@
 
 **In `sound` since #617:** the HDMI code of this experiment's base patches
 `0001`-`0004` is the HDMI output of the one sound driver
-`bcm2835-audiohwd` (base `0164`), which the experiment `sound` starts on
+`bcm2835-audiohwd` (base `0171`), which the experiment `sound` starts on
 every board. The name `hdmi-audio` is still accepted and does nothing;
 `qemu-check.sh` stays here and checks an image built with `sound`. How to
 switch between the jack and HDMI is in

@@ -66,7 +66,7 @@ are enough; A3 and polish may follow in a later release.
   output can be heard, else it writes one line saying why it skipped.
 - **One driver for the jack and HDMI**
   ([#617](https://github.com/redox-rpi/redox-rpi/issues/617), v0.9.0,
-  base `0164`): `bcm2835-audiohwd` replaces `bcm2835-pwmaudiod` and
+  base `0171`): `bcm2835-audiohwd` replaces `bcm2835-pwmaudiod` and
   `bcm2835-hdmiaudiod`. It sets up every output the board has at start
   (jack and HDMI on the 3B+, HDMI only on the Zero 2 W and the Pi 400)
   and switches at run time: `sudo audio-output jack` or `hdmi`
