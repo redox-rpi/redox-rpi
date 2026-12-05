@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 29 Oct 2026 10:48:13 +0100
+Subject: [PATCH] dwc2d: list the USB devices in /scheme/usb.dwc2/devices
+
+Each device's address, hub port, IDs, class, USB version, speed and
+interfaces, one line per device, read-only, for lsusb. Updated after the
+boot enumeration, after the boot wait for late devices (the LAN7800 of
+the 3B+) and after each hotplug scan with a change.
+
+Refs redox-rpi/redox-rpi#35
+
+Rebased on #794, #527 and #70. The device list is served from a thread
+with a 64 KiB stack, like dwc2d's other helper threads (#798).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/dwc2d/src/aside.rs     |   2 +-
+ drivers/usb/dwc2d/src/enumerate.rs |  25 ++++
+ drivers/usb/dwc2d/src/main.rs      |  11 +-
+ drivers/usb/dwc2d/src/usbinfo.rs   | 192 +++++++++++++++++++++++++++++
+ 4 files changed, 228 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/usbinfo.rs
+
+diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
+index 21b74a60..ff5833b1 100644
+--- a/drivers/usb/dwc2d/src/aside.rs
++++ b/drivers/usb/dwc2d/src/aside.rs
+@@ -22,7 +22,7 @@ use inputd::ProducerHandle;
+ /// Stack of the helper threads: they only pass events on and read small
+ /// files. The default of 2 MiB added 2 MB to dwc2d with each keyboard or
+ /// mouse (#798).
+-const THREAD_STACK: usize = 64 * 1024;
++pub const THREAD_STACK: usize = 64 * 1024;
+ 
+ /// Events held while inputd does not take them; more are dropped.
+ const INPUT_QUEUE: usize = 256;
+diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
+index 992254d6..be905310 100644
+--- a/drivers/usb/dwc2d/src/enumerate.rs
++++ b/drivers/usb/dwc2d/src/enumerate.rs
+@@ -53,6 +53,11 @@ pub struct Device {
+     /// Hub address and port the device is plugged into; `None` on the root
+     /// port.
+     pub parent: Option<(u8, u16)>,
++    /// USB version from the device descriptor, e.g. 0x0200.
++    pub usb: u16,
++    /// Class, subclass and protocol of each interface of the first
++    /// configuration.
++    pub interfaces: Vec<(u8, u8, u8)>,
+ }
+ 
+ /// A configured hub, for rescanning its ports.
+@@ -276,6 +281,8 @@ impl Bus {
+             depth,
+             tt,
+             parent,
++            usb: u16::from_le_bytes([d[2], d[3]]),
++            interfaces: Vec::new(),
+         };
+         println!(
+             "dwc2d: {indent}address {}: {:04x}:{:04x}, USB {:x}.{:02x}, class {:#04x}, {:?} speed",
+@@ -286,6 +293,9 @@ impl Bus {
+ 
+         let config = self.request(address, max_packet, speed, 0x80, REQ_GET_DESCRIPTOR, u16::from(DESC_CONFIGURATION) << 8, 0, 512)?;
+         print_configuration(&indent, &config);
++        if let Some(device) = self.devices.iter_mut().rfind(|d| d.address == address) {
++            device.interfaces = interfaces(&config);
++        }
+ 
+         if class == CLASS_HUB && depth < MAX_HUB_DEPTH {
+             let configuration = config.get(5).copied().unwrap_or(1);
+@@ -579,6 +589,21 @@ impl Bus {
+     }
+ }
+ 
++/// Class, subclass and protocol of each interface descriptor (alternate
++/// setting 0) in a configuration.
++fn interfaces(config: &[u8]) -> Vec<(u8, u8, u8)> {
++    let mut found = Vec::new();
++    let mut pos = 0;
++    while pos + 2 <= config.len() && config[pos] >= 2 {
++        let desc = &config[pos..(pos + config[pos] as usize).min(config.len())];
++        if desc[1] == 4 && desc.len() >= 9 && desc[3] == 0 {
++            found.push((desc[5], desc[6], desc[7]));
++        }
++        pos += desc.len();
++    }
++    found
++}
++
+ fn print_configuration(indent: &str, config: &[u8]) {
+     let mut pos = 0;
+     while pos + 2 <= config.len() && config[pos] >= 2 {
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 6f2f54a1..dfc0be0b 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -4,7 +4,8 @@
+ //! Brings up the controller, enumerates the devices behind the root port and
+ //! hubs, and runs network adapters (CDC Ethernet, LAN7800, RTL8152/8153), a boot
+ //! protocol keyboards, mice and gamepads directly in this process (several at
+-//! once, see inputs.rs). It does not offer the USB scheme to class drivers yet.
++//! once, see inputs.rs). It does not offer the USB scheme to class drivers yet;
++//! `/scheme/usb.dwc2/devices` lists what it found, for `lsusb` (`usbinfo.rs`).
+ 
+ use std::fs::{File, OpenOptions};
+ use std::io::{Read, Write};
+@@ -28,6 +29,7 @@ mod mouse;
+ mod regs;
+ mod rtl8152;
+ mod serial;
++mod usbinfo;
+ 
+ use driver_network::{NetworkAdapter, NetworkScheme};
+ use dwc2::Dwc2;
+@@ -600,6 +602,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         let changes = bus.scan();
+         boot_probe(&mut bus, &mut net, &mut inputs, changes.added);
+     }
++    // The LAN7800 of the 3B+ comes in this wait, after the list was first
++    // written: write it again (#35).
++    usbinfo::set(&bus.devices);
+     net.refresh_links(&mut bus);
+     println!("dwc2d: devices ready after {} ms", boot_start.elapsed().as_millis());
+     // The network stack keeps the address of the adapter it starts with.
+@@ -771,6 +776,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let mut changes = bus.scan();
+                 wake.part(1, t.elapsed());
+                 changes.removed.extend(cycled);
++                if !changes.added.is_empty() || !changes.removed.is_empty() {
++                    usbinfo::set(&bus.devices);
++                }
+                 let net = scheme.adapter_mut();
+                 for &address in &changes.removed {
+                     net.remove(address);
+@@ -857,6 +865,7 @@ fn start_bus(hc: &mut Dwc2, socket: bool) -> Bus {
+         let err = match bus.enumerate_root() {
+             Ok(()) => {
+                 println!("dwc2d: {} device(s) enumerated", bus.devices.len());
++                usbinfo::set(&bus.devices);
+                 return bus;
+             }
+             Err(err) => err,
+diff --git a/drivers/usb/dwc2d/src/usbinfo.rs b/drivers/usb/dwc2d/src/usbinfo.rs
+new file mode 100644
+index 00000000..3be98434
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/usbinfo.rs
+@@ -0,0 +1,192 @@
++//! `/scheme/usb.dwc2/devices`: the devices found during enumeration, for
++//! `lsusb`. Read-only, one line per device:
++//!
++//! ```text
++//! address hub port vendor product class usb speed interfaces
++//! 2 1 1 0424 7800 ff 0210 high ff.00.ff
++//! ```
++//!
++//! `hub` and `port` are 0 for the device on the root port. Numbers are
++//! hexadecimal except address, hub and port; `interfaces` lists class,
++//! subclass and protocol of each interface, separated by commas, or `-`.
++//!
++//! `set` replaces the list after the boot enumeration and after each
++//! hotplug scan that found a change; the first call starts the scheme.
++
++use std::fmt::Write as _;
++use std::sync::{Arc, Mutex, OnceLock};
++use std::thread;
++
++use redox_scheme::scheme::{register_sync_scheme, SchemeSync};
++use redox_scheme::{CallerCtx, OpenResult, Socket};
++use scheme_utils::{Blocking, FpathWriter, HandleMap};
++use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
++use syscall::error::{Error, Result, EACCES, EBADF, EISDIR, ENOENT, ENOTDIR, EROFS};
++use syscall::schemev2::NewFdFlags;
++use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
++
++use crate::dwc2::Speed;
++use crate::enumerate::Device;
++
++const SCHEME: &str = "usb.dwc2";
++
++static DEVICES: OnceLock<Arc<Mutex<String>>> = OnceLock::new();
++
++/// Replaces the device list; the first call starts serving it from its own
++/// thread.
++pub fn set(devices: &[Device]) {
++    let text = format(devices);
++    if let Some(shared) = DEVICES.get() {
++        *shared.lock().unwrap() = text;
++        return;
++    }
++    let shared = Arc::new(Mutex::new(text));
++    let _ = DEVICES.set(shared.clone());
++    // A small stack, like dwc2d's other helper threads (#798).
++    let _ = thread::Builder::new().name("dwc2d-usbinfo".into()).stack_size(crate::aside::THREAD_STACK).spawn(move || {
++        let socket = match Socket::create() {
++            Ok(socket) => socket,
++            Err(err) => return eprintln!("dwc2d: cannot create the {SCHEME} scheme: {err}"),
++        };
++        let mut scheme = InfoScheme {
++            devices: shared,
++            handles: HandleMap::new(),
++        };
++        if let Err(err) = register_sync_scheme(&socket, SCHEME, &mut scheme) {
++            return eprintln!("dwc2d: cannot register the {SCHEME} scheme: {err}");
++        }
++        let handler = Blocking::new(Box::new(socket), 16);
++        if let Err(err) = handler.process_requests_blocking(scheme) {
++            eprintln!("dwc2d: {SCHEME} scheme failed: {err}");
++        }
++    });
++}
++
++fn format(devices: &[Device]) -> String {
++    let mut text = String::new();
++    for device in devices {
++        let (hub, port) = device.parent.unwrap_or((0, 0));
++        let speed = match device.speed {
++            Speed::High => "high",
++            Speed::Full => "full",
++            Speed::Low => "low",
++        };
++        let interfaces: Vec<String> = device
++            .interfaces
++            .iter()
++            .map(|(class, subclass, protocol)| format!("{class:02x}.{subclass:02x}.{protocol:02x}"))
++            .collect();
++        let interfaces = if interfaces.is_empty() { "-".to_string() } else { interfaces.join(",") };
++        let _ = writeln!(
++            text,
++            "{} {hub} {port} {:04x} {:04x} {:02x} {:04x} {speed} {interfaces}",
++            device.address, device.vendor, device.product, device.class, device.usb
++        );
++    }
++    text
++}
++
++enum Handle {
++    Root,
++    Dir,
++    /// The list as it was when the file was opened.
++    File(Vec<u8>),
++}
++
++struct InfoScheme {
++    devices: Arc<Mutex<String>>,
++    handles: HandleMap<Handle>,
++}
++
++impl SchemeSync for InfoScheme {
++    fn scheme_root(&mut self) -> Result<usize> {
++        Ok(self.handles.insert(Handle::Root))
++    }
++
++    fn openat(
++        &mut self,
++        dirfd: usize,
++        path: &str,
++        flags: usize,
++        _fcntl_flags: u32,
++        _ctx: &CallerCtx,
++    ) -> Result<OpenResult> {
++        if !matches!(self.handles.get(dirfd)?, Handle::Root) {
++            return Err(Error::new(EACCES));
++        }
++        let handle = match path.trim_matches('/') {
++            "" => Handle::Dir,
++            "devices" if flags & O_WRONLY != 0 => return Err(Error::new(EROFS)),
++            "devices" => Handle::File(self.devices.lock().unwrap().clone().into_bytes()),
++            _ => return Err(Error::new(ENOENT)),
++        };
++        Ok(OpenResult::ThisScheme {
++            number: self.handles.insert(handle),
++            flags: NewFdFlags::POSITIONED,
++        })
++    }
++
++    fn read(
++        &mut self,
++        id: usize,
++        buf: &mut [u8],
++        offset: u64,
++        _fcntl_flags: u32,
++        _ctx: &CallerCtx,
++    ) -> Result<usize> {
++        let Handle::File(data) = self.handles.get(id)? else {
++            return Err(Error::new(EISDIR));
++        };
++        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
++        let len = buf.len().min(data.len() - start);
++        buf[..len].copy_from_slice(&data[start..start + len]);
++        Ok(len)
++    }
++
++    fn getdents<'buf>(
++        &mut self,
++        id: usize,
++        mut buf: DirentBuf<&'buf mut [u8]>,
++        opaque_offset: u64,
++    ) -> Result<DirentBuf<&'buf mut [u8]>> {
++        if !matches!(self.handles.get(id)?, Handle::Dir) {
++            return Err(Error::new(ENOTDIR));
++        }
++        if opaque_offset == 0 {
++            buf.entry(DirEntry {
++                inode: 0,
++                name: "devices",
++                kind: DirentKind::Regular,
++                next_opaque_id: 1,
++            })?;
++        }
++        Ok(buf)
++    }
++
++    fn fstat(&mut self, id: usize, stat: &mut syscall::Stat, _ctx: &CallerCtx) -> Result<()> {
++        match self.handles.get(id)? {
++            Handle::File(data) => {
++                stat.st_mode = 0o444 | MODE_FILE;
++                stat.st_size = data.len() as u64;
++            }
++            Handle::Dir | Handle::Root => stat.st_mode = 0o555 | MODE_DIR,
++        }
++        Ok(())
++    }
++
++    fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
++        match self.handles.get(id)? {
++            Handle::File(data) => Ok(data.len() as u64),
++            _ => Ok(0),
++        }
++    }
++
++    fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
++        self.handles.get(id).map_err(|_| Error::new(EBADF))?;
++        FpathWriter::with(buf, SCHEME, |_| Ok(()))
++    }
++
++    fn on_close(&mut self, id: usize) {
++        self.handles.remove(id);
++    }
++}

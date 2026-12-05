@@ -76,10 +76,10 @@ index e405d554..3e007eae 100644
  pub fn link(bus: &mut Bus, f: &Lan78xxFunction) -> Result<bool, Error> {
      Regs { bus, f }.link()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index a775ec2e..13dc3c79 100644
+index 78c0c2dc..51b70e47 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -561,6 +561,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -563,6 +563,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      let boot_start = Instant::now();
      let mut hc = Dwc2::new(base);
      println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());

@@ -98,10 +98,10 @@ index 3968cdb8..e405d554 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6f2f54a1..a775ec2e 100644
+index b74b2ca5..78c0c2dc 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -150,10 +150,16 @@ impl UsbNet {
+@@ -152,10 +152,16 @@ impl UsbNet {
                      // The LAN7800 sets flow control from what the link
                      // partner advertised this time (#661).
                      let flow = match adapter {
@@ -122,7 +122,7 @@ index 6f2f54a1..a775ec2e 100644
                          _ => String::new(),
                      };
                      println!("dwc2d: link {state} on the {name} at address {address}{flow}");
-@@ -491,6 +497,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+@@ -493,6 +499,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
  /// While this file exists, dwc2d prints what goes through serial ports.
  const SERIAL_LOG: &str = "/tmp/dwc2d-serial-log";
@@ -143,7 +143,7 @@ index 6f2f54a1..a775ec2e 100644
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
  /// How long to wait for a device on a root port that is a USB socket (see
-@@ -731,6 +751,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -733,6 +753,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();

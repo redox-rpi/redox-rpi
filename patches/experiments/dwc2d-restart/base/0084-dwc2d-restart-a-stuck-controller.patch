@@ -161,10 +161,10 @@ index 518350d4..d8acf91e 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index a55f6b73..04c68147 100644
+index eb5e2d21..82fda0af 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
-@@ -116,8 +116,14 @@ pub struct Bus {
+@@ -121,8 +121,14 @@ pub struct Bus {
      failed: HashSet<Option<(u8, u16)>>,
      /// Retries left for a failed port (see [`ATTACH_RETRIES`]).
      retries: HashMap<Option<(u8, u16)>, u8>,
@@ -179,7 +179,7 @@ index a55f6b73..04c68147 100644
  impl Bus {
      pub fn new(hc: &Dwc2) -> Self {
          Self {
-@@ -130,9 +136,35 @@ impl Bus {
+@@ -135,9 +141,35 @@ impl Bus {
              hubs: Vec::new(),
              failed: HashSet::new(),
              retries: HashMap::new(),
@@ -215,7 +215,7 @@ index a55f6b73..04c68147 100644
      /// The lowest address no device uses.
      fn free_address(&self) -> Result<u8, Error> {
          (1..=127)
-@@ -169,7 +201,10 @@ impl Bus {
+@@ -174,7 +206,10 @@ impl Bus {
                  &mut self.setup,
                  &mut self.data,
              ) {
@@ -227,7 +227,7 @@ index a55f6b73..04c68147 100644
                  // HID SET_IDLE (class request 0x0A to an interface): the HID
                  // spec lets a device stall it when it does not support idle
                  // rates. That is its answer, not an error: no retry, no line.
-@@ -181,6 +216,11 @@ impl Bus {
+@@ -186,6 +221,11 @@ impl Bus {
                      delay(Duration::from_millis(10));
                  }
                  Err(err) => {
@@ -239,7 +239,7 @@ index a55f6b73..04c68147 100644
                      println!(
                          "dwc2d: request {:02x?} to address {address} (max packet {max_packet}, {speed:?} speed) failed: {err:?}",
                          *self.setup
-@@ -520,6 +560,11 @@ impl Bus {
+@@ -530,6 +570,11 @@ impl Bus {
  
      /// Leave the root port alone until its device is unplugged: it failed
      /// to enumerate.
@@ -251,7 +251,7 @@ index a55f6b73..04c68147 100644
      pub fn give_up_root(&mut self) {
          self.failed.insert(None);
      }
-@@ -576,7 +621,7 @@ impl Bus {
+@@ -586,7 +631,7 @@ impl Bus {
          hubs.sort_by_key(|h| h.depth);
          for hub in hubs {
              for port in 1..=hub.ports {
@@ -261,10 +261,10 @@ index a55f6b73..04c68147 100644
                  }
                  if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index f283fb27..7f1ad9bc 100644
+index 26cea79d..7c0452cf 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -484,6 +484,11 @@ impl Timer {
+@@ -486,6 +486,11 @@ impl Timer {
  /// reads on the LAN7800, a few control transfers each (#126).
  const LINK_INTERVAL: Duration = Duration::from_secs(5);
  
@@ -276,7 +276,7 @@ index f283fb27..7f1ad9bc 100644
  /// How often to look for devices plugged in or removed.
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
-@@ -658,6 +663,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -660,6 +665,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      if !inputs.is_empty() || irq_file.is_none() {
          timer.arm(Duration::ZERO);
      }
@@ -285,7 +285,7 @@ index f283fb27..7f1ad9bc 100644
      let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
      events
          .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
-@@ -755,11 +762,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -757,11 +764,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  hotplug.fired();
                  usbdiag::step("scan");
                  let mut cycled = Vec::new();
@@ -301,7 +301,7 @@ index f283fb27..7f1ad9bc 100644
                          "network" => net.active.and_then(|a| bus.port_of(a)),
                          "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
                          "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
-@@ -786,14 +797,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -788,14 +799,46 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }
@@ -346,9 +346,9 @@ index f283fb27..7f1ad9bc 100644
 +                        Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
 +                    }
 +                }
-                 let net = scheme.adapter_mut();
-                 for &address in &changes.removed {
-                     net.remove(address);
+                 if !changes.added.is_empty() || !changes.removed.is_empty() {
+                     usbinfo::set(&bus.devices);
+                 }
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
 index 54825659..517a9071 100644
 --- a/drivers/usb/dwc2d/src/regs.rs

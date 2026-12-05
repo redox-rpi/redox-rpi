@@ -12,10 +12,10 @@ per adapter: its kind, bus address, link and whether it is in use.
  2 files changed, 26 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index f4f24c78..8ac6daf8 100644
+index 892fc216..449a4c54 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -260,6 +260,23 @@ impl NetworkAdapter for UsbNet {
+@@ -262,6 +262,23 @@ impl NetworkAdapter for UsbNet {
      }
  
      /// Kept for the event loop, which has the bus to program the adapter.
