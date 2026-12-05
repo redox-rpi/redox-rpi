@@ -12,9 +12,10 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
   on another CPU, where it does not end the interrupt: the CPU that took
   it lost its timer and IPIs, and the Pi 400 hung (row 411, #306). Also
   fixes `irq_disable`, which disabled every enabled line of the word.
-- `base/0001`: `dwc2d`, `bcm2835-sdhostd` and `bcm2835-pwmaudiod` exit on
-  the BCM2711, where the card is on EMMC2, USB is behind PCIe and the PWM
-  audio block is not set up yet.
+- `base/0001`: `dwc2d` and `bcm2835-sdhostd` exit on the BCM2711, where
+  the card is on EMMC2 and USB is behind PCIe. The sound driver
+  `bcm2835-audiohwd` needs nothing here: on the BCM2711 it offers HDMI
+  only (#617).
 - `base/0021`: a control transfer in `xhcid` times out after 5 s (as in
   Linux), stops endpoint 0 and returns `ETIMEDOUT`. Before, a mouse whose
   request never completed held up every other USB device, the built-in

@@ -1,5 +1,5 @@
 //! Live view of the audio driver's counters: reads `/scheme/audiohw/stats`
-//! (`bcm2835-hdmiaudiod` or `bcm2835-pwmaudiod`) every interval and prints
+//! (`bcm2835-audiohwd`, jack or HDMI) every interval and prints
 //! one line with the rate and how much each counter grew (#565).
 //!
 //! ```text
@@ -67,11 +67,11 @@ fn parse(text: &str) -> BTreeMap<String, f64> {
     map
 }
 
-/// The text keys worth one header line (`mode`, `port`).
+/// The text keys worth one header line (`selected`, `mode`, `port`).
 fn header(text: &str) -> String {
     let mut parts = Vec::new();
     for line in text.lines() {
-        for key in ["mode", "port"] {
+        for key in ["selected", "mode", "port"] {
             if let Some(rest) = line.strip_prefix(key).and_then(|r| r.strip_prefix(' ')) {
                 parts.push(format!("{key} {rest}"));
             }
