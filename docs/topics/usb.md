@@ -83,6 +83,14 @@
   has its own inputd handle, so each pad gets its own controller id.
   QEMU's raspi4b has no USB: the check is the build, the boot to login
   and the parser's host tests. Person test with a pad on the Pi 400.
+- [#947](https://github.com/redox-rpi/redox-rpi/issues/947) a pad that
+  reports on every poll (DragonRise 0079:0011) kept its `usbhidd` busy in
+  the 1 ms spin, and a mouse on the same hub got no data. Base `0176`: a
+  pad's loop sleeps for its endpoint's interval (at least 4 ms) and skips
+  unchanged reports; keyboards and mice keep their loop. No SET_IDLE for
+  pads (#710). Branch
+  [`usbhid-idle-947`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-idle-947).
+  Person test with pad, mouse and keyboard on the Pi 400.
 - [#50](https://github.com/redox-rpi/redox-rpi/issues/50) USB serial
   adapters (CDC-ACM, FTDI, CP210x, CH340: Zigbee/Thread sticks, Arduino),
   branch [`usb-serial`](https://github.com/redox-rpi/redox-rpi/tree/usb-serial)
