@@ -2,8 +2,8 @@
 # Check several USB keyboards and pointers at once in dwc2d (base 0160,
 # #450) in QEMU: two keyboards, a mouse and a tablet behind QEMU's hub, each
 # on a host channel of its own; typing and pointer events with all of them
-# plugged in; unplugging one frees its channel for the next device; a sixth
-# input function is left out (five channels, 3 to 7).
+# plugged in; unplugging one frees its channel for the next device; a fifth
+# input function is left out (four channels, 3 to 6; 7 is for USB serial).
 #
 # QEMU sends keys to one keyboard of its choice, so which keyboard typed is
 # shown by unplugging: after the second keyboard goes, the first one types,
@@ -151,7 +151,7 @@ echo "== at boot: two keyboards, a mouse, a tablet"
 check "two keyboards" bash -c "[ \$(tr -d '\r' < '$log' | grep -acE 'dwc2d: keyboard at address [0-9]+ polls on channel') -eq 2 ]"
 check "two pointers" bash -c "[ \$(tr -d '\r' < '$log' | grep -acE 'dwc2d: mouse at address [0-9]+ polls on channel') -eq 2 ]"
 channels=$(tr -d '\r' < "$log" | grep -aoE "polls on channel [0-9]" | grep -oE "[0-9]$" | sort)
-check "four different channels from 3 to 7" bash -c "[ \"\$(echo '$channels' | sort -u | grep -cE '^[3-7]$')\" -eq 4 ]"
+check "four different channels from 3 to 6" bash -c "[ \"\$(echo '$channels' | sort -u | grep -cE '^[3-6]$')\" -eq 4 ]"
 tr -d '\r' < "$log" | grep -aE "polls on channel" | sed 's/^/      /'
 
 # devshd starts right after the network (#217), before the console's login
@@ -193,14 +193,12 @@ sleep 2
 check "third keyboard types" typed multi-third
 
 echo "== fill the pool"
-# In use: keyboard 3, mouse, tablet. Two more fit, the sixth function does not.
+# In use: keyboard 3, mouse, tablet. One more fits, the fifth function does not.
 monitor "device_add usb-mouse,id=mouse2" > /dev/null
 sleep 6
-monitor "device_add usb-kbd,id=kbd4" > /dev/null
-sleep 6
 n=$(count "left out: no free channel")
-monitor "device_add usb-kbd,id=kbd5" > /dev/null
-check "sixth function left out" wait_more "left out: no free channel" 15 "$n"
+monitor "device_add usb-kbd,id=kbd4" > /dev/null
+check "fifth function left out" wait_more "left out: no free channel" 15 "$n"
 mouse_set "QEMU USB Mouse"
 n=$(count "dwc2d: mouse: move by")
 monitor "mouse_move -20 -10" > /dev/null
