@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Thu, 3 Dec 2026 23:02:45 +0000
+Subject: [PATCH] usbhidd: joysticks and gamepads through the dwc2d report
+ parser (#887)
+
+On the Pi 400, USB input goes through xhcid and usbhidd, not dwc2d.
+usbhidd sent controller events only for fields in a GamePad collection
+and passed raw values on. Pads that report as Joystick (many cheap
+ones, e.g. the DragonRise 0079:0006) sent nothing, and there was no
+dead zone and no mapping for pads with odd descriptors.
+
+usbhidd now includes dwc2d's hidreport.rs (#320) as a module. A
+device whose top-level collection is Joystick or GamePad gets a Pad
+from it, with the VID:PID quirk table applied, and each report goes
+through Pad::update: sticks scaled for SDL (Y negated) with the dead
+zone, buttons mapped to orbclient's, the D-pad from the hat or the
+cross. The descriptor summary and the first raw report are logged,
+as in dwc2d. The rehid path is kept for pads hidreport cannot parse,
+and it now also takes Joystick collections.
+
+hidreport.rs: the D-pad loop uses iter().copied(), so the file also
+builds as edition 2018 (usbhidd).
+
+inputd already gives each producer handle its own controller id, and
+each usbhidd process has its own handle, so two pads get two ids.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/input/usbhidd/src/main.rs  | 52 +++++++++++++++++++++++++++++-
+ drivers/usb/dwc2d/src/hidreport.rs |  2 +-
+ 2 files changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/usbhidd/src/main.rs b/drivers/input/usbhidd/src/main.rs
+index 7ac4ffc4..5b9c4c33 100644
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -16,6 +16,12 @@ use xhcid_interface::{
+ use crate::descs::HidDescriptor;
+ 
+ mod descs;
++// Joysticks and gamepads: the same report parser and button mapping as
++// dwc2d on the Pi 3 and Zero (#320), so a pad behaves the same on the
++// Pi 400 (#887). It is one file with no other dependencies.
++#[allow(dead_code)]
++#[path = "../../../usb/dwc2d/src/hidreport.rs"]
++mod hidreport;
+ mod overrides;
+ mod reqs;
+ 
+@@ -358,6 +364,24 @@ fn main() -> Result<()> {
+     let mut handler =
+         ReportHandler::new(&report_desc_bytes).expect("failed to parse report descriptor");
+ 
++    // A joystick or gamepad (the usage of its top-level collection) goes
++    // through hidreport: Joystick-usage pads (many cheap ones, such as the
++    // DragonRise 0079:0006) count too, sticks get a dead zone, Y is
++    // negated as SDL expects, and pads whose descriptor lists the wrong
++    // usages are mapped by VID:PID.
++    let mut pad = hidreport::PadLayout::parse(&report_desc_bytes).map(|layout| {
++        let layout = layout.with_quirks(desc.vendor, desc.product);
++        log::info!(
++            "{:04x}:{:04x} interface {}: {}",
++            desc.vendor,
++            desc.product,
++            interface_num,
++            layout.describe()
++        );
++        hidreport::Pad::new(layout)
++    });
++    let mut pad_first_report = true;
++
+     let report_len = match endp_int_in_opt {
+         Some((_endp_num, endp_desc)) => endp_desc.max_packet_size as usize,
+         None => handler.total_byte_length as usize,
+@@ -459,6 +483,24 @@ fn main() -> Result<()> {
+             .context("failed to get report")?;
+         }
+ 
++        if let Some(pad) = &mut pad {
++            if pad_first_report {
++                // The resting values, to see what a new pad sends.
++                log::info!("first pad report {:02x?}", report_buffer);
++                pad_first_report = false;
++            }
++            for event in pad.update(&report_buffer) {
++                match event {
++                    hidreport::PadEvent::Axis(axis, value) => {
++                        send_gamepad_axis(&mut display, axis, i64::from(value))
++                    }
++                    hidreport::PadEvent::Button(button, pressed) => {
++                        send_gamepad_button(&mut display, button, pressed)
++                    }
++                }
++            }
++        }
++
+         let mut mouse_pos = last_mouse_pos;
+         let mut mouse_dx = 0i32;
+         let mut mouse_dy = 0i32;
+@@ -475,7 +517,10 @@ fn main() -> Result<()> {
+                         match UsagePage::from_repr(usage.usage_page.into()) {
+                             Some(UsagePage::GenericDesktop) => {
+                                 match GenericDesktopUsage::from_repr(usage.usage_id.into()) {
+-                                    Some(GenericDesktopUsage::GamePad) => {
++                                    Some(
++                                        GenericDesktopUsage::GamePad
++                                        | GenericDesktopUsage::Joystick,
++                                    ) => {
+                                         gamepad = true;
+                                     }
+                                     _ => {}
+@@ -493,6 +538,11 @@ fn main() -> Result<()> {
+                 );
+             }
+ 
++            // Pad values were sent from the whole report above.
++            if gamepad && pad.is_some() {
++                continue;
++            }
++
+             // Special handling for gamepad
+             //TODO: make this more generic
+             if gamepad {
+diff --git a/drivers/usb/dwc2d/src/hidreport.rs b/drivers/usb/dwc2d/src/hidreport.rs
+index 1c3e63bd..726b3a4b 100644
+--- a/drivers/usb/dwc2d/src/hidreport.rs
++++ b/drivers/usb/dwc2d/src/hidreport.rs
+@@ -450,7 +450,7 @@ impl Pad {
+         dpad[1] |= down;
+         dpad[2] |= right;
+         dpad[3] |= left;
+-        for (n, button) in [DPAD_UP, DPAD_DOWN, DPAD_RIGHT, DPAD_LEFT].into_iter().enumerate() {
++        for (n, button) in [DPAD_UP, DPAD_DOWN, DPAD_RIGHT, DPAD_LEFT].iter().copied().enumerate() {
+             if dpad[n] != self.dpad[n] {
+                 events.push(PadEvent::Button(button, dpad[n]));
+             }
+-- 
+2.53.0
+

@@ -1,8 +1,7 @@
-From 5c2e6dc841ce6c9d5c9beb9ada65fcfbd6ff73dc Mon Sep 17 00:00:00 2001
+From c65b3c93ba54a97a68a8a54053de0fa57b1a9e3e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 22 Nov 2026 16:54:46 +0000
-Subject: [PATCH 100/101] driver-network: a stats file with the driver's
- counters
+Subject: [PATCH] driver-network: a stats file with the driver's counters
 
 A network driver can give counters for diagnosis through a new optional
 NetworkAdapter::stats(): one name value per line, read from the
@@ -14,7 +13,7 @@ does not exist (ENOENT).
  1 file changed, 68 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
-index cf214d4..a61472e 100644
+index cf214d4b..a61472eb 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
 @@ -8,7 +8,9 @@ use scheme_utils::{

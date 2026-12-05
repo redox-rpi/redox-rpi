@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 3378681..d4d4975 100644
+index f8a8ac4a..014b6427 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -847,6 +847,14 @@ impl LinkDevice for EthernetLink {
@@ -35,6 +35,3 @@ index 3378681..d4d4975 100644
          if let Err(err) = file.write(&list) {
              warn!("Failed to set the multicast list on link {}: {}", self.name, err);
          }
--- 
-2.53.0
-

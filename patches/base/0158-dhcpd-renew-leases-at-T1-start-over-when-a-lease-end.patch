@@ -1,0 +1,601 @@
+From ac0b015de1fc6dc49a03b8a21e02395d9375808d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Thu, 3 Dec 2026 16:41:23 +0000
+Subject: [PATCH] dhcpd: renew leases at T1, start over when a lease ends or
+ gets a NAK (#118)
+
+dhcpd keeps a lease's time (option 51) and renews it at T1 (option 58,
+else half the lease time) with a Request that carries the address in
+ciaddr. Without an answer it asks again every 30 s, saying so once, until
+the lease ends. When it ends, or the server sends a NAK, the address and
+its routes go (addr/rm, as on link down) and dhcpd starts over with a
+Discover; the default route moves as before. A lease without a time, or
+an infinite one, is never renewed. The event wait includes the renewal
+times, so no timer runs while nothing is due.
+
+testnetd, for the test: /tmp/testnetd.lease sets the lease time,
+/tmp/testnetd.dhcp = off or nak makes its DHCP server quiet or refuse
+every Request.
+
+Also: when the Request after an Offer gets a NAK or no answer, the
+address set for the Offer is removed again; before, it stayed on the
+interface without a lease.
+---
+ dhcpd/src/main.rs                     | 275 +++++++++++++++++++++++---
+ drivers/net/testnetd/src/main.rs      |  23 ++-
+ drivers/net/testnetd/src/responder.rs |  47 ++++-
+ 3 files changed, 310 insertions(+), 35 deletions(-)
+
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 3c12538..ebf207c 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -121,12 +121,30 @@ struct Reply {
+     dns: Option<[u8; 4]>,
+     domain: Option<String>,
+     server_id: Option<[u8; 4]>,
++    /// Lease time in seconds (option 51).
++    lease_time: Option<u32>,
++    /// Renewal time T1 in seconds (option 58).
++    t1: Option<u32>,
+ }
+ 
+ fn ipv4(data: &[u8]) -> Option<[u8; 4]> {
+     (data.len() >= 4).then(|| [data[0], data[1], data[2], data[3]])
+ }
+ 
++fn secs(data: &[u8]) -> Option<u32> {
++    ipv4(data).map(u32::from_be_bytes)
++}
++
++/// When to renew a lease and when it ends, from options 51 and 58: T1 if
++/// the server gave one below the lease time, else half the lease time
++/// (RFC 2131 4.4.5). None for no lease time or an infinite one: such a
++/// lease is never renewed (redox-rpi #118).
++fn renew_times(lease_time: Option<u32>, t1: Option<u32>) -> Option<(Duration, Duration)> {
++    let lease = lease_time.filter(|&t| t != 0 && t != u32::MAX)?;
++    let t1 = t1.filter(|&t| t != 0 && t < lease).unwrap_or(lease / 2);
++    Some((Duration::from_secs(t1.into()), Duration::from_secs(lease.into())))
++}
++
+ /// A domain name option: ASCII letters, digits, '-' and '.', without the
+ /// trailing dot or NUL some servers add; None if empty or anything else.
+ fn domain(data: &[u8]) -> Option<String> {
+@@ -184,6 +202,8 @@ fn parse_reply(data: &[u8], tid: u32, mac: &MacAddr, verbose: bool) -> Option<Re
+                     15 if reply.domain.is_none() => reply.domain = domain(data),
+                     53 if !data.is_empty() => reply.msg_type = data[0],
+                     54 => reply.server_id = ipv4(data),
++                    51 => reply.lease_time = secs(data),
++                    58 => reply.t1 = secs(data),
+                     _ => (),
+                 }
+             }
+@@ -225,6 +245,8 @@ fn send(socket: &UdpSocket, dhcp: &Dhcp) -> Result<(), String> {
+     socket.send(data).map(|_| ()).map_err(|e| e.to_string())
+ }
+ 
++const NAK: &str = "server sent NAK";
++
+ /// Waits up to `timeout` for a reply of type `want` (or a NAK).
+ fn receive(
+     socket: &UdpSocket,
+@@ -251,7 +273,7 @@ fn receive(
+         };
+         match parse_reply(&buf[..n], tid, mac, verbose) {
+             Some(reply) if reply.msg_type == want => return Ok(reply),
+-            Some(reply) if reply.msg_type == 6 => return Err("server sent NAK".into()),
++            Some(reply) if reply.msg_type == 6 => return Err(NAK.into()),
+             Some(_) => (),
+             None => {
+                 if verbose {
+@@ -264,7 +286,9 @@ fn receive(
+ 
+ /// Gets a lease for `iface` and sets its address. Routes and the name
+ /// server are left to the caller, which knows about the other interfaces.
+-fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<Lease, String> {
++/// The interface's MAC, a transaction id and a socket to the servers'
++/// broadcast address, for one exchange.
++fn exchange(iface: &str, timeout: Duration, verbose: bool) -> Result<(MacAddr, u32, UdpSocket), String> {
+     let mac = MacAddr::from_str(get_iface_cfg_value(iface, "mac")?.trim());
+     if verbose {
+         println!("DHCP: {iface} MAC {}", mac.to_string());
+@@ -286,6 +310,28 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<Lease, String>
+         socket.set_write_timeout(Some(timeout)),
+         "failed to set write timeout"
+     );
++    Ok((mac, tid, socket))
++}
++
++/// A loopback name server (some routers hand out their own resolver's
++/// 127.x address) is no use to us: 9.9.9.9 instead.
++fn usable_dns(iface: &str, dns: Option<[u8; 4]>, verbose: bool) -> Option<[u8; 4]> {
++    match dns {
++        Some(d) if d[0] == 127 => {
++            if verbose {
++                println!("DHCP: {iface}: DNS {} is loopback, using 9.9.9.9", fmt_ip(d));
++            }
++            Some([9, 9, 9, 9])
++        }
++        other => other,
++    }
++}
++
++/// When to renew (T1) and when the lease ends, from now.
++type Times = Option<(Duration, Duration)>;
++
++fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<(Lease, Times), String> {
++    let (mac, tid, socket) = exchange(iface, timeout, verbose)?;
+ 
+     // DHCP Message Type (Discover), End
+     try_fmt!(
+@@ -339,28 +385,72 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<Lease, String>
+         println!("DHCP: {iface} sent Request");
+     }
+ 
+-    let ack = receive(&socket, tid, &mac, 5, timeout, verbose)
+-        .map_err(|e| format!("no ack: {e}"))?;
+-    let router = ack.router.or(offer.router);
+-    let mut dns = ack.dns.or(offer.dns);
+-    if let Some(d) = dns {
+-        if d[0] == 127 {
+-            if verbose {
+-                println!("DHCP: {iface}: DNS {} is loopback, using 9.9.9.9", fmt_ip(d));
+-            }
+-            dns = Some([9, 9, 9, 9]);
++    let ack = match receive(&socket, tid, &mac, 5, timeout, verbose) {
++        Ok(ack) => ack,
++        Err(e) => {
++            // No lease after all (NAK or no answer): the address set for
++            // the offer goes again, with its routes.
++            let _ = set_iface_cfg_value(iface, "addr/rm", "\n");
++            return Err(format!("no ack: {e}"));
+         }
+-    }
+-
++    };
++    let router = ack.router.or(offer.router);
++    let dns = usable_dns(iface, ack.dns.or(offer.dns), verbose);
+     let domain = ack.domain.or(offer.domain);
++    let times = renew_times(ack.lease_time.or(offer.lease_time), ack.t1.or(offer.t1));
++
++    Ok((
++        Lease {
++            addr: offer.yiaddr,
++            mask_len,
++            router,
++            dns,
++            domain,
++        },
++        times,
++    ))
++}
++
++/// Why a renewal did not work.
++#[derive(Debug, PartialEq)]
++enum RenewError {
++    /// The server refused the address: the lease is gone at once.
++    Nak,
++    /// No answer, or no usable one: ask again until the lease ends.
++    Other(String),
++}
+ 
+-    Ok(Lease {
+-        addr: offer.yiaddr,
+-        mask_len,
+-        router,
+-        dns,
+-        domain,
+-    })
++/// Renews `lease` (RFC 2131 RENEWING, sent as broadcast like the first
++/// exchange): a Request with the address in `ciaddr`. The ACK gives a new
++/// lease time; router, name server and domain follow it where it has them.
++fn renew(iface: &str, lease: &Lease, timeout: Duration, verbose: bool) -> Result<(Lease, Times), RenewError> {
++    let (mac, tid, socket) = exchange(iface, timeout, verbose).map_err(RenewError::Other)?;
++    let mut request = message(&mac, tid, &[
++        53, 1, 3, // DHCP Message Type (Request)
++        55, 4, 1, 3, 6, 15, // Parameter Request List
++        255,
++    ]);
++    request.ciaddr = lease.addr;
++    send(&socket, &request).map_err(|e| RenewError::Other(format!("failed to send renewal: {e}")))?;
++    if verbose {
++        println!("DHCP: {iface} sent Request to renew {}", fmt_ip(lease.addr));
++    }
++    let ack = match receive(&socket, tid, &mac, 5, timeout, verbose) {
++        Ok(ack) => ack,
++        Err(e) if e == NAK => return Err(RenewError::Nak),
++        Err(e) => return Err(RenewError::Other(format!("no ack: {e}"))),
++    };
++    if ack.yiaddr != lease.addr && ack.yiaddr != [0; 4] {
++        return Err(RenewError::Other(format!("ack for another address {}", fmt_ip(ack.yiaddr))));
++    }
++    let renewed = Lease {
++        addr: lease.addr,
++        mask_len: ack.subnet.map_or(lease.mask_len, |m| (!u32::from_be_bytes(m)).leading_zeros()),
++        router: ack.router.or(lease.router),
++        dns: usable_dns(iface, ack.dns, verbose).or(lease.dns),
++        domain: ack.domain.or_else(|| lease.domain.clone()),
++    };
++    Ok((renewed, renew_times(ack.lease_time, ack.t1)))
+ }
+ 
+ /// Wired interfaces before Wi-Fi, then by name: eth0 before eth1 before wlan0.
+@@ -590,6 +680,22 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+ /// After that, how often it asks again, without console lines.
+ const RETRY: Duration = Duration::from_secs(30);
+ 
++/// A DHCP lease with a lease time: when to renew it next, and when it ends.
++struct Renewal {
++    next: Instant,
++    end: Instant,
++    /// The "renewal not answered" line was printed for this lease period.
++    told: bool,
++}
++
++impl Renewal {
++    fn new(times: Times) -> Option<Self> {
++        let (t1, lease) = times?;
++        let now = Instant::now();
++        Some(Renewal { next: now + t1, end: now + lease, told: false })
++    }
++}
++
+ /// An interface with a link but no lease yet.
+ struct Waiting {
+     /// When the link came up (or the interface appeared with one).
+@@ -609,15 +715,21 @@ impl Waiting {
+ 
+ /// One DHCP exchange. Failures are printed only with `-v`; `watch` says
+ /// once when no answer came within `ANSWER_WITHIN`.
+-fn try_lease(iface: &str, verbose: bool) -> Option<Lease> {
++fn try_lease(iface: &str, verbose: bool) -> Option<(Lease, Times)> {
+     match dhcp(iface, REPLY_TIMEOUT, verbose) {
+-        Ok(lease) => {
++        Ok((lease, times)) => {
+             println!(
+                 "DHCP: {iface} got {}/{}",
+                 fmt_ip(lease.addr),
+                 lease.mask_len
+             );
+-            Some(lease)
++            if verbose {
++                match times {
++                    Some((t1, end)) => println!("DHCP: {iface} lease {} s, renewal after {} s", end.as_secs(), t1.as_secs()),
++                    None => println!("DHCP: {iface} lease without an end, not renewed"),
++                }
++            }
++            Some((lease, times))
+         }
+         Err(err) => {
+             if verbose {
+@@ -670,6 +782,20 @@ fn release(iface: &str, lease: &Lease) {
+     }
+ }
+ 
++/// Drops a lease that ended or that the server refused (NAK): removes the
++/// address and every route through the interface, as on link down. dhcpd
++/// then starts over with a Discover.
++fn expire(iface: &str, lease: &Lease, why: &str) {
++    match set_iface_cfg_value(iface, "addr/rm", "\n") {
++        Ok(()) => println!(
++            "DHCP: {iface} {why}, {}/{} and its routes removed",
++            fmt_ip(lease.addr),
++            lease.mask_len
++        ),
++        Err(err) => eprintln!("dhcpd: {iface}: {err}"),
++    }
++}
++
+ /// No lease is left: the name server goes back to the image's
+ /// `/etc/net/dns` (what netstack starts with), the domain is cleared.
+ fn clear_default(verbose: bool) {
+@@ -787,11 +913,16 @@ impl Events {
+ /// the name server goes back to the image's. While no link is up dhcpd
+ /// blocks on netcfg's link events: no timer, no lines.
+ ///
++/// A lease with a lease time is renewed at T1 (redox-rpi #118). Without an
++/// answer dhcpd asks again every `RETRY`, until the lease ends; then, or
++/// after a NAK, it drops the lease and starts over with a Discover.
++///
+ /// An interface with a fixed address gets it as soon as it appears and
+ /// keeps it when the link goes down.
+ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
++    let mut renewals: BTreeMap<String, Renewal> = BTreeMap::new();
+     let mut links: BTreeMap<String, bool> = BTreeMap::new();
+     let mut default: Option<(String, Lease)> = None;
+     let mut failed: BTreeSet<String> = BTreeSet::new();
+@@ -835,6 +966,7 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+                 // maybe on another network.
+                 Some(true) if !up => {
+                     waiting.remove(&iface);
++                    renewals.remove(&iface);
+                     // The default route through it went with addr/rm; the
+                     // comparison below moves it or clears the name server.
+                     if let Some(lease) = leases.remove(&iface) {
+@@ -851,16 +983,73 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+                 set_status(&mut status, &iface, "no link".into());
+                 continue;
+             }
+-            if leases.contains_key(&iface) {
+-                continue;
++            if let Some(lease) = leases.get(&iface).cloned() {
++                // A lease without a time, or not due yet: nothing to do.
++                let Some(renewal) = renewals.get_mut(&iface) else { continue };
++                let now = Instant::now();
++                if now < renewal.next {
++                    continue;
++                }
++                let why = if now >= renewal.end {
++                    "lease ended"
++                } else {
++                    match renew(&iface, &lease, REPLY_TIMEOUT, verbose) {
++                        Ok((renewed, times)) => {
++                            if verbose {
++                                println!("DHCP: {iface} renewed {}", fmt_ip(renewed.addr));
++                            }
++                            match Renewal::new(times) {
++                                Some(next) => *renewal = next,
++                                None => {
++                                    renewals.remove(&iface);
++                                }
++                            }
++                            let via = renewed.router.map_or(String::new(), |r| format!(" via {}", fmt_ip(r)));
++                            set_status(&mut status, &iface, format!("bound {}/{}{via}", fmt_ip(renewed.addr), renewed.mask_len));
++                            leases.insert(iface, renewed);
++                            continue;
++                        }
++                        Err(RenewError::Other(err)) => {
++                            if verbose {
++                                eprintln!("dhcpd: {iface}: renewal: {err}");
++                            }
++                            if !renewal.told {
++                                eprintln!(
++                                    "dhcpd: {iface}: renewal not answered, asking again every {} s until the lease ends in {} s",
++                                    RETRY.as_secs(),
++                                    renewal.end.saturating_duration_since(now).as_secs()
++                                );
++                                renewal.told = true;
++                            }
++                            renewal.next = (Instant::now() + RETRY).min(renewal.end);
++                            continue;
++                        }
++                        Err(RenewError::Nak) => "lease refused (NAK)",
++                    }
++                };
++                // Gone: undo it and ask again at once. The default route
++                // through it went with addr/rm; the comparison below moves
++                // it or clears the name server.
++                expire(&iface, &lease, why);
++                leases.remove(&iface);
++                renewals.remove(&iface);
++                waiting.remove(&iface);
+             }
+             let wait = waiting.entry(iface.clone()).or_insert_with(Waiting::new);
+             if Instant::now() < wait.next {
+                 continue;
+             }
+             match try_lease(&iface, verbose) {
+-                Some(lease) => {
++                Some((lease, times)) => {
+                     waiting.remove(&iface);
++                    match Renewal::new(times) {
++                        Some(renewal) => {
++                            renewals.insert(iface.clone(), renewal);
++                        }
++                        None => {
++                            renewals.remove(&iface);
++                        }
++                    }
+                     let via = lease.router.map_or(String::new(), |r| format!(" via {}", fmt_ip(r)));
+                     set_status(&mut status, &iface, format!("bound {}/{}{via}", fmt_ip(lease.addr), lease.mask_len));
+                     leases.insert(iface, lease);
+@@ -896,7 +1085,8 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+                 }
+             }
+         }
+-        events.wait(waiting.values().map(|w| w.next).min());
++        let next_waiting = waiting.values().map(|w| w.next);
++        events.wait(next_waiting.chain(renewals.values().map(|r| r.next)).min());
+     }
+ }
+ 
+@@ -916,7 +1106,7 @@ fn main() {
+     // `-i eth0`: one interface, one attempt, as dhcpd used to work.
+     if let Some(iface) = iface {
+         let result = dhcp(&iface, Duration::from_secs(30), verbose)
+-            .and_then(|lease| apply_default(&iface, &lease, verbose));
++            .and_then(|(lease, _)| apply_default(&iface, &lease, verbose));
+         if let Err(err) = result {
+             eprintln!("dhcpd: {err}");
+             process::exit(1);
+@@ -1037,6 +1227,33 @@ ipv6 = "slaac"
+         assert!(parse_reply(&reply(2, 7, mac.bytes, &[3, 200]), 7, &mac, false).is_some());
+     }
+ 
++    #[test]
++    fn renew_times_test() {
++        let s = Duration::from_secs;
++        // T1 from the server, else half the lease time.
++        assert_eq!(renew_times(Some(3600), Some(1000)), Some((s(1000), s(3600))));
++        assert_eq!(renew_times(Some(3600), None), Some((s(1800), s(3600))));
++        // A T1 at or past the lease end, or 0, is not used.
++        assert_eq!(renew_times(Some(3600), Some(3600)), Some((s(1800), s(3600))));
++        assert_eq!(renew_times(Some(3600), Some(0)), Some((s(1800), s(3600))));
++        // No lease time, 0 or infinite: never renewed.
++        assert_eq!(renew_times(None, Some(100)), None);
++        assert_eq!(renew_times(Some(0), None), None);
++        assert_eq!(renew_times(Some(u32::MAX), None), None);
++    }
++
++    #[test]
++    fn lease_options_test() {
++        let mac = MacAddr { bytes: [2, 0, 0, 0, 0, 1] };
++        let opts = [53, 1, 5, 51, 4, 0, 0, 0x0e, 0x10, 58, 4, 0, 0, 0x03, 0x84, 255];
++        let r = parse_reply(&reply(2, 7, mac.bytes, &opts), 7, &mac, false).unwrap();
++        assert_eq!(r.lease_time, Some(3600));
++        assert_eq!(r.t1, Some(900));
++        // A short option is ignored.
++        let r = parse_reply(&reply(2, 7, mac.bytes, &[51, 2, 0, 1, 255]), 7, &mac, false).unwrap();
++        assert_eq!(r.lease_time, None);
++    }
++
+     #[test]
+     fn preferred_test() {
+         let lease = |r: Option<[u8; 4]>| Lease { router: r, ..Lease::default() };
+diff --git a/drivers/net/testnetd/src/main.rs b/drivers/net/testnetd/src/main.rs
+index 7270b5e..8d016df 100644
+--- a/drivers/net/testnetd/src/main.rs
++++ b/drivers/net/testnetd/src/main.rs
+@@ -11,6 +11,11 @@
+ //! pulled: nothing is answered, the `link` file says 0), `echo 1` or no
+ //! file brings it back (redox-rpi #764, dhcpd on link state).
+ //!
++//! For lease renewal (redox-rpi #118): `/tmp/testnetd.lease` sets the lease
++//! time in seconds (default 3600), and `/tmp/testnetd.dhcp` makes the DHCP
++//! server go quiet (`off`) or refuse every Request (`nak`); anything else,
++//! or no file, answers normally. Both are read for every frame.
++//!
+ //! Run from a shell: it starts itself again as a daemon and returns once
+ //! the scheme is registered.
+ 
+@@ -23,16 +28,30 @@ use syscall::{Error, Result, EINVAL};
+ 
+ mod responder;
+ 
+-use responder::{Counters, Responder};
++use responder::{Counters, DhcpMode, Responder};
+ 
+ const NIC_MAC: [u8; 6] = [0x02, 0, 0, 0, 0x09, 0x02];
+ const LOG: &str = "/tmp/testnetd.log";
+ const LINK: &str = "/tmp/testnetd.link";
++const LEASE: &str = "/tmp/testnetd.lease";
++const DHCP: &str = "/tmp/testnetd.dhcp";
+ 
+ fn link() -> bool {
+     std::fs::read_to_string(LINK).map_or(true, |state| state.trim() != "0")
+ }
+ 
++fn lease_secs() -> u32 {
++    std::fs::read_to_string(LEASE).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(3600)
++}
++
++fn dhcp_mode() -> DhcpMode {
++    match std::fs::read_to_string(DHCP).as_deref().map(str::trim) {
++        Ok("off") => DhcpMode::Off,
++        Ok("nak") => DhcpMode::Nak,
++        _ => DhcpMode::Answer,
++    }
++}
++
+ struct TestAdapter {
+     responder: Responder,
+     rx: VecDeque<Vec<u8>>,
+@@ -83,6 +102,8 @@ impl NetworkAdapter for TestAdapter {
+         if !link() {
+             return Ok(buf.len());
+         }
++        self.responder.lease_secs = lease_secs();
++        self.responder.dhcp_mode = dhcp_mode();
+         let replies = self.responder.handle(buf);
+         self.rx.extend(replies);
+         self.log();
+diff --git a/drivers/net/testnetd/src/responder.rs b/drivers/net/testnetd/src/responder.rs
+index 4fcd55a..cd8ea17 100644
+--- a/drivers/net/testnetd/src/responder.rs
++++ b/drivers/net/testnetd/src/responder.rs
+@@ -18,9 +18,22 @@ pub struct Counters {
+     pub ping: usize,
+ }
+ 
++/// How the fake DHCP server answers (redox-rpi #118).
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum DhcpMode {
++    Answer,
++    /// No answer at all, as from a server that went away.
++    Off,
++    /// A NAK to every Request, as from a server that dropped the lease.
++    Nak,
++}
++
+ pub struct Responder {
+     pub mac: [u8; 6],
+     pub counters: Counters,
++    /// Lease time handed out, in seconds.
++    pub lease_secs: u32,
++    pub dhcp_mode: DhcpMode,
+ }
+ 
+ fn checksum(data: &[u8]) -> u16 {
+@@ -73,6 +86,8 @@ impl Responder {
+         Responder {
+             mac,
+             counters: Counters::default(),
++            lease_secs: 3600,
++            dhcp_mode: DhcpMode::Answer,
+         }
+     }
+ 
+@@ -166,9 +181,11 @@ impl Responder {
+         }
+         self.counters.dhcp += 1;
+         let msg_type = dhcp_option(&msg[240..], 53).and_then(|d| d.first().copied())?;
+-        let reply_type = match msg_type {
+-            1 => 2, // Discover → Offer
+-            3 => 5, // Request → Ack
++        let reply_type = match (msg_type, self.dhcp_mode) {
++            (_, DhcpMode::Off) => return None,
++            (1, _) => 2,              // Discover → Offer
++            (3, DhcpMode::Nak) => 6,  // Request → Nak
++            (3, _) => 5,              // Request → Ack
+             _ => return None,
+         };
+         let mut reply = vec![0u8; 240];
+@@ -177,14 +194,17 @@ impl Responder {
+         reply[2] = 6;
+         reply[4..8].copy_from_slice(&msg[4..8]); // xid
+         reply[10..12].copy_from_slice(&msg[10..12]); // flags
+-        reply[16..20].copy_from_slice(&CLIENT_IP); // yiaddr
++        if reply_type != 6 {
++            reply[16..20].copy_from_slice(&CLIENT_IP); // yiaddr
++        }
+         reply[20..24].copy_from_slice(&HOST_IP); // siaddr
+         reply[28..44].copy_from_slice(&msg[28..44]); // chaddr
+         reply[236..240].copy_from_slice(&[0x63, 0x82, 0x53, 0x63]);
+         reply.extend_from_slice(&[53, 1, reply_type]);
+         reply.extend_from_slice(&[54, 4]);
+         reply.extend_from_slice(&HOST_IP);
+-        reply.extend_from_slice(&[51, 4, 0, 0, 0x0e, 0x10]); // one hour
++        reply.extend_from_slice(&[51, 4]);
++        reply.extend_from_slice(&self.lease_secs.to_be_bytes());
+         reply.extend_from_slice(&[1, 4, 255, 255, 255, 0]);
+         reply.extend_from_slice(&[3, 4]);
+         reply.extend_from_slice(&HOST_IP);
+@@ -248,6 +268,23 @@ mod tests {
+         assert_eq!(checksum(&out[0][14..34]), 0);
+     }
+ 
++    #[test]
++    fn dhcp_lease_time_off_and_nak() {
++        let mut r = Responder::new(NIC);
++        r.lease_secs = 20;
++        let out = r.handle(&dhcp_frame(NIC, 3, [0; 4]));
++        assert_eq!(dhcp_option(&out[0][14 + 20 + 8 + 240..], 51), Some(&[0u8, 0, 0, 20][..]));
++        r.dhcp_mode = DhcpMode::Nak;
++        let out = r.handle(&dhcp_frame(NIC, 3, [0; 4]));
++        assert_eq!(dhcp_option(&out[0][14 + 20 + 8 + 240..], 53), Some(&[6u8][..]));
++        // A Discover still gets an offer.
++        let out = r.handle(&dhcp_frame(NIC, 1, [0; 4]));
++        assert_eq!(dhcp_option(&out[0][14 + 20 + 8 + 240..], 53), Some(&[2u8][..]));
++        r.dhcp_mode = DhcpMode::Off;
++        assert!(r.handle(&dhcp_frame(NIC, 1, [0; 4])).is_empty());
++        assert!(r.handle(&dhcp_frame(NIC, 3, [0; 4])).is_empty());
++    }
++
+     #[test]
+     fn counts_leaks() {
+         let mut r = Responder::new(NIC);
+-- 
+2.53.0
+

@@ -20,4 +20,5 @@ install -m 0755 "${COOKBOOK_SOURCE}/sound-test.ion" "${COOKBOOK_STAGE}/usr/bin/s
 dependencies = [
     "tone",
     "volume",
+    "audio-output",
 ]
