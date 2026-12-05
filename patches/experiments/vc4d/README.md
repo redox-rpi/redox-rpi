@@ -57,7 +57,8 @@ the group `display` (here `user`) may use them, and `/etc/login_schemes.toml`
 puts `ddc` on the user's scheme list. The input buttons show the MCCS
 names; the app's Rename button gives them names of one's own, kept in
 `~/.config/monitor-inputs` (`/etc/ddc-inputs` in the same format names
-them for all users). The monitor needs DDC/CI switched on in its menu. On
+them for all users). `desktop` typed on the console starts Orbital and its
+apps as root, so there the names go to `/home/root/.config/`. The monitor needs DDC/CI switched on in its menu. On
 the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`), which
 takes the DDC bus from the firmware. `VC4D_DDCCI=off` leaves the scheme
 out.
