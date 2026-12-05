@@ -34,6 +34,10 @@ whole core on polling the keyboard.
   is not given back to the system, so the peak is what stays (a first
   version that scaled, cropped and then freed was 3.8 MB larger, pi-tests
   Test 677). This matters on the Zero 2 W (250 MB for Redox).
+  [`0002`](recipes/gui/orbutils/0002-launcher-show-the-clock-in-local-time.patch)
+  (#941): the launcher's panel clock showed UTC (the time modulo one
+  day), while `date` shows the time zone of `/etc/localtime`. It now
+  uses relibc's `localtime_r`, with UTC as the fallback.
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):
