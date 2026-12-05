@@ -17,6 +17,7 @@ which brings:
 | The headphone jack driver as `/scheme/audiohw` | `/usr/lib/init.d/19_audiohw.service`, runs `bcm2835-pwmaudiod` (`/usr/bin`) |
 | `audiod` (`/scheme/audio`), after the driver | `/usr/lib/init.d/20_audiod.service` |
 | The startup sound | `/usr/lib/startup-sound.ion`, `/usr/lib/init.d/21_startup-sound.service` |
+| `sound-test`: test tones for a person at the screen, then the driver's counters | `/usr/bin/sound-test` (package startup-sound) |
 
 On an image without `sound` (a headless lab card) `pkg install
 startup-sound` adds the same files from the redox-rpi package repository
