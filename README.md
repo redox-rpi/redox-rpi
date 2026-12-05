@@ -32,11 +32,13 @@ desktop and a C compiler on the Pi (TinyCC, beta); v0.6.0 started the SD
 card without U-Boot and played sound over HDMI;
 [v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
 shows local time, starts the network from one config file, and ends a
-program that runs out of memory instead of the whole system. The current
-release is
-[v0.7.1](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.1), a
-card for the Zero 2 W with the root filesystem on the card instead of in
-memory. See [docs/status.md](docs/status.md),
+program that runs out of memory instead of the whole system; v0.7.1 put
+the root filesystem on the card. The current release is
+[v0.8.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0):
+Wi-Fi on the Pi 3B+ and Zero 2 W (off by default, `net-setup` switches it
+on), one card for both boards with the root filesystem on the card and a
+data partition that grows to the whole card, less memory after boot, and
+several keyboards, mice and gamepads at once. See [docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
