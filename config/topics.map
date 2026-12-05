@@ -104,6 +104,7 @@ scripts/pi-test.py                      ci,quality
 scripts/quality-kpis.py                 quality
 scripts/devsh.py                        ci
 scripts/qemu-*                          ci,quality
+scripts/boottime/*                      boot
 scripts/regression-*                    ci
 scripts/code-metrics.py                 quality
 scripts/bugreport-*                     quality
