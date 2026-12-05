@@ -107,6 +107,15 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   is tried again (#953): the driver disassociates, waits 5 s, doubling up
   to 60 s, and joins again, without end, logging each try as
   `join failed (…), try N; again in S s`. Setup errors still end it.
+- base `0181`: the control scheme `wifi.wlan0` (#942), for root only:
+  `status` (`state=waiting|joined`, `network=`, `link=up|down`) and
+  `scan`, which scans when opened (about 3 s) and gives one line per
+  network name, strongest first: signal in dBm, channel, security and
+  the name, by tabs. The driver serves it while it waits for the
+  settings and after the join, from the same event loop as
+  `network.wlan0`; requests wait while it joins. `net-setup wifi`
+  shows the list numbered; `net-setup wifi scan` prints it. The log
+  still names no networks.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
