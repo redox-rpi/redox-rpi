@@ -43,6 +43,10 @@ net-setup wifi                     # network name and passphrase, not shown; Wi-
 net-setup wifi off
 ```
 
+Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
+also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
+off, so the join gets an address (#952). A static address stays.
+
 dhcpd and the Wi-Fi driver read the file when they start: a change takes
 effect at the next boot.
 
