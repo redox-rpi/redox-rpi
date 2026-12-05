@@ -1,0 +1,17 @@
+# hotkeys (#3, redox-rpi/redox-rpi#936): runs a configured command when a
+# key combination is pressed, at the console and on the desktop. Our own
+# code, in this repository under src/hotkeys/; the rev pins a commit of it
+# (pull requests that move it are merged without squashing). Needs an OS
+# whose inputd has the hotkeys handle (redox-rpi base patch 0175).
+[source]
+git = "https://github.com/redox-rpi/apps.git"
+rev = "0e53a33d24d10fdbc54d2ee0f47194fa304c539a"
+
+[build]
+template = "custom"
+script = """
+COOKBOOK_CARGO_PATH=src/hotkeys cookbook_cargo
+mkdir -p "${COOKBOOK_STAGE}/etc" "${COOKBOOK_STAGE}/usr/lib/init.d"
+cp "${COOKBOOK_SOURCE}/src/hotkeys/res/hotkeys.toml" "${COOKBOOK_STAGE}/etc/hotkeys.toml"
+cp "${COOKBOOK_SOURCE}/src/hotkeys/res/30_hotkeys.service" "${COOKBOOK_STAGE}/usr/lib/init.d/30_hotkeys.service"
+"""
