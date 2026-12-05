@@ -274,3 +274,7 @@ agent's session.
 8. The `release-v<version>` branch (checklist, candidate notes, release
    notes) reaches `main` by a docs pull request. The README, `ROADMAP.md`
    and the profile README name the new release.
+9. **Lab fallback images:** the build agent tells the Pi test agent to
+   switch the lab Pis' fallback images (what it stages between rows) to
+   the release's network-boot image, on every lab Pi including the Pi 400
+   (PM decision 2026-12-05, from v0.8.0 on).
