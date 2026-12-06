@@ -5,7 +5,7 @@
 # so `pkg install ddc` starts ddcd at the next boot.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "c304ec04939f8f2483cd6164109f37cd1400b275"
+rev = "ac13696cab8c200a3e4cbed68a55a0b65539688f"
 
 [build]
 template = "custom"
@@ -20,7 +20,7 @@ condition_architecture = ["aarch64"]
 
 [service]
 cmd = "ddcd"
-inherit_envs = ["DDCD"]
+inherit_envs = ["DDCD", "DISPLAY_DRIVER"]
 type = "oneshot_async"
 SERVICE
 """
