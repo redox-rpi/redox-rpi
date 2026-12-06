@@ -1,0 +1,6 @@
+# Experiment orbital-planes: Orbital from source (recipes/gui/orbital).
+# Build together with --experiment orbital, --experiment desktop and
+# --experiment vc4d (overlay planes).
+
+[packages]
+orbital = "source"
