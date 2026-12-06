@@ -9,7 +9,7 @@ as without it. Logged in on the console, as any user:
 
 prints what the desktop is, how to get back and its main limits
 (`/usr/share/desktop/info.txt`, see Beta limits below) and starts
-Orbital on VT 3 for that user, with no second login
+Orbital on a new VT for that user, with no second login
 ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)):
 
 - Orbital needs root, so a user's `desktop` runs itself again through
@@ -21,17 +21,30 @@ Orbital on VT 3 for that user, with no second login
   `desktop-session` as the user;
 - `desktop-session` starts the launcher, then the same text in a window
   (`desktop-welcome` in orbterm), since the console cannot be seen from the
-  desktop.
+  desktop;
+- inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
+  never reuses one. Orbital (`recipes/gui/orbital/0002`) asks inputd for
+  the VT it got, switches there and writes the number to `/tmp/desktop.vt`
+  (`ORBITAL_VT_FILE`); `desktop` prints it and switches there when Orbital
+  already runs (Test 855: a second `desktop`
+  after Exit opened on VT 4 while the display stayed on the console).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
 
 - **Super+F2**: back to the text console (Orbital keeps running);
-- **Super+F3**: to the desktop again (or run `desktop` again);
-- **Quit desktop** in the launcher: ends the desktop's programs and the
-  launcher (`desktop-quit`). The session ends, Orbital ends with it
-  (`ORBITAL_EXIT_WITH_SESSION`), and inputd gives the display back to the
-  console, where the shell that ran `desktop` is still open.
+- **`desktop`** on the console, or Super+F*n* with the VT number it
+  printed: to the desktop again;
+- **Exit** in the launcher's menu (upstream calls it Logout; the session
+  sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0003 in experiment
+  `orbital`, #943): the launcher ends, and `desktop-session` runs
+  `desktop-quit`: it ends the desktop's other programs and gives the
+  display back to the console (`inputd -A 2`), where the shell that ran
+  `desktop` is still open. The session ends, and Orbital ends with it
+  (`ORBITAL_EXIT_WITH_SESSION`). Before, the display stayed on the
+  desktop's VT with nothing on it (Test 829). There is no separate
+  "Quit desktop" entry any more; `desktop-quit` typed in a terminal does
+  the same.
 
 Orbital's log goes to `/tmp/desktop.log`. After each login on the console
 `/etc/motd` points to it: "Type `desktop` to start the graphical desktop
@@ -87,7 +100,7 @@ Most of it is the COSMIC editor and files apps and their icons and fonts.
   software.
 - No browser and no cosmic-term (orbterm is the terminal, Super+T).
 - One resolution: the firmware's mode at power-on. No HDMI hotplug.
-- Quit desktop in the launcher ends Orbital and frees its memory (#805).
+- Exit in the launcher's menu ends Orbital and frees its memory (#805).
 
 ## Results
 

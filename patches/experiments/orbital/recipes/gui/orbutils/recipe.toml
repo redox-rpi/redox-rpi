@@ -1,13 +1,15 @@
 # Experiment orbital (#616): orbutils built from source so that orblogin
 # keeps its login picture only at window size (0001), not at full size plus
 # a clone plus the scaled copy, and so that the launcher's clock shows local
-# time (0002, #941). Upstream's recipe, pinned.
+# time (0002, #941) and the menu's Logout entry can take another name from
+# LAUNCHER_EXIT_LABEL (0003, #943). Upstream's recipe, pinned.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbutils.git"
 rev = "380995d3e29453dbc6e8a30b39fccf085b07f6ee"
 patches = [
     "0001-orblogin-keep-the-login-picture-only-at-window-size.patch",
     "0002-launcher-show-the-clock-in-local-time.patch",
+    "0003-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch",
 ]
 
 [build]
