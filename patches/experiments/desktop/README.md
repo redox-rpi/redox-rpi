@@ -38,11 +38,12 @@ accepted and changes nothing. Keys and menu:
 - **Exit** in the launcher's menu (upstream calls it Logout; the session
   sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0004 in experiment
   `orbital`, #943): the launcher ends, and `desktop-session` runs
-  `desktop-quit`: it ends the desktop's other programs and gives the
-  display back to the console (`inputd -A 2`), where the shell that ran
-  `desktop` is still open. The session ends, and Orbital ends with it
-  (`ORBITAL_EXIT_WITH_SESSION`). Before, the display stayed on the
-  desktop's VT with nothing on it (Test 829). There is no separate
+  `desktop-quit`: it ends the desktop's other programs. The session
+  ends, and Orbital ends with it (`ORBITAL_EXIT_WITH_SESSION`); inputd
+  then switches back to the VT that was active before the desktop (base
+  patch 0179, #974), the console where the shell that ran `desktop` is
+  still open. `desktop-quit` runs as the user, who may not switch VTs
+  with `inputd -A`. There is no separate
   "Quit desktop" entry any more; `desktop-quit` typed in a terminal does
   the same.
 
