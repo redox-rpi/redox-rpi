@@ -118,6 +118,23 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   still names no networks. The control path waits by yielding, not with
   thread::sleep, which does not return in the driver once it serves
   network.wlan0 (Test 831; Test 857 hung on a scan after the join).
+- base `0182`: dhcpd's control scheme `dhcpd` (#956), for root only:
+  opening `reload` makes dhcpd read `/etc/net/config.toml` again; an
+  interface whose setting changed loses its address and routes and starts
+  over with the new one (`DHCP: reload, new setting for eth0`). `status`
+  gives the lines of `/tmp/dhcpd.status`. With a file dhcpd stays even
+  when it starts nothing.
+- base `0183`: Wi-Fi on and off without a reboot (#956). With Wi-Fi off
+  the driver stays, the chip without power, and serves `wifi.wlan0`
+  (`state=off`). `reload` there reads `[interface.wlan0]` again: off
+  leaves the network and powers the chip down, on powers it up and
+  joins, new settings leave the old network and join the new one. The
+  states are `off`, `waiting`, `joining` (with `try` and the last
+  `error`) and `joined`; join retries (#953) run in the driver's loop, so
+  `status` answers while it tries again. `network.wlan0` stays registered
+  after the first join, its link down while not joined. `net-setup`
+  reloads dhcpd and the driver after every change and prints the new
+  state.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
