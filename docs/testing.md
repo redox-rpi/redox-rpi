@@ -117,6 +117,30 @@ hardware, the serial console, the stable image and the nightly run).
 [process/test-standards.md](process/test-standards.md) says what a row and a
 report contain.
 
+### MQTT rows
+
+[`scripts/mqtt-test-broker.sh`](../scripts/mqtt-test-broker.sh) runs a
+mosquitto test broker on the build host for MQTT rows in QEMU or on the Pi
+([#857](https://github.com/redox-rpi/redox-rpi/issues/857)). It needs
+`mosquitto`, `mosquitto_sub` and `openssl` on the host and says which are
+missing.
+
+```bash
+scripts/mqtt-test-broker.sh --tls --seconds 3600 &           # Pi: LAN address
+scripts/mqtt-test-broker.sh --tls --addr 127.0.0.1 &         # QEMU: guest uses 10.0.2.2
+scripts/devsh-put-file.py <pi> 2323 ~/rpi-project/scratch/mqtt-test/tls/ca.crt /etc/mqtt-ca.crt
+```
+
+- Plain MQTT on 1883; `--tls` adds 8883; `--client-cert` adds 8884, which
+  wants a client certificate (#115).
+- Test certificates (CA, server, client) are made on demand in
+  `<dir>/tls` (`--dir`, default `~/rpi-project/scratch/mqtt-test`) and
+  never go into the repository or an image config. The row copies the CA
+  (and for 8884 `client.crt`/`client.key` with `--private`) onto the device
+  with `devsh-put-file.py`.
+- Every message lands in `<dir>/broker.out` with a time stamp; the row
+  checks it there.
+
 ### Regression set before a Pi row
 
 [`scripts/regression-set.py`](../scripts/regression-set.py) runs the checks
