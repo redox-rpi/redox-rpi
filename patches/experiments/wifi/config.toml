@@ -21,8 +21,8 @@ data = """
 ipv4 = "dhcp"
 ipv6 = "off"
 
-# Wi-Fi (experiment wifi): off by default. Set wifi = "on" and the
-# network name and passphrase here, or run wifi-set as root, then reboot.
+# Wi-Fi (experiment wifi): off by default. Run net-setup wifi as root:
+# it sets wifi = "on", the network name and passphrase, and applies them.
 [interface.wlan0]
 ipv4 = "dhcp"
 ipv6 = "off"
