@@ -1,4 +1,4 @@
-From 85798516f06bfb76b20030f37c03874b8a695e7e Mon Sep 17 00:00:00 2001
+From 3fb06678068e6d335bcafb24a02046e6618c5d82 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 6 Dec 2026 14:20:46 +0000
 Subject: [PATCH] bcm2835-sdiod: switch Wi-Fi and the network without a reboot
@@ -6,11 +6,11 @@ Subject: [PATCH] bcm2835-sdiod: switch Wi-Fi and the network without a reboot
 
 The driver stays with Wi-Fi off, without touching the chip, and serves wifi.wlan0 in every state: off, waiting, joining, joined. reload on wifi.wlan0 reads [interface.wlan0] again: Wi-Fi off leaves the network and powers the chip down, Wi-Fi on powers it up and joins, new settings leave the old network and join the new one. Join retries (#953) move into the loop, so status answers while the driver tries again. network.wlan0 stays registered after the first join; its link is down while not joined.
 ---
- drivers/net/bcm2835-sdiod/src/main.rs    | 454 ++++++++++-----------
- drivers/net/bcm2835-sdiod/src/netif.rs   | 486 +++++++++++++++++++----
- drivers/net/bcm2835-sdiod/src/station.rs |  50 +--
+ drivers/net/bcm2835-sdiod/src/main.rs    | 454 +++++++++---------
+ drivers/net/bcm2835-sdiod/src/netif.rs   | 579 +++++++++++++++++++----
+ drivers/net/bcm2835-sdiod/src/station.rs | 134 +++---
  drivers/net/bcm2835-sdiod/src/wifictl.rs |  40 +-
- 4 files changed, 674 insertions(+), 356 deletions(-)
+ 4 files changed, 814 insertions(+), 393 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
 index 28feb71..7dd4041 100644
@@ -510,10 +510,10 @@ index 28feb71..7dd4041 100644
  }
  
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 0a68f3c..057c109 100644
+index 0a68f3c..8aaa556 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
-@@ -1,13 +1,34 @@
+@@ -1,13 +1,36 @@
 -//! After the join: the network interface. The driver registers
 -//! `network.wlan0`, which netstack takes as `wlan0`; Ethernet frames go out
 -//! on SDPCM channel 2 and come back on it, each with a BCDC data header.
@@ -530,7 +530,8 @@ index 0a68f3c..057c109 100644
 +//!   looks for the settings (`/etc/net/config.toml`, `/etc/net/wifi`).
 +//! - joining: it joins, and tries again while the access point does not
 +//!   take the join (#953): it disassociates and waits 5 s, doubling up to
-+//!   60 s, and keeps taking what the firmware sends.
++//!   60 s, and keeps taking what the firmware sends. A try is followed
++//!   from the loop, not waited for, so requests are answered meanwhile.
 +//! - joined: the network interface; its link follows the firmware's link
 +//!   events.
 +//!
@@ -552,11 +553,12 @@ index 0a68f3c..057c109 100644
 +//! Between polls it waits on an event queue for a request or a timer of the
 +//! time scheme, not in thread::sleep: in Test 831 the main thread's 2 ms
 +//! sleep never returned once netstack started opening the scheme, so the
-+//! request was never served. With the chip off there is no timer at all.
++//! request was never served. With the chip off there is no timer at all;
++//! requests on both schemes wake the loop.
  
  use std::fs::{File, OpenOptions};
  use std::io::{self, Read, Write};
-@@ -20,14 +41,22 @@ use driver_network::{NetworkAdapter, NetworkScheme};
+@@ -20,14 +43,22 @@ use driver_network::{NetworkAdapter, NetworkScheme};
  use ::event::{user_data, EventQueue};
  use syscall::{Error, Result, EINVAL, EIO};
  
@@ -565,7 +567,7 @@ index 0a68f3c..057c109 100644
 -use crate::wifi::{self, Control};
 -use crate::wifictl::{self, WifiScheme};
  use crate::scan::Bss;
-+use crate::station::{self, JoinError, Settings};
++use crate::station::{self, JoinWatch, Settings};
 +use crate::wifi;
 +use crate::wifictl::{self, WifiScheme};
 +use crate::{Hw, Powered};
@@ -582,7 +584,7 @@ index 0a68f3c..057c109 100644
  /// How often the frame counters are logged, when they changed.
  const STATS_EVERY: Duration = Duration::from_secs(60);
  
-@@ -70,9 +99,10 @@ user_data! {
+@@ -70,9 +101,10 @@ user_data! {
      }
  }
  
@@ -596,7 +598,7 @@ index 0a68f3c..057c109 100644
      mac: [u8; 6],
      /// The network joined, for the `status` file of `wifi.wlan0`.
      ssid: Vec<u8>,
-@@ -80,34 +110,36 @@ struct Wlan {
+@@ -80,34 +112,36 @@ struct Wlan {
      tx_frames: u64,
      tx_errors: u64,
      /// Associated with the network: up after the join, then as the
@@ -641,7 +643,7 @@ index 0a68f3c..057c109 100644
                          e.reason
                      )
                  }
-@@ -116,19 +148,34 @@ impl Wlan {
+@@ -116,19 +150,34 @@ impl Wlan {
          }
          got
      }
@@ -686,7 +688,7 @@ index 0a68f3c..057c109 100644
      }
  }
  
-@@ -138,11 +185,11 @@ impl NetworkAdapter for Wlan {
+@@ -138,11 +187,11 @@ impl NetworkAdapter for Wlan {
      }
  
      fn available_for_read(&mut self) -> usize {
@@ -700,7 +702,7 @@ index 0a68f3c..057c109 100644
              return Ok(None);
          };
          if frame.len() > buf.len() {
-@@ -157,7 +204,11 @@ impl NetworkAdapter for Wlan {
+@@ -157,7 +206,11 @@ impl NetworkAdapter for Wlan {
      }
  
      fn write_packet(&mut self, buf: &[u8]) -> Result<usize> {
@@ -713,7 +715,7 @@ index 0a68f3c..057c109 100644
              Ok(()) => {
                  self.tx_frames += 1;
                  Ok(buf.len())
-@@ -173,8 +224,100 @@ impl NetworkAdapter for Wlan {
+@@ -173,8 +226,108 @@ impl NetworkAdapter for Wlan {
      }
  }
  
@@ -725,7 +727,15 @@ index 0a68f3c..057c109 100644
 +    /// Radio up, no network set. `rejected`: settings whose join could not
 +    /// be set up (a bad passphrase length, say), not taken again.
 +    Waiting { next_look: Instant, last_len: Option<u64>, rejected: Option<Settings> },
-+    Joining { settings: Settings, tries: u32, wait: Duration, next_try: Instant, error: Option<String> },
++    /// `watch`: the try under way, if one is.
++    Joining {
++        settings: Settings,
++        tries: u32,
++        wait: Duration,
++        next_try: Instant,
++        error: Option<String>,
++        watch: Option<JoinWatch>,
++    },
 +    Joined { settings: Settings },
 +}
 +
@@ -735,7 +745,7 @@ index 0a68f3c..057c109 100644
 +    }
 +
 +    fn joining(settings: Settings) -> Self {
-+        State::Joining { settings, tries: 1, wait: RETRY_FIRST, next_try: Instant::now(), error: None }
++        State::Joining { settings, tries: 1, wait: RETRY_FIRST, next_try: Instant::now(), error: None, watch: None }
 +    }
 +}
 +
@@ -816,7 +826,7 @@ index 0a68f3c..057c109 100644
      // daemon::Daemon reports "ready" through the pipe in INIT_NOTIFY. When
      // started by hand there is none, or a stale one inherited from the
      // shell, so the driver always gives it a pipe of its own; init does not
-@@ -184,60 +327,107 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6], ssid: Vec<u8>, mut ctl: O
+@@ -184,60 +337,116 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6], ssid: Vec<u8>, mut ctl: O
      std::env::set_var("INIT_NOTIFY", writer.into_raw_fd().to_string());
  
      daemon::Daemon::new(move |daemon| {
@@ -850,6 +860,15 @@ index 0a68f3c..057c109 100644
 +        }
 +        .run()
 +    })
++}
++
++/// How a step of a join ended.
++enum Outcome {
++    Joined,
++    /// The join cannot be set up with these settings.
++    Setup(String),
++    /// The access point did not take it this time.
++    Failed(String),
 +}
 +
 +struct Driver {
@@ -922,12 +941,12 @@ index 0a68f3c..057c109 100644
 +                    self.look();
 +                    Some(SLOW)
 +                }
-+                State::Joining { next_try, .. } => {
-+                    self.iface.wlan().drain();
-+                    if Instant::now() >= next_try {
-+                        self.try_join();
++                State::Joining { .. } => {
++                    self.joining();
++                    match self.state {
++                        State::Joining { watch: None, .. } => Some(SLOW),
++                        _ => Some(IDLE),
 +                    }
-+                    Some(SLOW)
 +                }
 +                State::Joined { .. } => {
 +                    if self.iface.wlan().poll() {
@@ -966,7 +985,7 @@ index 0a68f3c..057c109 100644
                          armed = false;
                      }
                  }
-@@ -249,5 +439,141 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6], ssid: Vec<u8>, mut ctl: O
+@@ -249,5 +458,215 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6], ssid: Vec<u8>, mut ctl: O
                  None => thread::sleep(IDLE),
              }
          }
@@ -1002,40 +1021,114 @@ index 0a68f3c..057c109 100644
 +        }
 +    }
 +
-+    /// One join; on success the network interface, else the next try.
-+    fn try_join(&mut self) {
-+        let State::Joining { settings, tries, wait, next_try, error } = &mut self.state else { return };
-+        let wlan = match (&mut self.iface.net, &mut self.iface.local) {
-+            (Some(net), _) => net.adapter_mut(),
-+            (None, Some(wlan)) => wlan,
-+            (None, None) => return,
-+        };
-+        let Some(r) = wlan.radio.as_mut() else { return };
-+        match station::join(&mut r.control, &mut r.bus, &settings.0, settings.1.as_deref()) {
-+            Ok(()) => {
-+                println!("bcm2835-sdiod: joined {}", station::ssid(&settings.0));
-+                wlan.ssid = settings.0.clone();
-+                wlan.link = true;
-+                let settings = settings.clone();
-+                self.state = State::Joined { settings };
-+                if self.iface.register() {
-+                    println!("bcm2835-sdiod: OK");
++    /// Joining: starts a try when one is due, else follows the one under
++    /// way. The loop goes on meanwhile, so requests on both schemes are
++    /// answered while the access point takes its time.
++    fn joining(&mut self) {
++        let outcome = {
++            let State::Joining { settings, next_try, watch, .. } = &mut self.state else { return };
++            let wlan = self.iface.wlan();
++            match watch {
++                None => {
++                    wlan.drain();
++                    if Instant::now() < *next_try {
++                        return;
++                    }
++                    let Some(r) = wlan.radio.as_mut() else { return };
++                    match station::start_join(&mut r.control, &mut r.bus, &settings.0, settings.1.as_deref()) {
++                        Ok(w) => {
++                            *watch = Some(w);
++                            return;
++                        }
++                        Err(e) => Outcome::Setup(e),
++                    }
++                }
++                Some(w) => {
++                    let Some(r) = wlan.radio.as_mut() else { return };
++                    for _ in 0..1000 {
++                        match r.control.pump(&mut r.bus) {
++                            Ok(true) => {}
++                            Ok(false) => break,
++                            Err(e) => {
++                                println!("bcm2835-sdiod: {e}");
++                                break;
++                            }
++                        }
++                    }
++                    // Frames from before the link are not needed.
++                    r.control.drop_received();
++                    let mut events = r.control.take_events().into_iter();
++                    let mut decided = None;
++                    for e in events.by_ref() {
++                        if let Some(result) = w.feed(&e) {
++                            decided = Some(result);
++                            break;
++                        }
++                        if e.kind != event::E_ESCAN_RESULT {
++                            wifi::log_event(&e);
++                        }
++                    }
++                    // Link events after the decision are the interface's.
++                    r.control.put_back_events(events.collect());
++                    match decided.or_else(|| w.expired().map(Err)) {
++                        None => return,
++                        Some(Ok(())) => Outcome::Joined,
++                        Some(Err(e)) => Outcome::Failed(e),
++                    }
 +                }
 +            }
-+            Err(JoinError::Setup(e)) => {
++        };
++        match outcome {
++            Outcome::Joined => self.joined(),
++            Outcome::Setup(e) => {
 +                println!("bcm2835-sdiod: cannot join: {e}");
-+                station::leave(&mut r.control, &mut r.bus);
-+                let rejected = Some(settings.clone());
++                self.stop_join();
++                let rejected = match &self.state {
++                    State::Joining { settings, .. } => Some(settings.clone()),
++                    _ => None,
++                };
 +                self.state = State::Waiting { next_look: Instant::now() + LOOK_EVERY, last_len: None, rejected };
 +            }
-+            Err(JoinError::Failed(e)) => {
-+                println!("bcm2835-sdiod: join failed ({e}), try {tries}; again in {} s", wait.as_secs());
-+                station::leave(&mut r.control, &mut r.bus);
-+                *error = Some(e);
-+                *next_try = Instant::now() + *wait;
-+                *wait = (*wait * 2).min(RETRY_MAX);
-+                *tries += 1;
++            Outcome::Failed(e) => {
++                self.stop_join();
++                if let State::Joining { tries, wait, next_try, error, watch, .. } = &mut self.state {
++                    println!("bcm2835-sdiod: join failed ({e}), try {tries}; again in {} s", wait.as_secs());
++                    *error = Some(e);
++                    *watch = None;
++                    *next_try = Instant::now() + *wait;
++                    *wait = (*wait * 2).min(RETRY_MAX);
++                    *tries += 1;
++                }
 +            }
++        }
++    }
++
++    /// Stops a join that did not work.
++    fn stop_join(&mut self) {
++        if let Some(r) = self.iface.wlan().radio.as_mut() {
++            station::leave(&mut r.control, &mut r.bus);
++        }
++    }
++
++    /// The join worked: the network interface, registered the first time.
++    fn joined(&mut self) {
++        let State::Joining { settings, .. } = &self.state else { return };
++        let settings = settings.clone();
++        println!("bcm2835-sdiod: joined {}", station::ssid(&settings.0));
++        let wlan = self.iface.wlan();
++        wlan.ssid = settings.0.clone();
++        wlan.link = true;
++        self.state = State::Joined { settings };
++        if self.iface.register() {
++            // Requests from netstack must wake the loop in every state:
++            // with the chip off there is no timer, and an unanswered link
++            // read hangs netstack (Test 869).
++            if let Some(net) = self.iface.net.as_ref() {
++                if let Err(e) = self.events.subscribe(net.event_handle().raw(), Source::Scheme, ::event::EventFlags::READ) {
++                    println!("bcm2835-sdiod: cannot wait for {SCHEME} requests: {e}");
++                }
++            }
++            println!("bcm2835-sdiod: OK");
 +        }
 +    }
 +
@@ -1110,19 +1203,17 @@ index 0a68f3c..057c109 100644
 +    }
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index c29e19b..cab1792 100644
+index c29e19b..c56bdd1 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
-@@ -2,8 +2,7 @@
+@@ -2,7 +2,6 @@
  //! and joining a network with the firmware's own WPA2 supplicant.
  
  use std::fs;
 -use std::thread;
--use std::time::{Duration, Instant};
-+use std::time::Duration;
+ use std::time::{Duration, Instant};
  
  use crate::bus::Bus;
- use crate::event::{self, Event};
 @@ -159,6 +158,9 @@ pub fn print_networks(list: &[Bss]) {
  /// on and can hold the network name and passphrase (redox-rpi #927).
  pub const NET_CONFIG: &str = "/etc/net/config.toml";
@@ -1133,28 +1224,139 @@ index c29e19b..cab1792 100644
  /// What `[interface.wlan0]` of the network setup file says.
  #[derive(Debug, PartialEq)]
  pub enum Switch {
-@@ -249,7 +251,7 @@ pub fn pmk_key(passphrase: &[u8], ssid: &[u8]) -> Result<Vec<u8>, String> {
+@@ -247,11 +249,15 @@ pub fn pmk_key(passphrase: &[u8], ssid: &[u8]) -> Result<Vec<u8>, String> {
+     Ok(psk::hex(&psk::pmk(passphrase, ssid)).into_bytes())
+ }
  
- /// Joins `ssid`, with WPA2-PSK through the firmware supplicant when a
- /// passphrase is given, and waits until the link is up (and keyed).
+-/// Joins `ssid`, with WPA2-PSK through the firmware supplicant when a
+-/// passphrase is given, and waits until the link is up (and keyed).
 -fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -> Result<(), JoinError> {
-+pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -> Result<(), JoinError> {
++/// Starts a join of `ssid`, with WPA2-PSK through the firmware supplicant
++/// when a passphrase is given. The firmware's events decide it: the driver's
++/// loop feeds them to the returned watch, so it keeps answering requests
++/// while the access point takes its time (Test 869: a join that blocks the
++/// loop blocks netstack too). An error here means the join cannot be set
++/// up (bad settings, a firmware without supplicant, a bus error).
++pub fn start_join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -> Result<JoinWatch, String> {
      if ssid.is_empty() || ssid.len() > 32 {
-         return Err(format!("network name of {} bytes", ssid.len()).into());
+-        return Err(format!("network name of {} bytes", ssid.len()).into());
++        return Err(format!("network name of {} bytes", ssid.len()));
      }
-@@ -336,7 +338,7 @@ fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -
- /// Why a join did not work: the setup could not be made (bad settings, a
- /// firmware without supplicant, a bus error), or the access point did not
- /// take the join this time.
+     control.set_u32(bus, sdpcm::WLC_SET_INFRA, 1)?;
+     control.set_u32(bus, sdpcm::WLC_SET_AUTH, 0)?;
+@@ -280,32 +286,51 @@ fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -
+     }
+     control.command(bus, sdpcm::WLC_SET_SSID, true, &scan::ssid_le(ssid))?;
+     println!("bcm2835-sdiod: joining {}", self::ssid(ssid));
++    Ok(JoinWatch {
++        psk: psk.is_some(),
++        link: false,
++        keyed: psk.is_none(),
++        associated: false,
++        deadline: Instant::now() + JOIN_WITHIN,
++    })
++}
++
++/// How long a join may take until the link is up and keyed.
++const JOIN_WITHIN: Duration = Duration::from_secs(20);
+ 
+-    let mut link = false;
+-    let mut keyed = psk.is_none();
++/// A join under way.
++pub struct JoinWatch {
++    psk: bool,
++    link: bool,
++    keyed: bool,
+     // With the firmware supplicant, brcmfmac (brcmf_is_linkup) takes
+     // SET_SSID success plus PSK_SUP keyed as link up, without a LINK event.
+-    let mut associated = false;
+-    let result = control.wait_event(bus, Duration::from_secs(20), |e: &Event| {
++    associated: bool,
++    deadline: Instant,
++}
++
++impl JoinWatch {
++    /// One event from the firmware; Some once it decides the join.
++    pub fn feed(&mut self, e: &Event) -> Option<Result<(), String>> {
+         match e.kind {
+             event::E_SET_SSID if e.status != event::STATUS_SUCCESS => {
+                 return Some(Err(format!("join failed: SET_SSID status {}", e.status)))
+             }
+-            event::E_SET_SSID => associated = true,
++            event::E_SET_SSID => self.associated = true,
+             event::E_LINK => {
+-                link = e.flags & event::LINK_UP != 0;
++                self.link = e.flags & event::LINK_UP != 0;
+                 println!(
+                     "bcm2835-sdiod: link {} ({})",
+-                    if link { "up" } else { "down" },
++                    if self.link { "up" } else { "down" },
+                     bssid(&e.addr)
+                 );
+-                if !link && e.reason != 0 {
++                if !self.link && e.reason != 0 {
+                     return Some(Err(format!("link down, reason {}", e.reason)));
+                 }
+             }
+             event::E_PSK_SUP => {
+                 if e.status == event::SUP_KEYED {
+-                    keyed = true;
++                    self.keyed = true;
+                     println!("bcm2835-sdiod: WPA2 keys in place");
+                 } else if e.status != 0 {
+                     return Some(Err(format!(
+@@ -319,76 +344,31 @@ fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -
+             }
+             _ => return None,
+         }
+-        if !link && associated && keyed && psk.is_some() {
+-            link = true;
++        if !self.link && self.associated && self.keyed && self.psk {
++            self.link = true;
+             println!("bcm2835-sdiod: link up (SET_SSID and WPA2 keys, no LINK event)");
+         }
+-        (link && keyed).then_some(Ok(()))
+-    })?;
+-    match result {
+-        Some(r) => r.map_err(JoinError::Failed),
+-        None => Err(JoinError::Failed(format!(
+-            "no link within 20 s (link {link}, keyed {keyed}, associated {associated})"
+-        ))),
++        (self.link && self.keyed).then_some(Ok(()))
+     }
+-}
+-
+-/// Why a join did not work: the setup could not be made (bad settings, a
+-/// firmware without supplicant, a bus error), or the access point did not
+-/// take the join this time.
 -enum JoinError {
-+pub enum JoinError {
-     Setup(String),
-     Failed(String),
- }
-@@ -353,42 +355,10 @@ impl From<CmdError> for JoinError {
+-    Setup(String),
+-    Failed(String),
+-}
+ 
+-impl From<String> for JoinError {
+-    fn from(e: String) -> Self {
+-        JoinError::Setup(e)
++    /// Why the join failed, once it took too long.
++    pub fn expired(&self) -> Option<String> {
++        (Instant::now() > self.deadline).then(|| {
++            format!(
++                "no link within {} s (link {}, keyed {}, associated {})",
++                JOIN_WITHIN.as_secs(),
++                self.link,
++                self.keyed,
++                self.associated
++            )
++        })
      }
  }
  
+-impl From<CmdError> for JoinError {
+-    fn from(e: CmdError) -> Self {
+-        JoinError::Setup(e.into())
+-    }
+-}
+-
 -/// The longest pause between two joins.
 -const RETRY_MAX: Duration = Duration::from_secs(60);
 -
