@@ -1,0 +1,147 @@
+From dd630ce77e43630a0ab63ee10f17b493d45c20de Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 4 Dec 2026 17:23:16 +0000
+Subject: [PATCH 120/120] bcm2835-sdiod: wait on an event queue, not
+ thread::sleep, between polls
+
+Test 831: after network.wlan0 was registered, the main loop went into its
+2 ms thread::sleep and did not come back for 200 s (the watchdog thread
+kept running), while netstack waited for its open of the scheme. The
+loop now waits on an event queue for a scheme request or a 2 ms timer of
+the time scheme, as the other network drivers and bcm2835-pwmaudiod do,
+so a request from netstack also wakes it at once.
+---
+ drivers/net/bcm2835-sdiod/Cargo.toml   |  1 +
+ drivers/net/bcm2835-sdiod/src/netif.rs | 78 ++++++++++++++++++++++++--
+ 2 files changed, 75 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
+index d54b7dfa..2fe2efb5 100644
+--- a/drivers/net/bcm2835-sdiod/Cargo.toml
++++ b/drivers/net/bcm2835-sdiod/Cargo.toml
+@@ -7,6 +7,7 @@ edition = "2021"
+ [dependencies]
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ redox_syscall.workspace = true
++redox_event.workspace = true
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
+ driver-network = { path = "../driver-network" }
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 34dd6b4d..ab564609 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -4,14 +4,20 @@
+ //!
+ //! The chip's interrupt line is not wired up yet, so the driver polls the
+ //! SDIO core's interrupt status: every 2 ms while idle, at once while
+-//! frames come in.
++//! frames come in. Between polls it waits on an event queue for a request
++//! from netstack or a 2 ms timer of the time scheme, not in thread::sleep:
++//! in Test 831 the main thread's 2 ms sleep never returned once netstack
++//! started opening the scheme, so the request was never served.
+ 
+-use std::io;
+-use std::os::fd::IntoRawFd;
++use std::fs::{File, OpenOptions};
++use std::io::{self, Read, Write};
++use std::os::fd::{AsRawFd, IntoRawFd};
++use std::os::unix::fs::OpenOptionsExt;
+ use std::thread;
+ use std::time::{Duration, Instant};
+ 
+ use driver_network::{NetworkAdapter, NetworkScheme};
++use ::event::{user_data, EventQueue};
+ use syscall::{Error, Result, EINVAL, EIO};
+ 
+ use crate::bus::Bus;
+@@ -23,6 +29,44 @@ const IDLE: Duration = Duration::from_millis(2);
+ /// How often the frame counters are logged, when they changed.
+ const STATS_EVERY: Duration = Duration::from_secs(60);
+ 
++/// A CLOCK_MONOTONIC timer of the time scheme, armed for one deadline.
++struct Timer(File);
++
++impl Timer {
++    fn new() -> io::Result<Self> {
++        OpenOptions::new()
++            .read(true)
++            .write(true)
++            .custom_flags(syscall::O_NONBLOCK as i32)
++            .open(format!("/scheme/time/{}", syscall::CLOCK_MONOTONIC))
++            .map(Self)
++    }
++
++    fn arm(&mut self, after: Duration) {
++        let mut time = syscall::TimeSpec::default();
++        if self.0.read(&mut time).is_err() {
++            return;
++        }
++        let nsec = time.tv_nsec as u64 + u64::from(after.subsec_nanos());
++        time.tv_sec += after.as_secs() as i64 + (nsec / 1_000_000_000) as i64;
++        time.tv_nsec = (nsec % 1_000_000_000) as i32;
++        let _ = self.0.write(&time);
++    }
++
++    /// Takes the event.
++    fn fired(&mut self) {
++        let mut time = syscall::TimeSpec::default();
++        let _ = self.0.read(&mut time);
++    }
++}
++
++user_data! {
++    enum Source {
++        Scheme,
++        Time,
++    }
++}
++
+ struct Wlan {
+     bus: Bus,
+     control: Control,
+@@ -126,6 +170,15 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+         println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
+         let mut logged = (0, 0);
+         let mut next_stats = Instant::now() + STATS_EVERY;
++        let mut timer = Timer::new().expect("bcm2835-sdiod: no time scheme timer");
++        let mut events = EventQueue::<Source>::new().expect("bcm2835-sdiod: no event queue");
++        events
++            .subscribe(scheme.event_handle().raw(), Source::Scheme, ::event::EventFlags::READ)
++            .expect("bcm2835-sdiod: cannot wait for scheme requests");
++        events
++            .subscribe(timer.0.as_raw_fd() as usize, Source::Time, ::event::EventFlags::READ)
++            .expect("bcm2835-sdiod: cannot wait for the timer");
++        let mut armed = false;
+         loop {
+             if let Err(e) = scheme.tick() {
+                 println!("bcm2835-sdiod: scheme: {e}");
+@@ -150,7 +203,24 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+                     );
+                 }
+             }
+-            thread::sleep(IDLE);
++            if !armed {
++                timer.arm(IDLE);
++                armed = true;
++            }
++            match events.next() {
++                Some(Ok(e)) => {
++                    if let Source::Time = e.user_data {
++                        timer.fired();
++                        armed = false;
++                    }
++                }
++                Some(Err(e)) => {
++                    println!("bcm2835-sdiod: event queue: {e}");
++                    thread::sleep(IDLE);
++                    armed = false;
++                }
++                None => thread::sleep(IDLE),
++            }
+         }
+     })
+ }
+-- 
+2.53.0
+

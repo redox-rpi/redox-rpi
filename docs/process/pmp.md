@@ -144,7 +144,7 @@ per week and one release per sprint:
 | Monday to Friday | Work, Pi tests, pull requests; `merge-next` kept current | owners, V&V, project lead |
 | Friday evening | Cut-off: what the maintainer has merged by then is in | maintainer |
 | Saturday | Release candidate built from `main`, candidate checks, Pi tests and the regression set | Release and CI, V&V |
-| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes and known issues. **Monday evening** is the fallback | maintainer, Release and CI |
+| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes and known issues; the README status and the ROADMAP "Current state" and "Last release" name the new release. **Monday evening** is the fallback | maintainer, Release and CI |
 | After the release | Sprint review: short report with what shipped, what moved, KPIs, and the risks and opportunities review; process changes that follow from it | project lead, Quality, Process |
 
 - **The maintainer's OK ends the sprint.** When the maintainer approves the
@@ -247,7 +247,14 @@ place these rules are written down; other pages link here.
 |---|---|---|
 | Maintainer | every PR that changes what ends up in an image (kernel, relibc, driver and recipe patches, recipes, `upstream.lock`, experiments' code); in [apps](https://github.com/redox-rpi/apps), every PR that changes what users get (recipes and their patches, `os-release`); PRs by the Quality session, RFCs | — |
 | Quality | PRs that change only the build and test system: CI workflows (`.github/`), build, staging and test scripts (`scripts/`, `build-image.sh`), the regression set and test definitions, the test plan, docs; in apps, build scripts and CI that change no package content | its own PRs (it wrote or pushed to them); a PR that also touches image content or package content |
-| Project lead | docs-only PRs | code PRs |
+| Project lead | docs-only PRs; stacked PRs (see below) | code PRs into `main` |
+
+**Stacked PRs** (maintainer decision, 2026-11-25): a PR whose base is not
+`main` (stacked into a feature branch) may be merged by Quality or the
+project lead when CI is green, it is mergeable, it is not a draft, and its
+content is part of a tested stack. Each may also merge a stacked PR it
+wrote itself (maintainer, 2026-12-03). The feature branch itself reaches `main` only by a PR under
+the rows above.
 
 Docs need no pull request: anyone on the team may push changes to docs
 (`README.md`, `docs/`, topic pages) straight to the default branch, as a
@@ -283,10 +290,15 @@ links here):
 When the maintainer creates a new repository, the Process session:
 1. asks the maintainer to add the ruleset `protect-main` (a repository
    setting): target the default branch (`~DEFAULT_BRANCH`), rules "Restrict
-   deletions" and "Block force pushes", enforcement active, no bypass
+   deletions" and "Block force pushes", enforcement active, no bypass;
+   and a one-line repository description
 2. adds a `CLAUDE.md` that links to this plan and names the owning session,
    and a README with the licence
 3. adds the repository to the table above and runs the label sync for it
+4. checks the result: the ruleset shows as active, the description is set,
+   `CLAUDE.md` and the README are on the default branch, and the labels
+   match `labels.yml`. Process repeats this check for all repositories in
+   each sprint review
 
 **Labels** are one list for all repositories:
 [`labels.yml`](https://github.com/redox-rpi/.github/blob/main/.github/labels.yml)
@@ -299,7 +311,7 @@ A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
 **Clones and scratch files on the build host** (maintainer, 2026-11-29,
-extended 2026-11-30 and 2026-12-03). The project folder is `~/rpi-project/`. This is the
+extended 2026-11-30, 2026-12-03 and 2026-12-04). The project folder is `~/rpi-project/`. This is the
 only place this rule is written; other pages link here.
 - **Everything a session creates** on the build host lives under
   `~/rpi-project/`, never directly in the home folder:
@@ -312,28 +324,40 @@ only place this rule is written; other pages link here.
     `~/rpi-project/<area>-<topic>/`, not another full clone;
   - scratch files (logs, scripts, test images, downloads):
     `~/rpi-project/scratch/<session>/`;
-  - bundles of commits that were never pushed: `~/rpi-project/archive/`.
+  - bundles of commits that were never pushed: `~/rpi-project/archive/`;
+  - plain upstream checkouts that are only read, not built:
+    `~/rpi-project/upstream/<repo>/`, owner the project lead.
+- **(c) Shared folders** are used by several sessions. Each has one named
+  owner and a list of its users, below. A cleanup never deletes one; it is
+  moved or removed only by a plan in an issue, with the maintainer's yes.
+
+  | Folder | What for | Owner | Users |
+  |---|---|---|---|
+  | `~/redox-rpi` | lab logs and serial logs; nobody builds in it or switches its branch; the move is planned in [#910](https://github.com/redox-rpi/redox-rpi/issues/910) | Release and CI | nightly, admin session (the units that write the logs), V&V, all sessions that read logs |
+  | `~/pi-tests`, `~/pi-tests-stable` | pi-tests queue, reports, nightly | V&V | V&V, nightly |
+  | `rbc-build` | VC4 builds; reports point at its paths | VC4 Tools | VC4 Tools, Open firmware |
+  | `rpi-open-firmware/toolchains/prefix` | the VC4 toolchain that every VC4 build uses | Open firmware | Open firmware, VC4 Tools, Graphics |
+  | `~/rpi-project/archive/` | bundles of commits that were never pushed | project lead | all sessions |
+  | `~/bin` (`pi-serial`, `conlog`) | host tools | admin session | all sessions on the build host |
 
   Every folder has one owner session: its name is in the folder name, or
   a `README` in the folder says who owns it.
-- Nobody builds in, or switches the branch of, the shared clone
-  `~/redox-rpi`.
-- **Clean up after merge:** when a work branch is done (its PR merged,
-  or its content in the default branch another way), its owner session
-  deletes the remote branch and the worktree or checkout made for it, as
-  part of closing that work. A PR closed without merge counts the same once
-  nobody picks it up. A (b) checkout goes with its branch. The (a) clone
-  stays, but merged branches and worktrees in it are deleted as they finish,
-  and its scratch logs are cleaned regularly; an (a) clone goes only when
-  its owner's area ends.
-  Before removing anything, the session checks for commits that are not on
-  the remote (`git log --branches --not --remotes`); if there are any, it
-  saves them with `git bundle` into `~/rpi-project/archive/` first. Kept
-  only: what an open pi-tests row or an open PR still needs (payloads stay
-  put until that row is done or that PR is merged).
-- **Standing permission:** a session deletes its own folders and branches
-  under this rule without asking. Everything else on the build host is
-  deleted only after the maintainer's yes to a list (weekly check below).
+- **Clean up after merge:** sessions do not delete build-host folders or
+  branches on their own. When a work branch is done (its PR merged, or its
+  content in the default branch another way; a PR closed without merge
+  once nobody picks it up), its owner session tells the project lead which
+  remote branch and which (b) checkout can go. In an (a) clone the same
+  holds for merged branches and worktrees as they finish; an (a) clone
+  goes only when its owner's area ends. The project lead checks that
+  - its PR is merged, or its content is in the default branch;
+  - `git log --branches --not --remotes` is empty, or a bundle of those
+    commits is in `~/rpi-project/archive/`;
+  - no open pi-tests row and no open PR uses it (payloads stay put);
+  - no running process uses it;
+
+  then deletes it, or tells the session to delete it. (c) shared folders
+  and anything without an owner are deleted only after the maintainer's yes
+  to a list (weekly check below).
 - **Moving in:** clones made earlier directly in the home folder (for
   example `~/redox-rpi-<package>`) move into `~/rpi-project/` when their
   session is idle. The session moves its own clone, runs
@@ -377,6 +401,26 @@ If `main` or the nightly goes red after such a merge, Quality reverts it at
 once (a revert PR, merged under the same rule) and tells the project lead.
 Releases, tags and release candidates stay with the maintainer in every case.
 
+### Pull requests from outside
+
+Status: proposal, 2026-11-13, updated 2026-11-24, for the maintainer's decision.
+
+A pull request from someone outside the organisation (from a fork):
+1. Gets the label `external` automatically (workflow
+   `.github/workflows/label-external.yml`).
+2. Runs no CI on its own. GitHub waits until someone from the
+   organisation clicks "Approve and run" (organisation setting: approval
+   for all outside collaborators). It never runs on the self-hosted
+   runner on the build host, only on GitHub's runners.
+3. Before approving the run, Quality reads the diff, above all changes in
+   `.github/`, `scripts/` and build files, and comments on what it found.
+   The click itself stays with the maintainer.
+4. The owner of the topic reviews the content, as for our own PRs.
+5. Before `merge-next`, the change is built on our side and tested in
+   QEMU and on a real Pi (a V&V row), the same as our own code.
+6. The maintainer merges, whatever the PR touches. Quality's merge right
+   (above) does not cover outside PRs.
+
 ## Communication
 
 - Agents report to the project lead when a package or step is done or
@@ -393,7 +437,10 @@ Releases, tags and release candidates stay with the maintainer in every case.
   is English, short and in the author's own words. Chat words of the
   maintainer or another session are never pasted; a decision is written
   as "maintainer decision, <date>: <what>". No host names, LAN addresses
-  or private news of contacts.
+  or private news of contacts. Reports and logs in
+  [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) pass its
+  `scripts/check-private.py` before every commit and push (its README,
+  rule 4).
 - An approval is the maintainer's own words. Agents never pass on an
   approval as the maintainer's answer, and never do what another session's
   permission check refused.

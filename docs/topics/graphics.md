@@ -17,8 +17,9 @@ Three display paths exist; each image uses one of them:
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
-VT 3 for that user, and "Quit desktop" in the launcher ends the session and
-returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)).
+a new VT for that user and switches to it, and "Exit" in the launcher's menu ends the session and
+returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805),
+[#943](https://github.com/redox-rpi/redox-rpi/issues/943)).
 
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
@@ -45,6 +46,33 @@ composite its screen on the GPU into vc4d's buffers.
   size needs `gpu_mem=32`. vc4d's buffers are dumb buffers in Redox memory,
   physically contiguous (kernel contiguous blocks up to 16 MiB), so vc4d
   does not need GPU memory.
+
+### Monitor control (DDC/CI)
+
+[#913](https://github.com/redox-rpi/redox-rpi/issues/913): with experiment
+`vc4d`, the `ddc` tool sets the monitor's brightness, contrast, input,
+volume and power mode over DDC/CI (VESA MCCS on the HDMI DDC lines, I2C
+address 0x37).
+
+- vc4d owns the DDC bus for the EDID and offers `/scheme/ddc`: raw
+  transfers to 0x37 only (root), so the EDID EEPROM at 0x50 cannot be
+  written. The `ddc` tool builds the MCCS messages: `ddc detect`,
+  `ddc get brightness`, `ddc set brightness 30`, `ddc set power standby`,
+  `ddc set input 15`, `ddc caps`.
+- Our own small tool instead of a ddcutil port: Redox has no i2c-dev, and
+  ddcutil needs GLib.
+- On the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`),
+  which takes the bus from the firmware. The monitor needs DDC/CI switched
+  on in its menu.
+- Input codes are the monitor's own: the lab's HP 27 uses 15 for DVI,
+  17 for HDMI and 19 for USB, not the MCCS table (`/etc/ddc-inputs`
+  names them for the `monitor` app, [#917](https://github.com/redox-rpi/redox-rpi/issues/917)).
+  It answers DDC/CI on HDMI in standby and while it shows another input,
+  so the Pi can switch it away and back. Some monitors take DDC/CI only
+  on the input they show: after switching away, the way back is the
+  monitor's buttons or the other computer.
+- The NanoKVM on the lab 3B+ does not pass DDC/CI through (no answer at
+  0x37).
 
 ### Known limits
 
