@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 6 Dec 2026 21:00:00 +0000
+Subject: [PATCH] inputd: a clean error, not a panic, when the control handle
+ cannot be opened
+
+redox-rpi#974: `inputd -A <vt>` run as a user other than root (the
+desktop's quit script does) cannot open the control handle and panicked
+on the expect; the panic then hit the stack guard page and ended in
+SIGTRAP (pi-tests Test 876). The client modes -A, -K, --keymap-file,
+--keymap-boot and --keymap now print the error and exit with status 1,
+as do a missing or bad VT number and a failed VT or layout switch.
+---
+ drivers/inputd/src/main.rs | 41 ++++++++++++++++++++-------
+ 1 file changed, 28 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -843,6 +843,19 @@
+     Some((name.to_owned(), "the command line"))
+ }
+ 
++/// The control handle for the client modes (-A, -K, --keymap). Only root
++/// may open it; anyone else gets an error and exit status 1, not a panic
++/// (redox-rpi#974: `inputd -A` as `user` panicked into the stack guard).
++fn control_handle() -> inputd::ControlHandle {
++    match inputd::ControlHandle::new() {
++        Ok(handle) => handle,
++        Err(err) => {
++            eprintln!("inputd: cannot open the control handle: {err} (it needs root)");
++            std::process::exit(1);
++        }
++    }
++}
++
+ fn main() {
+     let mut args = std::env::args().skip(1);
+ 
+@@ -851,13 +864,16 @@
+         match val.as_ref() {
+             // Activates a VT.
+             "-A" => {
+-                let vt = args.next().unwrap().parse::<usize>().unwrap();
++                let Some(vt) = args.next().and_then(|a| a.parse::<usize>().ok()) else {
++                    eprintln!("inputd: -A needs a VT number");
++                    std::process::exit(1);
++                };
+ 
+-                let mut handle =
+-                    inputd::ControlHandle::new().expect("inputd: failed to open control handle");
+-                handle
+-                    .activate_vt(vt)
+-                    .expect("inputd: failed to activate VT");
++                let mut handle = control_handle();
++                if let Err(err) = handle.activate_vt(vt) {
++                    eprintln!("inputd: cannot switch to VT {vt}: {err}");
++                    std::process::exit(1);
++                }
+             }
+             // Activates a keymap.
+             "-K" | "--keymap-file" | "--keymap-boot" => {
+@@ -891,16 +907,15 @@
+                     std::process::exit(1);
+                 });
+ 
+-                let mut handle =
+-                    inputd::ControlHandle::new().expect("inputd: failed to open control handle");
+-                handle
+-                    .activate_keymap(vt as usize)
+-                    .expect("inputd: failed to activate keymap");
++                let mut handle = control_handle();
++                if let Err(err) = handle.activate_keymap(vt as usize) {
++                    eprintln!("inputd: cannot set the keyboard layout: {err}");
++                    std::process::exit(1);
++                }
+             }
+             // Prints the active keymap
+             "--keymap" => {
+-                let mut handle =
+-                    inputd::ControlHandle::new().expect("inputd: failed to open control handle");
++                let mut handle = control_handle();
+                 match handle.active_keymap() {
+                     Ok(name) => println!("{name}"),
+                     Err(err) => {
+-- 
+2.43.0
+
