@@ -103,6 +103,12 @@
   (2026-10-31): serial 19 of 19 stopped within 0.1 s, 15 of them at
   0.01–0.03 s after Enter; devsh 10 of 10. Pull request open.
 
+- [#977](https://github.com/redox-rpi/redox-rpi/issues/977): `sudo` failed in
+  an SSH session (`Operation not permitted`). procmgr checked only the
+  target's ids when the sudo daemon (root) set them on its client, so it
+  worked only for a client with a saved uid 0 from `login` (#811). Base
+  `0180` lets a root caller set them.
+
 ## Next
 
 - x18-safe signal return for programs other than relibc: experiment
