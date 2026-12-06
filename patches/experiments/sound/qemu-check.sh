@@ -29,6 +29,7 @@ H=/scheme/audiohw
     --run "echo hdmi > $H/output; echo RAW \$?" \
     --run "audio-output restore; echo RESTORE \$?" \
     --run "cat $H/output" \
+    --run "sound-test; echo SOUNDTEST \$?" \
     --run "echo 1 > $H/stop; echo STOP \$?" \
     --run "echo hdmi > $H/output; echo AFTERSTOP \$?" \
     --run "tone -s 1 > /scheme/audio; echo AFTER \$?" \
@@ -70,6 +71,9 @@ refute "driver tone refused on the clock-only jack" "^DTONE 0$"
 check "raw switch" "^RAW 0$"
 check "restore" "^RESTORE 0$"
 check "restore sets the kept jack" "audio-output: jack from /(etc|scheme/data)/audio-output"
+check "sound-test runs to the end (#593)" "^sound-test: done"
+check "sound-test exit 0" "^SOUNDTEST 0$"
+refute "sound-test without shell errors" "ion: .*(not found|error)"
 check "stop" "^STOP 0$"
 check "driver stopped" "bcm2835-audiohwd: stopped, jack output off"
 refute "no switch after stop" "^AFTERSTOP 0$"
