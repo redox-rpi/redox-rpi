@@ -6,9 +6,13 @@
 //! net-setup dhcp <iface>            IPv4 from a DHCP server
 //! net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
 //! net-setup off <iface>             no IPv4 on the interface
-//! net-setup wifi                    network name (shown) and passphrase (not shown), Wi-Fi on
+//! net-setup wifi                    network (from the scan list or typed) and passphrase (not shown), Wi-Fi on
 //! net-setup wifi on|off             only switch Wi-Fi
+//! net-setup wifi scan               the networks the Wi-Fi driver sees
 //! ```
+//!
+//! The scan list comes from the Wi-Fi driver (`/scheme/wifi.wlan0`, #942),
+//! which runs only while Wi-Fi is on; with Wi-Fi off the name is typed.
 //!
 //! Comments and the rest of the file stay; it is written readable by root
 //! only. dhcpd and the Wi-Fi driver read the file when they start, so a
@@ -21,13 +25,16 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::process;
 
-use net_setup::{ask_hidden, ask_line, check_wifi, edit, needs_dhcp, quote, read_config, sections, write_config, Section, CONFIG};
+use net_setup::{
+    ask_hidden, ask_line, check_wifi, edit, needs_dhcp, parse_scan, pick, quote, read_config, sections, write_config,
+    Network, Section, CONFIG, WIFI_SCAN, WIFI_STATUS,
+};
 
 const USAGE: &str = "usage: net-setup
        net-setup dhcp <iface>
        net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
        net-setup off <iface>
-       net-setup wifi [on|off]";
+       net-setup wifi [on|off|scan]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,23 +74,52 @@ fn main() {
         }
         ["wifi", "off"] => ("wlan0", vec![("wifi", quote("off"))], vec![]),
         ["wifi", "on"] => ("wlan0", with_dhcp(&old, vec![("wifi", quote("on"))]), vec![]),
+        ["wifi", "scan"] => {
+            match scan() {
+                Ok(list) if list.is_empty() => println!("net-setup: no networks found"),
+                Ok(list) => print_networks(&list),
+                Err(e) => fail(&e, 1),
+            }
+            return;
+        }
         ["wifi"] => {
             let current = current_ssid(&old);
             match &current {
                 Some(name) => println!("net-setup: network now {name:?}"),
                 None => println!("net-setup: no network set"),
             }
-            let question = match current {
-                Some(_) => "net-setup: network name (Enter keeps it)",
-                None => "net-setup: network name",
+            let list = match scan() {
+                Ok(list) => list,
+                Err(e) => {
+                    println!("net-setup: {e}; type the name");
+                    Vec::new()
+                }
+            };
+            if !list.is_empty() {
+                print_networks(&list);
+            }
+            let question = match (list.is_empty(), current.is_some()) {
+                (true, false) => "net-setup: network name",
+                (true, true) => "net-setup: network name (Enter keeps it)",
+                (false, false) => "net-setup: number or network name",
+                (false, true) => "net-setup: number or network name (Enter keeps it)",
             };
             let Some(typed) = ask_line(question) else { fail("no input", 1) };
-            let ssid = match (typed.is_empty(), current) {
-                (true, Some(name)) => name,
-                _ => typed,
+            let (ssid, open) = match (typed.is_empty(), current) {
+                (true, Some(name)) => (name, false),
+                _ => match pick(&typed, &list) {
+                    Ok(n) => (n.name.clone(), n.open()),
+                    Err(name) => (name.to_string(), false),
+                },
             };
-            let Some(psk) = ask_hidden("net-setup: passphrase (not shown, empty for an open network)") else {
-                fail("no input", 1)
+            let psk = if open {
+                println!("net-setup: {ssid:?} is an open network, no passphrase");
+                String::new()
+            } else {
+                let Some(psk) = ask_hidden("net-setup: passphrase (not shown, empty for an open network)") else {
+                    fail("no input", 1)
+                };
+                psk
             };
             check_wifi(ssid.as_bytes(), psk.as_bytes()).unwrap_or_else(|e| fail(&e, 2));
             println!("net-setup: network {ssid:?}, passphrase {} bytes", psk.len());
@@ -131,11 +167,28 @@ fn check_address(address: &str) -> Result<(), String> {
     }
 }
 
-/// One line for a section; no network name or passphrase, only lengths.
 /// The network name in wlan0's section, if one is set.
 fn current_ssid(text: &str) -> Option<String> {
     let s = sections(text).into_iter().find(|s| s.name == "wlan0")?;
     s.text("ssid").filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// The networks the Wi-Fi driver sees, strongest first.
+fn scan() -> Result<Vec<Network>, String> {
+    match fs::read_to_string(WIFI_SCAN) {
+        Ok(text) => Ok(parse_scan(&text)),
+        // No scheme: ENODEV (19); no such file in it: ENOENT.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(19) => {
+            Err("no scan list: the Wi-Fi driver is not running (it runs only with Wi-Fi on)".into())
+        }
+        Err(e) => Err(format!("no scan list: {e}")),
+    }
+}
+
+fn print_networks(list: &[Network]) {
+    for (i, n) in list.iter().enumerate() {
+        println!("  {:>2}  {}  ({}, {} dBm, channel {})", i + 1, n.name, n.security, n.signal, n.channel);
+    }
 }
 
 /// Switching Wi-Fi on also sets DHCP when wlan0 has no IPv4 (#952).
@@ -147,6 +200,7 @@ fn with_dhcp<'a>(old: &str, mut set: Vec<(&'a str, String)>) -> Vec<(&'a str, St
     set
 }
 
+/// One line for a section; the network name, never the passphrase.
 fn describe(s: &Section) -> String {
     let mut out = format!("{:<6} IPv4 ", s.name);
     match s.text("ipv4").unwrap_or("off") {
@@ -209,6 +263,21 @@ fn show(text: &str) {
         let addrs = if addrs.is_empty() { "no address".to_string() } else { addrs.join(", ") };
         println!("  {name:<6} {link}, {addrs}");
     }
+    if let Ok(status) = fs::read_to_string(WIFI_STATUS) {
+        println!("  {}", wifi_status(&status));
+    }
+}
+
+/// The Wi-Fi driver's `status` file as one line.
+fn wifi_status(text: &str) -> String {
+    let get = |key: &str| {
+        text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("")
+    };
+    match get("state") {
+        "joined" => format!("Wi-Fi  joined {:?}, link {}", get("network"), get("link")),
+        "waiting" => "Wi-Fi  radio on, waiting for a network name".to_string(),
+        other => format!("Wi-Fi  {other}"),
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +293,24 @@ mod tests {
         assert!(check_ip("192.168.1.1").is_ok());
         assert!(!valid_iface("eth0]"));
         assert!(valid_iface("wlan0"));
+    }
+
+    #[test]
+    fn scan_list() {
+        let list = parse_scan("-50\t6\topen\tCafe\n-60\t11\twpa2\tLab net\nbroken line\n-70\t1\twpa2\t\n");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1], Network { signal: -60, channel: 11, security: "wpa2".into(), name: "Lab net".into() });
+        assert!(list[0].open());
+        assert_eq!(pick("2", &list).map(|n| n.name.as_str()), Ok("Lab net"));
+        assert_eq!(pick("3", &list).map(|n| n.name.as_str()), Err("3"));
+        assert_eq!(pick("Home", &list).map(|n| n.name.as_str()), Err("Home"));
+        assert_eq!(pick("1", &[]).map(|n| n.name.as_str()), Err("1"));
+    }
+
+    #[test]
+    fn driver_status() {
+        assert_eq!(wifi_status("state=joined\nnetwork=Lab net\nlink=up\n"), "Wi-Fi  joined \"Lab net\", link up");
+        assert_eq!(wifi_status("state=waiting\nlink=down\n"), "Wi-Fi  radio on, waiting for a network name");
     }
 
     #[test]

@@ -1,0 +1,560 @@
+From 71967963817d62a93eb66d04348f735dbc73987d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 5 Dec 2026 20:39:01 +0000
+Subject: [PATCH] bcm2835-sdiod: control scheme wifi.wlan0 with status and scan
+ (redox-rpi #942)
+
+net-setup could only take a network name typed by hand. The driver now
+registers wifi.wlan0 next to network.wlan0: `status` (state, network,
+link) and `scan`, which scans when opened and gives one line per network
+name, strongest first: signal, channel, security and the name, by tabs.
+Only root may open it. The driver serves it while it waits for the
+settings and after the join from its event loop; a scan after the join
+keeps the link events for the interface. Names reach only the reader,
+never the log.
+---
+ drivers/net/bcm2835-sdiod/Cargo.toml     |   2 +
+ drivers/net/bcm2835-sdiod/src/main.rs    |  36 +++-
+ drivers/net/bcm2835-sdiod/src/netif.rs   |  31 ++-
+ drivers/net/bcm2835-sdiod/src/station.rs |  15 ++
+ drivers/net/bcm2835-sdiod/src/wifi.rs    |  24 ++-
+ drivers/net/bcm2835-sdiod/src/wifictl.rs | 249 +++++++++++++++++++++++
+ 6 files changed, 349 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/net/bcm2835-sdiod/src/wifictl.rs
+
+diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
+index 55c7cbf..a13fe24 100644
+--- a/drivers/net/bcm2835-sdiod/Cargo.toml
++++ b/drivers/net/bcm2835-sdiod/Cargo.toml
+@@ -12,6 +12,8 @@ toml.workspace = true
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
+ driver-network = { path = "../driver-network" }
++redox-scheme.workspace = true
++scheme-utils = { path = "../../../scheme-utils" }
+ 
+ [lints]
+ workspace = true
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index ce0e8cd..28feb71 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -62,6 +62,7 @@ mod scan;
+ mod sdpcm;
+ mod station;
+ mod wifi;
++mod wifictl;
+ 
+ use bus::Bus;
+ use chip::Chip;
+@@ -370,6 +371,13 @@ fn probe() -> Result<(), String> {
+     station::up(&mut control, &mut bus)?;
+     let networks = station::scan(&mut control, &mut bus)?;
+     station::print_networks(&networks);
++    // The control scheme for net-setup (#942); without it the driver still
++    // joins and serves the network interface.
++    let mut ctl = if once() {
++        None
++    } else {
++        wifictl::WifiScheme::register().map_err(|e| println!("bcm2835-sdiod: {e}")).ok()
++    };
+     let settings = match settings {
+         Some(s) => {
+             println!("bcm2835-sdiod: network name from {}", station::NET_CONFIG);
+@@ -383,7 +391,7 @@ fn probe() -> Result<(), String> {
+             station::join_until_up(&mut control, &mut bus, &ssid, psk.as_deref())?;
+             println!("bcm2835-sdiod: joined {}", station::ssid(&ssid));
+             println!("bcm2835-sdiod: OK");
+-            netif::serve(bus, control, mac);
++            netif::serve(bus, control, mac, ssid, ctl);
+         }
+         None if once() => println!("bcm2835-sdiod: no network name, not joining a network"),
+         None => {
+@@ -420,18 +428,40 @@ fn probe() -> Result<(), String> {
+                     }
+                 }
+                 last_len = len;
+-                thread::sleep(Duration::from_secs(2));
++                // Two seconds, answering net-setup meanwhile.
++                for _ in 0..10 {
++                    if let Some(ctl) = ctl.as_mut() {
++                        ctl.serve(&mut Waiting { control: &mut control, bus: &mut bus });
++                    }
++                    thread::sleep(Duration::from_millis(200));
++                }
+             };
+             station::join_until_up(&mut control, &mut bus, &ssid, psk.as_deref())?;
+             println!("bcm2835-sdiod: joined {}", station::ssid(&ssid));
+             println!("bcm2835-sdiod: OK");
+-            netif::serve(bus, control, mac);
++            netif::serve(bus, control, mac, ssid, ctl);
+         }
+     }
+     println!("bcm2835-sdiod: OK");
+     Ok(())
+ }
+ 
++/// The radio while the driver waits for the settings, for `wifi.wlan0`.
++struct Waiting<'a> {
++    control: &'a mut wifi::Control,
++    bus: &'a mut Bus,
++}
++
++impl wifictl::Radio for Waiting<'_> {
++    fn status(&mut self) -> String {
++        "state=waiting\nlink=down\n".into()
++    }
++
++    fn scan(&mut self) -> Result<Vec<scan::Bss>, String> {
++        station::scan(self.control, self.bus)
++    }
++}
++
+ /// The names this board answers to in `boards` of the network setup file,
+ /// as in dhcpd: the short name and every root `compatible` string.
+ fn board_names(fdt: &Fdt, board: Board) -> Vec<String> {
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index ab56460..0a68f3c 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -23,6 +23,8 @@ use syscall::{Error, Result, EINVAL, EIO};
+ use crate::bus::Bus;
+ use crate::event;
+ use crate::wifi::{self, Control};
++use crate::wifictl::{self, WifiScheme};
++use crate::scan::Bss;
+ 
+ pub const SCHEME: &str = "network.wlan0";
+ const IDLE: Duration = Duration::from_millis(2);
+@@ -64,6 +66,7 @@ user_data! {
+     enum Source {
+         Scheme,
+         Time,
++        Wifi,
+     }
+ }
+ 
+@@ -71,6 +74,8 @@ struct Wlan {
+     bus: Bus,
+     control: Control,
+     mac: [u8; 6],
++    /// The network joined, for the `status` file of `wifi.wlan0`.
++    ssid: Vec<u8>,
+     rx_frames: u64,
+     tx_frames: u64,
+     tx_errors: u64,
+@@ -113,6 +118,20 @@ impl Wlan {
+     }
+ }
+ 
++impl wifictl::Radio for Wlan {
++    fn status(&mut self) -> String {
++        let name: String = String::from_utf8_lossy(&self.ssid)
++            .chars()
++            .map(|c| if c.is_control() { ' ' } else { c })
++            .collect();
++        format!("state=joined\nnetwork={name}\nlink={}\n", if self.link { "up" } else { "down" })
++    }
++
++    fn scan(&mut self) -> std::result::Result<Vec<Bss>, String> {
++        crate::station::scan_keeping(&mut self.control, &mut self.bus)
++    }
++}
++
+ impl NetworkAdapter for Wlan {
+     fn mac_address(&mut self) -> [u8; 6] {
+         self.mac
+@@ -155,7 +174,7 @@ impl NetworkAdapter for Wlan {
+ }
+ 
+ /// Serves `network.wlan0` for good.
+-pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
++pub fn serve(bus: Bus, control: Control, mac: [u8; 6], ssid: Vec<u8>, mut ctl: Option<WifiScheme>) -> ! {
+     // daemon::Daemon reports "ready" through the pipe in INIT_NOTIFY. When
+     // started by hand there is none, or a stale one inherited from the
+     // shell, so the driver always gives it a pipe of its own; init does not
+@@ -165,7 +184,7 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+     std::env::set_var("INIT_NOTIFY", writer.into_raw_fd().to_string());
+ 
+     daemon::Daemon::new(move |daemon| {
+-        let adapter = Wlan { bus, control, mac, rx_frames: 0, tx_frames: 0, tx_errors: 0, link: true };
++        let adapter = Wlan { bus, control, mac, ssid, rx_frames: 0, tx_frames: 0, tx_errors: 0, link: true };
+         let mut scheme = NetworkScheme::new(move || adapter, daemon, SCHEME.to_string());
+         println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
+         let mut logged = (0, 0);
+@@ -178,11 +197,19 @@ pub fn serve(bus: Bus, control: Control, mac: [u8; 6]) -> ! {
+         events
+             .subscribe(timer.0.as_raw_fd() as usize, Source::Time, ::event::EventFlags::READ)
+             .expect("bcm2835-sdiod: cannot wait for the timer");
++        if let Some(ctl) = ctl.as_ref() {
++            if let Err(e) = events.subscribe(ctl.fd(), Source::Wifi, ::event::EventFlags::READ) {
++                println!("bcm2835-sdiod: cannot wait for {} requests: {e}", wifictl::SCHEME);
++            }
++        }
+         let mut armed = false;
+         loop {
+             if let Err(e) = scheme.tick() {
+                 println!("bcm2835-sdiod: scheme: {e}");
+             }
++            if let Some(ctl) = ctl.as_mut() {
++                ctl.serve(scheme.adapter_mut());
++            }
+             if scheme.adapter_mut().poll() {
+                 continue;
+             }
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index da60e0e..c29e19b 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -94,11 +94,25 @@ pub fn up(control: &mut Control, bus: &mut Bus) -> Result<(), String> {
+ /// Scans all channels and returns the networks found, strongest first, one
+ /// entry per BSSID.
+ pub fn scan(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
++    scan_with(control, bus, false)
++}
++
++/// A scan after the join (for `wifi.wlan0`): the events that come in
++/// meanwhile, link changes among them, stay for the network interface.
++pub fn scan_keeping(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
++    scan_with(control, bus, true)
++}
++
++fn scan_with(control: &mut Control, bus: &mut Bus, keep: bool) -> Result<Vec<Bss>, String> {
+     let sync_id = 0x5a17;
++    let mut kept: Vec<Event> = Vec::new();
+     control.set_var(bus, "escan", &scan::escan_params(sync_id))?;
+     let mut found: Vec<Bss> = Vec::new();
+     let done = control.wait_event(bus, Duration::from_secs(10), |e: &Event| {
+         if e.kind != event::E_ESCAN_RESULT {
++            if keep {
++                kept.push(e.clone());
++            }
+             return None;
+         }
+         match e.status {
+@@ -113,6 +127,7 @@ pub fn scan(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
+             status => Some(status),
+         }
+     })?;
++    control.put_back_events(kept);
+     match done {
+         Some(event::STATUS_SUCCESS) => {}
+         Some(status) => return Err(format!("scan ended with status {status}")),
+diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
+index 6ce9f18..ed5f335 100644
+--- a/drivers/net/bcm2835-sdiod/src/wifi.rs
++++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
+@@ -155,6 +155,17 @@ pub struct Control {
+     pub tx_waited: usize,
+ }
+ 
++/// Waits a little between polls of the chip. It yields instead of sleeping:
++/// once the driver serves network.wlan0, thread::sleep in its main thread
++/// does not return (Test 831, see netif), and a scan for wifi.wlan0 runs
++/// there (Test 857 hung on its first scan after the join).
++fn nap(d: Duration) {
++    let start = Instant::now();
++    while start.elapsed() < d {
++        thread::yield_now();
++    }
++}
++
+ /// Data frames kept while the firmware has no credit.
+ const TX_QUEUE: usize = 64;
+ 
+@@ -265,7 +276,7 @@ impl Control {
+                 return Err(CmdError::Bus(format!("no reply to command {cmd}")));
+             }
+             if !self.pump(bus)? {
+-                thread::sleep(Duration::from_millis(1));
++                nap(Duration::from_millis(1));
+             }
+         }
+     }
+@@ -279,7 +290,7 @@ impl Control {
+             let deadline = Instant::now() + Duration::from_millis(500);
+             while self.max_seq.wrapping_sub(self.seq).wrapping_sub(1) & 0x80 != 0 && Instant::now() < deadline {
+                 if !self.pump(bus)? {
+-                    thread::sleep(Duration::from_millis(1));
++                    nap(Duration::from_millis(1));
+                 }
+             }
+         }
+@@ -342,7 +353,7 @@ impl Control {
+                 return Ok(None);
+             }
+             if !self.pump(bus)? {
+-                thread::sleep(Duration::from_millis(2));
++                nap(Duration::from_millis(2));
+             }
+         }
+     }
+@@ -354,6 +365,13 @@ impl Control {
+     }
+ 
+     /// Events that came in since the last call (after a join: link changes).
++    /// Puts events taken meanwhile back in front of the queue, in order.
++    pub fn put_back_events(&mut self, events: Vec<Event>) {
++        for e in events.into_iter().rev() {
++            self.events.push_front(e);
++        }
++    }
++
+     pub fn take_events(&mut self) -> Vec<Event> {
+         self.events.drain(..).collect()
+     }
+diff --git a/drivers/net/bcm2835-sdiod/src/wifictl.rs b/drivers/net/bcm2835-sdiod/src/wifictl.rs
+new file mode 100644
+index 0000000..d3fddb1
+--- /dev/null
++++ b/drivers/net/bcm2835-sdiod/src/wifictl.rs
+@@ -0,0 +1,249 @@
++//! The control scheme `wifi.wlan0` (redox-rpi #942): what the Wi-Fi radio
++//! sees and does, for `net-setup`. Only root may open it.
++//!
++//! - `/scheme/wifi.wlan0/status`: `key=value` lines, `state` (`waiting`:
++//!   radio up, no network set; `joined`), `network` (the name, once joined)
++//!   and `link` (`up` or `down`).
++//! - `/scheme/wifi.wlan0/scan`: opening it scans (about 3 s) and gives one
++//!   line per network, strongest first: signal in dBm, channel, security
++//!   (`open`, `wep`, `wpa`, `wpa2`) and the name, separated by tabs, the
++//!   name last. Networks without a name are left out; a name seen on
++//!   several access points is listed once, with the strongest signal.
++//!
++//! The driver serves it from the loop it is in: while it waits for the
++//! settings and as the network interface after the join. While it joins
++//! (and tries a join again, #953) requests wait. Network names reach only
++//! the reader of `scan` and `status`, never the log.
++
++use std::fmt::Write as _;
++
++use redox_scheme::scheme::{SchemeState, SchemeSync};
++use redox_scheme::{CallerCtx, OpenResult, RequestKind, SignalBehavior, Socket};
++use scheme_utils::{FpathWriter, HandleMap};
++use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, EROFS};
++use syscall::schemev2::NewFdFlags;
++use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
++
++use crate::scan::{Bss, Security};
++
++pub const SCHEME: &str = "wifi.wlan0";
++
++/// What the scheme asks of the loop that serves it.
++pub trait Radio {
++    /// The `status` file.
++    fn status(&mut self) -> String;
++    /// A fresh scan.
++    fn scan(&mut self) -> std::result::Result<Vec<Bss>, String>;
++}
++
++enum Handle {
++    Root,
++    Top,
++    File(Vec<u8>),
++}
++
++pub struct WifiScheme {
++    socket: Socket,
++    state: SchemeState,
++    handles: HandleMap<Handle>,
++}
++
++/// The scheme for the time of one request, with the radio it may use.
++struct Serving<'a> {
++    handles: &'a mut HandleMap<Handle>,
++    radio: &'a mut dyn Radio,
++}
++
++/// A radio for the registration, which only takes the root handle.
++struct NoRadio;
++
++impl Radio for NoRadio {
++    fn status(&mut self) -> String {
++        String::new()
++    }
++    fn scan(&mut self) -> std::result::Result<Vec<Bss>, String> {
++        Ok(Vec::new())
++    }
++}
++
++impl WifiScheme {
++    pub fn register() -> std::result::Result<Self, String> {
++        let socket = Socket::nonblock().map_err(|e| format!("{SCHEME}: {e}"))?;
++        let mut handles = HandleMap::new();
++        redox_scheme::scheme::register_sync_scheme(
++            &socket,
++            SCHEME,
++            &mut Serving { handles: &mut handles, radio: &mut NoRadio },
++        )
++        .map_err(|e| format!("{SCHEME}: {e}"))?;
++        println!("bcm2835-sdiod: {SCHEME} registered");
++        Ok(Self { socket, state: SchemeState::new(), handles })
++    }
++
++    /// For an event queue: readable when a request is waiting.
++    pub fn fd(&self) -> usize {
++        self.socket.inner().raw()
++    }
++
++    /// Answers the requests that are waiting; returns at once when none is.
++    pub fn serve(&mut self, radio: &mut dyn Radio) {
++        let mut serving = Serving { handles: &mut self.handles, radio };
++        loop {
++            let request = match self.socket.next_request(SignalBehavior::Restart) {
++                Ok(Some(r)) => r,
++                Ok(None) => return,
++                Err(e) if e.errno == syscall::EAGAIN || e.errno == syscall::EWOULDBLOCK => return,
++                Err(e) => {
++                    println!("bcm2835-sdiod: {SCHEME}: {e}");
++                    return;
++                }
++            };
++            let response = match request.kind() {
++                RequestKind::Call(call) => call.handle_sync(&mut serving, &mut self.state),
++                RequestKind::OnClose { id } => {
++                    serving.on_close(id);
++                    continue;
++                }
++                _ => continue,
++            };
++            if let Err(e) = self.socket.write_response(response, SignalBehavior::Restart) {
++                println!("bcm2835-sdiod: {SCHEME}: {e}");
++            }
++        }
++    }
++}
++
++fn security(s: &Security) -> &'static str {
++    match s {
++        Security::Open => "open",
++        Security::Wep => "wep",
++        Security::Wpa => "wpa",
++        Security::Wpa2 => "wpa2",
++    }
++}
++
++/// The `scan` file: one line per network name, strongest first.
++pub fn scan_text(list: &[Bss]) -> String {
++    let mut list: Vec<&Bss> = list.iter().filter(|b| !b.ssid.is_empty()).collect();
++    list.sort_by_key(|b| -b.rssi);
++    let mut seen: Vec<&[u8]> = Vec::new();
++    let mut out = String::new();
++    for b in list {
++        if seen.contains(&b.ssid.as_slice()) {
++            continue;
++        }
++        seen.push(&b.ssid);
++        // A tab or line break in a name would break the line format.
++        let name: String = String::from_utf8_lossy(&b.ssid)
++            .chars()
++            .map(|c| if c.is_control() { ' ' } else { c })
++            .collect();
++        let _ = writeln!(out, "{}\t{}\t{}\t{}", b.rssi, b.channel, security(&b.security), name);
++    }
++    out
++}
++
++impl SchemeSync for Serving<'_> {
++    fn scheme_root(&mut self) -> Result<usize> {
++        Ok(self.handles.insert(Handle::Root))
++    }
++
++    fn openat(
++        &mut self,
++        dirfd: usize,
++        path: &str,
++        flags: usize,
++        _fcntl_flags: u32,
++        ctx: &CallerCtx,
++    ) -> Result<OpenResult> {
++        if !matches!(self.handles.get(dirfd)?, Handle::Root) || ctx.uid != 0 {
++            return Err(Error::new(EACCES));
++        }
++        if flags & O_WRONLY != 0 {
++            return Err(Error::new(EROFS));
++        }
++        let handle = match path.trim_matches('/') {
++            "" => Handle::Top,
++            "status" => Handle::File(self.radio.status().into_bytes()),
++            "scan" => match self.radio.scan() {
++                Ok(list) => Handle::File(scan_text(&list).into_bytes()),
++                Err(e) => {
++                    println!("bcm2835-sdiod: scan for {SCHEME}: {e}");
++                    return Err(Error::new(syscall::EIO));
++                }
++            },
++            _ => return Err(Error::new(ENOENT)),
++        };
++        Ok(OpenResult::ThisScheme { number: self.handles.insert(handle), flags: NewFdFlags::POSITIONED })
++    }
++
++    fn read(&mut self, id: usize, buf: &mut [u8], offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
++        let data = match self.handles.get(id)? {
++            Handle::File(data) => data,
++            Handle::Top => {
++                let names = b"scan\nstatus\n";
++                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(names.len());
++                let len = buf.len().min(names.len() - start);
++                buf[..len].copy_from_slice(&names[start..start + len]);
++                return Ok(len);
++            }
++            Handle::Root => return Err(Error::new(EISDIR)),
++        };
++        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
++        let len = buf.len().min(data.len() - start);
++        buf[..len].copy_from_slice(&data[start..start + len]);
++        Ok(len)
++    }
++
++    fn write(&mut self, _id: usize, _buf: &[u8], _offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
++        Err(Error::new(EBADF))
++    }
++
++    fn fstat(&mut self, id: usize, stat: &mut syscall::Stat, _ctx: &CallerCtx) -> Result<()> {
++        match self.handles.get(id)? {
++            Handle::File(data) => {
++                stat.st_mode = MODE_FILE | 0o400;
++                stat.st_size = data.len() as u64;
++            }
++            _ => stat.st_mode = MODE_DIR | 0o500,
++        }
++        Ok(())
++    }
++
++    fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
++        match self.handles.get(id)? {
++            Handle::File(data) => Ok(data.len() as u64),
++            _ => Err(Error::new(EINVAL)),
++        }
++    }
++
++    fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
++        self.handles.get(id)?;
++        FpathWriter::with(buf, SCHEME, |_| Ok(()))
++    }
++
++    fn on_close(&mut self, id: usize) {
++        self.handles.remove(id);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn bss(ssid: &str, rssi: i16, security: Security) -> Bss {
++        Bss { bssid: [0; 6], ssid: ssid.as_bytes().to_vec(), rssi, channel: 6, security }
++    }
++
++    #[test]
++    fn scan_lines() {
++        let list = [
++            bss("Lab net", -70, Security::Wpa2),
++            bss("", -40, Security::Open),
++            bss("Cafe", -50, Security::Open),
++            bss("Lab net", -60, Security::Wpa2),
++            bss("tab\there", -80, Security::Wpa),
++        ];
++        assert_eq!(scan_text(&list), "-50\t6\topen\tCafe\n-60\t6\twpa2\tLab net\n-80\t6\twpa\ttab here\n");
++    }
++}
