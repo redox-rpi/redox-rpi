@@ -161,12 +161,6 @@ for exp in "${experiments[@]}"; do
         exit 1
     fi
 done
-# hdmi-audio only replaces the driver unit; audiod and the rest come from
-# sound (#841). Without it the HDMI driver would run with nothing above it.
-if has_experiment hdmi-audio && ! has_experiment sound; then
-    echo "experiment hdmi-audio needs experiment sound" >&2
-    exit 1
-fi
 
 image_name=netboot
 [ "$CONFIG_NAME" = minimal ] || image_name="$CONFIG_NAME"
@@ -361,9 +355,15 @@ while read -r name; do
     recipes+=("$name")
 done < <(
     awk '!/^#/ && NF == 2 { print $1 }' "$LOCK"
-    for dir in "$ROOT"/patches/*/; do basename "$dir"; done
+    # Only folders with patches name a recipe: a helper's __pycache__/ or
+    # another folder without .patch files is no recipe (#895).
+    for dir in "$ROOT"/patches/*/; do
+        if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+    done
     for exp in "${experiments[@]}"; do
-        for dir in "$ROOT/patches/experiments/$exp"/*/; do [ -d "$dir" ] && basename "$dir"; done
+        for dir in "$ROOT/patches/experiments/$exp"/*/; do
+            if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+        done
     done | sort -u
 )
 

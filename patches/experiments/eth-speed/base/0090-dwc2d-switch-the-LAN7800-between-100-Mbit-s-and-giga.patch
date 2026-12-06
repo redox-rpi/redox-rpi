@@ -1,8 +1,8 @@
-From 390e38a325fb76b0c5fc0c75450459af6be7407b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 17:59:09 +0100
-Subject: [PATCH] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit at
- run time
+Subject: [PATCH 1/2] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit
+ at run time
 
 `100` or `1000` in /tmp/dwc2d-link makes the LAN7800 in use advertise
 speeds up to that (CTRL1000) and negotiate again. The link-up lines name
@@ -98,10 +98,10 @@ index 3968cdb8..e405d554 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 43d462ef..8f8c7d09 100644
+index bc7c3fd3..24b983b4 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -149,10 +149,16 @@ impl UsbNet {
+@@ -150,10 +150,16 @@ impl UsbNet {
                      // The LAN7800 sets flow control from what the link
                      // partner advertised this time (#661).
                      let flow = match adapter {
@@ -122,7 +122,7 @@ index 43d462ef..8f8c7d09 100644
                          _ => String::new(),
                      };
                      println!("dwc2d: link {state} on the {name} at address {address}{flow}");
-@@ -494,6 +500,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+@@ -515,6 +521,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
  /// While this file exists, mouse and keyboard events are printed too (tests without a
  /// person); looked at with every rescan.
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
@@ -143,7 +143,7 @@ index 43d462ef..8f8c7d09 100644
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
  /// How long to wait for a device on a root port that is a USB socket (see
-@@ -726,6 +746,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -744,6 +764,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();
