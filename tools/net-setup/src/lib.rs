@@ -137,6 +137,16 @@ pub fn sections(text: &str) -> Vec<Section> {
 
 /// Writes the file readable by root only, through a new file renamed over
 /// the old one, so a cut write never leaves half a setup file.
+/// Wi-Fi on without IPv4 joins but never gets an address (#952): when
+/// wlan0 has no `ipv4` key or has it off, switching Wi-Fi on also sets
+/// DHCP. A static address stays as it is.
+pub fn needs_dhcp(text: &str) -> bool {
+    match sections(text).into_iter().find(|s| s.name == "wlan0") {
+        Some(s) => matches!(s.text("ipv4"), None | Some("off")),
+        None => true,
+    }
+}
+
 pub fn write_config(text: &str) -> io::Result<()> {
     let new = format!("{CONFIG}.new");
     let _ = fs::remove_file(&new);
@@ -156,6 +166,60 @@ pub fn check_wifi(ssid: &[u8], psk: &[u8]) -> Result<(), String> {
         return Err(format!("passphrase of {} characters, needs 8 to 63", psk.len()));
     }
     Ok(())
+}
+
+/// The Wi-Fi driver's control scheme (bcm2835-sdiod, #942).
+pub const WIFI_SCAN: &str = "/scheme/wifi.wlan0/scan";
+pub const WIFI_STATUS: &str = "/scheme/wifi.wlan0/status";
+
+/// A network from the driver's scan list.
+#[derive(Debug, PartialEq)]
+pub struct Network {
+    pub signal: i32,
+    pub channel: u8,
+    pub security: String,
+    pub name: String,
+}
+
+impl Network {
+    pub fn open(&self) -> bool {
+        self.security == "open"
+    }
+}
+
+/// The lines of the `scan` file: signal, channel, security and name, by
+/// tabs, the name last. Lines that do not fit are left out.
+pub fn parse_scan(text: &str) -> Vec<Network> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(4, '\t');
+            let signal = f.next()?.parse().ok()?;
+            let channel = f.next()?.parse().ok()?;
+            let security = f.next()?.to_string();
+            let name = f.next()?.to_string();
+            (!name.is_empty()).then_some(Network { signal, channel, security, name })
+        })
+        .collect()
+}
+
+/// What was typed at the network question: a number from the list picks
+/// that network, anything else is a name.
+pub fn pick<'a>(typed: &'a str, list: &'a [Network]) -> Result<&'a Network, &'a str> {
+    match typed.parse::<usize>() {
+        Ok(n) if (1..=list.len()).contains(&n) => Ok(&list[n - 1]),
+        _ => Err(typed),
+    }
+}
+
+/// Asks with the typed characters shown; None at the end of input.
+pub fn ask_line(question: &str) -> Option<String> {
+    print!("{question}: ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    match io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_owned()),
+    }
 }
 
 /// Asks without echoing the typed characters; None at the end of input.

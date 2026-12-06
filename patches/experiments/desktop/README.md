@@ -36,7 +36,7 @@ accepted and changes nothing. Keys and menu:
 - **`desktop`** on the console, or Super+F*n* with the VT number it
   printed: to the desktop again;
 - **Exit** in the launcher's menu (upstream calls it Logout; the session
-  sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0003 in experiment
+  sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0004 in experiment
   `orbital`, #943): the launcher ends, and `desktop-session` runs
   `desktop-quit`: it ends the desktop's other programs and gives the
   display back to the console (`inputd -A 2`), where the shell that ran

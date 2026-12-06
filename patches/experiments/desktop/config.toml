@@ -163,7 +163,7 @@ Known limits:
 # to the window it made first, and the launcher handles Super+T; the info
 # window, made a second later, is the newest and has the focus, so Enter
 # reaches it. The launcher's menu calls its last entry "Exit" here, not
-# "Logout" (orbutils 0003, #943): there was no login. When the launcher
+# "Logout" (orbutils 0004, #943): there was no login. When the launcher
 # ends, desktop-quit ends the rest and gives the display back to the
 # console; then the session ends, and Orbital with it.
 [[files]]

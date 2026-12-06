@@ -102,6 +102,22 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   `ssid` it takes `/etc/net/wifi` (`ssid=`, `psk=`, `ssid_hex=`,
   `psk_hex=`; written by `wifi-config.py` over devsh) or waits for either.
   The image's file has mode 600, since it can hold the passphrase.
+- base `0180`: a join the access point does not take (no answer to the
+  first AUTH, link down or deauth during the handshake, no link in 20 s)
+  is tried again (#953): the driver disassociates, waits 5 s, doubling up
+  to 60 s, and joins again, without end, logging each try as
+  `join failed (…), try N; again in S s`. Setup errors still end it.
+- base `0181`: the control scheme `wifi.wlan0` (#942), for root only:
+  `status` (`state=waiting|joined`, `network=`, `link=up|down`) and
+  `scan`, which scans when opened (about 3 s) and gives one line per
+  network name, strongest first: signal in dBm, channel, security and
+  the name, by tabs. The driver serves it while it waits for the
+  settings and after the join, from the same event loop as
+  `network.wlan0`; requests wait while it joins. `net-setup wifi`
+  shows the list numbered; `net-setup wifi scan` prints it. The log
+  still names no networks. The control path waits by yielding, not with
+  thread::sleep, which does not return in the driver once it serves
+  network.wlan0 (Test 831; Test 857 hung on a scan after the join).
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
@@ -110,10 +126,10 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   repository.
 - `net-setup` (`tools/net-setup/`, #928): shows the setup file and what
   runs now, and edits it: `net-setup dhcp|off <iface>`, `net-setup static
-  <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (name
-  and passphrase without echo, Wi-Fi on) and `net-setup wifi on|off`.
-  Changes take effect at the next boot. It never prints network names or
-  passphrases.
+  <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (the
+  current name shown, a new name typed visibly, the passphrase without
+  echo, Wi-Fi on) and `net-setup wifi on|off`. Changes take effect at the
+  next boot. It shows the network name (#942), never the passphrase.
 - `wifi-set` (in `tools/net-setup/`, the same as `net-setup wifi`): asks for the network name and the
   passphrase with the terminal echo off and writes them with
   `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`

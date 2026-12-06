@@ -18,6 +18,7 @@ RAM it needs the `pkg-persist` experiment.
 | `/usr/lib/init.d/19_audiohw.service` | the sound driver (`bcm2835-audiohwd`, in base) as `/scheme/audiohw`: headphone jack and HDMI (#617) |
 | `/usr/lib/init.d/20_audiod.service` | `audiod` (in base) as `/scheme/audio`, after the driver |
 | `/usr/lib/init.d/21_startup-sound.service`, `/usr/lib/startup-sound.ion` | the chime (`tone chime`), once per boot, in the background |
+| `/usr/bin/sound-test` | a few test tones for a person at the screen (low, middle, high, a sweep, left, right), then the driver's counters (#593) |
 
 Dependencies: `tone` (the chime), `volume` (the saved volume) and
 `audio-output` (the kept jack/HDMI choice). There

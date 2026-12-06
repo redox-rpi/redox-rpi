@@ -24,7 +24,7 @@ Per `[interface.<name>]` section:
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
 | `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver starts and joins; off, it prints one line and leaves the chip alone. Read at boot |
 | `ssid` | `"<network name>"` | with `wifi = "on"`: the network to join; empty: the driver takes `/etc/net/wifi` or waits |
-| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` or `wifi-set` (as root) asks for name and passphrase without showing them and writes all three keys |
+| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` (as root) offers the networks the driver sees and asks for the passphrase without showing it; `wifi-set` asks for both without echo; both write all three keys |
 
 A file with `ssid` and `psk` is readable by root only (the experiment image ships it with mode 600). Any other key is an error: dhcpd prints one line and starts nothing from
 the file, so a key from a newer image is not silently ignored.
@@ -39,9 +39,26 @@ net-setup                          # setup and state
 net-setup dhcp eth0
 net-setup static eth0 192.168.1.20/24 router 192.168.1.1 dns 192.168.1.1
 net-setup off eth1
-net-setup wifi                     # network name and passphrase, not shown; Wi-Fi on
+net-setup wifi                     # network from the scan list or typed, passphrase (not shown); Wi-Fi on
 net-setup wifi off
+net-setup wifi scan                # the networks the Wi-Fi driver sees
 ```
+
+While Wi-Fi is on, the driver offers a scan list (`/scheme/wifi.wlan0`,
+#942): `net-setup wifi` shows it numbered, strongest first, and takes a
+number or a typed name; an open network from the list needs no
+passphrase. With Wi-Fi off the driver does not run, so the name is
+typed. `net-setup` also shows the driver's state (radio on and waiting,
+or joined and the link).
+
+`net-setup` shows the network name, which is not secret; Enter at the
+name question keeps the current one. The passphrase is never shown.
+`wifi-set`, for scripts over the serial console, asks for both without
+echo (#942).
+
+Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
+also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
+off, so the join gets an address (#952). A static address stays.
 
 dhcpd and the Wi-Fi driver read the file when they start: a change takes
 effect at the next boot.

@@ -10,7 +10,7 @@
 
 use std::process;
 
-use net_setup::{ask_hidden, check_wifi, edit, quote, read_config, write_config, CONFIG};
+use net_setup::{ask_hidden, check_wifi, edit, needs_dhcp, quote, read_config, write_config, CONFIG};
 
 fn main() {
     let old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e}"), 1));
@@ -32,6 +32,11 @@ fn main() {
             )
         }
     };
+    let mut keys = keys;
+    if keys.contains(&("wifi", quote("on"))) && needs_dhcp(&old) {
+        println!("wifi-set: wlan0 had no IPv4; DHCP switched on with Wi-Fi");
+        keys.push(("ipv4", quote("dhcp")));
+    }
     if let Err(err) = write_config(&edit(&old, "wlan0", &keys, &[])) {
         fail(&format!("{CONFIG}: {err}"), 1);
     }
