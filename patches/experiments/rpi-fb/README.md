@@ -8,6 +8,22 @@ only inheriting the boot framebuffer.
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment rpi-fb
 ```
 
+- DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
+  package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
+  pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),
+  GPL-2.0-only) brings `ddcd`, the `ddc` tool and `ddcd`'s init service.
+  `ddcd` serves `/scheme/ddc` as vc4d does (RFC 0008: address 0x37 only,
+  root and the group `display`), so `ddc detect` works after boot and the
+  monitor app and the hot key service work next to `rpi-fbd`. It ends at
+  once when `/scheme/ddc` is already there (vc4d). The firmware still
+  reads the EDID on the same bus (on a hot plug, and when `rpi-fbd` asks):
+  `ddcd` opens the bus only at the first open of `/scheme/ddc`, waits
+  while another transfer runs and tries a failed transfer twice more. On
+  the Pi 4/400 the first open takes the bus from the firmware's auto-i2c
+  engine. The image's `config.toml` adds the group `display` (with
+  `user`) and `ddc` to the user's schemes in `/etc/login_schemes.toml`;
+  `pkg install ddc` alone starts `ddcd`, but only root may use it then.
+  `DDCD=off` keeps it from starting.
 - [`0060`](base/0060-rpi-firmwared-raw-property-file-for-other-drivers.patch):
   `rpi-firmwared` gets a `property` file (root only, not listed): a driver
   writes a whole property message, reads back the firmware's answer. So
