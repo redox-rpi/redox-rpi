@@ -1,8 +1,8 @@
 # Experiment desktop: Orbital with the COSMIC text editor and file manager
 # in the image, but not started at boot. The text console comes up as
-# without it; the command `desktop` starts Orbital on VT 3 for the user who
-# is logged in, without a second login, and switches to it. Super+F2 goes
-# back to the console, Super+F3 to the desktop again; "Exit" in the
+# without it; the command `desktop` starts Orbital on a new VT for the user
+# who is logged in, without a second login, and switches to it. Super+F2
+# goes back to the console, `desktop` to the desktop again; "Exit" in the
 # launcher's menu ends it and the console takes the display back (#805,
 # #943). Build after rpi-fb, orbital, orbital-apps and cosmic-apps-source.
 
@@ -50,6 +50,10 @@ data = """
 # Orbital ends with it (ORBITAL_EXIT_WITH_SESSION) and the console comes
 # back. It shows /usr/share/desktop/info.txt first, here and after the start
 # in a window (desktop-session). --yes is still accepted, it changes nothing.
+# inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
+# never reuses one, so Orbital writes its VT to /tmp/desktop.vt
+# (ORBITAL_VT_FILE, orbital 0002) and this script switches the display
+# there (Test 855).
 let who = $USER
 let next_is_user = 0
 let skip = 1
@@ -78,15 +82,16 @@ end
 if not orbital_runs
     cat /usr/share/desktop/info.txt
     echo "desktop: starting Orbital for $who, its log goes to /tmp/desktop.log"
-    export VT=3
+    rm -f /tmp/desktop.vt
     export ORBITAL_EXIT_WITH_SESSION=1
+    export ORBITAL_VT_FILE=/tmp/desktop.vt
     # &! runs it in the background, disowned: else ion waits for it before
     # this script ends.
     orbital /usr/bin/desktop-runas $who /usr/bin/desktop-session &> /tmp/desktop.log &!
-    # Wait up to 30 s for it (ion has no `while not`).
+    # Wait up to 30 s for it and its VT number (ion has no `while not`).
     let tries = 0
     while test $tries -lt 30
-        if orbital_runs
+        if orbital_runs && test -e /tmp/desktop.vt
             break
         end
         sleep 1
@@ -97,8 +102,13 @@ if not orbital_runs
         exit 1
     end
 end
-inputd -A 3
-echo "desktop: Super+F2 goes back to the console, Super+F3 to the desktop"
+if not test -e /tmp/desktop.vt
+    echo "desktop: Orbital runs, but its VT is not known, see /tmp/desktop.log"
+    exit 1
+end
+let vt = $(cat /tmp/desktop.vt)
+inputd -A $vt
+echo "desktop: on VT $vt; Super+F2 goes back to the console, desktop or Super+F$vt to the desktop"
 """
 
 # Ends the desktop session of this user (#805, #943). desktop-session runs
@@ -128,8 +138,7 @@ data = """
 Redox desktop (beta)
 
   Super+F2   back to the text console
-  Super+F3   back to the desktop
-             (or type desktop on the console)
+  desktop    on the console: back to the desktop
   Super+T    a terminal
   Exit (launcher menu): back to the console,
              the desktop ends

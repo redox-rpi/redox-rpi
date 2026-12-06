@@ -9,7 +9,7 @@ as without it. Logged in on the console, as any user:
 
 prints what the desktop is, how to get back and its main limits
 (`/usr/share/desktop/info.txt`, see Beta limits below) and starts
-Orbital on VT 3 for that user, with no second login
+Orbital on a new VT for that user, with no second login
 ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)):
 
 - Orbital needs root, so a user's `desktop` runs itself again through
@@ -21,13 +21,19 @@ Orbital on VT 3 for that user, with no second login
   `desktop-session` as the user;
 - `desktop-session` starts the launcher, then the same text in a window
   (`desktop-welcome` in orbterm), since the console cannot be seen from the
-  desktop.
+  desktop;
+- inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
+  never reuses one. Orbital writes its VT to `/tmp/desktop.vt`
+  (`ORBITAL_VT_FILE`, `recipes/gui/orbital/0002`), and `desktop` switches
+  the display there and prints the number (Test 855: a second `desktop`
+  after Exit opened on VT 4 while the display stayed on the console).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
 
 - **Super+F2**: back to the text console (Orbital keeps running);
-- **Super+F3**: to the desktop again (or run `desktop` again);
+- **`desktop`** on the console, or Super+F*n* with the VT number it
+  printed: to the desktop again;
 - **Exit** in the launcher's menu (upstream calls it Logout; the session
   sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0003 in experiment
   `orbital`, #943): the launcher ends, and `desktop-session` runs

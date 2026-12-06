@@ -17,7 +17,7 @@ Three display paths exist; each image uses one of them:
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
-VT 3 for that user, and "Exit" in the launcher's menu ends the session and
+a new VT for that user and switches to it, and "Exit" in the launcher's menu ends the session and
 returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805),
 [#943](https://github.com/redox-rpi/redox-rpi/issues/943)).
 

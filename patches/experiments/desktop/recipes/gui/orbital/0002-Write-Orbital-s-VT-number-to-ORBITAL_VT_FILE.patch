@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 6 Dec 2026 13:40:02 +0100
+Subject: [PATCH 2/2] Write Orbital's VT number to ORBITAL_VT_FILE
+
+inputd gives each display consumer the next VT number and never reuses
+one, so an Orbital started again after the previous one ended gets VT 4,
+5, 6 and not 3. A script that starts Orbital could not tell which VT to
+switch the display to. With ORBITAL_VT_FILE set, Orbital writes the
+number of its VT (the fpath of its consumer handle) to that file.
+Without the variable nothing changes.
+---
+ src/core.rs | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/core.rs b/src/core.rs
+index 280d1ff..4502452 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -76,6 +76,23 @@ impl Orbital {
+     pub fn open_display(config: Rc<Config>) -> io::Result<Self> {
+         let input_handle = ConsumerHandle::new_vt()?;
+ 
++        // With ORBITAL_VT_FILE set, write the number of the VT inputd gave
++        // this Orbital to that file (redox-rpi #943). inputd numbers VTs
++        // upward and never reuses one, so a desktop started again gets a
++        // new number; the script that started Orbital reads it to switch
++        // the display there.
++        if let Some(path) = std::env::var_os("ORBITAL_VT_FILE") {
++            let mut buf = [0u8; 32];
++            match libredox::call::fpath(input_handle.event_handle().as_raw_fd() as usize, &mut buf) {
++                Ok(len) => {
++                    if let Err(err) = std::fs::write(&path, &buf[..len]) {
++                        error!("failed to write ORBITAL_VT_FILE: {}", err);
++                    }
++                }
++                Err(err) => error!("failed to get the VT number: {}", err),
++            }
++        }
++
+         let display = input_handle.open_display().map_err(|err| {
+             error!("failed to open display: {}", err);
+             err
+-- 
+2.54.0 (Apple Git-157)
+
