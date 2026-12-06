@@ -5,7 +5,7 @@
 # so `pkg install ddc` starts ddcd at the next boot.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "257fafc8b7bab600514448d51073965c87de7856"
+rev = "1ae5020a3f1b5b16a85497d61cb1a8fbf566a385"
 
 [build]
 template = "custom"
