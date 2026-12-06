@@ -168,6 +168,17 @@ pub fn check_wifi(ssid: &[u8], psk: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Asks with the typed characters shown; None at the end of input.
+pub fn ask_line(question: &str) -> Option<String> {
+    print!("{question}: ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    match io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_owned()),
+    }
+}
+
 /// Asks without echoing the typed characters; None at the end of input.
 /// The echo goes off before the question appears, so whoever answers on
 /// seeing it is never echoed.
