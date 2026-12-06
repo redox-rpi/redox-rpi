@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 6 Dec 2026 13:56:28 +0100
+Subject: [PATCH 2/2] Switch to the VT inputd gave Orbital, and write it to
+ ORBITAL_VT_FILE
+
+inputd gives each display consumer the next VT number and never reuses
+one, so an Orbital started again after the previous one ended gets VT 4,
+5, 6, while its VT variable still says 3: it switched the display to a
+VT that no longer existed and stayed invisible. Orbital now asks inputd
+for its VT (the fpath of its consumer handle) and switches there; VT is
+only the fallback when inputd does not tell, and may be left out. With
+ORBITAL_VT_FILE set, Orbital writes the number to that file for the
+script that started it.
+---
+ src/core.rs |  9 +++++++++
+ src/main.rs | 23 ++++++++++++++++++++++-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/src/core.rs b/src/core.rs
+index 280d1ff..5ee434c 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -72,6 +72,15 @@ pub struct Orbital {
+ }
+ 
+ impl Orbital {
++    /// The number of the VT inputd gave this Orbital (the fpath of its
++    /// consumer handle), if inputd tells it.
++    pub fn vt(&self) -> Option<String> {
++        let mut buf = [0u8; 32];
++        let len = libredox::call::fpath(self.input.event_handle().as_raw_fd() as usize, &mut buf).ok()?;
++        let vt = str::from_utf8(&buf[..len]).ok()?.trim();
++        (!vt.is_empty() && vt.bytes().all(|b| b.is_ascii_digit())).then(|| vt.to_owned())
++    }
++
+     /// Open an orbital display and connect to the scheme
+     pub fn open_display(config: Rc<Config>) -> io::Result<Self> {
+         let input_handle = ConsumerHandle::new_vt()?;
+diff --git a/src/main.rs b/src/main.rs
+index 71fa3ff..231f1c1 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -30,7 +30,8 @@ fn orbital() -> Result<(), String> {
+         .enable();
+ 
+     let mut args = env::args().skip(1);
+-    let vt = env::var("VT").expect("`VT` environment variable not set");
++    // VT may be left out when inputd tells Orbital its VT (below).
++    let env_vt = env::var("VT").ok();
+     unsafe {
+         env::remove_var("VT");
+     }
+@@ -48,6 +49,26 @@ fn orbital() -> Result<(), String> {
+     let orbital = Orbital::open_display(config)
+         .map_err(|e| format!("could not open display, caused by: {}", e))?;
+ 
++    // inputd numbers VTs upward and never reuses one, so an Orbital started
++    // again after the last one ended does not get the VT it was told: switch
++    // to the VT it really got (redox-rpi #943). With ORBITAL_VT_FILE set,
++    // write that number there for the script that started Orbital.
++    let vt = match (orbital.vt(), env_vt) {
++        (Some(vt), env_vt) => {
++            if env_vt.as_deref().is_some_and(|e| e != vt) {
++                info!("VT is {:?}, but inputd gave VT {}: using {}", env_vt, vt, vt);
++            }
++            vt
++        }
++        (None, Some(vt)) => vt,
++        (None, None) => return Err("`VT` environment variable not set".into()),
++    };
++    if let Some(path) = env::var_os("ORBITAL_VT_FILE") {
++        if let Err(err) = std::fs::write(&path, &vt) {
++            error!("failed to write ORBITAL_VT_FILE: {}", err);
++        }
++    }
++
+     match Command::new("inputd").arg("-A").arg(&vt).status() {
+         Ok(status) => {
+             if !status.success() {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -51,9 +51,9 @@ data = """
 # back. It shows /usr/share/desktop/info.txt first, here and after the start
 # in a window (desktop-session). --yes is still accepted, it changes nothing.
 # inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
-# never reuses one, so Orbital writes its VT to /tmp/desktop.vt
-# (ORBITAL_VT_FILE, orbital 0002) and this script switches the display
-# there (Test 855).
+# never reuses one, so Orbital (patch 0002) switches to the VT it really
+# got and writes its number to /tmp/desktop.vt (ORBITAL_VT_FILE); this
+# script switches there when Orbital already runs (Tests 855, 861).
 let who = $USER
 let next_is_user = 0
 let skip = 1
@@ -83,6 +83,9 @@ if not orbital_runs
     cat /usr/share/desktop/info.txt
     echo "desktop: starting Orbital for $who, its log goes to /tmp/desktop.log"
     rm -f /tmp/desktop.vt
+    # Only the fallback: orbital 0002 asks inputd for its VT (Test 861:
+    # without VT, unpatched Orbital panics).
+    export VT=3
     export ORBITAL_EXIT_WITH_SESSION=1
     export ORBITAL_VT_FILE=/tmp/desktop.vt
     # &! runs it in the background, disowned: else ion waits for it before

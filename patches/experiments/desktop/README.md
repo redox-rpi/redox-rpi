@@ -23,9 +23,10 @@ Orbital on a new VT for that user, with no second login
   (`desktop-welcome` in orbterm), since the console cannot be seen from the
   desktop;
 - inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
-  never reuses one. Orbital writes its VT to `/tmp/desktop.vt`
-  (`ORBITAL_VT_FILE`, `recipes/gui/orbital/0002`), and `desktop` switches
-  the display there and prints the number (Test 855: a second `desktop`
+  never reuses one. Orbital (`recipes/gui/orbital/0002`) asks inputd for
+  the VT it got, switches there and writes the number to `/tmp/desktop.vt`
+  (`ORBITAL_VT_FILE`); `desktop` prints it and switches there when Orbital
+  already runs (Test 855: a second `desktop`
   after Exit opened on VT 4 while the display stayed on the console).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
