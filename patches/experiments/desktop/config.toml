@@ -120,16 +120,19 @@ echo "desktop: on VT $vt; Super+F2 goes back to the console, desktop or Super+F$
 # programs first, then the launcher, which ends desktop-session and with it
 # Orbital, then the display back to the text console: without that last step
 # the display stayed on the desktop's VT with nothing on it (Test 829).
-# pkill -x matches the full path on Redox.
+# Processes are named by their full path on Redox; uutils pkill matches a
+# name only up to 15 characters (Test 862: "process name longer than 15
+# characters will result in zero matches"), so -f matches the command line
+# from its start instead.
 [[files]]
 path = "/usr/bin/desktop-quit"
 mode = 0o755
 data = """
 #!/usr/bin/ion
 for prog in [cosmic-files cosmic-edit orbterm desktop-welcome sopwith viewer editor calculator]
-    pkill -x /usr/bin/$prog
+    pkill -f "^/usr/bin/$prog"
 end
-pkill -x /usr/bin/launcher
+pkill -f "^/usr/bin/launcher"
 inputd -A 2
 """
 

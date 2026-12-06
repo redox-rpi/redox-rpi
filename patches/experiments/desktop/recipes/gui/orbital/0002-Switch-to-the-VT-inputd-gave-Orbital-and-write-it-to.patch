@@ -13,24 +13,26 @@ only the fallback when inputd does not tell, and may be left out. With
 ORBITAL_VT_FILE set, Orbital writes the number to that file for the
 script that started it.
 ---
- src/core.rs |  9 +++++++++
+ src/core.rs | 11 +++++++++++
  src/main.rs | 23 ++++++++++++++++++++++-
- 2 files changed, 31 insertions(+), 1 deletion(-)
+ 2 files changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/src/core.rs b/src/core.rs
-index 280d1ff..5ee434c 100644
+index 280d1ff..adae979 100644
 --- a/src/core.rs
 +++ b/src/core.rs
-@@ -72,6 +72,15 @@ pub struct Orbital {
+@@ -72,6 +72,17 @@ pub struct Orbital {
  }
  
  impl Orbital {
-+    /// The number of the VT inputd gave this Orbital (the fpath of its
-+    /// consumer handle), if inputd tells it.
++    /// The number of the VT inputd gave this Orbital, if inputd tells it:
++    /// the last part of its consumer handle's fpath, which inputd writes
++    /// as the display's path and the VT ("/scheme/<display>/<vt>").
 +    pub fn vt(&self) -> Option<String> {
-+        let mut buf = [0u8; 32];
++        let mut buf = [0u8; 256];
 +        let len = libredox::call::fpath(self.input.event_handle().as_raw_fd() as usize, &mut buf).ok()?;
-+        let vt = str::from_utf8(&buf[..len]).ok()?.trim();
++        let path = str::from_utf8(&buf[..len]).ok()?.trim();
++        let vt = path.rsplit('/').next()?;
 +        (!vt.is_empty() && vt.bytes().all(|b| b.is_ascii_digit())).then(|| vt.to_owned())
 +    }
 +
