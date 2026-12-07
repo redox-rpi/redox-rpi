@@ -15,4 +15,3 @@ it could land. An RFC starts as **Draft**; the maintainer marks it
 | [0006](0006-console-login-release.md) | Console login and passwords in release images | Draft |
 | [0007](0007-page-sharing.md) | Share read-only program pages between processes | Draft |
 | [0008](0008-display-control.md) | A display-control interface for Redox (DDC/CI) | Draft |
-| [0010](0010-image-kit.md) | An image kit: release images put together from released packages | Draft |
