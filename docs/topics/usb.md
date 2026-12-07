@@ -131,7 +131,7 @@
   **Pi 191: forced restarts recover**; a real stall did not come in 6
   downloads.
   The same stall came back after hours on the Zero 2 W (#835): base
-  `0178` replaces the experiment. It waits for every timed-out channel to
+  `0181` replaces the experiment. It waits for every timed-out channel to
   halt, counts timeouts per device, restarts a stuck controller with a
   growing pause (2 s up to 5 minutes, never giving up, one summary line per
   minute), and switches the hub port of a single stuck device off and on

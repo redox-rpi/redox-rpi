@@ -1,11 +1,11 @@
 # Restart a stuck USB controller (was experiment `dwc2d-restart`)
 
-**Default since #835:** base `0178` (`patches/base/`) replaces this
+**Default since #835:** base `0181` (`patches/base/`) replaces this
 experiment's `0084`. It needs neither `dwc2d-netstats` nor `usb-hub-drop`.
 `--experiment dwc2d-restart` is still accepted and does nothing, so older
 commands keep working.
 
-## Base `0178` (#835)
+## Base `0181` (#835)
 
 Issue [#835](https://github.com/redox-rpi/redox-rpi/issues/835): after
 hours on the Zero 2 W (PoE, a hub on the root port, an RTL815x adapter),
