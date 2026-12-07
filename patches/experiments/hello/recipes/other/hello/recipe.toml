@@ -1,0 +1,5 @@
+[source]
+path = "/home/zehrer/rpi-project/quality/hello-src/hello"
+
+[build]
+template = "cargo"
