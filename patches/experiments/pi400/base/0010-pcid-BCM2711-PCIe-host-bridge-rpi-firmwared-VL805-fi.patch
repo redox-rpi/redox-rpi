@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e0000246447f48623f239866ac229376ed0ac623 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 16:45:20 +0000
 Subject: [PATCH] pcid: BCM2711 PCIe host bridge; rpi-firmwared: VL805 firmware
@@ -35,7 +35,7 @@ brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_layout.rs
 
 diff --git a/drivers/hwd/src/main.rs b/drivers/hwd/src/main.rs
-index 0654fd01..ee707f05 100644
+index 0654fd0..ee707f0 100644
 --- a/drivers/hwd/src/main.rs
 +++ b/drivers/hwd/src/main.rs
 @@ -37,8 +37,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -68,7 +68,7 @@ index 0654fd01..ee707f05 100644
      daemon::Daemon::new(daemon);
  }
 diff --git a/drivers/pcid-spawner/src/main.rs b/drivers/pcid-spawner/src/main.rs
-index daf85684..eb742d73 100644
+index daf8568..eb742d7 100644
 --- a/drivers/pcid-spawner/src/main.rs
 +++ b/drivers/pcid-spawner/src/main.rs
 @@ -30,6 +30,12 @@ fn main() -> Result<()> {
@@ -86,7 +86,7 @@ index daf85684..eb742d73 100644
          let device_path = entry.path();
 diff --git a/drivers/pcid/src/cfg_access/brcmstb.rs b/drivers/pcid/src/cfg_access/brcmstb.rs
 new file mode 100644
-index 00000000..95bbd627
+index 0000000..95bbd62
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb.rs
 @@ -0,0 +1,405 @@
@@ -497,7 +497,7 @@ index 00000000..95bbd627
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_dt.rs b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 new file mode 100644
-index 00000000..6588be8b
+index 0000000..6588be8
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 @@ -0,0 +1,89 @@
@@ -592,7 +592,7 @@ index 00000000..6588be8b
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_layout.rs b/drivers/pcid/src/cfg_access/brcmstb_layout.rs
 new file mode 100644
-index 00000000..e26fe48a
+index 0000000..e26fe48
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_layout.rs
 @@ -0,0 +1,417 @@
@@ -1014,7 +1014,7 @@ index 00000000..e26fe48a
 +    }
 +}
 diff --git a/drivers/pcid/src/cfg_access/mod.rs b/drivers/pcid/src/cfg_access/mod.rs
-index 67875e8e..355ada15 100644
+index 67875e8..355ada1 100644
 --- a/drivers/pcid/src/cfg_access/mod.rs
 +++ b/drivers/pcid/src/cfg_access/mod.rs
 @@ -5,8 +5,12 @@ use common::{MemoryType, PhysBorrowed, Prot};
@@ -1117,7 +1117,7 @@ index 67875e8e..355ada15 100644
              Some(addr) => addr.write_volatile(value),
              None => self.fallback.write(address, offset, value),
 diff --git a/drivers/pcid/src/main.rs b/drivers/pcid/src/main.rs
-index 7a27cda8..e0200a9e 100644
+index 7a27cda..e0200a9 100644
 --- a/drivers/pcid/src/main.rs
 +++ b/drivers/pcid/src/main.rs
 @@ -42,14 +42,17 @@ fn handle_parsed_header(
@@ -1151,7 +1151,7 @@ index 7a27cda8..e0200a9e 100644
                  };
                  skip = true; // Each 64bit memory BAR occupies two slots
 diff --git a/drivers/pcid/src/scheme.rs b/drivers/pcid/src/scheme.rs
-index ce26b51f..90c515bd 100644
+index ce26b51..90c515b 100644
 --- a/drivers/pcid/src/scheme.rs
 +++ b/drivers/pcid/src/scheme.rs
 @@ -332,7 +332,7 @@ impl SchemeSync for PciScheme {
@@ -1164,12 +1164,12 @@ index ce26b51f..90c515bd 100644
          };
  
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 58758304..eeedf9af 100644
+index 3b16b71..bdbd6ac 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -23,6 +23,11 @@
- //!   `on` or `off`; writing sets it. It hangs on the firmware's GPIO
- //!   expander, so only the firmware can switch it. Other boards do not have
+@@ -27,6 +27,11 @@
+ //!   Wi-Fi chip, `1` (on) or `0` (off); writing sets it. Like the power LED
+ //!   it hangs on the firmware's GPIO expander. Other boards do not have
  //!   this file.
 +//! - `/scheme/rpi-firmware/xhci_reset` (write only): writing a PCI address
 +//!   (`bus << 20 | device << 15 | function << 12`, hex with `0x` or
@@ -1179,18 +1179,18 @@ index 58758304..eeedf9af 100644
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
  //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -58,7 +63,7 @@ const PAGE_SIZE: usize = 4096;
+@@ -62,7 +67,7 @@ const PAGE_SIZE: usize = 4096;
  
- const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled"];
+ const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
  /// Files that can be written: settings.
--const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led"];
-+const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "xhci_reset"];
+-const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
++const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power", "xhci_reset"];
  
  const THROTTLE_POLL: Duration = Duration::from_secs(5);
  
-@@ -163,6 +168,18 @@ impl FirmwareScheme {
-                 println!("rpi-firmwared: ARM clock {} MHz, governor off", rate / 1_000_000);
-                 Ok(())
+@@ -205,6 +210,18 @@ impl FirmwareScheme {
+                     ref answer => Err(fail(format!("firmware refused GPIO {gpio}: {answer:x?}"))),
+                 }
              }
 +            "xhci_reset" => {
 +                let address = match value.strip_prefix("0x") {
@@ -1208,10 +1208,10 @@ index 58758304..eeedf9af 100644
          }
      }
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 39ad30e7..4b7b2cd7 100644
+index 366e5bf..70340fc 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
-@@ -46,6 +46,8 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
+@@ -47,6 +47,8 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
  pub const TAG_SET_CLOCK_RATE: u32 = 0x0003_8002;
  pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
  pub const TAG_SET_GPIO_STATE: u32 = 0x0003_8041;
@@ -1221,7 +1221,7 @@ index 39ad30e7..4b7b2cd7 100644
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
 diff --git a/drivers/usb/xhcid/src/main.rs b/drivers/usb/xhcid/src/main.rs
-index fb9635fd..a4e11686 100644
+index fb9635f..a4e1168 100644
 --- a/drivers/usb/xhcid/src/main.rs
 +++ b/drivers/usb/xhcid/src/main.rs
 @@ -89,7 +89,7 @@ fn daemon_with_context_size<const N: usize>(
@@ -1268,7 +1268,7 @@ index fb9635fd..a4e11686 100644
      } else {
          daemon_with_context_size::<{ xhci::CONTEXT_32 }>(daemon, pcid_handle)
 diff --git a/init.d/00_pcid-spawner.service b/init.d/00_pcid-spawner.service
-index ad7a78e5..9418ebe2 100644
+index ad7a78e..9418ebe 100644
 --- a/init.d/00_pcid-spawner.service
 +++ b/init.d/00_pcid-spawner.service
 @@ -1,7 +1,9 @@
@@ -1284,7 +1284,7 @@ index ad7a78e5..9418ebe2 100644
  [service]
  cmd = "pcid-spawner"
 diff --git a/init.initfs.d/40_pcid-spawner-initfs.service b/init.initfs.d/40_pcid-spawner-initfs.service
-index 080b8e02..38303eb7 100644
+index 080b8e0..38303eb 100644
 --- a/init.initfs.d/40_pcid-spawner-initfs.service
 +++ b/init.initfs.d/40_pcid-spawner-initfs.service
 @@ -1,8 +1,10 @@
