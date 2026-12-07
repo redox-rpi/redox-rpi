@@ -1,8 +1,8 @@
-From 3fb06678068e6d335bcafb24a02046e6618c5d82 Mon Sep 17 00:00:00 2001
+From 0fd67f949cece08e3caf4215f0d590bd24f2bd2e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 6 Dec 2026 14:20:46 +0000
-Subject: [PATCH] bcm2835-sdiod: switch Wi-Fi and the network without a reboot
- (redox-rpi #956)
+Subject: [PATCH 203/204] bcm2835-sdiod: switch Wi-Fi and the network without a
+ reboot (redox-rpi #956)
 
 The driver stays with Wi-Fi off, without touching the chip, and serves wifi.wlan0 in every state: off, waiting, joining, joined. reload on wifi.wlan0 reads [interface.wlan0] again: Wi-Fi off leaves the network and powers the chip down, Wi-Fi on powers it up and joins, new settings leave the old network and join the new one. Join retries (#953) move into the loop, so status answers while the driver tries again. network.wlan0 stays registered after the first join; its link is down while not joined.
 ---
@@ -1504,3 +1504,6 @@ index d3fddb1..e851606 100644
                  let start = usize::try_from(offset).unwrap_or(usize::MAX).min(names.len());
                  let len = buf.len().min(names.len() - start);
                  buf[..len].copy_from_slice(&names[start..start + len]);
+-- 
+2.53.0
+

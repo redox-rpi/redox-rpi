@@ -1,7 +1,7 @@
-From 6539d1afda113d4beaac6646d604db82a82e897a Mon Sep 17 00:00:00 2001
+From aafbe51f8bf19a78c9f9090d13a07e64bb81b8b9 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 15:23:04 +0100
-Subject: [PATCH 112/115] bcm2835-sdiod: start the Wi-Fi firmware, read its
+Subject: [PATCH 189/204] bcm2835-sdiod: start the Wi-Fi firmware, read its
  version and MAC address
 
 After the chip ID: list the backplane cores from the enumeration ROM,
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/drivers/net/bcm2835-sdiod/src/bus.rs b/drivers/net/bcm2835-sdiod/src/bus.rs
 new file mode 100644
-index 00000000..83746ea4
+index 0000000..83746ea
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/bus.rs
 @@ -0,0 +1,95 @@
@@ -137,7 +137,7 @@ index 00000000..83746ea4
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/chip.rs b/drivers/net/bcm2835-sdiod/src/chip.rs
 new file mode 100644
-index 00000000..bf2d8fd4
+index 0000000..bf2d8fd
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/chip.rs
 @@ -0,0 +1,165 @@
@@ -308,7 +308,7 @@ index 00000000..bf2d8fd4
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/erom.rs b/drivers/net/bcm2835-sdiod/src/erom.rs
 new file mode 100644
-index 00000000..0d11227c
+index 0000000..0d11227
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/erom.rs
 @@ -0,0 +1,152 @@
@@ -465,7 +465,7 @@ index 00000000..0d11227c
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
-index dd826896..70ce25ad 100644
+index dd82689..70ce25a 100644
 --- a/drivers/net/bcm2835-sdiod/src/host.rs
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
 @@ -30,6 +30,8 @@ const CMD_RSPNS_48_BUSY: u32 = 3 << 16;
@@ -599,7 +599,7 @@ index dd826896..70ce25ad 100644
      }
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 0ec3b870..5c6118dc 100644
+index 0ec3b87..5c6118d 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -7,8 +7,14 @@
@@ -702,7 +702,7 @@ index 0ec3b870..5c6118dc 100644
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/nvram.rs b/drivers/net/bcm2835-sdiod/src/nvram.rs
 new file mode 100644
-index 00000000..66e12af1
+index 0000000..66e12af
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/nvram.rs
 @@ -0,0 +1,67 @@
@@ -775,7 +775,7 @@ index 00000000..66e12af1
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 new file mode 100644
-index 00000000..193b3f27
+index 0000000..193b3f2
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 @@ -0,0 +1,157 @@
@@ -938,7 +938,7 @@ index 00000000..193b3f27
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
 new file mode 100644
-index 00000000..870da121
+index 0000000..870da12
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -0,0 +1,264 @@

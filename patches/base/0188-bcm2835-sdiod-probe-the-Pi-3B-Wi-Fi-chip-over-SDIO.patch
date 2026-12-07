@@ -1,7 +1,7 @@
-From 71893bbf92c128b29a033f93d15561dc6f6066ef Mon Sep 17 00:00:00 2001
+From e8a437d15c8e5bac0049b4bec844d53db8cb348e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:53:56 +0100
-Subject: [PATCH 111/115] bcm2835-sdiod: probe the Pi 3B+ Wi-Fi chip over SDIO
+Subject: [PATCH 188/204] bcm2835-sdiod: probe the Pi 3B+ Wi-Fi chip over SDIO
 
 GPIO 34-39 to the Arasan controller (the SD card stays on sdhost),
 power-cycle through rpi-firmwared's wifi_power, SDIO card init (CMD5,
@@ -12,19 +12,16 @@ the results and exits; no network interface yet.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Cargo.toml                            |   1 +
- Makefile                              |   1 +
  drivers/net/bcm2835-sdiod/Cargo.toml  |  12 +
  drivers/net/bcm2835-sdiod/src/host.rs | 279 +++++++++++++++++++++
  drivers/net/bcm2835-sdiod/src/main.rs | 346 ++++++++++++++++++++++++++
- init.d/50_bcm2835-sdiod.service       |   8 +
- 6 files changed, 647 insertions(+)
+ 4 files changed, 638 insertions(+)
  create mode 100644 drivers/net/bcm2835-sdiod/Cargo.toml
  create mode 100644 drivers/net/bcm2835-sdiod/src/host.rs
  create mode 100644 drivers/net/bcm2835-sdiod/src/main.rs
- create mode 100644 init.d/50_bcm2835-sdiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b1e3c330..6f8f3e25 100644
+index b3bc215..7c69905 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -47,6 +47,7 @@ members = [
@@ -35,22 +32,9 @@ index b1e3c330..6f8f3e25 100644
      "drivers/net/driver-network",
      "drivers/net/e1000d",
      "drivers/net/ixgbed",
-diff --git a/Makefile b/Makefile
-index 29a06463..d5f07622 100644
---- a/Makefile
-+++ b/Makefile
-@@ -31,4 +31,8 @@ endif
- endif
- 
-+ifeq ($(TARGET),aarch64-unknown-redox)
-+	DRIVERS_BINS += bcm2835-sdiod
-+endif
-+
- ifeq ($(TARGET),aarch64-unknown-redox)
- 	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
 new file mode 100644
-index 00000000..edd284ae
+index 0000000..edd284a
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -0,0 +1,12 @@
@@ -68,7 +52,7 @@ index 00000000..edd284ae
 +workspace = true
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
 new file mode 100644
-index 00000000..dd826896
+index 0000000..dd82689
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
 @@ -0,0 +1,279 @@
@@ -353,7 +337,7 @@ index 00000000..dd826896
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
 new file mode 100644
-index 00000000..0ec3b870
+index 0000000..0ec3b87
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -0,0 +1,346 @@
@@ -703,20 +687,6 @@ index 00000000..0ec3b870
 +        self.write(GPPUDCLK1, 0);
 +    }
 +}
-diff --git a/init.d/50_bcm2835-sdiod.service b/init.d/50_bcm2835-sdiod.service
-new file mode 100644
-index 00000000..97076562
---- /dev/null
-+++ b/init.d/50_bcm2835-sdiod.service
-@@ -0,0 +1,8 @@
-+[unit]
-+description = "Raspberry Pi 3B+ Wi-Fi chip probe over SDIO"
-+condition_architecture = ["aarch64"]
-+condition_board = ["raspi3bp"]
-+
-+[service]
-+cmd = "/usr/lib/drivers/bcm2835-sdiod"
-+type = "oneshot_async"
 -- 
 2.53.0
 
