@@ -1,0 +1,64 @@
+# Experiment rpi-fb: files for the image.
+
+# The screenshot tool fbshot is a copy of rpi-fbd in /usr/bin (patch 0075):
+# rpi-fbd itself lives in the initfs, which is given back after boot
+# (base 0150, #883), so a script that runs it from there fails.
+
+# DDC/CI without vc4d (#958): ddcd serves /scheme/ddc (RFC 0008) for the
+# `ddc` tool, the monitor app and the hot key service; package ddc has
+# ddcd, the tool and ddcd's init service (recipes/other/ddc/).
+[packages]
+ddc = "source"
+
+# Besides root, the members of the group display may open /scheme/ddc,
+# so the monitor app runs as the logged-in user (as in experiment vc4d).
+[groups.display]
+members = ["user"]
+
+# Login (login, orblogin) gives a user only the schemes listed here, so
+# /scheme/ddc must be on the user's list. Upstream's list from
+# config/base.toml, plus "ddc"; keep it in step (experiment vc4d has the
+# same file).
+[[files]]
+path = "/etc/login_schemes.toml"
+data = """
+[user_schemes.root]
+schemes = ["*"]
+[user_schemes.user]
+schemes = [
+  # Kernel schemes
+  "debug",
+  "event",
+  "memory",
+  "pipe",
+  "time",
+  "sys",
+  # Base schemes
+  "rand",
+  "null",
+  "zero",
+  "log",
+  # Network schemes
+  "ip",
+  "icmp",
+  "tcp",
+  "udp",
+  # IPC schemes
+  "shm",
+  "chan",
+  "uds_stream",
+  "uds_dgram",
+  # File schemes
+  "file",
+  # Display schemes
+  "display*",
+  # Other schemes
+  "proc",
+  "pty",
+  "sudo",
+  "audio",
+  "orbital",
+  # DDC/CI (#958): ddcd's /scheme/ddc checks the group display itself
+  "ddc",
+]
+"""

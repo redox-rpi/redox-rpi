@@ -20,6 +20,14 @@ Checks, in this order:
             exit status, what it printed, and the crash dump lines the
             serial console logged meanwhile (with --serial-log, e.g.
             ~/redox-rpi/logs/serial.log, or images/qrun.log under QEMU)
+  serial    with --serial-log: the log from the start of this boot (the
+            last "Redox OS starting" before the run) to the end of the
+            checks has no kernel panic, relibc panic, out of memory, stuck
+            main loop or crash of a program other than ls and pwd (those
+            are the starts check's), no out of memory except the kernel
+            ending oomtest (the regression set's oom check, #676), and the
+            kernel did not start again
+            during the run, which would be an unexpected reset (#674)
 
 With --extended (the nightly, #258), also:
   audio     /scheme/audiohw/stats: measured_rate_hz within 2 % of 44 100,
@@ -60,6 +68,8 @@ sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from devsh import ANSI, SHELL_PROMPT, STEP_TIMEOUT, read_until  # noqa: E402
 
 BEGIN, END = "PITEST-BEGIN", "PITEST-END"
+# The prompt anywhere in what follows, not only at its end.
+PROMPT_ANYWHERE = re.compile(rb"\S+:\S*# ")
 
 
 class Shell:
@@ -96,11 +106,15 @@ class Shell:
         line = f"echo {BEGIN}; {command}; echo {END}"
         self.sock.sendall(line.encode() + b"\r")
         # Ion redraws its prompt while the line is typed, so wait for the
-        # end marker on a line of its own instead of the next prompt.
-        end_line = re.compile(rb"[\r\n]" + END.encode() + rb"\r?\n")
+        # end marker at the end of a line instead of the next prompt; only
+        # the echo of the typed line has it after "echo ". Ion's notice that
+        # a background job ended can land in front of the marker on the
+        # same line (#405).
+        end_line = re.compile(rb"(?<!echo )" + END.encode() + rb"\r?\n")
         data, deadline = b"", time.time() + timeout
         self.sock.settimeout(1)
         begin_line = re.compile(rb"[\r\n]" + BEGIN.encode() + rb"\r?\n")
+        at_prompt = False
         while time.time() < deadline and not end_line.search(ANSI.sub(b"", data).replace(b"\x00", b"")):
             try:
                 chunk = self.sock.recv(65536)
@@ -111,18 +125,29 @@ class Shell:
                 text = ANSI.sub(b"", data).replace(b"\x00", b"")
                 after = text[begin_line.search(text).end():] if begin_line.search(text) else b""
                 if after and SHELL_PROMPT.search(after.rstrip(b" ") + b" "):
+                    at_prompt = True
                     break
                 continue
             if not chunk:
                 break
             data += chunk
-        read_until(self.sock, SHELL_PROMPT, 5)
+        # Without the end marker the prompt is already read: waiting for
+        # another one only adds 5 s to every failed line. After the marker,
+        # stop at the prompt even when a background job's notice follows it
+        # (#405).
+        if not at_prompt:
+            read_until(self.sock, PROMPT_ANYWHERE, 5)
         text = ANSI.sub(b"", data).decode(errors="replace")
         lines = [l.replace("\x00", "").strip() for l in text.replace("\r", "\n").split("\n")]
         if BEGIN not in lines:
             raise RuntimeError(f"no output for: {command}\n{text[-1500:]!r}")
-        stop = lines.index(END) if END in lines else len(lines)
-        out = [l for l in lines[lines.index(BEGIN) + 1 : stop] if "root:" not in l]
+        start = lines.index(BEGIN) + 1
+        stop = next((i for i in range(start, len(lines))
+                     if lines[i].endswith(END) and "echo " not in lines[i]), len(lines))
+        out = lines[start:stop]
+        if stop < len(lines) and lines[stop] != END:
+            out.append(lines[stop][: -len(END)])
+        out = [l for l in out if "root:" not in l]
         # Ion marks output without a final newline with a "⏎" line.
         return [l for l in out if l and not l.startswith("⏎")]
 
@@ -180,6 +205,44 @@ FRAME = re.compile(r"\bFP ([0-9A-Fa-f]+): PC ([0-9A-Fa-f]+)")
 USER_END = 0x8000_0000_0000
 TRACE_FRAMES = 8
 UNHANDLED = re.compile(r"UNHANDLED EXCEPTION, CPU #(\d+), PID (\d+), NAME (\S+?),?(?:\s|$)")
+
+# What the serial check counts as a crash of the system or of a program
+# (#674, tracking #673). "Not an SVC induced" is the kernel's line for the
+# same program crash that UNHANDLED EXCEPTION names, so only the latter is
+# counted.
+SERIAL_BAD = re.compile(r"KERNEL PANIC|RELIBC PANIC|OUT OF MEMORY|main loop stuck")
+BOOT_START = "Redox OS starting"
+START_PROGRAMS = ("/usr/bin/ls", "/usr/bin/pwd", "/bin/ls", "/bin/pwd")
+# The kernel ending oomtest on purpose (regression-set.py's oom check, #676).
+OOM_TEST_KILL = re.compile(r"OUT OF MEMORY: killing PID \d+ NAME \S*/oomtest\b")
+
+
+def boot_offset(path, before):
+    """Offset of the last kernel start in the serial log before offset
+    `before` (the start of this boot), or 0."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(before)
+    except (OSError, TypeError):
+        return 0
+    i = data.rfind(BOOT_START.encode())
+    return i if i >= 0 else 0
+
+
+def check_serial(check, path, run_start):
+    """The serial check (see the module doc): this boot's log, from its
+    kernel start to now."""
+    lines = serial_lines(path, boot_offset(path, run_start))
+    bad = [l for l in lines if SERIAL_BAD.search(l) and not OOM_TEST_KILL.search(l)]
+    bad += [l for l in lines if (m := UNHANDLED.search(l)) and m.group(3) not in START_PROGRAMS]
+    after = serial_lines(path, run_start)
+    resets = sum(BOOT_START in l for l in after)
+    detail = f"{len(lines)} lines of this boot: " + (
+        "no panic, out of memory or program crash" if not bad else
+        f"{len(bad)} bad line(s): " + "; ".join(l[:120] for l in bad[:3]))
+    if resets:
+        detail += f"; the kernel started {resets} time(s) during the run (unexpected reset)"
+    check("serial", not bad and not resets, detail)
 
 
 def split_dumps(lines):
@@ -376,8 +439,11 @@ def check_tcp(sh, check, host, mib):
                hashlib.sha256(f"Remote host: {host}:{port}\n".encode() + payload).hexdigest()}
     ok = got in digests
     speed = f", {mib / secs:.1f} MiB/s" if secs > 0 else ""
-    check("tcp", ok, f"{mib} MiB from {host}:{port} in {secs:.1f} s{speed}, "
-          f"SHA-256 {'matches' if ok else 'differs: ' + (got[:16] or '; '.join(out[:2]))}")
+    # Reports are public (pi-tests): name the host by its role, never its
+    # address; the address only goes to nc on the Pi.
+    detail = got[:16] or "; ".join(out[:2]).replace(host, "<build host>")
+    check("tcp", ok, f"{mib} MiB from the build host in {secs:.1f} s{speed}, "
+          f"SHA-256 {'matches' if ok else 'differs: ' + detail}")
 
 
 def check_cpu(sh, check):
@@ -455,6 +521,7 @@ def main():
         results.append((name, ok, detail))
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}", flush=True)
 
+    run_start = serial_size(args.serial_log)
     sh = Shell(args.host, args.port)
     try:
         release = dict(
@@ -570,6 +637,8 @@ def main():
             for l in c["serial"] if i < 3 else []:
                 print(f"    serial: {l}", flush=True)
         info["starts"] = (len(crashes), done)
+        if args.serial_log:
+            check_serial(check, args.serial_log, run_start)
         if args.extended:
             try:
                 check_cpu(sh, check)

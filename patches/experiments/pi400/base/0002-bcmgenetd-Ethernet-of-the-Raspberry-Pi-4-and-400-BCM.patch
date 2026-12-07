@@ -1,4 +1,4 @@
-From 642a3217705c54357cdc8bdb450e597e22a22fce Mon Sep 17 00:00:00 2001
+From f784ee0e36d936172443642e7fe06fd8da206bcf Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 11:21:41 +0000
 Subject: [PATCH] bcmgenetd: Ethernet of the Raspberry Pi 4 and 400 (BCM2711
@@ -24,7 +24,7 @@ with host unit tests (cargo test --lib).
 redox-rpi #306.
 ---
  Cargo.toml                         |   1 +
- Makefile                           |   2 +-
+ Makefile                           |   4 +
  drivers/net/bcmgenetd/Cargo.toml   |  27 ++
  drivers/net/bcmgenetd/src/dt.rs    |  99 ++++++
  drivers/net/bcmgenetd/src/lib.rs   |  36 ++
@@ -32,10 +32,10 @@ redox-rpi #306.
  drivers/net/bcmgenetd/src/regs.rs  | 174 ++++++++++
  drivers/net/bcmgenetd/src/ring.rs  | 532 +++++++++++++++++++++++++++++
  drivers/rpi-firmwared/src/main.rs  |   8 +
- drivers/rpi-firmwared/src/mbox.rs  |   4 +-
+ drivers/rpi-firmwared/src/mbox.rs  |   1 +
  init.initfs.d/40_bcmgenetd.service |   9 +
  init.initfs.d/40_drivers.target    |   1 +
- 12 files changed, 1292 insertions(+), 2 deletions(-)
+ 12 files changed, 1293 insertions(+)
  create mode 100644 drivers/net/bcmgenetd/Cargo.toml
  create mode 100644 drivers/net/bcmgenetd/src/dt.rs
  create mode 100644 drivers/net/bcmgenetd/src/lib.rs
@@ -45,7 +45,7 @@ redox-rpi #306.
  create mode 100644 init.initfs.d/40_bcmgenetd.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b1e3c33..702dfea 100644
+index b3bc215..8f6443d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -47,6 +47,7 @@ members = [
@@ -57,18 +57,20 @@ index b1e3c33..702dfea 100644
      "drivers/net/e1000d",
      "drivers/net/ixgbed",
 diff --git a/Makefile b/Makefile
-index 29a0646..3306efd 100644
+index 63976a9..4a9983f 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -31,7 +31,7 @@ ifneq (,$(filter i586-unknown-redox i686-unknown-redox x86_64-unknown-redox,$(TA
+@@ -36,6 +36,10 @@ ifeq ($(TARGET),aarch64-unknown-redox)
+ 	INITFS_BINS := $(filter-out bcm2835-pwmaudiod,$(INITFS_BINS)) bcm2835-audiohwd
  endif
  
- ifeq ($(TARGET),aarch64-unknown-redox)
--	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d
-+	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d bcmgenetd
- endif
- 
- # For testing/benchmarking only
++ifeq ($(TARGET),aarch64-unknown-redox)
++	INITFS_BINS += bcmgenetd
++endif
++
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
+ # what mounting the root filesystem needs. Left out: ACPI, PCI, NVMe, virtio,
+ # rtcd and hwd (nothing to find on the Pi), the old Arasan SD driver
 diff --git a/drivers/net/bcmgenetd/Cargo.toml b/drivers/net/bcmgenetd/Cargo.toml
 new file mode 100644
 index 0000000..193acd3
@@ -251,7 +253,7 @@ index 0000000..17722a0
 +}
 diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
 new file mode 100644
-index 0000000..b85577f
+index 0000000..54591c5
 --- /dev/null
 +++ b/drivers/net/bcmgenetd/src/main.rs
 @@ -0,0 +1,401 @@
@@ -1394,7 +1396,7 @@ index 5875830..246b388 100644
          writeln!(text, "board_model {model}").unwrap();
      }
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 39ad30e..16c0593 100644
+index 4c912fa..366e5bf 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -34,6 +34,7 @@ const BUF_WORDS: usize = 64;
@@ -1405,16 +1407,6 @@ index 39ad30e..16c0593 100644
  pub const TAG_BOARD_SERIAL: u32 = 0x0001_0004;
  pub const TAG_ARM_MEMORY: u32 = 0x0001_0005;
  pub const TAG_VC_MEMORY: u32 = 0x0001_0006;
-@@ -163,7 +164,8 @@ impl Mailbox {
-             }
-             return Err(format!("tag 0x{tag:08x}: not supported by the firmware"));
-         }
--        let len = (buf[4] & !TAG_RESPONSE) as usize / 4;
-+        // In bytes; the board MAC is 6, so round up to whole words.
-+        let len = ((buf[4] & !TAG_RESPONSE) as usize).div_ceil(4);
-         Ok(buf[5..5 + len.min(value_words)].to_vec())
-     }
- 
 diff --git a/init.initfs.d/40_bcmgenetd.service b/init.initfs.d/40_bcmgenetd.service
 new file mode 100644
 index 0000000..9eba1af
@@ -1431,17 +1423,14 @@ index 0000000..9eba1af
 +cmd = "bcmgenetd"
 +type = "notify"
 diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
-index 7d5ae36..ba724ac 100644
+index deacff0..a039f9d 100644
 --- a/init.initfs.d/40_drivers.target
 +++ b/init.initfs.d/40_drivers.target
 @@ -10,6 +10,7 @@ requires_weak = [
-     "41_bcm2835-pwmaudiod.service",
+     "41_bcm2835-audiohwd.service",
      "40_bcm2835-sdhostd.service",
      "40_dwc2d.service",
 +    "40_bcmgenetd.service",
      "40_hwd.service",
      "40_pcid-spawner-initfs.service",
      "40_rpi-firmwared.service",
--- 
-2.53.0
-

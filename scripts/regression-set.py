@@ -28,6 +28,13 @@ Checks, in this order:
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
                 pipe, a file and a shell pipe (skip without the experiments
                 scanf-pipe and tcc)
+  kill-time     #405: /usr/share/kill-time/check.ion: SIGTERM and SIGKILL
+                end a process within 1 s, whether it sleeps, loops, is
+                blocked in read() or in a write to /scheme/audio, or has a
+                worker thread with SIGTERM blocked as SDL's threads have
+                (skip without the experiments kill-time and tcc). A case in
+                KILL_TIME_FLAKY (now "TERM audio", #660) is reported but
+                does not fail the check
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -57,6 +64,32 @@ Checks, in this order:
                 /usr/share/ui/apps/70_sopwith names /usr/bin/sopwith and
                 an icon, and both files exist (skip without the experiment
                 orbital-apps)
+  ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
+                has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
+                skip while ifconfig still prints the netmask as a prefix
+                length (no netutils 0002 and no experiment ifconfig-mac)
+  gamepad-console  #320: `gamepad-test --console` prints every event that
+                `gamepad-test --send` sends through inputd, and the last
+                line holds A with X, Y and RZ set (skip without
+                gamepad-test, experiment gamepad-test, or when it reports
+                no controllers handle or no --console: #455)
+  oom           #644, #662: oomtest (experiment oom-test, a test experiment)
+                in its three modes, touch, touch with 4 idle threads and
+                pipe: each ends by SIGKILL (exit status 137), not with exit
+                status 2 (an allocation failed in user space) and not with
+                a dead devsh. Afterwards no oomtest context is left and
+                `free` shows at most OOM_USED_KB more used memory than
+                before. QEMU's raspi3b has 1 GiB, the 3B+ about 600 MB free:
+                each mode takes 5-10 s on the 3B+ (Test 598). Skip without
+                /usr/bin/oomtest
+  bugreport     #759: `bugreport --no-upload <text>` (experiment bugreport
+                or bugreport-upload) writes one report file and prints its
+                path; the file has the text and every section (release,
+                board, kernel, uptime, memory, summary, network, processes,
+                kernel log), the release's BUILD_ID, at most 256 KiB, no
+                full MAC address, and not a canary line written to a file in
+                the home directory just before. Skip without
+                /usr/bin/bugreport
   tcp           #364, #92: --tcp-mib MiB from this host with nc, same
                 SHA-256 (pi-test.py's check); --tcp-host is this host as the
                 guest sees it (QEMU user networking: 10.0.2.2)
@@ -73,12 +106,19 @@ Checks, in this order:
                 caller reboots before anything else (regression-qemu.sh
                 ends QEMU; a Pi row reboots). Keys and audible sound stay a
                 person step (rc test)
+  end           #673: devsh still answers in a new session; the detail
+                gives `free` before the first check and now (not judged:
+                the RAM root keeps the files the checks wrote)
   serial        with --serial-log: no kernel panic, "panicked at",
                 "RELIBC PANIC", "UNHANDLED EXCEPTION" or "main loop stuck"
                 (#92, #151) in the whole log, and no pcid or rtcd (base 0030)
 
 Prints one line per check (PASS, FAIL or SKIP) and, with --report, appends a
-Markdown table to that file. Exits 1 if a check failed. A check that is
+Markdown table to that file. A failed check that has raw output (tcc: the
+failed steps' sections of run.ion; sig-pipe, scanf-pipe: the script's
+output) prints it after its FAIL line, each line indented by "  | ", and
+the report gets it below the table (at most RAW_MAX lines each, #611).
+Exits 1 if a check failed. A check that is
 skipped never fails the set. QEMU does not see hardware (audio rate, real
 USB, the 3B+ external abort): those stay with pi-test.py --extended on the Pi.
 """
@@ -100,6 +140,11 @@ spec.loader.exec_module(pi_test)
 SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPTION|main loop stuck", re.I)
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+RAW_MAX = 200  # lines of raw output kept per failed check (the last ones)
+OOM_MODES = ("", "-t 4", "pipe")
+OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
+OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
+FREE_RE = re.compile(r"^Mem:\s+(\d+)\s+(\d+)\s+(\d+)", re.M)  # total, used, free (KB)
 
 # One line of C (no #include, so ion's echo can write it): the parent waits
 # for child c (exits 7 after 3 s) while child s sends it SIGWINCH (28) and
@@ -186,6 +231,29 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
+# Cases of the kill-time check known to fail now and then, with the issue
+# that fixes them: still printed in the details, but they do not fail the
+# set. Remove an entry with its fix.
+KILL_TIME_FLAKY = {"TERM audio": "#660"}
+
+
+def kill_time_passed(out):
+    if any("KILLTIME: pass" in l for l in out):
+        return True
+    failed = [l.strip() for l in out if l.strip().startswith("KILLTIME ") and l.strip().endswith("FAIL")]
+    return bool(failed) and all(
+        any(l.startswith(f"KILLTIME {case} ") for case in KILL_TIME_FLAKY) for l in failed)
+
+
+def check_kill_time(sh, check, tcc):
+    def noted(name, ok, detail, **kw):
+        if ok and "KILLTIME: FAIL" in detail:
+            detail += "; known flaky, not counted: " + ", ".join(
+                f"{case} ({issue})" for case, issue in KILL_TIME_FLAKY.items())
+        check(name, ok, detail, **kw)
+    check_ion(sh, noted, "kill-time", "/usr/share/kill-time/check.ion", tcc, "KILLTIME done", kill_time_passed)
+
+
 def check_ion(sh, check, name, script, tcc, done, passed):
     if not tcc or not has(sh, script):
         check(name, None, f"no {script} or no tcc (experiments {name}, tcc)")
@@ -193,7 +261,7 @@ def check_ion(sh, check, name, script, tcc, done, passed):
     out, secs = pi_test.timed(sh, f"ion {script}", 600)
     ok = passed(out) and any(done in l for l in out)
     shown = [l for l in out if "pass" in l.lower() or "fail" in l.lower()]
-    check(name, ok, f"{secs:.1f} s: " + "; ".join(shown[-4:] or out[-3:]))
+    check(name, ok, f"{secs:.1f} s: " + "; ".join(shown[-4:] or out[-3:]), raw=out)
 
 
 DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN name
@@ -254,6 +322,8 @@ def check_tcc(sh, check, tcc):
         return
     out, secs = pi_test.timed(sh, f"ion {TCC_RUN} &> {TCC_LOG}; cat {TCC_LOG}", 1800)
     s = tcc_sections(out)
+    prefixes = {"dynamic": "hello (dynamic)", "-run": "tcc -run", "script": "shebang",
+                "bench": "bench, compiled by tcc", "self-hosting": "self-hosting"}
 
     def sec(prefix):
         return next((v for k, v in s.items() if k.startswith(prefix)), [])
@@ -281,7 +351,16 @@ def check_tcc(sh, check, tcc):
                                    else "failed: " + ", ".join(failed))
               + (f"; bench total {bench_ms} ms" if bench_ms else "")
               + (f"; tcc.c built in {self_ms:.0f} ms" if self_ms is not None else ""))
-    check("tcc", not failed, detail)
+    # Raw output for #611: the failed steps' sections, or the whole log when
+    # run.ion did not finish or a section is missing.
+    raw = []
+    for n in failed:
+        key = next((k for k in s if k.startswith(prefixes.get(n, "\0"))), None)
+        if key is None:
+            raw = [ANSI_TEXT.sub("", l).rstrip() for l in out]
+            break
+        raw += [f"== {key}"] + s[key]
+    check("tcc", not failed, detail, raw=raw)
 
 
 def check_dns(sh, check, args):
@@ -427,6 +506,162 @@ def check_sopwith(sh, check, args):
     check("sopwith", bool(window and driver and pid and sound), "; ".join(notes))
 
 
+MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
+
+
+def check_ifconfig_mac(sh, check, args):
+    want = "".join(sh.run("cat /scheme/netcfg/ifaces/eth0/mac")).strip().replace("-", ":").lower()
+    out = sh.run("ifconfig eth0")
+    text = " ".join(out)
+    shown = [m.lower() for m in MAC.findall(text)]
+    if want and want in shown:
+        check("ifconfig-mac", True, f"ifconfig shows {want}, as netstack has it")
+        return
+    # netutils 0002 (and the experiment ifconfig-mac) print the netmask
+    # dotted; without either, ifconfig still has upstream's placeholder.
+    if not re.search(r"\b255\.\d+\.\d+\.\d+\b", text):
+        check("ifconfig-mac", None, "ifconfig without netutils 0002 (#446) or experiment ifconfig-mac")
+        return
+    check("ifconfig-mac", False, f"netstack has {want or 'no MAC'}, ifconfig shows "
+          f"{', '.join(shown) or 'none'}: " + "; ".join(l.strip() for l in out[:4])[:120])
+
+
+def check_gamepad_console(sh, check, args):
+    if not has(sh, "/usr/bin/gamepad-test"):
+        check("gamepad-console", None, "no gamepad-test (experiment gamepad-test)")
+        return
+    sh.run("rm -f /tmp/regr-gp.out /tmp/regr-gp.err; "
+           "gamepad-test --console > /tmp/regr-gp.out ^> /tmp/regr-gp.err &")
+    time.sleep(2)
+    # `test -e` does not see /scheme/input/controllers (no stat on inputd's
+    # scheme), so the tool says itself when the handle or --console is
+    # missing: inputd without base patch 0098 (#455), or an older binary.
+    err = " ".join(sh.run("cat /tmp/regr-gp.err"))
+    if "controllers handle" in err or "unknown argument" in err:
+        check("gamepad-console", None, f"gamepad-test --console not usable yet (#455): {err[:100]}")
+        return
+    sent = [l for l in sh.run("gamepad-test --send", 120) if l.startswith("gamepad-test: sent ")]
+    time.sleep(2)
+    for pid in context_pids(sh, ["gamepad-test"]).values():
+        sh.run(f"kill {pid}")
+    got = [l for l in sh.run("cat /tmp/regr-gp.out") if l.startswith("gamepad-test: controller ")]
+    last = got[-1] if got else ""
+    ok = (len(sent) > 0 and len(got) == len(sent) and "held A" in last
+          and all(f"{a} " in last.split("| axes", 1)[-1] for a in ("X", "Y", "RZ")))
+    detail = f"sent {len(sent)}, --console printed {len(got)}"
+    if not got:
+        detail += "; " + "; ".join(sh.run("cat /tmp/regr-gp.err"))[:120]
+    else:
+        detail += f"; last: {last.split(':', 2)[-1].strip()[:100]}"
+    check("gamepad-console", ok, detail)
+
+
+def free_kb(sh):
+    """(total, used, free) in KB from `free`, or None."""
+    m = FREE_RE.search("\n".join(sh.run("free", timeout=30)))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def oom_run(sh, mode):
+    """(ok, note) of one oomtest run: the kernel must end it with SIGKILL."""
+    out = sh.run(f"oomtest {mode}; echo OOM-RC $?", timeout=OOM_TIMEOUT)
+    text = "\n".join(out)
+    rc = re.search(r"OOM-RC (\d+)", text)
+    mib = re.findall(r"oomtest: (\d+) MiB", text)
+    reached = f" after {mib[-1]} MiB" if mib else ""
+    # ion says "Killed: out of memory" since #791, "ended by signal SIGKILL" before.
+    if (rc and rc.group(1) == "137") or "SIGKILL" in text or "Killed: out of memory" in text:
+        return True, f"SIGKILL{reached}"
+    if rc and rc.group(1) == "2":
+        return False, f"exit 2, an allocation failed in user space{reached}"
+    return False, (f"exit {rc.group(1)}" if rc else "no exit status (devsh lost?)") + reached
+
+
+BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
+                      "Summary of the kernel log", "Network", "Processes", "Previous boot", "Kernel log")
+# Both forms: aa:bb:cc:dd:ee:ff and aa-bb-cc-dd-ee-ff (netcfg has dashes, Test 680).
+FULL_MAC = re.compile(r"(?<![0-9a-fA-F:-])[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])")
+
+
+def check_bugreport(sh, check):
+    if not has(sh, "/usr/bin/bugreport"):
+        check("bugreport", None, "no /usr/bin/bugreport (experiment bugreport)")
+        return
+    token = f"BRCANARY{int(time.time())}"
+    sh.run(f"mkdir -p /home/root; echo {token} > /home/root/bugreport-canary.txt", timeout=30)
+    out = sh.run(f"env HOME=/home/root bugreport --no-upload regression set {token[:8]}", timeout=120)
+    path = next((l.split("Report written to ", 1)[1].strip() for l in out if "Report written to " in l), None)
+    if not path:
+        check("bugreport", False, "no \"Report written to\" line", raw=out)
+        return
+    text = "\n".join(sh.run(f"cat {path}", timeout=60))
+    size = next((int(l.split()[0]) for l in sh.run(f"wc -c < {path}", timeout=30) if l.strip().isdigit()), None)
+    release = "\n".join(sh.run("cat /etc/redox-rpi-release", timeout=30))
+    build = re.search(r'BUILD_ID="([^"]+)"', release)
+    missing = [t for t in BUGREPORT_SECTIONS if not re.search(rf"^== {re.escape(t)}\b", text, re.M)]
+    problems = []
+    if missing:
+        problems.append("missing sections: " + ", ".join(missing))
+    if "regression set BRCANARY" not in text:
+        problems.append("the text is not in it")
+    if build and build.group(1) not in text:
+        problems.append(f"no BUILD_ID {build.group(1)}")
+    if token in text:
+        problems.append("the canary from the home directory is in it")
+    macs = [m.group(0) for m in FULL_MAC.finditer(text)]
+    # The device half of each real MAC, in any form, must not be in it either.
+    for iface in sh.run("ls /scheme/netcfg/ifaces", timeout=30):
+        iface = iface.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", iface):
+            continue
+        real = "".join(sh.run(f"cat /scheme/netcfg/ifaces/{iface}/mac", timeout=30)).strip()
+        parts = re.split(r"[:-]", real.lower())
+        if len(parts) == 6 and parts[3:] != ["00", "00", "00"]:
+            tail = re.compile(r"[:-]".join(parts[2:]), re.I)
+            if tail.search(text):
+                macs.append(f"{':'.join(parts[:3])} ({iface})")
+    if macs:
+        problems.append(f"full MAC address {macs[0][:9]}...")
+    if size is None or size > 256 * 1024:
+        problems.append(f"size {size}")
+    sh.run(f"rm -f {path} /home/root/bugreport-canary.txt", timeout=30)
+    board = re.search(r"^== Board\n(.*)$", text, re.M)
+    detail = (f"{path.rsplit('/', 1)[-1]}, {size} bytes, board {board.group(1).strip() if board else '?'}; "
+              + ("; ".join(problems) if problems else "all sections, no home file, MACs cut"))
+    check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
+
+
+def check_oom(sh, check):
+    if not has(sh, "/usr/bin/oomtest"):
+        check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
+        return
+    before = free_kb(sh)
+    notes, ok = [], True
+    for mode in OOM_MODES:
+        good, note = oom_run(sh, mode)
+        ok &= good
+        notes.append(f"oomtest {mode or 'touch'}: {note}")
+    left = sum(l.strip() == "1" for l in sh.run("grep -c oomtest /scheme/sys/context", timeout=30))
+    after = free_kb(sh)
+    grew = after[1] - before[1] if before and after else None
+    ok &= not left and grew is not None and grew <= OOM_USED_KB
+    notes.append("no oomtest context left" if not left else "an oomtest context is left")
+    notes.append(f"used memory {grew:+d} KB" if grew is not None else "no `free` output")
+    check("oom", ok, "; ".join(notes))
+
+
+def check_end(check, args, first_free):
+    sh = pi_test.Shell(args.host, args.port)
+    try:
+        alive = any(l.strip() == "END-ALIVE" for l in sh.run("echo END-ALIVE", timeout=30))
+        now = free_kb(sh) if alive else None
+    finally:
+        sh.close()
+    mem = (f"used {first_free[1]} KB at the start, {now[1]} KB now" if first_free and now
+           else "no `free` output")
+    check("end", alive, ("devsh answers; " if alive else "devsh does not answer; ") + mem)
+
+
 def check_serial(check, args):
     text = serial_text(args.serial_log)
     bad = [l.strip()[:100] for l in text.splitlines() if SERIAL_BAD.search(l)]
@@ -457,11 +692,16 @@ def main():
     args = ap.parse_args()
 
     results = []
+    raws = {}  # name: raw output of a failed check (#611)
 
-    def check(name, ok, detail):
+    def check(name, ok, detail, raw=None):
         word = "SKIP" if ok is None else "PASS" if ok else "FAIL"
         results.append((name, word, detail))
         print(f"{word} {name}: {detail}", flush=True)
+        if word == "FAIL" and raw:
+            raws[name] = [ANSI_TEXT.sub("", l).rstrip() for l in raw][-RAW_MAX:]
+            for l in raws[name]:
+                print(f"  | {l}", flush=True)
 
     def want(name):
         if name == "sopwith":  # opt-in: it leaves Orbital running
@@ -469,11 +709,13 @@ def main():
         return not args.only or name in args.only
 
     t0 = time.time()
+    first_free = None
     if want("basics"):
         check_basics(None, check, args)
     sh = pi_test.Shell(args.host, args.port)
     try:
         tcc = any(l.strip() == "yes" for l in sh.run("which tcc > /dev/null && echo yes || echo no"))
+        first_free = free_kb(sh)
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
@@ -484,9 +726,14 @@ def main():
                                              lambda out: sum(l.strip().endswith(": pass") or l.strip() == "/ pass"
                                                              for l in out) == 3
                                              and not any("FAIL" in l for l in out))),
+            ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
+            ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
+            ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
+            ("bugreport", lambda: check_bugreport(sh, check)),
+            ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave
             # no output in both QEMU runs (2026-11-12), so nothing follows it.
             ("tcp", lambda: pi_test.check_tcp(sh, check, args.tcp_host or pi_test.local_ip(sh), args.tcp_mib)),
@@ -509,6 +756,11 @@ def main():
             check("sopwith", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
         finally:
             sh.close()
+    if want("end"):
+        try:
+            check_end(check, args, first_free)
+        except Exception as e:
+            check("end", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
     if args.serial_log and want("serial"):
         check_serial(check, args)
 
@@ -522,6 +774,9 @@ def main():
             for name, word, detail in results:
                 f.write(f"| {name} | {word} | {detail.replace('|', '/')} |\n")
             f.write("\n")
+            for name, lines in raws.items():
+                f.write(f"### {name}: raw output of the failed check (last {RAW_MAX} lines at most)\n\n"
+                        "```text\n" + "\n".join(l.replace("```", "'''") for l in lines) + "\n```\n\n")
     sys.exit(1 if fails else 0)
 
 

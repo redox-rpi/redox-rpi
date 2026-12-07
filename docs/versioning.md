@@ -31,6 +31,11 @@ versions and hashes.
 - Before building, each recipe source is compared with its commit plus
   patches. A direct edit in `upstream/redox/recipes/core/*/source` stops the
   build: turn it into a patch, or delete the source to drop it.
+- A package is built or fetched again when its recipe, its patches or its
+  rule (source or binary) changed since the last build in the same clone,
+  for example when an experiment's recipe is no longer applied
+  ([#772](https://github.com/redox-rpi/redox-rpi/issues/773)). The state is
+  in `upstream/redox/.redox-rpi-package-origins.json`.
 - Uncommitted changes to `patches/`, `config/`, `scripts/` or `tools/` stop
   the build too.
 - `--allow-dirty` builds anyway: the build ID gets `-dirty.<hash>` and the
@@ -92,12 +97,15 @@ nothing changes. Only the build agent passes it
 
 ## Development tags
 
-Right after a release `vX.Y.Z` is tagged, the next commit on `main` gets the
-annotated tag `vX.Y.(Z+1)-dev`, for example `v0.4.1-dev` after v0.4.0
-(until v0.3.0 it was `vX.(Y+1).0-dev`, for example `v0.3.0-dev` after
-v0.2.0). The `-dev` tag assumes a fix release; if the next release brings
-a feature and raises the minor number instead, its candidates still show
-the right name through `--release`. The
+Right after a release `vX.Y.Z` is tagged, the newest commit on `main` gets
+the annotated tag `vX.(Y+1).0-dev`, for example `v0.7.0-dev` after v0.6.0:
+the next release is planned with features, and no patch release is planned
+(the maintainer, 2026-11-22). Only when a patch release is planned does it
+get `vX.Y.(Z+1)-dev` instead, as `v0.4.1-dev` after v0.4.0 and `v0.5.1-dev`
+after v0.5.0. If the plan changes, the release's candidates still show the
+right name through `--release`, and a new `-dev` tag can follow (as
+`v0.5.0-dev` after `v0.4.1-dev`). Like every tag, it needs the
+maintainer's OK on the exact commit. The
 build ID of a development build then names the release it works towards:
 `v0.3.0-dev-12-g1a2b3c4` instead of `v0.2.0-12-g1a2b3c4`.
 
@@ -122,7 +130,9 @@ The build writes the manifest twice:
 - **Next to the image:** `build/manifests/<image>-<build ID>.toml`, which
   also has the hashes of `harddrive.img`, the kernel, `libc.so` and the
   bootloader, the GNU build ID of `libc.so` and every package with version,
-  source commit and hash.
+  source commit and hash. `[package_origins]` says for each package whether
+  it was fetched as a binary or built here, and where its recipe came from
+  (upstream, upstream with our patches, an experiment, `tools/`).
 
 `scripts/netboot.sh` puts the matching manifest into the TFTP directory as
 `manifest.toml`. `scripts/make-sdcard.sh --local` writes it as
