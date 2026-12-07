@@ -135,6 +135,11 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   after the first join, its link down while not joined. `net-setup`
   reloads dhcpd and the driver after every change and prints the new
   state.
+- base `0184`: dhcpd sends Discover and Request again when no answer
+  comes: after 1 s, then 2 s, then every 4 s, within the 5 s an exchange
+  may take (#973). The first Discover after a Wi-Fi join is often lost;
+  with one 5 s wait `net-setup wifi on` took 14 s instead of 7 s in 2 of 3
+  runs (Test 879).
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
