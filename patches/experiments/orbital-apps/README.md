@@ -58,3 +58,11 @@ Orbital's login screen (the Orbital login does not get through in QEMU):
   `30_cosmic-edit` and `60_viewer`: the launcher shows the terminal,
   the file manager, the editor and the image viewer. Both COSMIC apps
   open again; `free` 314 MB used of 965 MB with both open.
+
+## libmodplug1 source (#931)
+
+[`recipes/libs/libmodplug1/recipe.toml`](recipes/libs/libmodplug1/recipe.toml)
+is upstream's recipe with one change: the tarball comes from
+`downloads.sourceforge.net` instead of the fixed mirror
+`pilotfiber.dl.sourceforge.net`, which no longer answers. The blake3 is
+upstream's, so the bytes are checked as before. ri-li needs libmodplug1.

@@ -1,0 +1,35 @@
+From e8d7e2a8a56ce9b887c16fbd2aad28221d7b2f2d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 17:15:30 +0000
+Subject: [PATCH] usbhidd: log the HID country code of the interface (#36)
+
+The same line as dwc2d prints, for keyboards behind xHCI (Pi 4 and
+Pi 400): which layout the keyboard says it is made for (9 German, 33
+US, 0 not given).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/input/usbhidd/src/main.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/input/usbhidd/src/main.rs b/drivers/input/usbhidd/src/main.rs
+index c221d8a6..d4ce9263 100644
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -338,6 +338,13 @@ fn main() -> Result<()> {
+     }
+ 
+     let report_desc_bytes = if let Some(hid_desc) = hid_desc_opt {
++        // bCountryCode: the layout the keyboard is made for (9 German,
++        // 33 US, 0 not given; #36).
++        log::info!(
++            "interface {}: HID country code {}",
++            interface_num,
++            hid_desc.country_code
++        );
+         let report_desc_len = hid_desc.get_report_desc()?.desc_len;
+ 
+         let mut report_desc_bytes = vec![0u8; report_desc_len as usize];
+-- 
+2.53.0
+

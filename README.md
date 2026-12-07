@@ -22,20 +22,29 @@ onboard Ethernet and by Ethernet/USB hub HATs on the Zero 2 W).
 
 🚧 **Status: experimental (alpha). Boots on the Pi 3B+ and Zero 2 W, not for
 daily use.** Redox boots from the SD card on a real **Raspberry Pi 3 Model B+**
-with all four cores, a USB keyboard, Ethernet and a writable root
-filesystem; the same image boots on a Zero 2 W. Since
+with all four cores, a USB keyboard and Ethernet; the same card boots on a
+Zero 2 W. Since
 [v0.3.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.3.0) programs
 start reliably, USB devices can be plugged in at any time, the SD card has a
 faster driver, the CPU clock follows the load (600 to 1400 MHz), and there
-are first drivers for GPIO, I2C and SPI. The current release is
-[v0.5.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.5.0): a game
-on the desktop, a C compiler on the Pi (TinyCC, beta), a startup sound and a
-volume command. See [docs/status.md](docs/status.md),
+are first drivers for GPIO, I2C and SPI; v0.5.0 brought a game on the
+desktop and a C compiler on the Pi (TinyCC, beta); v0.6.0 started the SD
+card without U-Boot and played sound over HDMI;
+[v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
+shows local time, starts the network from one config file, and ends a
+program that runs out of memory instead of the whole system; v0.7.1 put
+the root filesystem on the card. The current release is
+[v0.8.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0):
+Wi-Fi on the Pi 3B+ and Zero 2 W (off by default, `net-setup` switches it
+on), one card for both boards with the root filesystem on the card and a
+data partition that grows to the whole card, less memory after boot, and
+several keyboards, mice and gamepads at once. See [docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
-**Try it on a Pi 3 Model B+:** flash the image from the
+**Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
 [latest release](https://github.com/redox-rpi/redox-rpi/releases) to a microSD
-card and log in as `root` / `password`.
+card and log in as `root` / `password`
+([getting started](docs/getting-started.md)).
 
 **Or in QEMU** on macOS or Linux (needs QEMU, curl, zstd and Rust): Redox's
 daily image with our kernel.

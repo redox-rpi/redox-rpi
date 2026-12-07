@@ -8,6 +8,22 @@ only inheriting the boot framebuffer.
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment rpi-fb
 ```
 
+- DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
+  package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
+  pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),
+  GPL-2.0-only) brings `ddcd`, the `ddc` tool and `ddcd`'s init service.
+  `ddcd` serves `/scheme/ddc` as vc4d does (RFC 0008: address 0x37 only,
+  root and the group `display`), so `ddc detect` works after boot and the
+  monitor app and the hot key service work next to `rpi-fbd`. It ends at
+  once when `/scheme/ddc` is already there (vc4d). The firmware still
+  reads the EDID on the same bus (on a hot plug, and when `rpi-fbd` asks):
+  `ddcd` opens the bus only at the first open of `/scheme/ddc`, waits
+  while another transfer runs and tries a failed transfer twice more. On
+  the Pi 4/400 the first open takes the bus from the firmware's auto-i2c
+  engine. The image's `config.toml` adds the group `display` (with
+  `user`) and `ddc` to the user's schemes in `/etc/login_schemes.toml`;
+  `pkg install ddc` alone starts `ddcd`, but only root may use it then.
+  `DDCD=off` keeps it from starting.
 - [`0060`](base/0060-rpi-firmwared-raw-property-file-for-other-drivers.patch):
   `rpi-firmwared` gets a `property` file (root only, not listed): a driver
   writes a whole property message, reads back the firmware's answer. So
@@ -71,6 +87,15 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   (`0xc0000000` alias) and the row count (`height - 1` in YLENGTH) were
   already the same as in Linux. QEMU does not model bus priority, so only
   the Pi can show it; QEMU still passes the DMA test and the bench.
+- [`0073`](base/0073-rpi-fbd-screenshots-on-request-fbshot.patch)
+  (branch `pi400-fbshot`): screenshots on request. `fbshot [file.ppm]`
+  (a copy of `rpi-fbd` in `/usr/bin`, see `0075`) asks the
+  running `rpi-fbd` for the buffer on screen as a PPM file (default
+  `/tmp/fbshot.ppm`) and prints one line: size, the share of the most
+  common colour and the number of colours. The Pi 400 and QEMU's `raspi4b`
+  have no network to fetch the file over, so a test reads the line on the
+  serial console. `rpi-fbd` looks for `/tmp/fbshot.request` every 500 ms;
+  the EDID is still read every 5 s.
 - [`kernel/0049`](kernel/0049-memory-blocks-of-up-to-16-MiB.patch)
   (branch `graphics-dma-order`): the kernel hands out physically
   contiguous blocks of up to 16 MiB instead of 4 MiB (13 orders in its
@@ -78,6 +103,16 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   (1824x984 is 7 MiB, 1920x1200 9 MiB) never get DMA memory, however much
   is free, and fall back to CPU blits (`dumb buffer … in normal memory:
   Out of memory`).
+- [`0074`](base/0074-rpi-fbd-under-QUIET-keep-the-firmware-s-picture-unti.patch)
+  (quiet boot I5, #517): with `QUIET` set, a new framebuffer is not
+  cleared when the console sets its mode, and the first frame covers the
+  whole screen, so the login replaces the firmware picture without a black
+  frame. See [experiment `quiet-boot`](../quiet-boot/README.md).
+- [`0075`](base/0075-rpi-fbd-fbshot-as-a-copy-in-the-root-filesystem.patch)
+  (#883): `fbshot` is a copy of `rpi-fbd` in `/usr/bin`. It used to be a
+  script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
+  since base 0150 the initfs gives its file data back once the root
+  filesystem runs, so that path is gone after boot.
 
 ## What `rpi-fbd` does
 
