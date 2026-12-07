@@ -1,6 +1,5 @@
 [source]
-git = "file:///home/zehrer/rpi-project/quality/hello-src/hello"
-rev = "d39f6ca62a089fe4a8c230460ee89f2082e74652"
+path = "/home/zehrer/rpi-project/quality/hello-src/hello"
 
 [build]
 template = "cargo"
