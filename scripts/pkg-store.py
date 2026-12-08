@@ -10,7 +10,8 @@ the build host). Without it build-image.sh never calls this script.
 
 A recipe's key is the hash of everything its package is made from: the
 cookbook commit, every file of the recipe folder as build-image.sh left it
-(the pinned recipe.toml with its patch list, the patches, service files),
+(the pinned recipe.toml with its patch list, the patches it lists, service
+files),
 the files of a `path` source (tools/<name>/, an experiment's local
 program), the rule the build wants for it (source or binary), and the keys
 of its build dependencies and of relibc, which every static program links.
@@ -83,7 +84,7 @@ def load_rules(path, seen=None):
     return rules
 
 
-def hash_tree(h, root, skip_top=()):
+def hash_tree(h, root, skip_top=(), keep=lambda rel: True):
     """Paths and contents of every file below root, in a fixed order."""
     for dirpath, dirnames, filenames in os.walk(root):
         rel = os.path.relpath(dirpath, root)
@@ -91,6 +92,8 @@ def hash_tree(h, root, skip_top=()):
                              if d != ".git" and not (rel == "." and d in skip_top))
         for name in sorted(filenames):
             if name.startswith(".redox-rpi-") or name.endswith((".orig", ".rej")):
+                continue
+            if not keep(os.path.normpath(os.path.join(rel, name))):
                 continue
             full = os.path.join(dirpath, name)
             h.update(os.path.join(rel, name).encode() + b"\0")
@@ -133,8 +136,12 @@ class Keys:
             return None
         h = hashlib.sha256()
         h.update(f"cookbook {self.cookbook}\nrule {self.rules.get(name, 'binary')}\n".encode())
-        hash_tree(h, path, skip_top=SKIP_NAMES)
         src = rec.get("source", {})
+        # Patch files the recipe does not list (left by another build's
+        # experiments) change nothing in the package.
+        listed = set(src.get("patches", []))
+        hash_tree(h, path, skip_top=SKIP_NAMES,
+                  keep=lambda rel: not rel.endswith(".patch") or rel in listed)
         if "path" in src:
             local = os.path.normpath(os.path.join(path, src["path"]))
             if os.path.isdir(local):
