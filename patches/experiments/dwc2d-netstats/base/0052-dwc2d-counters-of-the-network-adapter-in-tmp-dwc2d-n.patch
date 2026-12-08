@@ -1,4 +1,4 @@
-From 9ca021ff579ff4865e6275dc71f1a991a180552f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 21:30:10 +0100
 Subject: [PATCH] dwc2d: counters of the network adapter in
@@ -112,18 +112,18 @@ index 3968cdb8..da012526 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0d12ea01..eafa6b01 100644
+index 6f2f54a1..f4f24c78 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -25,6 +25,7 @@ mod lan78xx;
- mod mouse;
+@@ -28,6 +28,7 @@ mod mouse;
  mod regs;
  mod rtl8152;
+ mod serial;
 +mod stats;
  
  use driver_network::{NetworkAdapter, NetworkScheme};
  use dwc2::Dwc2;
-@@ -342,6 +343,8 @@ fn probe(
+@@ -353,6 +354,8 @@ fn probe(
  const RX_CHANNEL: usize = 1;
  /// How often to look for received frames without an interrupt.
  const POLL_FALLBACK: Duration = Duration::from_millis(10);
@@ -132,15 +132,15 @@ index 0d12ea01..eafa6b01 100644
  
  /// Whether the board's root port is a USB socket ([`SOCKET_BOARDS`]), from
  /// the devicetree's root `compatible`.
-@@ -499,6 +502,7 @@ user_data! {
+@@ -512,6 +515,7 @@ user_data! {
      enum Source {
          Irq,
          Scheme,
 +        Stats,
          Time,
          Hotplug,
-     }
-@@ -656,6 +660,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         Serial,
+@@ -664,6 +668,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      events
          .subscribe(scheme.event_handle().raw(), Source::Scheme, event::EventFlags::READ)
          .expect("dwc2d: failed to subscribe to the scheme");
@@ -154,9 +154,9 @@ index 0d12ea01..eafa6b01 100644
 +        t.arm(STATS_EVERY);
 +    }
  
-     scheme.tick().expect("dwc2d: network scheme failed");
-     let mut wake = wakeups::Wakeups::new();
-@@ -667,6 +680,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     // USB serial adapters, polled with the timer while a port is open.
+     let mut serial = serial::Serial::new(hc.clone());
+@@ -687,6 +700,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Irq => {
                  let file = irq_file.as_mut().unwrap();
                  let mut irq = [0; 8];
@@ -164,13 +164,17 @@ index 0d12ea01..eafa6b01 100644
                  if file.read(&mut irq).unwrap_or(0) == irq.len() {
                      // tick() takes the received frame and clears the
                      // channel's interrupt; only then unmask the line.
-@@ -675,9 +689,16 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -695,6 +709,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  }
              }
              Source::Scheme => {
 +                stats::TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                  scheme.tick().expect("dwc2d: network scheme failed");
                  scheme.adapter_mut().apply_multicast(&mut bus);
+             }
+@@ -707,6 +722,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     timer.arm(Duration::ZERO);
+                 }
              }
 +            Source::Stats => {
 +                let t = stats_timer.as_mut().unwrap();
@@ -287,6 +291,3 @@ index 00000000..9508ff80
 +    }
 +    let _ = std::fs::write("/tmp/dwc2d-netstats", s);
 +}
--- 
-2.53.0
-

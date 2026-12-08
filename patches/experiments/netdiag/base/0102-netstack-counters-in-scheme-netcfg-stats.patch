@@ -1,4 +1,4 @@
-From 6eda6d2c66517b0913add2b9062e7b25949be0f7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 08:24:40 +0000
 Subject: [PATCH] netstack: counters in /scheme/netcfg/stats
@@ -305,6 +305,3 @@ index 00000000..158ac676
 +    }
 +    s
 +}
--- 
-2.53.0
-

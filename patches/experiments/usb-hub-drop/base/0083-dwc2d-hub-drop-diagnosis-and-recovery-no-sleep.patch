@@ -1,4 +1,4 @@
-From 22a025a2335f968b746b77a2fc47ab885cbcc16c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 31 Oct 2026 21:44:29 +0000
 Subject: [PATCH] dwc2d: hub drop diagnosis and recovery, no sleep (#151)
@@ -23,11 +23,11 @@ test 168). delay() yields until the time has passed.
  create mode 100644 drivers/usb/dwc2d/src/usbdiag.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index fd2ae059..98296ff5 100644
+index def4281e..518350d4 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
-@@ -242,6 +242,42 @@ impl Dwc2 {
-         self.read(HPRT0) & HPRT0_ENA != 0
+@@ -248,6 +248,42 @@ impl Dwc2 {
+         self.halt(ch);
      }
  
 +    /// Device address and endpoint of a channel's last transfer.
@@ -69,7 +69,7 @@ index fd2ae059..98296ff5 100644
      /// Whether a device is connected to the root port.
      pub fn root_connected(&self) -> bool {
          self.read(HPRT0) & HPRT0_CONN_STS != 0
-@@ -356,11 +392,15 @@ impl Dwc2 {
+@@ -362,11 +398,15 @@ impl Dwc2 {
              let status = self.read(hcint(ch));
              if status & HCINT_CH_HLTD != 0 {
                  self.write(hcint(ch), u32::MAX);
@@ -85,7 +85,7 @@ index fd2ae059..98296ff5 100644
                  return Err(Error::Timeout("channel halt"));
              }
              std::hint::spin_loop();
-@@ -554,11 +594,13 @@ impl Dwc2 {
+@@ -589,11 +629,13 @@ impl Dwc2 {
          self.write(hcint(ch), u32::MAX);
  
          if status & HCINT_STALL != 0 {
@@ -99,7 +99,7 @@ index fd2ae059..98296ff5 100644
              return Some(Err(Error::Transfer(status)));
          }
          let hctsiz_value = self.read(hctsiz(ch));
-@@ -580,6 +622,7 @@ impl Dwc2 {
+@@ -615,6 +657,7 @@ impl Dwc2 {
                  // Halt the channel so it can be reused.
                  let value = self.read(hcchar(ch));
                  self.write(hcchar(ch), value | HCCHAR_CHDIS);
@@ -108,7 +108,7 @@ index fd2ae059..98296ff5 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index d49d9cbd..495f0848 100644
+index 992254d6..a55f6b73 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
@@ -177,7 +177,7 @@ index d49d9cbd..495f0848 100644
          }
      }
  
-@@ -340,6 +368,7 @@ impl Bus {
+@@ -346,6 +374,7 @@ impl Bus {
      fn attach(&mut self, hub: Hub, port: u16) -> Result<(), Error> {
          let Hub { address, max_packet, speed, depth, tt: hub_tt, .. } = hub;
          let indent = "  ".repeat(depth);
@@ -185,7 +185,7 @@ index d49d9cbd..495f0848 100644
          self.request(address, max_packet, speed, 0x23, REQ_CLEAR_FEATURE, C_PORT_CONNECTION, port, 0)?;
  
          self.request(address, max_packet, speed, 0x23, REQ_SET_FEATURE, PORT_RESET, port, 0)?;
-@@ -479,17 +508,32 @@ impl Bus {
+@@ -501,17 +530,32 @@ impl Bus {
          let mut changes = Changes::default();
          let before: Vec<u8> = self.devices.iter().map(|d| d.address).collect();
  
@@ -228,7 +228,7 @@ index d49d9cbd..495f0848 100644
              for address in before.iter().copied() {
                  changes.removed.push(address);
              }
-@@ -529,29 +573,65 @@ impl Bus {
+@@ -551,29 +595,65 @@ impl Bus {
      }
  
      fn scan_port(&mut self, hub: Hub, port: u16, removed: &mut Vec<u8>) -> Result<(), Error> {
@@ -300,18 +300,18 @@ index d49d9cbd..495f0848 100644
          Ok(())
      }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index eafa6b01..0993aad9 100644
+index f4f24c78..f283fb27 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -26,6 +26,7 @@ mod mouse;
- mod regs;
+@@ -29,6 +29,7 @@ mod regs;
  mod rtl8152;
+ mod serial;
  mod stats;
 +mod usbdiag;
  
  use driver_network::{NetworkAdapter, NetworkScheme};
  use dwc2::Dwc2;
-@@ -721,6 +722,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -752,6 +753,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();
@@ -319,7 +319,7 @@ index eafa6b01..0993aad9 100644
                  let mut cycled = Vec::new();
                  let t = Instant::now();
                  if let Ok(request) = aside::cycle_request() {
-@@ -773,6 +775,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -804,6 +806,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
                          continue;
                      };
@@ -327,9 +327,9 @@ index eafa6b01..0993aad9 100644
                      match probe(&mut bus, &hc, &device, dt_mac, &led_modes, Duration::ZERO) {
                          Some(Found::Net(adapter, _, link)) => net.adapters.push((adapter, link)),
                          Some(Found::Input(k, m)) => {
-@@ -805,6 +808,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-                 net.select(&mut bus);
-                 scheme.tick().expect("dwc2d: network scheme failed");
+@@ -836,6 +839,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     s.tick(&mut bus);
+                 }
                  wake.part(3, t.elapsed());
 +                usbdiag::write(hc.root_port_status(), hc.gintsts());
 +                usbdiag::step("idle");
@@ -477,6 +477,3 @@ index 00000000..a4c39792
 +    let _ = writeln!(s, "gintsts {gintsts:#x}");
 +    let _ = std::fs::write("/tmp/dwc2d-usbstats", s);
 +}
--- 
-2.53.0
-
