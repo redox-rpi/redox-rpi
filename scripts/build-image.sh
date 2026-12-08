@@ -12,6 +12,7 @@
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--allow-dirty] [--recipes-only]
+#                          [--no-store | --store-add]
 #                          [make target]   (default: all)
 #
 #   --sdcard      the image that boots from the SD card
@@ -51,6 +52,16 @@
 #                 pin the recipes and add the patches as a build does, print
 #                 the pinned recipes and stop: no cooking, no image. CI runs
 #                 it, since the QEMU boot test builds only the kernel (#394)
+#   --no-store    do not use the package store (below), as without one
+#   --store-add   also save this build's packages in the package store; the
+#                 nightly build of main does this (scripts/update-stable.sh)
+#
+# Package store (#985): when REDOX_PKG_STORE names a folder (lab.env on the
+# build host, scripts/lab-env.sh), every recipe whose inputs match a package
+# in the store is taken from there instead of being cooked again, and only
+# the rest is cooked (scripts/pkg-store.py). The log says which, and the
+# manifest's [package_origins] records it per package. Without
+# REDOX_PKG_STORE (CI, other machines) nothing changes.
 #
 # Result: upstream/redox/build/aarch64/minimal/harddrive.img (network boot) or
 #         upstream/redox/build/aarch64/sdcard/harddrive.img (--sdcard),
@@ -81,6 +92,8 @@ log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
 test_experiments=1
 recipes_only=0
+use_store=1
+store_add=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --sdcard)
@@ -107,6 +120,8 @@ while [ $# -gt 0 ]; do
         --no-test-experiments) test_experiments=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
+        --no-store) use_store=0; shift ;;
+        --store-add) store_add=1; shift ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) break ;;
     esac
@@ -875,6 +890,22 @@ fetch_package_deps() {
     echo "still missing after 5 rounds: $missing" >&2
     return 1
 }
+# Package store: put back what main already built, right before the cook (the
+# steps above clean and rewrite recipes, and the cookbook goes by mtimes).
+pkg_store=""
+if [ "$use_store" = 1 ]; then
+    . "$ROOT/scripts/lab-env.sh"
+    pkg_store="${REDOX_PKG_STORE:-}"
+fi
+if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
+    echo "--store-add needs REDOX_PKG_STORE (lab.env) and no --no-store" >&2
+    exit 1
+fi
+store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
+rm -f "$store_log"
+if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
+    python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$fs_config" --log "$store_log"
+fi
 if [ "${1:-all}" = all ]; then
     make "$repo_tag" "${make_vars[@]}"
     fetch_package_deps
@@ -883,6 +914,12 @@ if [ "${1:-all}" = all ]; then
 fi
 make "${1:-all}" "${make_vars[@]}"
 python3 "$ROOT/scripts/package-origins.py" stamp --config "$fs_config"
+if [ -n "$pkg_store" ]; then
+    store_export=(--stamp-only)
+    [ "$store_add" = 1 ] && store_export=()
+    python3 "$ROOT/scripts/pkg-store.py" export --store "$pkg_store" --config "$fs_config" \
+        --build-id "$build_id" "${store_export[@]}"
+fi
 
 # The full manifest next to the image: the build inputs, hashes of the main
 # outputs and the packages the image was installed from.
@@ -972,7 +1009,10 @@ manifest="$MANIFESTS/$image_name-$build_id.toml"
             END { printf "%s = \"%s %s %s\"\n", name, v, s, b }' "$toml"
     done
     echo
-    python3 "$ROOT/scripts/package-origins.py" manifest "${exp_applied[@]}" $(sort <<< "$packages")
+    store_origins=()
+    [ -n "$pkg_store" ] && store_origins=(--store-log "$store_log")
+    python3 "$ROOT/scripts/package-origins.py" manifest "${exp_applied[@]}" "${store_origins[@]}" \
+        $(sort <<< "$packages")
 } > "$manifest"
 if [ "$dirty" = 1 ]; then
     cp "$drift_report" "${manifest%.toml}.diff"

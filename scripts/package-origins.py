@@ -6,7 +6,7 @@ recipes/ and repo/), not by hand.
 
     package-origins.py check --config FS [--touched REL]...
     package-origins.py stamp --config FS
-    package-origins.py manifest [--applied EXP:REL]... NAME...
+    package-origins.py manifest [--applied EXP:REL]... [--store-log FILE] NAME...
 
 The cookbook decides whether to cook a recipe again from its source
 (commit, source_info.toml), not from the recipe that built it. So when an
@@ -33,6 +33,10 @@ the package in repo/, the patch files the recipe no longer lists and
 .redox-rpi-cook-patches; the cookbook then fetches the source again,
 applies the patches and builds, or fetches the binary package. A config that cannot be read stops the build:
 the rules are then unknown.
+
+With --store-log (the package store is on, #985), each entry also says
+whether the package was built here or taken from the store, and from which
+build (the lines "<recipe> store <build ID>" of scripts/pkg-store.py).
 
 manifest: prints a [package_origins] table for the given packages, each
 "<how> <recipe>": how is binary (fetched from upstream's binary repository)
@@ -200,6 +204,17 @@ def manifest(args):
     by_name = {}
     for rel in sorted(recipes(), key=lambda r: r.startswith("wip/")):
         by_name.setdefault(os.path.basename(rel), rel)  # a wip/ copy never hides the real one
+    store = None
+    if args.store_log is not None:
+        store = {}
+        try:
+            with open(args.store_log) as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) == 3 and parts[1] == "store":
+                        store[parts[0]] = parts[2]
+        except OSError:
+            pass
     exp_of = {}
     for item in args.applied:
         exp, rel = item.split(":", 1)
@@ -228,7 +243,12 @@ def manifest(args):
             where = "upstream with our patches"
         else:
             where = "upstream"
-        print(f'{name} = "{how} {where}"')
+        if store is None:
+            print(f'{name} = "{how} {where}"')
+        elif name in store:
+            print(f'{name} = "{how} {where}, from the package store (built in {store[name]})"')
+        else:
+            print(f'{name} = "{how} {where}, built here"')
 
 
 def main():
@@ -241,6 +261,7 @@ def main():
     st.add_argument("--config", required=True)
     m = sub.add_parser("manifest")
     m.add_argument("--applied", action="append", default=[], metavar="EXP:REL")
+    m.add_argument("--store-log", metavar="FILE")
     m.add_argument("names", nargs="*")
     args = ap.parse_args()
     {"check": check, "stamp": stamp, "manifest": manifest}[args.cmd](args)
