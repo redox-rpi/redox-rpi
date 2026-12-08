@@ -753,12 +753,13 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
     # static_clean knows only upstream's static recipes. Ours would keep the
     # old relibc (#1008: login missed a relibc fix): the core recipes in
     # config/static-recipes.conf and every package of tools/ that links
-    # statically (no DYNAMIC_INIT and not the cargo template).
+    # statically (no DYNAMIC_INIT line and not the cargo template; comments
+    # do not count, devshd's says "no DYNAMIC_INIT").
     for name in $static_recipes; do
         rm -rf "recipes/core/$name/target"
     done
     for file in "$ROOT"/tools/*/recipe.toml; do
-        grep -q 'DYNAMIC_INIT\|^template = "cargo"' "$file" && continue
+        grep -v '^[[:space:]]*#' "$file" | grep -q '^DYNAMIC_INIT$\|^template = "cargo"' && continue
         rm -rf "recipes/other/$(basename "$(dirname "$file")")/target"
     done
     # static_clean removed their target/: reset the sources we patch, as
