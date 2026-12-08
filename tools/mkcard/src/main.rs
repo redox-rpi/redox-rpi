@@ -85,6 +85,46 @@ fn now() -> std::time::Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
+/// File dates on the FAT partition from the system clock, in UTC. Without
+/// it, fatfs (built without chrono) dates every file 1980-01-01.
+#[derive(Debug)]
+struct SystemClock;
+
+static SYSTEM_CLOCK: SystemClock = SystemClock;
+
+impl fatfs::TimeProvider for SystemClock {
+    fn get_current_date(&self) -> fatfs::Date {
+        self.get_current_date_time().date
+    }
+
+    fn get_current_date_time(&self) -> fatfs::DateTime {
+        let t = now();
+        let secs = t.as_secs();
+        // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+        let z = (secs / 86400) as i64 + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+        // FAT dates run from 1980 to 2107.
+        let year = year.clamp(1980, 2107);
+        let rest = secs % 86400;
+        fatfs::DateTime {
+            date: fatfs::Date { year: year as u16, month: month as u16, day: day as u16 },
+            time: fatfs::Time {
+                hour: (rest / 3600) as u16,
+                min: (rest / 60 % 60) as u16,
+                sec: (rest % 60) as u16,
+                millis: t.subsec_millis() as u16,
+            },
+        }
+    }
+}
+
 /// FAT type and cluster size for a boot partition of `bytes`: FAT32 from
 /// 47 MiB of partition up (make-sdcard.sh: boot area of 48 MiB), with the
 /// largest cluster that keeps the 65525 clusters FAT32 needs; FAT16 below,
@@ -155,7 +195,7 @@ fn write_boot(file: &File, p: &Partition, dir: &Path, label: &str) {
     let mut volume = vec![0u8; p.size as usize];
     fatfs::format_volume(io::Cursor::new(&mut volume[..]), opts)
         .unwrap_or_else(|e| fail(format!("cannot format the FAT partition: {e}")));
-    let fs = FileSystem::new(io::Cursor::new(&mut volume[..]), FsOptions::new())
+    let fs = FileSystem::new(io::Cursor::new(&mut volume[..]), FsOptions::new().time_provider(&SYSTEM_CLOCK))
         .unwrap_or_else(|e| fail(format!("cannot open the new FAT partition: {e}")));
     let mut count = (0, 0);
     copy_tree(dir, &fs.root_dir(), "", &mut count);
