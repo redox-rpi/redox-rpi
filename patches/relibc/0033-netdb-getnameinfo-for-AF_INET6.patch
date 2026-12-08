@@ -1,0 +1,268 @@
+From e3a84b35e64660735a2f558078f2ed4cd19a5dea Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Tue, 8 Dec 2026 22:12:16 +0000
+Subject: [PATCH] netdb: getnameinfo for AF_INET6
+
+getnameinfo took only a sockaddr_in and gave EAI_FAMILY for anything
+else, so sshd dropped every IPv6 connection (get_sock_port). It now
+reads sa_family and takes AF_INET and AF_INET6. An IPv6 host is given in
+numeric form, with %<scope id> for a link-local address, or EAI_NONAME
+with NI_NAMEREQD. An IPv4 address without a PTR name now falls back to
+the numeric form too, as POSIX asks, instead of leaving host unset.
+Test: tests/netdb/getnameinfo.
+---
+ src/header/netdb/mod.rs   | 117 +++++++++++++++++---------------------
+ tests/Makefile.tests.mk   |   1 +
+ tests/netdb/getnameinfo.c |  78 +++++++++++++++++++++++++
+ 3 files changed, 131 insertions(+), 65 deletions(-)
+ create mode 100644 tests/netdb/getnameinfo.c
+
+diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
+index 0c9c41a2..a1b7fce8 100644
+--- a/src/header/netdb/mod.rs
++++ b/src/header/netdb/mod.rs
+@@ -1135,7 +1135,23 @@ pub unsafe extern "C" fn getaddrinfo(
+     }
+ }
+ 
++/// Copies `text` and a NUL into `dst` of `len` bytes, or gives `EAI_MEMORY`.
++unsafe fn ni_copy(dst: *mut c_char, len: socklen_t, text: &[u8]) -> c_int {
++    if (len as usize) <= text.len() {
++        return EAI_MEMORY; // Buffer too small
++    }
++    unsafe {
++        ptr::copy_nonoverlapping(text.as_ptr().cast::<c_char>(), dst, text.len());
++        *dst.add(text.len()) = 0;
++    }
++    0
++}
++
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getnameinfo.html>.
++///
++/// `AF_INET` and `AF_INET6`. An IPv6 address is not looked up by name: it is
++/// given in numeric form (with `%<scope id>` for a link-local address), or
++/// `EAI_NONAME` with `NI_NAMEREQD`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn getnameinfo(
+     addr: *const sockaddr,
+@@ -1146,27 +1162,35 @@ pub unsafe extern "C" fn getnameinfo(
+     servlen: socklen_t,
+     flags: c_int,
+ ) -> c_int {
+-    if addr.is_null() || addrlen as usize != mem::size_of::<sockaddr_in>() {
++    if addr.is_null() {
+         return EAI_FAMILY;
+     }
+-
+-    let sa = unsafe { &*(addr.cast::<sockaddr_in>()) };
++    let len = addrlen as usize;
++    let family = c_int::from(unsafe { (*addr).sa_family });
++    // (port in network order, address, sockaddr_in for a name lookup, numeric host)
++    let (port, sin, numeric) = if family == AF_INET && len >= mem::size_of::<sockaddr_in>() {
++        let sa = unsafe { &*(addr.cast::<sockaddr_in>()) };
++        let ip_addr = Ipv4Addr::from(sa.sin_addr.s_addr.to_be());
++        (sa.sin_port, Some(sa), ip_addr.to_string())
++    } else if family == AF_INET6 && len >= mem::size_of::<sockaddr_in6>() {
++        let sa = unsafe { &*(addr.cast::<sockaddr_in6>()) };
++        let ip_addr = core::net::Ipv6Addr::from(sa.sin6_addr.s6_addr);
++        let mut text = ip_addr.to_string();
++        if ip_addr.segments()[0] & 0xffc0 == 0xfe80 && sa.sin6_scope_id != 0 {
++            let _ = write!(text, "%{}", sa.sin6_scope_id);
++        }
++        (sa.sin6_port, None, text)
++    } else {
++        return EAI_FAMILY;
++    };
+ 
+     if !serv.is_null() && servlen > 0 {
+         if flags & NI_NUMERICSERV != 0 {
+-            let port_str = sa.sin_port.to_be().to_string();
+-            let port_bytes = port_str.as_bytes();
+-            if (servlen as usize) <= port_bytes.len() {
+-                return EAI_MEMORY; // Buffer too small
++            let port_str = u16::from_be(port).to_string();
++            let err = unsafe { ni_copy(serv, servlen, port_str.as_bytes()) };
++            if err != 0 {
++                return err;
+             }
+-            unsafe {
+-                ptr::copy_nonoverlapping(
+-                    port_bytes.as_ptr().cast::<c_char>(),
+-                    serv,
+-                    port_bytes.len(),
+-                )
+-            };
+-            unsafe { *serv.add(port_bytes.len()) = 0 };
+         } else {
+             // TODO: Implement service name lookup (e.g., from /etc/services)
+             unsafe { *serv = 0 };
+@@ -1174,57 +1198,20 @@ pub unsafe extern "C" fn getnameinfo(
+     }
+ 
+     if !host.is_null() && hostlen > 0 {
+-        if flags & NI_NUMERICHOST != 0 {
+-            let ip_addr = Ipv4Addr::from(sa.sin_addr.s_addr.to_be());
+-            let ip_str = ip_addr.to_string();
+-            let ip_bytes = ip_str.as_bytes();
+-            if (hostlen as usize) <= ip_bytes.len() {
+-                return EAI_MEMORY; // Buffer too small
+-            }
+-            unsafe {
+-                ptr::copy_nonoverlapping(ip_bytes.as_ptr().cast::<c_char>(), host, ip_bytes.len())
+-            };
+-            unsafe { *host.add(ip_bytes.len()) = 0 };
+-        } else {
+-            match lookup_addr(&sa.sin_addr).map(|host_names| host_names.into_iter().next()) {
+-                Ok(Some(hostname)) => {
+-                    if (hostlen as usize) <= hostname.len() {
+-                        return EAI_MEMORY; // Buffer too small
+-                    }
+-                    unsafe {
+-                        ptr::copy_nonoverlapping(
+-                            hostname.as_ptr().cast::<c_char>(),
+-                            host,
+-                            hostname.len(),
+-                        );
+-                        *host.add(hostname.len()) = 0;
+-                    }
+-                }
+-                Ok(None) => {
+-                    if flags & NI_NAMEREQD != 0 {
+-                        return EAI_NONAME;
+-                    }
+-                }
+-                Err(_) => {
+-                    if flags & NI_NAMEREQD != 0 {
+-                        return EAI_NONAME;
+-                    }
+-                    let ip_addr = Ipv4Addr::from(sa.sin_addr.s_addr.to_be());
+-                    let ip_str = ip_addr.to_string();
+-                    let ip_bytes = ip_str.as_bytes();
+-                    if (hostlen as usize) <= ip_bytes.len() {
+-                        return EAI_MEMORY;
+-                    }
+-                    unsafe {
+-                        ptr::copy_nonoverlapping(
+-                            ip_bytes.as_ptr().cast::<c_char>(),
+-                            host,
+-                            ip_bytes.len(),
+-                        );
+-                        *host.add(ip_bytes.len()) = 0;
+-                    }
+-                }
++        let name = match sin {
++            Some(sa) if flags & NI_NUMERICHOST == 0 => {
++                lookup_addr(&sa.sin_addr).ok().and_then(|names| names.into_iter().next())
+             }
++            _ => None,
++        };
++        let text = match name {
++            Some(ref hostname) => hostname.as_slice(),
++            None if flags & NI_NUMERICHOST == 0 && flags & NI_NAMEREQD != 0 => return EAI_NONAME,
++            None => numeric.as_bytes(),
++        };
++        let err = unsafe { ni_copy(host, hostlen, text) };
++        if err != 0 {
++            return err;
+         }
+     }
+ 
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index e8252964..9d13f342 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -341,6 +341,7 @@ VARIED_NAMES=\
+ 	net/if \
+ 	netdb/getaddrinfo \
+ 	netdb/getaddrinfo_null \
++	netdb/getnameinfo \
+ 	waitpid \
+ 	waitpid_multiple \
+ 	$(FAILING_TESTS)
+diff --git a/tests/netdb/getnameinfo.c b/tests/netdb/getnameinfo.c
+new file mode 100644
+index 00000000..44678b92
+--- /dev/null
++++ b/tests/netdb/getnameinfo.c
+@@ -0,0 +1,78 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <netdb.h>
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++
++static int failed = 0;
++
++#define CHECK(cond, what)                                   \
++    do {                                                    \
++        if (!(cond)) {                                      \
++            fprintf(stderr, "FAIL %s (line %d)\n", what, __LINE__); \
++            failed = 1;                                     \
++        }                                                   \
++    } while (0)
++
++int main(void) {
++    char host[NI_MAXHOST];
++    char serv[NI_MAXSERV];
++    int rc;
++
++    struct sockaddr_in in4;
++    memset(&in4, 0, sizeof in4);
++    in4.sin_family = AF_INET;
++    in4.sin_port = htons(22);
++    inet_pton(AF_INET, "192.0.2.7", &in4.sin_addr);
++    rc = getnameinfo((struct sockaddr *)&in4, sizeof in4, host, sizeof host, serv, sizeof serv,
++                     NI_NUMERICHOST | NI_NUMERICSERV);
++    CHECK(rc == 0, "ipv4 rc");
++    CHECK(strcmp(host, "192.0.2.7") == 0, "ipv4 host");
++    CHECK(strcmp(serv, "22") == 0, "ipv4 serv");
++    printf("ipv4: %s port %s\n", host, serv);
++
++    struct sockaddr_in6 in6;
++    memset(&in6, 0, sizeof in6);
++    in6.sin6_family = AF_INET6;
++    in6.sin6_port = htons(2222);
++    inet_pton(AF_INET6, "2001:db8:1::5", &in6.sin6_addr);
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, host, sizeof host, serv, sizeof serv,
++                     NI_NUMERICHOST | NI_NUMERICSERV);
++    CHECK(rc == 0, "ipv6 rc");
++    CHECK(strcmp(host, "2001:db8:1::5") == 0, "ipv6 host");
++    CHECK(strcmp(serv, "2222") == 0, "ipv6 serv");
++    printf("ipv6: %s port %s\n", host, serv);
++
++    /* No NI_NUMERICHOST: an IPv6 address is given in numeric form ... */
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, host, sizeof host, NULL, 0, 0);
++    CHECK(rc == 0 && strcmp(host, "2001:db8:1::5") == 0, "ipv6 without NI_NUMERICHOST");
++    /* ... unless a name is required. */
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, host, sizeof host, NULL, 0, NI_NAMEREQD);
++    CHECK(rc == EAI_NONAME, "ipv6 NI_NAMEREQD");
++
++    inet_pton(AF_INET6, "fe80::1", &in6.sin6_addr);
++    in6.sin6_scope_id = 1;
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, host, sizeof host, NULL, 0, NI_NUMERICHOST);
++    CHECK(rc == 0 && strncmp(host, "fe80::1%", 8) == 0, "link-local with scope");
++    
++
++    /* Only the port, as sshd's get_sock_port asks for it. */
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, NULL, 0, serv, sizeof serv, NI_NUMERICSERV);
++    CHECK(rc == 0 && strcmp(serv, "2222") == 0, "ipv6 port only");
++
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6 - 1, host, sizeof host, NULL, 0, NI_NUMERICHOST);
++    CHECK(rc == EAI_FAMILY, "short ipv6 length");
++    rc = getnameinfo((struct sockaddr *)&in6, sizeof in6, host, 4, NULL, 0, NI_NUMERICHOST);
++    CHECK(rc != 0, "small host buffer");
++    in4.sin_family = 12345;
++    rc = getnameinfo((struct sockaddr *)&in4, sizeof in4, host, sizeof host, NULL, 0, NI_NUMERICHOST);
++    CHECK(rc == EAI_FAMILY, "unknown family");
++
++    if (failed) {
++        return EXIT_FAILURE;
++    }
++    puts("getnameinfo: all checks pass");
++    return EXIT_SUCCESS;
++}
+-- 
+2.53.0
+
