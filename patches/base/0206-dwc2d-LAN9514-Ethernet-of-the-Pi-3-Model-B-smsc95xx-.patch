@@ -1,0 +1,686 @@
+From 1ecd97ba66540c80234ddb5052f41c4cb4ae25f2 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 8 Dec 2026 21:21:53 +0000
+Subject: [PATCH] dwc2d: LAN9514 Ethernet of the Pi 3 Model B, smsc95xx
+ (redox-rpi #981)
+
+The Pi 3 Model B (and 2 B, 1 B+) has an SMSC LAN9514, USB ID 0424:ec00:
+a hub with 10/100 Ethernet behind it. dwc2d now finds it next to the
+LAN7800 and the RTL815x and runs it the same way: vendor register
+requests, the internal PHY over MII, bulk IN with several frames per
+transfer (a 4-byte status word before each, 4-byte aligned), bulk OUT
+with the two command words. Polled; bulk IN answers NAK when empty.
+
+The MAC address comes from the devicetree (ethernet0, set by the Pi
+firmware), else from the chip, else the local fallback. All multicast
+is received, as on the RTL815x. It ranks like the onboard LAN7800.
+
+Written from the LAN9514 datasheet with U-Boot's smsc95xx as reference
+for the register order and Linux's smsc95xx as second source.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/dwc2d/src/main.rs     |  25 +-
+ drivers/usb/dwc2d/src/smsc95xx.rs | 536 ++++++++++++++++++++++++++++++
+ 2 files changed, 558 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/smsc95xx.rs
+
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 05a1c40..86c825a 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -2,7 +2,7 @@
+ //! mode, as found on the Raspberry Pi 1-3 and Zero.
+ //!
+ //! Brings up the controller, enumerates the devices behind the root port and
+-//! hubs, and runs network adapters (CDC Ethernet, LAN7800, RTL8152/8153), a boot
++//! hubs, and runs network adapters (CDC Ethernet, LAN7800, LAN9514, RTL8152/8153), a boot
+ //! protocol keyboards, mice and gamepads directly in this process (several at
+ //! once, see inputs.rs). It does not offer the USB scheme to class drivers yet.
+ 
+@@ -27,6 +27,7 @@ mod lan78xx;
+ mod mouse;
+ mod regs;
+ mod rtl8152;
++mod smsc95xx;
+ 
+ use driver_network::{NetworkAdapter, NetworkScheme};
+ use dwc2::Dwc2;
+@@ -36,6 +37,7 @@ use event::{user_data, EventQueue};
+ use lan78xx::Lan78xx;
+ use inputs::Inputs;
+ use rtl8152::Rtl8152;
++use smsc95xx::Smsc95xx;
+ 
+ /// A network adapter on the bus, initialized. It receives only while the
+ /// network stack uses it.
+@@ -43,6 +45,7 @@ enum Adapter {
+     Ecm(Ecm),
+     Lan78xx(Lan78xx),
+     Rtl8152(Rtl8152),
++    Smsc95xx(Smsc95xx),
+ }
+ 
+ impl Adapter {
+@@ -51,6 +54,7 @@ impl Adapter {
+             Self::Ecm(a) => a.function().address,
+             Self::Lan78xx(a) => a.function().address,
+             Self::Rtl8152(a) => a.function().address,
++            Self::Smsc95xx(a) => a.function().address,
+         }
+     }
+ 
+@@ -59,6 +63,7 @@ impl Adapter {
+             Self::Ecm(a) => a,
+             Self::Lan78xx(a) => a,
+             Self::Rtl8152(a) => a,
++            Self::Smsc95xx(a) => a,
+         }
+     }
+ 
+@@ -67,16 +72,17 @@ impl Adapter {
+             Self::Ecm(a) => a.resume(),
+             Self::Lan78xx(a) => a.resume(),
+             Self::Rtl8152(a) => a.resume(),
++            Self::Smsc95xx(a) => a.resume(),
+         }
+     }
+ 
+     /// Lower is better. A plugged-in RTL8152 or RTL8153 wins over the
+-    /// onboard LAN7800, but only with a link: an adapter without a cable
++    /// onboard LAN7800 or LAN9514, but only with a link: an adapter without a cable
+     /// would leave the Pi without network. CDC Ethernet comes last.
+     fn rank(&self, link: bool) -> u8 {
+         match (self, link) {
+             (Self::Rtl8152(_), true) => 0,
+-            (Self::Lan78xx(_), _) => 1,
++            (Self::Lan78xx(_) | Self::Smsc95xx(_), _) => 1,
+             (Self::Rtl8152(_), false) => 2,
+             (Self::Ecm(_), _) => 3,
+         }
+@@ -87,6 +93,7 @@ impl Adapter {
+             Self::Ecm(_) => "network.usb_ecm",
+             Self::Lan78xx(_) => "network.usb_lan78xx",
+             Self::Rtl8152(_) => "network.usb_rtl8152",
++            Self::Smsc95xx(_) => "network.usb_smsc95xx",
+         }
+     }
+ }
+@@ -141,6 +148,7 @@ impl UsbNet {
+             let (now, name, address) = match adapter {
+                 Adapter::Rtl8152(a) => (rtl8152::link(bus, a.function()), "RTL815x", a.function().address),
+                 Adapter::Lan78xx(a) => (lan78xx::link(bus, a.function()), "LAN7800", a.function().address),
++                Adapter::Smsc95xx(a) => (smsc95xx::link(bus, a.function()), "LAN9514", a.function().address),
+                 Adapter::Ecm(_) => continue,
+             };
+             if let Ok(now) = now {
+@@ -188,6 +196,7 @@ impl UsbNet {
+         let result = match adapter {
+             Adapter::Rtl8152(a) => rtl8152::set_mac(bus, a.function(), mac),
+             Adapter::Lan78xx(a) => lan78xx::set_mac(bus, a.function(), mac),
++            Adapter::Smsc95xx(a) => smsc95xx::set_mac(bus, a.function(), mac),
+             // QEMU's CDC Ethernet does not filter by address.
+             Adapter::Ecm(_) => Ok(()),
+         };
+@@ -305,6 +314,16 @@ fn probe(
+             }
+         };
+     }
++    if let Some(f) = smsc95xx::find(bus, device) {
++        println!("dwc2d: LAN9514 at address {address}");
++        return match smsc95xx::init(bus, &f, dt_mac, link_wait) {
++            Ok((mac, link)) => Some(Found::Net(Adapter::Smsc95xx(Smsc95xx::new(hc.clone(), f, mac)), mac, link)),
++            Err(err) => {
++                println!("dwc2d: LAN9514: {err:?}");
++                None
++            }
++        };
++    }
+     if let Some(f) = ecm::find(bus, device) {
+         println!("dwc2d: CDC Ethernet at address {address}");
+         return match ecm::activate(bus, device.max_packet, &f) {
+diff --git a/drivers/usb/dwc2d/src/smsc95xx.rs b/drivers/usb/dwc2d/src/smsc95xx.rs
+new file mode 100644
+index 0000000..1cd8d73
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/smsc95xx.rs
+@@ -0,0 +1,536 @@
++//! SMSC (Microchip) LAN9514 USB 10/100 Ethernet, the onboard Ethernet of
++//! the Raspberry Pi 3 Model B (and the 2 B and 1 B+), behind the hub of the
++//! same chip.
++//!
++//! Written from the LAN9514 datasheet, with U-Boot's smsc95xx driver as the
++//! reference for the register order and Linux's smsc95xx as the second
++//! source (bulk-in empty response, burst size, receive alignment).
++//! Polled, no interrupt endpoint, like the LAN7800 driver.
++
++use std::collections::VecDeque;
++use std::time::{Duration, Instant};
++
++use common::dma::Dma;
++use driver_network::NetworkAdapter;
++use syscall::error::{Error as SysError, Result as SysResult, EIO};
++
++use crate::dwc2::delay;
++use crate::dwc2::{Dwc2, Error, Phase, Speed};
++use crate::enumerate::{Bus, Device};
++use crate::regs::{EPTYPE_BULK, PID_DATA0};
++
++pub const VENDOR_SMSC: u16 = 0x0424;
++pub const PRODUCT_LAN9514: u16 = 0xEC00;
++
++// Vendor requests for register access
++const REQ_WRITE_REG: u8 = 0xA0;
++const REQ_READ_REG: u8 = 0xA1;
++const REQ_GET_DESCRIPTOR: u8 = 0x06;
++const REQ_SET_CONFIGURATION: u8 = 0x09;
++
++// System control and status registers
++const ID_REV: u16 = 0x00;
++const INT_STS: u16 = 0x08;
++const TX_CFG: u16 = 0x10;
++const HW_CFG: u16 = 0x14;
++const PM_CTRL: u16 = 0x20;
++const LED_GPIO_CFG: u16 = 0x24;
++const AFC_CFG: u16 = 0x2C;
++const BURST_CAP: u16 = 0x38;
++const BULK_IN_DLY: u16 = 0x6C;
++// MAC registers
++const MAC_CR: u16 = 0x100;
++const ADDRH: u16 = 0x104;
++const ADDRL: u16 = 0x108;
++const MII_ADDR: u16 = 0x114;
++const MII_DATA: u16 = 0x118;
++const FLOW: u16 = 0x11C;
++const VLAN1: u16 = 0x120;
++const COE_CR: u16 = 0x130;
++
++const TX_CFG_ON: u32 = 1 << 2;
++const HW_CFG_BCE: u32 = 1 << 1;
++const HW_CFG_LRST: u32 = 1 << 3;
++const HW_CFG_MEF: u32 = 1 << 5;
++/// Receive data offset (bits 9..=10): bytes of padding before each frame.
++const HW_CFG_RXDOFF: u32 = 3 << 9;
++/// Bulk-in empty response: NAK instead of a zero-length packet, so a
++/// waiting receive transfer does not complete empty again and again.
++const HW_CFG_BIR: u32 = 1 << 12;
++const PM_CTL_PHY_RST: u32 = 1 << 4;
++/// The GPIOs as speed, link and full-duplex LEDs.
++const LED_GPIO_CFG_LEDS: u32 = (1 << 24) | (1 << 20) | (1 << 16);
++/// Back pressure (half duplex): high mark 15.5 KiB, low mark 3 KiB, about
++/// 350 us, on any frame. The value U-Boot and Linux use.
++const AFC_CFG_DEFAULT: u32 = 0x00F8_30A1;
++const MAC_CR_RXEN: u32 = 1 << 2;
++const MAC_CR_TXEN: u32 = 1 << 3;
++const MAC_CR_HPFILT: u32 = 1 << 13;
++const MAC_CR_PRMS: u32 = 1 << 18;
++/// Pass all multicast.
++const MAC_CR_MCPAS: u32 = 1 << 19;
++const MII_BUSY: u32 = 1 << 0;
++const MII_WRITE: u32 = 1 << 1;
++const COE_CR_RX: u32 = 1 << 0;
++const COE_CR_TX: u32 = 1 << 16;
++const ETH_P_8021Q: u32 = 0x8100;
++
++/// One bulk IN transfer carries up to this many bytes (Linux's high-speed
++/// burst size: 16 KiB plus five packets).
++const RX_BUF_SIZE: usize = 16 * 1024 + 5 * 512;
++const BULK_IN_DELAY: u32 = 0x2000;
++
++// PHY (internal, MII address 1) registers
++const PHY_ADDR: u32 = 1;
++const MII_BMCR: u32 = 0;
++const MII_BMSR: u32 = 1;
++const MII_ANAR: u32 = 4;
++/// Vendor register: interrupt source, cleared by reading.
++const PHY_INT_SRC: u32 = 29;
++const BMCR_AUTOEN: u16 = 1 << 12;
++const BMCR_STARTNEG: u16 = 1 << 9;
++const BMCR_RESET: u16 = 1 << 15;
++const BMSR_LINK: u16 = 1 << 2;
++/// 10/100 half and full duplex, CSMA, symmetric and asymmetric pause.
++const ANAR_ALL: u16 = 0x0DE1;
++
++// Frame headers
++/// Receive status word: frame length in bits 16..=29 (with the CRC), error
++/// summary in bit 15.
++const RX_HEADER_LEN: usize = 4;
++const RX_STS_ES: u32 = 1 << 15;
++const RX_STS_FL_SHIFT: u32 = 16;
++const RX_STS_FL_MASK: u32 = 0x3FFF;
++/// Transmit command words A and B.
++const TX_HEADER_LEN: usize = 8;
++const TX_CMD_A_FIRST_SEG: u32 = 1 << 13;
++const TX_CMD_A_LAST_SEG: u32 = 1 << 12;
++const ETHER_CRC_LEN: usize = 4;
++const ETHER_MIN_LEN: usize = 14 + ETHER_CRC_LEN;
++
++const RX_CHANNEL: usize = 1;
++const TX_CHANNEL: usize = 2;
++const TX_BUF_SIZE: usize = 2048;
++
++#[derive(Clone)]
++pub struct Smsc95xxFunction {
++    pub address: u8,
++    pub speed: Speed,
++    max_packet0: u16,
++    ep_in: u8,
++    ep_out: u8,
++    max_packet_in: u16,
++    max_packet_out: u16,
++}
++
++/// Recognize a LAN9514 and find its bulk endpoints.
++pub fn find(bus: &mut Bus, device: &Device) -> Option<Smsc95xxFunction> {
++    if device.vendor != VENDOR_SMSC || device.product != PRODUCT_LAN9514 {
++        return None;
++    }
++    let config = bus
++        .request(device.address, device.max_packet, device.speed, 0x80, REQ_GET_DESCRIPTOR, 0x0200, 0, 512)
++        .ok()?;
++    let mut function = Smsc95xxFunction {
++        address: device.address,
++        speed: device.speed,
++        max_packet0: device.max_packet,
++        ep_in: 0,
++        ep_out: 0,
++        max_packet_in: 0,
++        max_packet_out: 0,
++    };
++    let mut pos = 0;
++    while pos + 2 <= config.len() && config[pos] >= 2 {
++        let desc = &config[pos..(pos + config[pos] as usize).min(config.len())];
++        if desc[1] == 5 && desc.len() >= 7 && desc[3] & 3 == 2 {
++            let max_packet = u16::from_le_bytes([desc[4], desc[5]]) & 0x7FF;
++            if desc[2] & 0x80 != 0 {
++                function.ep_in = desc[2] & 0xF;
++                function.max_packet_in = max_packet;
++            } else {
++                function.ep_out = desc[2] & 0xF;
++                function.max_packet_out = max_packet;
++            }
++        }
++        pos += desc.len();
++    }
++    (function.ep_in != 0 && function.ep_out != 0).then_some(function)
++}
++
++struct Regs<'a> {
++    bus: &'a mut Bus,
++    f: &'a Smsc95xxFunction,
++}
++
++impl Regs<'_> {
++    fn link(&mut self) -> Result<bool, Error> {
++        // The link bit latches low; read twice for the current state.
++        self.mii_read(MII_BMSR)?;
++        Ok(self.mii_read(MII_BMSR)? & BMSR_LINK != 0)
++    }
++
++    fn read(&mut self, reg: u16) -> Result<u32, Error> {
++        let d = self.bus.request(self.f.address, self.f.max_packet0, self.f.speed, 0xC0, REQ_READ_REG, 0, reg, 4)?;
++        if d.len() < 4 {
++            return Err(Error::Timeout("short register read"));
++        }
++        Ok(u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
++    }
++
++    fn write(&mut self, reg: u16, value: u32) -> Result<(), Error> {
++        self.bus.request_out(self.f.address, self.f.max_packet0, self.f.speed, 0x40, REQ_WRITE_REG, 0, reg, &value.to_le_bytes())
++    }
++
++    fn set(&mut self, reg: u16, bits: u32) -> Result<(), Error> {
++        let value = self.read(reg)?;
++        self.write(reg, value | bits)
++    }
++
++    /// Wait until `bits` read back as clear: 10 ms steps, at most 1 s.
++    fn wait_clear(&mut self, reg: u16, bits: u32, what: &'static str) -> Result<(), Error> {
++        let start = Instant::now();
++        while self.read(reg)? & bits != 0 {
++            if start.elapsed() > Duration::from_secs(1) {
++                return Err(Error::Timeout(what));
++            }
++            delay(Duration::from_millis(10));
++        }
++        Ok(())
++    }
++
++    fn mii_wait(&mut self, what: &'static str) -> Result<(), Error> {
++        let start = Instant::now();
++        while self.read(MII_ADDR)? & MII_BUSY != 0 {
++            if start.elapsed() > Duration::from_secs(1) {
++                return Err(Error::Timeout(what));
++            }
++            delay(Duration::from_millis(1));
++        }
++        Ok(())
++    }
++
++    fn mii_read(&mut self, reg: u32) -> Result<u16, Error> {
++        self.mii_wait("MII busy")?;
++        self.write(MII_ADDR, (PHY_ADDR << 11) | (reg << 6) | MII_BUSY)?;
++        self.mii_wait("MII read")?;
++        Ok(self.read(MII_DATA)? as u16)
++    }
++
++    fn mii_write(&mut self, reg: u32, value: u16) -> Result<(), Error> {
++        self.mii_wait("MII busy")?;
++        self.write(MII_DATA, u32::from(value))?;
++        self.write(MII_ADDR, (PHY_ADDR << 11) | (reg << 6) | MII_WRITE | MII_BUSY)?;
++        self.mii_wait("MII write")
++    }
++
++    fn write_mac(&mut self, mac: &[u8; 6]) -> Result<(), Error> {
++        self.write(ADDRL, u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]))?;
++        self.write(ADDRH, u32::from(mac[4]) | u32::from(mac[5]) << 8)
++    }
++}
++
++fn valid_mac(mac: &[u8; 6]) -> bool {
++    mac[0] & 1 == 0 && mac.iter().any(|&b| b != 0) && mac != &[0xFF; 6]
++}
++
++/// Bring the chip up: reset, MAC address, bulk settings, filters, PHY, and
++/// enable transmitter and receiver. `dt_mac` is the address from the
++/// devicetree (the Pi firmware puts the board's address there; the Pi has
++/// no EEPROM on the LAN9514). Returns the MAC address in use and whether
++/// the link came up within `link_wait`.
++pub fn init(bus: &mut Bus, f: &Smsc95xxFunction, dt_mac: Option<[u8; 6]>, link_wait: Duration) -> Result<([u8; 6], bool), Error> {
++    bus.request(f.address, f.max_packet0, f.speed, 0x00, REQ_SET_CONFIGURATION, 1, 0, 0)?;
++    let mut r = Regs { bus, f };
++
++    // Without a devicetree address, keep one U-Boot may have programmed.
++    let low = r.read(ADDRL)?.to_le_bytes();
++    let high = r.read(ADDRH)?.to_le_bytes();
++    let chip_mac = [low[0], low[1], low[2], low[3], high[0], high[1]];
++    let mac = match dt_mac.filter(valid_mac) {
++        Some(mac) => mac,
++        None if valid_mac(&chip_mac) => chip_mac,
++        // Locally administered fallback, as for the LAN7800.
++        None => [0x02, 0x52, 0x65, 0x64, 0x6F, 0x78],
++    };
++
++    r.write(HW_CFG, HW_CFG_LRST)?;
++    r.wait_clear(HW_CFG, HW_CFG_LRST, "lite reset")?;
++    r.write(PM_CTRL, PM_CTL_PHY_RST)?;
++    r.wait_clear(PM_CTRL, PM_CTL_PHY_RST, "PHY reset")?;
++
++    r.write_mac(&mac)?;
++
++    // Bulk IN: NAK when empty, bursts of several frames, frames start
++    // right after their status word.
++    r.set(HW_CFG, HW_CFG_BIR)?;
++    let packet = if f.speed == Speed::High { 512 } else { 64 };
++    r.write(BURST_CAP, (RX_BUF_SIZE / packet) as u32 & 0xFF)?;
++    r.write(BULK_IN_DLY, BULK_IN_DELAY)?;
++    let hw_cfg = r.read(HW_CFG)? & !HW_CFG_RXDOFF;
++    r.write(HW_CFG, hw_cfg | HW_CFG_MEF | HW_CFG_BCE)?;
++
++    r.write(INT_STS, u32::MAX)?;
++    let id = r.read(ID_REV)?;
++    println!("dwc2d: LAN95xx chip {:04x} rev {:04x}", id >> 16, id & 0xFFFF);
++
++    r.set(LED_GPIO_CFG, LED_GPIO_CFG_LEDS)?;
++    r.write(FLOW, 0)?;
++    r.write(AFC_CFG, AFC_CFG_DEFAULT)?;
++    r.write(VLAN1, ETH_P_8021Q)?;
++    // No checksum offload: the network stack checks and fills in itself.
++    let coe = r.read(COE_CR)? & !(COE_CR_RX | COE_CR_TX);
++    r.write(COE_CR, coe)?;
++
++    // Own address, broadcast and all multicast: mDNS and IPv6 neighbor
++    // discovery need it, as on the RTL815x (the driver gets no group list).
++    let mac_cr = r.read(MAC_CR)? & !(MAC_CR_PRMS | MAC_CR_HPFILT);
++    r.write(MAC_CR, mac_cr | MAC_CR_MCPAS)?;
++
++    // PHY: reset, advertise everything, autonegotiate.
++    r.mii_write(MII_BMCR, BMCR_RESET)?;
++    let start = Instant::now();
++    while r.mii_read(MII_BMCR)? & BMCR_RESET != 0 {
++        if start.elapsed() > Duration::from_secs(1) {
++            return Err(Error::Timeout("PHY BMCR reset"));
++        }
++        delay(Duration::from_millis(10));
++    }
++    r.mii_write(MII_ANAR, ANAR_ALL)?;
++    r.mii_read(PHY_INT_SRC)?;
++    let bmcr = r.mii_read(MII_BMCR)?;
++    r.mii_write(MII_BMCR, bmcr | BMCR_AUTOEN | BMCR_STARTNEG)?;
++
++    r.set(MAC_CR, MAC_CR_TXEN)?;
++    r.write(TX_CFG, TX_CFG_ON)?;
++    r.set(MAC_CR, MAC_CR_RXEN)?;
++
++    // Wait for the link, so DHCP does not start into a dead cable. At boot
++    // the main loop waits instead, while it looks for more devices.
++    let start = Instant::now();
++    let link = loop {
++        if r.link()? {
++            println!("dwc2d: LAN95xx link up after {} ms", start.elapsed().as_millis());
++            break true;
++        }
++        if start.elapsed() >= link_wait {
++            if !link_wait.is_zero() {
++                println!("dwc2d: LAN95xx no link yet");
++            }
++            break false;
++        }
++        delay(Duration::from_millis(100));
++    };
++    Ok((mac, link))
++}
++
++/// Whether the PHY has a link.
++pub fn link(bus: &mut Bus, f: &Smsc95xxFunction) -> Result<bool, Error> {
++    Regs { bus, f }.link()
++}
++
++/// Receive frames for `mac`: the address the network stack uses, when the
++/// adapter takes over from another one.
++pub fn set_mac(bus: &mut Bus, f: &Smsc95xxFunction, mac: [u8; 6]) -> Result<(), Error> {
++    Regs { bus, f }.write_mac(&mac)
++}
++
++/// The frames in the first `len` bytes of a bulk IN transfer, as ranges
++/// without the status word and the CRC. Frames with the error summary bit
++/// are left out. Each status word starts on a 4-byte boundary.
++fn split_rx(buf: &[u8], len: usize) -> Vec<(usize, usize)> {
++    let len = len.min(buf.len());
++    let mut frames = Vec::new();
++    let mut off = 0;
++    while off + RX_HEADER_LEN <= len {
++        let status = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
++        off += RX_HEADER_LEN;
++        let frame_len = ((status >> RX_STS_FL_SHIFT) & RX_STS_FL_MASK) as usize;
++        if frame_len < ETHER_MIN_LEN || off + frame_len > len {
++            break;
++        }
++        if status & RX_STS_ES == 0 {
++            frames.push((off, off + frame_len - ETHER_CRC_LEN));
++        }
++        off = (off + frame_len + 3) & !3;
++    }
++    frames
++}
++
++pub struct Smsc95xx {
++    hc: Dwc2,
++    f: Smsc95xxFunction,
++    mac: [u8; 6],
++    in_pid: u32,
++    out_pid: u32,
++    /// Two receive buffers: the next transfer starts in one while the
++    /// frames of the other are taken out, as on the LAN7800.
++    rx: [Dma<[u8; RX_BUF_SIZE]>; 2],
++    rx_next: usize,
++    tx: Dma<[u8; TX_BUF_SIZE]>,
++    rx_armed: bool,
++    frames: VecDeque<Vec<u8>>,
++}
++
++impl Smsc95xx {
++    pub fn new(hc: Dwc2, f: Smsc95xxFunction, mac: [u8; 6]) -> Self {
++        Self {
++            hc,
++            f,
++            mac,
++            in_pid: PID_DATA0,
++            out_pid: PID_DATA0,
++            rx: [
++                Dma::new([0; RX_BUF_SIZE]).expect("dwc2d: DMA allocation failed"),
++                Dma::new([0; RX_BUF_SIZE]).expect("dwc2d: DMA allocation failed"),
++            ],
++            rx_next: 0,
++            tx: Dma::new([0; TX_BUF_SIZE]).expect("dwc2d: DMA allocation failed"),
++            rx_armed: false,
++            frames: VecDeque::new(),
++        }
++    }
++
++    pub fn function(&self) -> &Smsc95xxFunction {
++        &self.f
++    }
++
++    /// Start receiving again after [`Dwc2::halt`] stopped the receive
++    /// channel for another adapter.
++    pub fn resume(&mut self) {
++        self.arm_rx();
++    }
++
++    fn phase(&self, dir_in: bool, len: usize) -> Phase {
++        Phase {
++            dev_addr: self.f.address,
++            endpoint: if dir_in { self.f.ep_in } else { self.f.ep_out },
++            dir_in,
++            ep_type: EPTYPE_BULK,
++            max_packet: if dir_in { self.f.max_packet_in } else { self.f.max_packet_out },
++            low_speed: false,
++            pid: if dir_in { self.in_pid } else { self.out_pid },
++            buf_phys: if dir_in { self.rx[self.rx_next].physical() } else { self.tx.physical() },
++            len,
++        }
++    }
++
++    fn arm_rx(&mut self) {
++        let phase = self.phase(true, RX_BUF_SIZE);
++        self.hc.start(RX_CHANNEL, &phase);
++        self.rx_armed = true;
++    }
++
++    fn poll_rx(&mut self) {
++        if !self.rx_armed {
++            return;
++        }
++        match self.hc.poll(RX_CHANNEL, RX_BUF_SIZE) {
++            None => {}
++            Some(Ok((len, next_pid))) => {
++                self.in_pid = next_pid;
++                let done = self.rx_next;
++                self.rx_next ^= 1;
++                self.arm_rx();
++                let rx = &self.rx[done];
++                for (start, end) in split_rx(&rx[..], len) {
++                    self.frames.push_back(rx[start..end].to_vec());
++                }
++            }
++            Some(Err(_)) => self.arm_rx(),
++        }
++    }
++}
++
++impl NetworkAdapter for Smsc95xx {
++    fn mac_address(&mut self) -> [u8; 6] {
++        self.mac
++    }
++
++    fn available_for_read(&mut self) -> usize {
++        self.poll_rx();
++        self.frames.front().map_or(0, Vec::len)
++    }
++
++    fn read_packet(&mut self, buf: &mut [u8]) -> SysResult<Option<usize>> {
++        self.poll_rx();
++        let Some(frame) = self.frames.pop_front() else {
++            return Ok(None);
++        };
++        let len = frame.len().min(buf.len());
++        buf[..len].copy_from_slice(&frame[..len]);
++        Ok(Some(len))
++    }
++
++    fn write_packet(&mut self, buf: &[u8]) -> SysResult<usize> {
++        let len = buf.len().min(TX_BUF_SIZE - TX_HEADER_LEN);
++        let cmd_a = len as u32 | TX_CMD_A_FIRST_SEG | TX_CMD_A_LAST_SEG;
++        let cmd_b = len as u32;
++        self.tx[..4].copy_from_slice(&cmd_a.to_le_bytes());
++        self.tx[4..8].copy_from_slice(&cmd_b.to_le_bytes());
++        self.tx[TX_HEADER_LEN..TX_HEADER_LEN + len].copy_from_slice(&buf[..len]);
++        let total = TX_HEADER_LEN + len;
++        let timeout = Duration::from_millis(100);
++        let phase = self.phase(false, total);
++        let (_, next_pid) = self
++            .hc
++            .transfer_on(TX_CHANNEL, &phase, timeout)
++            .map_err(|_| SysError::new(EIO))?;
++        self.out_pid = next_pid;
++        if total % usize::from(self.f.max_packet_out) == 0 {
++            let phase = self.phase(false, 0);
++            let (_, next_pid) = self
++                .hc
++                .transfer_on(TX_CHANNEL, &phase, timeout)
++                .map_err(|_| SysError::new(EIO))?;
++            self.out_pid = next_pid;
++        }
++        Ok(len)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn status(len: usize, error: bool) -> [u8; 4] {
++        let mut s = (len as u32) << RX_STS_FL_SHIFT;
++        if error {
++            s |= RX_STS_ES;
++        }
++        s.to_le_bytes()
++    }
++
++    /// Two frames in one transfer: 60 bytes plus CRC (64, already aligned)
++    /// and 61 plus CRC (65, padded to 68), then an errored one.
++    #[test]
++    fn split() {
++        let mut buf = vec![0u8; 256];
++        buf[0..4].copy_from_slice(&status(64, false));
++        buf[4] = 0xAA;
++        buf[68..72].copy_from_slice(&status(65, false));
++        buf[72] = 0xBB;
++        // 72 + 65 = 137, next status at 140.
++        buf[140..144].copy_from_slice(&status(64, true));
++        let frames = split_rx(&buf, 208);
++        assert_eq!(frames, vec![(4, 64), (72, 133)]);
++        assert_eq!(buf[frames[1].0], 0xBB);
++    }
++
++    /// A frame cut off by the transfer's end is not taken.
++    #[test]
++    fn truncated() {
++        let mut buf = vec![0u8; 64];
++        buf[0..4].copy_from_slice(&status(100, false));
++        assert!(split_rx(&buf, 64).is_empty());
++        assert!(split_rx(&buf, 2).is_empty());
++    }
++
++    #[test]
++    fn mac_check() {
++        assert!(valid_mac(&[0xB8, 0x27, 0xEB, 0x01, 0x02, 0x03]));
++        assert!(!valid_mac(&[0; 6]));
++        assert!(!valid_mac(&[0xFF; 6]));
++        assert!(!valid_mac(&[0x01, 0, 0, 0, 0, 1]));
++    }
++}
+-- 
+2.53.0
+
