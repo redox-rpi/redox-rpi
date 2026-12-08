@@ -53,6 +53,8 @@ import time
 import tomllib
 
 TARGET = "aarch64-unknown-redox"
+# Raise when the key changes meaning: older store entries then simply miss.
+KEY_VERSION = 1
 KEEP_DAYS = 30
 # The manifest hashes files of these recipes' unpacked stage/ ([outputs]).
 UNPACKED = {"kernel", "relibc", "bootloader"}
@@ -135,7 +137,7 @@ class Keys:
         if path is None:
             return None
         h = hashlib.sha256()
-        h.update(f"cookbook {self.cookbook}\nrule {self.rules.get(name, 'binary')}\n".encode())
+        h.update(f"key {KEY_VERSION}\ncookbook {self.cookbook}\nrule {self.rules.get(name, 'binary')}\n".encode())
         src = rec.get("source", {})
         # Patch files the recipe does not list (left by another build's
         # experiments) change nothing in the package.
