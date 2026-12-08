@@ -1,0 +1,17 @@
+[package]
+name = "net-setup"
+description = "Shows and edits the network setup file /etc/net/config.toml"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "net-setup"
+path = "src/main.rs"
+
+[[bin]]
+name = "wifi-set"
+path = "src/bin/wifi-set.rs"

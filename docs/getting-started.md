@@ -20,8 +20,9 @@ the Pi.
   - a **serial cable**: a 3.3 V USB-to-UART adapter (CP2102, FT232 or
     CH340). Not a 5 V one, that damages the Pi.
 - An **Ethernet cable** to your router, for the network and the clock.
-  Wi-Fi does not work yet. The Zero 2 W has no Ethernet port: it needs a
-  USB Ethernet adapter or hub with an RTL8152/RTL8153 chip.
+  Or Wi-Fi, switched on with `net-setup` after the first login. The
+  Zero 2 W has no Ethernet port: for a cable it needs a USB Ethernet
+  adapter or hub with an RTL8152/RTL8153 chip.
 - For **sound**: a monitor or TV **with speakers** on HDMI. The 3.5 mm
   jack of the Pi 3B+ is silent in v0.6.0
   ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)).
@@ -32,10 +33,10 @@ the Pi.
 ## 1. Download the image
 
 Open the [releases page](https://github.com/redox-rpi/redox-rpi/releases)
-and download from the newest release (now v0.6.0):
+and download from the newest release (now v0.8.0):
 
-- `redox-rpi-v0.6.0-pi3bplus.img.xz`, the SD card image (about 50 MB,
-  1.3 GB unpacked), and
+- `redox-rpi-v0.8.0-pi3bplus.img.xz`, the SD card image (about 70 MB,
+  500 MB unpacked), and
 - `SHA256SUMS`, to check the download.
 
 The same card works in the Pi 3B+ and the Zero 2 W. On the project's test
@@ -50,7 +51,7 @@ sha256sum -c --ignore-missing SHA256SUMS      # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS  # macOS
 ```
 
-It should print `redox-rpi-v0.6.0-pi3bplus.img.xz: OK`.
+It should print `redox-rpi-v0.8.0-pi3bplus.img.xz: OK`.
 
 ## 2. Write it to the SD card
 
@@ -63,7 +64,7 @@ Raspberry Pi OS and do nothing here. balenaEtcher works the same way.
 card. Writing to the wrong device erases that disk:
 
 ```sh
-xz -dc redox-rpi-v0.6.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
+xz -dc redox-rpi-v0.8.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
 ```
 
 On macOS the card is `/dev/rdiskN` (see `diskutil list`; unmount it first
@@ -194,7 +195,7 @@ The system itself runs from memory, so only files being written to
 
 ## Logging in over the network
 
-The SD card image has **no remote login**: no SSH yet (planned for v0.7.0).
+The SD card image has **no remote login**: no SSH.
 The network-boot image for developers has `devshd`, an unencrypted remote
 shell on port 2323 (`nc <pi-address> 2323`); it is only meant for a home
 network. Setting that up needs your own build machine:
@@ -236,15 +237,16 @@ or macOS, with `qemu-system-aarch64` and `mtools` installed:
 
 ```sh
 git clone https://github.com/redox-rpi/redox-rpi.git && cd redox-rpi
-xz -dk ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img.xz
-mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img@@1M ::kernel8.img ::initramfs fw/
-scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img
+xz -dk ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img.xz
+mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
+scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img
 ```
 
-The `mcopy` line takes the kernel and the system from the card's first
-partition, as the Pi firmware does. Add `--usb-net` for a network. Checked
-with the v0.6.0 card on Linux: the login prompt came after about
-6 seconds.
+The `mcopy` line takes the kernel, the system and the kernel command line
+(which names the root partition) from the card's first partition, as the
+Pi firmware does. Add `--usb-net` for a network. Checked
+with the v0.8.0 card on Linux: the login prompt came after about
+20 seconds.
 
 Log in as above, and quit QEMU with **Ctrl-A**, then **X**. More in
 [testing.md](testing.md).
@@ -256,5 +258,8 @@ Log in as above, and quit QEMU with **Ctrl-A**, then **X**. More in
 - [Time](time.md) and [smart home](smarthome.md): newer features, on
   branches until they are tested.
 - [Known issues](known-issues.md) and the [roadmap](../ROADMAP.md).
+- Build your own card with your own Rust program:
+  [Build your own SD card](https://github.com/redox-rpi/redox-rpi/wiki/Build-your-own-SD-card)
+  in the wiki.
 - Want to help? [CONTRIBUTING.md](../CONTRIBUTING.md) and the
   [open issues](https://github.com/redox-rpi/redox-rpi/issues).
