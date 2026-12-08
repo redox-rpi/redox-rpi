@@ -1,7 +1,7 @@
 # IPv6: addresses, neighbor discovery, SLAAC
 
 [#27](https://github.com/redox-rpi/redox-rpi/issues/27) (IPv6, needed
-for Matter). **Default patches since step 2 of #27:** base `0167`–`0172`
+for Matter). **Default patches since step 2 of #27:** base `0207`–`0212`
 and relibc `0031`–`0032` are in every image. The experiment `ipv6` now
 adds only the `net6` test tool; the QEMU test and `udp-echo.py` stay
 here. Before, the patches were this experiment's base `0025`–`0030` and
@@ -13,7 +13,7 @@ scripts/build-image.sh --experiment ipv6   # net6 for the tests below
 
 **With base `0095` (#216):** the LAN7800 receives only the multicast
 groups netstack writes to the adapter's `multicast` file (base `0085`).
-Base `0172` adds `33:33:00:00:00:01` (ff02::1) and the solicited-node
+Base `0212` adds `33:33:00:00:00:01` (ff02::1) and the solicited-node
 MAC of the link-local address to that list in
 `EthernetLink::set_multicast` (the SLAAC addresses are EUI-64 from the
 same MAC, so they share it), and IPv6 groups joined by programs go into
@@ -23,7 +23,7 @@ SLAAC stop on the Pi 3B+.
 IPv6 runs on `eth0` only, also when the default patches bring up more
 than one adapter.
 
-Base `0167`, `netstack`:
+Base `0207`, `netstack`:
 
 - smoltcp with `proto-ipv6`. Its neighbor discovery and SLAAC only work on
   an Ethernet medium, and netstack runs smoltcp on an IP medium with its own
@@ -47,7 +47,7 @@ Base `0167`, `netstack`:
 - smoltcp now answers echo requests itself (`auto-icmp-echo-reply`), for
   IPv6 **and IPv4**: before, Redox answered no ping at all.
 
-Step 3, base `0168`–`0169` and relibc `0031`, so programs can use IPv6:
+Step 3, base `0208`–`0209` and relibc `0031`, so programs can use IPv6:
 
 - **Sockets:** socket paths take and show IPv6 endpoints in brackets
   (`udp:[2001:db8:1::1]:7/[…]:49168`). relibc opens `AF_INET6` sockets on
@@ -62,7 +62,7 @@ Step 3, base `0168`–`0169` and relibc `0031`, so programs can use IPv6:
   returns `sockaddr_in6`. It tries each name server in turn: those in
   `/etc/net/dns` (IPv4 or IPv6), then those from `nameserver6`, with a 5 s
   timeout each, and closes its socket (it leaked one per lookup before).
-- **Socket timeouts for recvmsg** (`0169`): `SO_RCVTIMEO`/`SO_SNDTIMEO`
+- **Socket timeouts for recvmsg** (`0209`): `SO_RCVTIMEO`/`SO_SNDTIMEO`
   applied only to plain reads and writes; `recvfrom` with an address (as
   std's `recv_from` does) is a `recvmsg` call and waited forever. That is
   an upstream bug, not IPv6 specific.
