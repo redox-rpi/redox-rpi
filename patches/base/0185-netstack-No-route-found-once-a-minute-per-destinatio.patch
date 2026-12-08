@@ -1,0 +1,123 @@
+From 8002aba897727cb0fbec941048a97847cd28c15d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 7 Dec 2026 21:07:43 +0000
+Subject: [PATCH] netstack: "No route found" once a minute per destination
+ (redox-rpi #964)
+
+---
+ netstack/src/router/mod.rs | 74 ++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 72 insertions(+), 2 deletions(-)
+
+diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
+index abd7f5c..5500f63 100644
+--- a/netstack/src/router/mod.rs
++++ b/netstack/src/router/mod.rs
+@@ -3,7 +3,7 @@ use std::rc::Rc;
+ 
+ use smoltcp::phy::{Device, DeviceCapabilities, Medium};
+ use smoltcp::storage::PacketMetadata;
+-use smoltcp::time::Instant;
++use smoltcp::time::{Duration, Instant};
+ use smoltcp::wire::{
+     EthernetAddress, IpAddress, IpCidr, IpProtocol, Ipv4Address, Ipv4Packet, TcpPacket, UdpPacket,
+ };
+@@ -21,6 +21,51 @@ pub struct Router {
+     tx_buffer: PacketBuffer,
+     devices: Rc<RefCell<DeviceList>>,
+     route_table: Rc<RefCell<RouteTable>>,
++    no_route: NoRoute,
++}
++
++/// Says "No route found" once a minute per destination and counts the
++/// rest (redox-rpi #964). logsink sends every log line to the syslog
++/// server, so with no route a warning per packet fed itself: about 5 lines
++/// a second with Wi-Fi off (Test 878), 1.46 million in a day after #835.
++#[derive(Default)]
++struct NoRoute {
++    /// Destination, when it was last told, packets dropped since.
++    told: Vec<(IpAddress, Instant, u32)>,
++}
++
++impl NoRoute {
++    const EVERY: Duration = Duration::from_secs(60);
++    /// Destinations remembered; the oldest goes first.
++    const KEEP: usize = 16;
++
++    /// Notes a dropped packet; true when it was told.
++    fn note(&mut self, dst: IpAddress, now: Instant) -> bool {
++        match self.told.iter_mut().find(|(d, _, _)| *d == dst) {
++            Some((_, at, more)) if now < *at + Self::EVERY => {
++                *more += 1;
++                false
++            }
++            Some((_, at, more)) => {
++                if *more > 0 {
++                    warn!("No route found for destination: {} ({} more since the last warning)", dst, more);
++                } else {
++                    warn!("No route found for destination: {}", dst);
++                }
++                *at = now;
++                *more = 0;
++                true
++            }
++            None => {
++                warn!("No route found for destination: {}", dst);
++                if self.told.len() >= Self::KEEP {
++                    self.told.remove(0);
++                }
++                self.told.push((dst, now, 0));
++                true
++            }
++        }
++    }
+ }
+ 
+ impl Router {
+@@ -38,6 +83,7 @@ impl Router {
+             tx_buffer,
+             devices,
+             route_table,
++            no_route: NoRoute::default(),
+         }
+     }
+ 
+@@ -97,7 +143,7 @@ impl Router {
+                 } else {
+                     let route_table = self.route_table.borrow();
+                     let Some(rule) = route_table.lookup_rule(&dst_addr) else {
+-                        warn!("No route found for destination: {}", dst_addr);
++                        let _ = self.no_route.note(dst_addr, now);
+                         continue;
+                     };
+ 
+@@ -258,3 +304,27 @@ impl<'a> smoltcp::phy::RxToken for RxToken<'a> {
+         f(buf)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn no_route_once_a_minute() {
++        let mut n = NoRoute::default();
++        let a = IpAddress::v4(192, 0, 2, 1);
++        let b = IpAddress::v4(192, 0, 2, 2);
++        let t = |s| Instant::from_secs(s);
++        assert!(n.note(a, t(0)));
++        assert!(!n.note(a, t(1)));
++        assert!(!n.note(a, t(59)));
++        assert!(n.note(b, t(59)));
++        assert!(n.note(a, t(60)));
++        assert!(!n.note(a, t(61)));
++        for i in 0..NoRoute::KEEP as u8 {
++            n.note(IpAddress::v4(198, 51, 100, i), t(62));
++        }
++        assert_eq!(n.told.len(), NoRoute::KEEP);
++        assert!(n.note(a, t(63)));
++    }
++}
+-- 
+2.53.0
+

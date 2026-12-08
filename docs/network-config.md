@@ -55,7 +55,8 @@ or joined and the link).
 `net-setup` shows the network name, which is not secret; Enter at the
 name question keeps the current one. The passphrase is never shown.
 `wifi-set`, for scripts over the serial console, asks for both without
-echo (#942).
+echo (#942). It only writes the file; `net-setup apply` puts it to use
+without a reboot.
 
 Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
@@ -65,7 +66,9 @@ A change takes effect at once, without a reboot (#956). After writing
 the file, `net-setup` asks dhcpd and the Wi-Fi driver to read it again
 (`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`), waits until the
 change has taken effect (at most 15 s, 45 s when Wi-Fi comes on) and
-prints the new state:
+prints the new state. It does that also when the file already says
+what was asked, since the running setup may not follow it yet (after
+`wifi-set`, #994):
 
 - Wi-Fi off: the driver leaves the network and powers the chip down;
   dhcpd drops the wlan0 lease when the link goes down.

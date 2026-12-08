@@ -11,8 +11,8 @@ scripts/build-image.sh --experiment wifi            # Pi 3B+
 scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
 ```
 
-Since #915 the code is in the default base patches `0187`-`0204` (they
-were this experiment's `0110`-`0184`; the old number is in each patch's
+Since #915 the code is in the default base patches `0187`-`0205` (they
+were this experiment's `0110`-`0186`; the old number is in each patch's
 history). Base builds neither the driver nor its service, so an image
 without Wi-Fi has only the source of `bcm2835-sdiod`, plus the dhcpd
 changes (`0198`, `0202`, `0204`) and `wifi_power` (`0187`). The driver,
@@ -151,6 +151,11 @@ experiment adds that package and the `wlan0` section of
   may take (#973). The first Discover after a Wi-Fi join is often lost;
   with one 5 s wait `net-setup wifi on` took 14 s instead of 7 s in 2 of 3
   runs (Test 879).
+- base `0205`: a join that receives no frame at all in 30 s is left and
+  done again, once per join (#954). In Test 850 a join after a first
+  AUTH with status 2 logged `WPA2 keys in place`, but no DHCP answer
+  came and the access point dropped the link a minute later. A working
+  network sends at least the DHCP offer and some broadcasts in that time.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
