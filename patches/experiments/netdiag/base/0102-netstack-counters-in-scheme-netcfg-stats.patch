@@ -1,4 +1,4 @@
-From 7c018886d3a9434bfba03ea78740463b0e6fb129 Mon Sep 17 00:00:00 2001
+From 24d34a8f5b27a3dd3450eea84caf00ed219ae19d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 08:24:40 +0000
 Subject: [PATCH] netstack: counters in /scheme/netcfg/stats
@@ -23,7 +23,7 @@ the main loop at most twice a second.
  create mode 100644 netstack/src/stats.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 811b6495..7a937bdf 100644
+index 811b649..7a937bd 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -277,7 +277,11 @@ impl EthernetLink {
@@ -121,7 +121,7 @@ index 811b6495..7a937bdf 100644
          }
      }
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 60583d33..f009b44e 100644
+index 60583d3..f009b44 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -133,10 +133,10 @@ index 60583d33..f009b44e 100644
  
  /// How often netstack looks for adapters that came up after it started.
 diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
-index 83e814ee..3c0d9546 100644
+index 6b1b9e7..33e1c1a 100644
 --- a/netstack/src/router/mod.rs
 +++ b/netstack/src/router/mod.rs
-@@ -59,6 +59,7 @@ impl Router {
+@@ -105,6 +105,7 @@ impl Router {
  
              loop {
                  if self.rx_buffer.is_full() {
@@ -144,15 +144,15 @@ index 83e814ee..3c0d9546 100644
                      break;
                  }
  
-@@ -101,6 +102,7 @@ impl Router {
+@@ -147,6 +148,7 @@ impl Router {
                  } else {
                      let route_table = self.route_table.borrow();
                      let Some(rule) = route_table.lookup_rule(&dst_addr) else {
 +                        crate::stats::inc(&crate::stats::NO_ROUTE);
-                         warn!("No route found for destination: {}", dst_addr);
+                         let _ = self.no_route.note(dst_addr, now);
                          continue;
                      };
-@@ -245,6 +247,7 @@ impl Device for Router {
+@@ -291,6 +293,7 @@ impl Device for Router {
  
      fn transmit(&mut self, _timestamp: smoltcp::time::Instant) -> Option<Self::TxToken<'_>> {
          if self.tx_buffer.is_full() {
@@ -161,7 +161,7 @@ index 83e814ee..3c0d9546 100644
          } else {
              Some(TxToken {
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index d12b6507..2f720a7b 100644
+index d12b650..2f720a7 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -353,6 +353,7 @@ impl Smolnetd {
@@ -173,7 +173,7 @@ index d12b6507..2f720a7b 100644
                  if !self.router_device.get_ref().can_recv() {
                      match iface.poll_delay(timestamp, &socket_set) {
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 6bfd2e27..55c1d605 100644
+index 6bfd2e2..55c1d60 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -146,6 +146,13 @@ fn mk_root_node(
@@ -192,7 +192,7 @@ index 6bfd2e27..55c1d605 100644
                  ro [route_table] || {
 diff --git a/netstack/src/stats.rs b/netstack/src/stats.rs
 new file mode 100644
-index 00000000..158ac676
+index 0000000..158ac67
 --- /dev/null
 +++ b/netstack/src/stats.rs
 @@ -0,0 +1,113 @@
@@ -309,3 +309,6 @@ index 00000000..158ac676
 +    }
 +    s
 +}
+-- 
+2.53.0
+

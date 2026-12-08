@@ -43,6 +43,11 @@
   the SD card (Pi tests 326, 342); dwc2d waits with `delay()`. Hub drop
   diagnosis and the controller restart stay experiments
   (`dwc2d-netstats`, `usb-hub-drop`, `dwc2d-restart`).
+- The boot does not wait for USB (#787, base `0137`): dwc2d reports ready
+  once the controller is in host mode and registers its network scheme
+  after enumeration; netstack and dhcpd take the adapter when it comes. On
+  boards whose root port is the USB socket (Zero, A family) an empty port
+  is no fault: no #576 recovery there.
 
 ## In progress
 
@@ -54,6 +59,38 @@
   mounts it. **QEMU test passes** (`scripts/test-usb-storage.sh`: read,
   write, unplug, plug in again); not yet on the Pi.
 
+- [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
+  and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)
+  several keyboards, mice and pads at once, branch
+  [`usb-multi`](https://github.com/redox-rpi/redox-rpi/tree/usb-multi),
+  base `0159` and `0160`. Each keyboard, mouse or pad polls on a host
+  channel of its own (3 to 7), with the polling of #787. A HID device whose application collection says Joystick or
+  Gamepad is no longer taken for a mouse (the DragonRise pad moved the
+  cursor); its axes, buttons and hat go to inputd as controller events,
+  which SDL2 reads as the Redox joystick (Sopwith, other SDL games). X/Y
+  pushed half way and the hat also press the D-pad. dwc2d prints the
+  report descriptor of each pad. Host tests for the parser
+  (`hidreport.rs`); QEMU has no USB gamepad, so `scripts/test-usb-mouse.sh`
+  checks only that mice and tablets still work;
+  `scripts/test-usb-multi.sh` checks two keyboards and two mice at once.
+  Person test with the DragonRise pad at a visit.
+- [#887](https://github.com/redox-rpi/redox-rpi/issues/887) the same pads
+  on the Pi 400, where input goes through `xhcid` and `usbhidd`, branch
+  [`usbhid-pad-887`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-pad-887)
+  base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
+  so Joystick-usage pads count, sticks get the dead zone and the quirk
+  table maps pads by VID:PID, as on the Pi 3 and Zero. Each `usbhidd`
+  has its own inputd handle, so each pad gets its own controller id.
+  QEMU's raspi4b has no USB: the check is the build, the boot to login
+  and the parser's host tests. Person test with a pad on the Pi 400.
+- [#947](https://github.com/redox-rpi/redox-rpi/issues/947) a pad that
+  reports on every poll (DragonRise 0079:0011) kept its `usbhidd` busy in
+  the 1 ms spin, and a mouse on the same hub got no data. Base `0176`: a
+  pad's loop sleeps for its endpoint's interval (at least 4 ms) and skips
+  unchanged reports; keyboards and mice keep their loop. No SET_IDLE for
+  pads (#710). Branch
+  [`usbhid-idle-947`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-idle-947).
+  Person test with pad, mouse and keyboard on the Pi 400.
 - [#50](https://github.com/redox-rpi/redox-rpi/issues/50) USB serial
   adapters (CDC-ACM, FTDI, CP210x, CH340: Zigbee/Thread sticks, Arduino),
   branch [`usb-serial`](https://github.com/redox-rpi/redox-rpi/tree/usb-serial)

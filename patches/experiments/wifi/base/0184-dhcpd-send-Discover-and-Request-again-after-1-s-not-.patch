@@ -1,0 +1,151 @@
+From 7e5a71dd7a55016421e6c7b4f23864991b426627 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 7 Dec 2026 19:36:44 +0000
+Subject: [PATCH] dhcpd: send Discover and Request again after 1 s, not one 5 s
+ wait (redox-rpi #973)
+
+---
+ Cargo.lock        |  5 ++++
+ dhcpd/src/main.rs | 67 ++++++++++++++++++++++++++++++++---------------
+ 2 files changed, 51 insertions(+), 21 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 44201f9..7352bfd 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -326,8 +326,10 @@ dependencies = [
+  "daemon",
+  "driver-network",
+  "fdt 0.2.0-alpha1",
++ "redox-scheme",
+  "redox_event",
+  "redox_syscall 0.9.5",
++ "scheme-utils",
+  "toml",
+ ]
+ 
+@@ -694,7 +696,10 @@ name = "dhcpd"
+ version = "0.0.0"
+ dependencies = [
+  "fdt 0.2.0-alpha1",
++ "redox-scheme",
+  "redox_event",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
+  "serde",
+  "toml",
+ ]
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 928aec2..ae1f8eb 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -250,6 +250,9 @@ fn send(socket: &UdpSocket, dhcp: &Dhcp) -> Result<(), String> {
+ const NAK: &str = "server sent NAK";
+ 
+ /// Waits up to `timeout` for a reply of type `want` (or a NAK).
++/// What `receive` gives when no reply came in time.
++const TIMED_OUT: &str = "timed out";
++
+ fn receive(
+     socket: &UdpSocket,
+     tid: u32,
+@@ -263,13 +266,13 @@ fn receive(
+     loop {
+         let left = deadline.saturating_duration_since(Instant::now());
+         if left.is_zero() {
+-            return Err("timed out".into());
++            return Err(TIMED_OUT.into());
+         }
+         try_fmt!(socket.set_read_timeout(Some(left)), "failed to set read timeout");
+         let n = match socket.recv(&mut buf) {
+             Ok(n) => n,
+             Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+-                return Err("timed out".into());
++                return Err(TIMED_OUT.into());
+             }
+             Err(err) => return Err(format!("failed to receive: {err}")),
+         };
+@@ -286,6 +289,43 @@ fn receive(
+     }
+ }
+ 
++/// How long dhcpd waits for an answer before it sends the same message
++/// again, doubling up to `RESEND_MAX`, all within the exchange's timeout.
++/// The first Discover after a Wi-Fi join is often lost; with one 5 s wait
++/// that cost 7 s of `net-setup wifi on` in 2 of 3 runs (#973, Test 879).
++const RESEND_FIRST: Duration = Duration::from_secs(1);
++const RESEND_MAX: Duration = Duration::from_secs(4);
++
++/// Sends `msg` and waits for a reply of type `want`, sending it again with
++/// the same transaction id while no answer comes, until `timeout`.
++fn ask(
++    iface: &str,
++    socket: &UdpSocket,
++    msg: &Dhcp,
++    what: &str,
++    tid: u32,
++    mac: &MacAddr,
++    want: u8,
++    timeout: Duration,
++    verbose: bool,
++) -> Result<Reply, String> {
++    let deadline = Instant::now() + timeout;
++    let mut wait = RESEND_FIRST;
++    let mut sent = 0u32;
++    loop {
++        try_fmt!(send(socket, msg), format!("failed to send {}", what.to_lowercase()));
++        sent += 1;
++        if verbose {
++            println!("DHCP: {iface} sent {what} ({sent})");
++        }
++        let left = deadline.saturating_duration_since(Instant::now());
++        match receive(socket, tid, mac, want, wait.min(left), verbose) {
++            Err(e) if e == TIMED_OUT && Instant::now() < deadline => wait = (wait * 2).min(RESEND_MAX),
++            other => return other,
++        }
++    }
++}
++
+ /// Gets a lease for `iface` and sets its address. Routes and the name
+ /// server are left to the caller, which knows about the other interfaces.
+ /// The interface's MAC, a transaction id and a socket to the servers'
+@@ -336,16 +376,9 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<(Lease, Times),
+     let (mac, tid, socket) = exchange(iface, timeout, verbose)?;
+ 
+     // DHCP Message Type (Discover), End
+-    try_fmt!(
+-        // Parameter Request List: subnet mask, router, DNS, domain name.
+-        send(&socket, &message(&mac, tid, &[53, 1, 1, 55, 4, 1, 3, 6, 15, 255])),
+-        "failed to send discover"
+-    );
+-    if verbose {
+-        println!("DHCP: {iface} sent Discover");
+-    }
+-
+-    let offer = receive(&socket, tid, &mac, 2, timeout, verbose)
++    // Parameter Request List: subnet mask, router, DNS, domain name.
++    let discover = message(&mac, tid, &[53, 1, 1, 55, 4, 1, 3, 6, 15, 255]);
++    let offer = ask(iface, &socket, &discover, "Discover", tid, &mac, 2, timeout, verbose)
+         .map_err(|e| format!("no offer: {e}"))?;
+     if verbose {
+         println!("DHCP: {iface} offer {}", fmt_ip(offer.yiaddr));
+@@ -379,15 +412,7 @@ fn dhcp(iface: &str, timeout: Duration, verbose: bool) -> Result<(Lease, Times),
+         55, 4, 1, 3, 6, 15, // Parameter Request List
+         255,
+     ];
+-    try_fmt!(
+-        send(&socket, &message(&mac, tid, &request)),
+-        "failed to send request"
+-    );
+-    if verbose {
+-        println!("DHCP: {iface} sent Request");
+-    }
+-
+-    let ack = match receive(&socket, tid, &mac, 5, timeout, verbose) {
++    let ack = match ask(iface, &socket, &message(&mac, tid, &request), "Request", tid, &mac, 5, timeout, verbose) {
+         Ok(ack) => ack,
+         Err(e) => {
+             // No lease after all (NAK or no answer): the address set for
+-- 
+2.53.0
+
