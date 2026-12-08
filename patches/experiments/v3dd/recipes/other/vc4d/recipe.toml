@@ -3,7 +3,7 @@
 # recipe as experiment vc4d's: keep both at the same commit.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "0c4c81ca68887cd2fe35fce37e953ff7ca5f816b"
+rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
 
 [build]
 template = "cargo"
