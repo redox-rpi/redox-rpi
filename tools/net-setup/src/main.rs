@@ -149,13 +149,16 @@ fn main() {
     }
     let new = edit(&old, iface, &set, &remove);
     if new == old {
-        println!("net-setup: {CONFIG} unchanged");
-        return;
+        // The file may already say what was asked while the running setup
+        // does not: wifi-set writes the file without a reload (#994,
+        // Test 878). So the driver and dhcpd read it again anyway.
+        println!("net-setup: {CONFIG} unchanged; asking the running setup to follow it");
+    } else {
+        if let Err(e) = write_config(&new) {
+            fail(&format!("{CONFIG}: {e}"), 1);
+        }
+        println!("net-setup: {CONFIG} written");
     }
-    if let Err(e) = write_config(&new) {
-        fail(&format!("{CONFIG}: {e}"), 1);
-    }
-    println!("net-setup: {CONFIG} written");
     let section = sections(&new).into_iter().find(|s| s.name == iface);
     if let Some(s) = &section {
         println!("  {}", describe(s));
