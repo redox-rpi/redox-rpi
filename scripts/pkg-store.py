@@ -262,11 +262,11 @@ def restore(args):
         for name, build_id in taken:
             f.write(f"{name} store {build_id}\n")
     print(f"pkg-store: {len(taken)} recipes taken from the store, {len(kept)} already in "
-          f"place, {len(cook)} to cook", file=sys.stderr)
+          f"place, {len(cook)} left to the cookbook", file=sys.stderr)
     if taken:
         print("pkg-store: taken: " + " ".join(f"{n} ({b})" for n, b in taken), file=sys.stderr)
     if cook:
-        print("pkg-store: to cook: " + " ".join(cook), file=sys.stderr)
+        print("pkg-store: left to the cookbook (cooked, or cached in this clone): " + " ".join(cook), file=sys.stderr)
 
 
 def export(args):
