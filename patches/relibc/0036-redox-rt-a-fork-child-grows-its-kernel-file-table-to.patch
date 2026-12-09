@@ -1,0 +1,159 @@
+From 0bcc16b66ab4ae48f15f611015e0bd742b8d132e Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:27:27 +0000
+Subject: [PATCH 36/36] redox-rt: a fork child grows its kernel file table to
+ its view
+
+fork copies the kernel file table first and the address space, which
+holds redox-rt's view of that table, later. In between fork opens fds
+of its own (the address space handles), and in a multithreaded parent
+other threads can open fds too. When such an fd makes the parent's view
+grow, only the parent's kernel table is resized. The child then has a
+view larger than its kernel table: a slot past the kernel's end looks
+free, and SYS_DUP_INTO into it fails with EEXIST (the kernel refuses a
+slot beyond the table's allocated size). An exec in the child then
+fails (redox-rpi#1008: devshd, lost login sessions).
+
+At the end of the child hook, while the child runs only that thread, it
+grows its kernel tables (posix and upper) to the size of the view, then
+reads the kernel fd list (Refresh) and makes the view match: an fd only
+the view has was opened in the parent after the copy and is forgotten;
+an fd only the kernel has was closed after it and is closed here too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-rt/src/lib.rs  | 87 ++++++++++++++++++++++++++++++++++++++++++++
+ redox-rt/src/proc.rs |  2 +-
+ redox-rt/src/sys.rs  |  5 +++
+ 3 files changed, 93 insertions(+), 1 deletion(-)
+
+diff --git a/redox-rt/src/lib.rs b/redox-rt/src/lib.rs
+index b6935b6f..5fed502a 100644
+--- a/redox-rt/src/lib.rs
++++ b/redox-rt/src/lib.rs
+@@ -357,6 +357,93 @@ unsafe fn child_hook_common(args: ChildHookCommonArgs) {
+     drop(old_thr_fd);
+ 
+     drop(old_filetable_fd);
++
++    sync_filetable_after_fork();
++}
++
++/// The child's kernel file table is a copy taken before its address space, and with it this
++/// userspace view of the table, was copied. Fork opens fds of its own in between (the address
++/// space handles), and in a multithreaded parent other threads can open or close fds too. When
++/// such an fd makes the parent's view grow, only the parent's kernel table is resized: the child
++/// then has a view larger than its kernel table, a slot past the kernel's end looks free, and
++/// SYS_DUP_INTO into it fails with EEXIST; an exec in the child fails (redox-rpi#1008).
++/// The child runs only this thread here, so the kernel table and the view are brought in step:
++/// the kernel table grows to the size of the view; an fd only the view has was opened in the
++/// parent after the copy and is forgotten; an fd only the kernel has was closed in the parent
++/// after the copy and is closed here too.
++fn sync_filetable_after_fork() {
++    use alloc::{collections::BTreeSet, vec::Vec};
++    use syscall::{CallFlags, flag::FileTableVerb};
++
++    let fdtbl = current_filetable();
++    let mut inner = fdtbl.inner.lock();
++    let fd_guard = fdtbl.fd.lock();
++    let Some(tbl) = fd_guard.as_ref() else {
++        return;
++    };
++
++    // The kernel only grows a table: Resize to its current size does nothing, to a smaller
++    // one fails with EINVAL, and both are fine here.
++    let (posix_len, upper_len) = inner.table_lens();
++    let resize = |tag: usize, size: usize| {
++        tbl.call_wo(
++            &[],
++            CallFlags::empty(),
++            &[FileTableVerb::Resize as u64, tag as u64, size as u64],
++        )
++    };
++    for (tag, len) in [(0, posix_len), (syscall::UPPER_FDTBL_TAG, upper_len)] {
++        if len != 0 {
++            let _ = resize(tag, len);
++        }
++    }
++
++    if tbl
++        .call_wo(&[], CallFlags::empty(), &[FileTableVerb::Refresh as u64])
++        .is_err()
++    {
++        return;
++    }
++    let mut stat = syscall::Stat::default();
++    if tbl.fstat(&mut stat).is_err() {
++        return;
++    }
++    let mut raw = alloc::vec![0_u8; stat.st_size as usize];
++    if proc::pread_all(tbl, 0, &mut raw).is_err() {
++        return;
++    }
++    let kernel: BTreeSet<usize> = raw
++        .chunks_exact(8)
++        .map(|c| u64::from_le_bytes(c.try_into().unwrap()) as usize)
++        .collect();
++    let view: BTreeSet<usize> = inner.iter().map(|(fd, _)| fd).collect();
++
++    for &fd in view.difference(&kernel) {
++        let _ = inner.remove(fd);
++    }
++    let stray: Vec<u64> = kernel.difference(&view).map(|&fd| fd as u64).collect();
++    if !stray.is_empty() {
++        let bytes = unsafe {
++            core::slice::from_raw_parts(stray.as_ptr().cast::<u8>(), stray.len() * 8)
++        };
++        let _ = tbl.call_wo(bytes, CallFlags::empty(), &[FileTableVerb::Close as u64]);
++    }
++    drop(fd_guard);
++    drop(inner);
++
++    // Growing the table and forgetting fork's own fds are expected. An fd only the kernel has
++    // is not: the parent closed it while fork copied the table.
++    if !stray.is_empty() {
++        let msg = alloc::format!(
++            "redox-rt: fork child pid {}: closed {} fds the parent closed during fork (redox-rpi#1008)\n",
++            sys::posix_getpid(),
++            stray.len()
++        );
++        if let Ok(fd) = sys::open_into_upper("/scheme/debug", syscall::O_WRONLY) {
++            let _ = syscall::write(fd, msg.as_bytes());
++            let _ = sys::close(fd);
++        }
++    }
+ }
+ 
+ pub static FILETABLE: FdTbl = FdTbl::new();
+diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
+index deb52f24..fefc099e 100644
+--- a/redox-rt/src/proc.rs
++++ b/redox-rt/src/proc.rs
+@@ -675,7 +675,7 @@ pub fn munmap_transfer(
+     )?;
+     Ok(())
+ }
+-fn pread_all(fd: &FdGuardUpper, offset: u64, buf: &mut [u8]) -> Result<()> {
++pub(crate) fn pread_all(fd: &FdGuardUpper, offset: u64, buf: &mut [u8]) -> Result<()> {
+     fd.lseek(offset as isize, SEEK_SET)?;
+ 
+     let mut total_bytes_read = 0;
+diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
+index 74477de7..19b56fde 100644
+--- a/redox-rt/src/sys.rs
++++ b/redox-rt/src/sys.rs
+@@ -1170,6 +1170,11 @@ impl FdTblInner {
+         self.upper_fdtbl.len()
+     }
+ 
++    /// Slots of the posix and of the upper table in this view, vacant ones included.
++    pub fn table_lens(&self) -> (usize, usize) {
++        (self.posix_fdtbl.table.len(), self.upper_fdtbl.table.len())
++    }
++
+     pub fn strip_tags(index: usize) -> usize {
+         index & !syscall::UPPER_FDTBL_TAG
+     }
+-- 
+2.53.0
+
