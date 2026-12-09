@@ -203,8 +203,9 @@ fn apply(iface: &str, ipv4: &str, wifi: Option<bool>) {
     }
 }
 
-/// Opens a `reload` file; false (with one line) when the service is not
-/// running: then the change takes effect at the next boot.
+/// Reads a `reload` file (the read starts the reload, #1004); false (with
+/// one line) when the service is not running: then the change takes effect
+/// at the next boot.
 fn reload(path: &str, who: &str) -> bool {
     match fs::read(path) {
         Ok(_) => true,
