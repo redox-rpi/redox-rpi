@@ -9,8 +9,9 @@ microkernel OS.
 
 Bringing [Redox OS](https://www.redox-os.org/) (server profile) to the
 **Raspberry Pi 3 Model B+** and **Raspberry Pi Zero 2 W**, with one kernel for both.
-The Pi 3 Model B (without +) is not supported yet: it has a different
-Ethernet chip (LAN9514), see [docs/known-issues.md](docs/known-issues.md).
+The Pi 3 Model B (without +) has a different Ethernet chip (LAN9514); its
+Ethernet works but is beta, tested on one board so far, see
+[docs/known-issues.md](docs/known-issues.md).
 
 The Zero 2 W is close to a Raspberry Pi 3 (BCM2710A1, 4× Cortex-A53, 512 MB
 RAM, no onboard Ethernet). Redox already boots on the Pi 3 Model B+, so this

@@ -131,7 +131,7 @@ experiment adds that package and the `wlan0` section of
   thread::sleep, which does not return in the driver once it serves
   network.wlan0 (Test 831; Test 857 hung on a scan after the join).
 - base `0202`: dhcpd's control scheme `dhcpd` (#956), for root only:
-  opening `reload` makes dhcpd read `/etc/net/config.toml` again; an
+  reading `reload` makes dhcpd read `/etc/net/config.toml` again; an
   interface whose setting changed loses its address and routes and starts
   over with the new one (`DHCP: reload, new setting for eth0`). `status`
   gives the lines of `/tmp/dhcpd.status`. With a file dhcpd stays even
@@ -157,6 +157,9 @@ experiment adds that package and the `wlan0` section of
   AUTH with status 2 logged `WPA2 keys in place`, but no DHCP answer
   came and the access point dropped the link a minute later. A working
   network sends at least the DHCP offer and some broadcasts in that time.
+- base `0214`: both `reload` files start the reload on the first read
+  of a handle, not on open, so a tool that opens the path only to check
+  it starts nothing; one `cat` gives one reload (#1004).
 - base `0215`: the Pi 3B (#1030).
   - The board comes from the devicetree (`raspberrypi,3-model-b`). Its
     WL_REG_ON is pin 1 of the firmware GPIO expander, as on the 3B+, so
