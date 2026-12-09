@@ -1,0 +1,39 @@
+# rpi-desktop (#1019): the desktop as one package. On a card with rpi-fb,
+# `pkg install rpi-desktop` brings Orbital, the apps and the `desktop`
+# command; the experiment desktop pulls the same package into an image.
+# files/ holds what the experiments desktop and orbital-apps used to write
+# from their config.toml. The light desktop's orbital.toml and background
+# come with orbdata and orbutils (experiment orbital), not from here, so
+# no two packages own the same file.
+[build]
+template = "custom"
+script = """
+cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
+chmod 755 "${COOKBOOK_STAGE}/usr/bin/"desktop*
+# The launcher opens a terminal with Super-T and asks for cosmic-term,
+# which is large (iced) and not part of this desktop: give it orbterm.
+ln -sfv orbterm "${COOKBOOK_STAGE}/usr/bin/cosmic-term"
+"""
+
+[package]
+description = "Orbital desktop for redox-rpi: the desktop command, apps and icons"
+# Built from source in the experiments orbital, orbital-apps,
+# cosmic-apps-source and desktop; published together with this package
+# (scripts/publish-pkg-repo.sh --closure rpi-desktop).
+dependencies = [
+    "orbital",
+    "orbdata",
+    "orbterm",
+    "orbutils",
+    "desktop-runas",
+    "cosmic-files",
+    "cosmic-icons",
+    "hicolor-icon-theme",
+    "sopwith",
+    "sdl2",
+    "ri-li",
+    "sdl1",
+    "sdl1-mixer",
+    "libmodplug1",
+    "zlib",
+]

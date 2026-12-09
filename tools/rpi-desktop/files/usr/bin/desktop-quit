@@ -1,0 +1,6 @@
+#!/usr/bin/ion
+for prog in [cosmic-files cosmic-edit orbterm desktop-welcome sopwith viewer editor calculator]
+    pkill -f "^/usr/bin/$prog"
+end
+pkill -f "^/usr/bin/launcher"
+inputd -A 2

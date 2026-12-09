@@ -1,0 +1,15 @@
+Redox desktop (beta)
+
+  Super+F2   back to the text console
+  desktop    on the console: back to the desktop
+  Super+T    a terminal
+  Exit (launcher menu): back to the console,
+             the desktop ends
+
+Known limits:
+- Slow: everything draws in software; dragging a
+  window costs much of a core.
+- Exit (in the launcher menu) ends it and gives
+  its memory back.
+- No browser, one screen resolution, no HDMI hotplug.
+
