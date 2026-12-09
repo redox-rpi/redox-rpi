@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a2322046815d730973d7e35321392fe1be968905 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 18:00:00 +0000
 Subject: [PATCH] rpi-firmwared: v3d_power, the firmware V3D power domain
@@ -9,10 +9,15 @@ The firmware leaves the BCM2711 V3D power domain off at boot (Pi test
 /scheme/rpi-firmware/v3d_power reads on or off (GET_DOMAIN_STATE) and
 switches the domain when on or off is written. Only on BCM2711 boards.
 ---
+ drivers/rpi-firmwared/src/main.rs | 39 +++++++++++++++++++++++++++++--
+ drivers/rpi-firmwared/src/mbox.rs |  5 ++++
+ 2 files changed, 42 insertions(+), 2 deletions(-)
+
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index bdbd6ac..1d7a65c 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -28,6 +28,11 @@
+@@ -32,6 +32,11 @@
  //!   decimal) makes the firmware reset the VL805 USB controller there and
  //!   load its firmware (Pi 4 family, `NOTIFY_XHCI_RESET`). pcid does this
  //!   after bringing the PCIe link up.
@@ -24,22 +29,22 @@ diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
  //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -61,9 +66,9 @@
+@@ -65,9 +70,9 @@ use mbox::*;
  const MBOX_BUS_ADDR: usize = 0x7e00_b880;
  const PAGE_SIZE: usize = 4096;
  
--const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled"];
-+const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "v3d_power"];
+-const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
++const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "v3d_power", "wifi_power"];
  /// Files that can be written: settings.
--const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "xhci_reset"];
-+const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "v3d_power", "xhci_reset"];
+-const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power", "xhci_reset"];
++const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "v3d_power", "wifi_power", "xhci_reset"];
  
  const THROTTLE_POLL: Duration = Duration::from_secs(5);
  
-@@ -127,6 +132,10 @@
-                 }
+@@ -141,6 +146,10 @@ impl FirmwareScheme {
+                 };
+                 writeln!(text, "{state}").unwrap();
              }
-             "board" => board(mbox, &mut text),
 +            "v3d_power" => {
 +                let on = v3d_power(mbox).ok_or(Error::new(ENOENT))?;
 +                writeln!(text, "{}", if on { "on" } else { "off" }).unwrap();
@@ -47,7 +52,7 @@ diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.
              _ => return Err(Error::new(ENOENT)),
          }
          Ok(text)
-@@ -180,11 +189,37 @@
+@@ -222,6 +231,18 @@ impl FirmwareScheme {
                  println!("rpi-firmwared: VL805 at PCI 0x{address:08x} reset, firmware loaded");
                  Ok(())
              }
@@ -66,6 +71,8 @@ diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.
              _ => Err(Error::new(EROFS)),
          }
      }
+@@ -237,6 +258,20 @@ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
+     (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(129)
  }
  
 +/// The V3D power domain's state (GET_DOMAIN_STATE); None where the
@@ -86,9 +93,10 @@ diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
+index 70340fc..d8d59ab 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
-@@ -49,6 +49,11 @@
+@@ -49,6 +49,11 @@ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
  pub const TAG_SET_GPIO_STATE: u32 = 0x0003_8041;
  /// Reset the VL805 USB controller behind PCIe and load its firmware (Pi 4).
  pub const TAG_NOTIFY_XHCI_RESET: u32 = 0x0003_0058;

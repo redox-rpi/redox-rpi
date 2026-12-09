@@ -1,7 +1,7 @@
-From d5801981c8aff9fb8d6ecbd374a96d092ac0e4c2 Mon Sep 17 00:00:00 2001
+From 40c8ced96492b30591525328d616fd1165482a89 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 13:41:35 +0000
-Subject: [PATCH 119/120] bcm2835-sdiod: data frames never wait for firmware
+Subject: [PATCH 196/204] bcm2835-sdiod: data frames never wait for firmware
  credit
 
 Test 827: once wlan0 had its lease, netstack hung in its timer event for
@@ -17,7 +17,7 @@ Control commands keep their short wait.
  2 files changed, 62 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 3cb7eb39..34dd6b4d 100644
+index 3cb7eb3..34dd6b4 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -47,6 +47,9 @@ impl Wlan {
@@ -48,7 +48,7 @@ index 3cb7eb39..34dd6b4d 100644
                  }
              }
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index d783084b..6ce9f18d 100644
+index d783084..6ce9f18 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -145,8 +145,19 @@ pub struct Control {

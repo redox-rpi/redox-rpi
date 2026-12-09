@@ -1,8 +1,8 @@
-From e7dfa15eb5fa5239ae0b12daf8ab98637a99aca5 Mon Sep 17 00:00:00 2001
+From f1cc4ac70bf9a4ece4111295fdcbe587ae197acd Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 3 Dec 2026 21:25:50 +0000
-Subject: [PATCH] bcm2835-sdiod: no network names in the log unless debug is
- set
+Subject: [PATCH 193/204] bcm2835-sdiod: no network names in the log unless
+ debug is set
 
 The scan list printed every network's BSSID and SSID, and the join
 printed the configured network name and the access point address. A

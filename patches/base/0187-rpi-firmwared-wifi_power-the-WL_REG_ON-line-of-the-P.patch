@@ -1,7 +1,7 @@
-From 58d2dae36c210faf675f6268a8f39f112bd7a633 Mon Sep 17 00:00:00 2001
+From 2a99128828613c7921f8978d4974b04a3d889ca1 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:50:01 +0100
-Subject: [PATCH 110/115] rpi-firmwared: wifi_power, the WL_REG_ON line of the
+Subject: [PATCH 187/204] rpi-firmwared: wifi_power, the WL_REG_ON line of the
  Pi 3B+ Wi-Fi chip
 
 The Wi-Fi chip's power line hangs on the firmware's GPIO expander (pin 1,
@@ -12,7 +12,7 @@ firmware GPIO 129), so only the firmware can switch it. Reading gives 0 or
  1 file changed, 54 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 58758304..e4ca845f 100644
+index 5875830..e4ca845 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -23,6 +23,10 @@

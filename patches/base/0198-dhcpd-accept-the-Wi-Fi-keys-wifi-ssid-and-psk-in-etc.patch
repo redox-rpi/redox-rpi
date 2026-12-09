@@ -1,7 +1,7 @@
-From a20e957aa46d58e2c6536fb0868fc383f1c1ad45 Mon Sep 17 00:00:00 2001
+From 7c5011108c340839796b630af31c3d2bfe382f01 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 18:46:10 +0000
-Subject: [PATCH 121/122] dhcpd: accept the Wi-Fi keys wifi, ssid and psk in
+Subject: [PATCH 198/204] dhcpd: accept the Wi-Fi keys wifi, ssid and psk in
  /etc/net/config.toml
 
 The Wi-Fi driver bcm2835-sdiod reads wifi = "on"/"off", ssid and psk from the [interface.wlan0] section (redox-rpi #927). dhcpd rejects unknown keys and would start nothing from the file, so it accepts these three; it only checks that wifi is on or off.
@@ -10,7 +10,7 @@ The Wi-Fi driver bcm2835-sdiod reads wifi = "on"/"off", ssid and psk from the [i
  1 file changed, 15 insertions(+), 1 deletion(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index ebf207c5..08ef7df8 100644
+index ebf207c..08ef7df 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -530,7 +530,8 @@ struct NetConfig {

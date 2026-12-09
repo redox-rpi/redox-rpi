@@ -1,8 +1,8 @@
-From ff79f735fdbe32e1f92f9fb174c33950bdbb18a2 Mon Sep 17 00:00:00 2001
+From 45d501b07570ddccbf74ed4e2c47253c622b187d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 5 Dec 2026 17:32:14 +0000
-Subject: [PATCH] bcm2835-sdiod: try a failed join again instead of giving up
- (redox-rpi #953)
+Subject: [PATCH 200/204] bcm2835-sdiod: try a failed join again instead of
+ giving up (redox-rpi #953)
 
 An access point that did not answer the first AUTH in time (status 2),
 or dropped the link during the handshake, left the board without network
@@ -157,3 +157,6 @@ index 1b3c1b5..da60e0e 100644
      }
  }
  
+-- 
+2.53.0
+
