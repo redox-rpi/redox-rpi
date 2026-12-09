@@ -1,4 +1,4 @@
-From b61e9db87cf33cbf95de0f0c8d8a03287e692a19 Mon Sep 17 00:00:00 2001
+From ea7f29fbd893319a1339cf22f8b8d255670049ea Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 00:02:56 +0000
 Subject: [PATCH] netstack, dhcpd: ipv6 = "slaac" in /etc/net/config.toml
@@ -15,30 +15,32 @@ dhcpd reads ipv6 from /etc/net/config.toml (redox-rpi #622) and writes
 running for that alone, so ipv4 = "off", ipv6 = "slaac" gives an
 IPv6-only interface. Only eth0 so far, as before (redox-rpi #27).
 ---
- dhcpd/src/main.rs                 | 116 +++++++++++++++++++++++++++---
- netstack/src/link/ethernet.rs     |  41 ++++++++++-
- netstack/src/link/mod.rs          |   8 +++
- netstack/src/scheme/netcfg/mod.rs |  30 ++++++++
- 4 files changed, 184 insertions(+), 11 deletions(-)
+ dhcpd/src/main.rs                 | 132 +++++++++++++++++++++++++++---
+ netstack/src/link/ethernet.rs     |  41 +++++++++-
+ netstack/src/link/mod.rs          |   8 ++
+ netstack/src/scheme/netcfg/mod.rs |  30 +++++++
+ 4 files changed, 197 insertions(+), 14 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 3c125382..2348028f 100644
+index ae1f8eb..3978298 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
-@@ -438,9 +438,9 @@ struct NetConfig {
+@@ -555,10 +555,10 @@ struct NetConfig {
      interface: BTreeMap<String, IfaceConfig>,
  }
  
 -/// One `[interface.<name>]` section. The IPv6 key is part of the format
 -/// already; dhcpd uses `boards`, `ipv4` and, with `ipv4 = "static"`,
--/// `address`, `router` and `dns`.
+-/// `address`, `router` and `dns`. `wifi`, `ssid` and `psk` are the Wi-Fi
+-/// driver's (redox-rpi #927): dhcpd only accepts them and checks `wifi`.
 +/// One `[interface.<name>]` section. dhcpd uses `boards`, `ipv4` and,
 +/// with `ipv4 = "static"`, `address`, `router` and `dns`; `ipv6` it hands
-+/// to netstack (see [`ipv6_ifaces`]).
++/// to netstack (see [`ipv6_ifaces`]). `wifi`, `ssid` and `psk` are the
++/// Wi-Fi driver's (redox-rpi #927): dhcpd only accepts them and checks `wifi`.
  #[derive(Deserialize)]
  #[serde(deny_unknown_fields)]
  #[allow(dead_code)]
-@@ -450,7 +450,7 @@ struct IfaceConfig {
+@@ -568,7 +568,7 @@ struct IfaceConfig {
      /// `dhcp`, `static` or `off`.
      #[serde(default = "off")]
      ipv4: String,
@@ -47,14 +49,14 @@ index 3c125382..2348028f 100644
      #[serde(default = "off")]
      ipv6: String,
      address: Option<String>,
-@@ -580,6 +580,66 @@ fn parse_start(text: &str, board: &[String]) -> BTreeMap<String, Start> {
-         .collect()
+@@ -734,6 +734,66 @@ fn parse_config(text: &str, board: &[String]) -> Result<BTreeMap<String, Start>,
+         .collect())
  }
  
 +/// The interfaces the configuration starts IPv6 on (`ipv6 = "slaac"`), for
 +/// this board. netstack runs SLAAC itself once dhcpd writes `slaac` to
 +/// `ifaces/<name>/ipv6`; until then the interface has no IPv6. Errors in
-+/// the file were reported by [`start_ifaces`] already.
++/// the file were reported by [`read_setup`] already.
 +fn ipv6_ifaces() -> BTreeSet<String> {
 +    let text = std::fs::read_to_string(CONFIG).unwrap_or_default();
 +    parse_ipv6(&text, &board_names())
@@ -114,15 +116,19 @@ index 3c125382..2348028f 100644
  /// How long one DHCP exchange waits for each reply.
  const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
  /// How often the interface list is read.
-@@ -789,13 +849,14 @@ impl Events {
- ///
- /// An interface with a fixed address gets it as soon as it appears and
- /// keeps it when the link goes down.
--fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
-+fn watch(verbose: bool, wanted: BTreeMap<String, Start>, ipv6: BTreeSet<String>) -> ! {
+@@ -1020,8 +1080,9 @@ impl Events {
+ /// On `reload` from the control scheme (#956) dhcpd reads the file again.
+ /// An interface whose setting changed loses its address and routes (one
+ /// line), then starts over with the new setting; the others go on. A file
+-/// that does not parse leaves the setup in use.
+-fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>) -> ! {
++/// that does not parse leaves the setup in use. IPv6 follows the file too:
++/// an interface no longer set to `slaac` gets `off`, a new one `slaac`.
++fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<String>) -> ! {
      let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
      let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
-     let mut links: BTreeMap<String, bool> = BTreeMap::new();
+     let mut renewals: BTreeMap<String, Renewal> = BTreeMap::new();
+@@ -1029,6 +1090,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>) -> ! {
      let mut default: Option<(String, Lease)> = None;
      let mut failed: BTreeSet<String> = BTreeSet::new();
      let mut status: BTreeMap<String, String> = BTreeMap::new();
@@ -130,34 +136,50 @@ index 3c125382..2348028f 100644
      let mut events = match Events::new() {
          Ok(events) => events,
          Err(err) => {
-@@ -805,6 +866,7 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
-     };
-     loop {
+@@ -1066,9 +1128,20 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>) -> ! {
+                     println!("DHCP: reload, new setting for {}", changed.join(", "));
+                 }
+                 wanted = new;
++                let new_ipv6 = ipv6_ifaces();
++                let gone: Vec<String> = ipv6_on.iter().filter(|name| !new_ipv6.contains(*name)).cloned().collect();
++                for iface in gone {
++                    ipv6_on.remove(&iface);
++                    match set_iface_cfg_value(&iface, "ipv6", "off") {
++                        Ok(()) => println!("DHCP: reload, IPv6 off on {iface}"),
++                        Err(err) => eprintln!("dhcpd: {err}"),
++                    }
++                }
++                ipv6 = new_ipv6;
+             }
+         }
          let mut ifaces = list_ifaces();
 +        start_ipv6(&ifaces, &ipv6, &mut ipv6_on, &mut failed);
          ifaces.retain(|name| wanted.contains_key(name));
          ifaces.sort_by_key(|name| iface_order(name));
          for iface in ifaces {
-@@ -924,13 +986,14 @@ fn main() {
+@@ -1247,16 +1320,16 @@ fn main() {
          return;
      }
  
 -    // Only the interfaces /etc/net/config.toml asks DHCP or a fixed address
--    // for; none: done, silently (the minimal card has no file, #622).
+-    // for. No file: done, silently (the minimal card, #622). With a file
+-    // dhcpd stays even when it starts nothing, so net-setup can reload it
+-    // (#956).
 +    // Only the interfaces /etc/net/config.toml asks DHCP, a fixed address
-+    // or IPv6 for; none: done, silently (the minimal card has no file, #622).
-     let wanted = start_ifaces();
--    if wanted.is_empty() {
-+    let ipv6 = ipv6_ifaces();
-+    if wanted.is_empty() && ipv6.is_empty() {
-         return;
-     }
++    // or IPv6 for. No file: done, silently (the minimal card, #622). With a
++    // file dhcpd stays even when it starts nothing, so net-setup can reload
++    // it (#956).
+     let wanted = match read_setup() {
+         Setup::NoFile => return,
+         Setup::Broken => BTreeMap::new(),
+         Setup::Read(wanted) => wanted,
+     };
 -    watch(verbose, wanted)
-+    watch(verbose, wanted, ipv6)
++    watch(verbose, wanted, ipv6_ifaces())
  }
  
  #[cfg(test)]
-@@ -1077,4 +1140,39 @@ ipv6 = "slaac"
+@@ -1449,4 +1522,39 @@ ipv6 = "slaac"
          assert_eq!(mac, MacAddr::from_str(&mac.to_string()));
          assert_eq!(empty_mac, MacAddr::from_str(&empty_mac.to_string()));
      }
@@ -198,7 +220,7 @@ index 3c125382..2348028f 100644
 +    }
  }
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 014b6427..ad2fde9a 100644
+index 014b642..ad2fde9 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -42,6 +42,9 @@ const EMPTY_MAC: EthernetAddress = EthernetAddress([0; 6]);
@@ -319,7 +341,7 @@ index 014b6427..ad2fde9a 100644
  
  #[cfg(test)]
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index 3edd0981..2da706a5 100644
+index 3edd098..2da706a 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -50,6 +50,14 @@ pub trait LinkDevice {
@@ -338,7 +360,7 @@ index 3edd0981..2da706a5 100644
      fn set_multicast(&mut self, _groups: &[IpAddress]) {}
  
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 6bfd2e27..a9dfdec0 100644
+index 6bfd2e2..a9dfdec 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -253,6 +253,36 @@ fn mk_iface_node(

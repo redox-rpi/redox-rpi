@@ -135,6 +135,9 @@ the IPv6 addresses and routes, `echo slaac > …` starts SLAAC again.
 
 dhcpd reads the file when it starts and on `reload` (#956). On reload, a
 file that does not parse leaves the setup in use (one line).
+The `ipv6` key follows the file on reload too: an interface no longer set
+to `slaac` gets `off` (its IPv6 addresses and routes go), a new one
+starts SLAAC.
 
 ## Defaults
 
