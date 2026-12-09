@@ -93,7 +93,7 @@ Wi-Fi or compiler.
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`ipv6`](../patches/experiments/ipv6/) | B L P | `multicast` | IPv6 addresses, neighbor discovery, SLAAC |
+| [`ipv6`](../patches/experiments/ipv6/) | P | – | patches are default; adds only `net6` |
 | [`multicast`](../patches/experiments/multicast/) | P | – | patches are default; adds only the test tool `mcast` |
 | [`mdns`](../patches/experiments/mdns/) | P | – | mDNS responder, `redox-rpi.local` |
 | [`sshd`](../patches/experiments/sshd/) | B L P | – | OpenSSH server instead of devshd |
