@@ -10,6 +10,7 @@ template = "custom"
 script = """
 cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
 chmod 755 "${COOKBOOK_STAGE}/usr/bin/"desktop*
+chmod 644 "${COOKBOOK_STAGE}/etc/motd" "${COOKBOOK_STAGE}/usr/share/desktop/info.txt" "${COOKBOOK_STAGE}/usr/share/ui/apps/"*
 # The launcher opens a terminal with Super-T and asks for cosmic-term,
 # which is large (iced) and not part of this desktop: give it orbterm.
 ln -sfv orbterm "${COOKBOOK_STAGE}/usr/bin/cosmic-term"
