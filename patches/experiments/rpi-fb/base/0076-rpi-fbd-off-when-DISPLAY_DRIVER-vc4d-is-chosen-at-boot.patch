@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 6 Dec 2026 15:00:00 +0000
+Subject: [PATCH] rpi-fbd: off when DISPLAY_DRIVER=vc4d is chosen at boot
+
+redox-rpi#967: images ship rpi-fbd and vc4d, and a key in cmdline.txt
+picks one at boot. rpi-fbd reads it like its RPI_FB settings (the
+environment, else the firmware's command line), since it starts from
+the initfs, before /etc is there. DISPLAY_DRIVER=vc4d: rpi-fbd ends at
+once and vesad keeps the boot framebuffer until vc4d starts. Unset or
+rpi-fb: as before. Another value: as before, with a log line. The
+initfs unit passes DISPLAY_DRIVER on, so a key set in the bootloader's
+environment counts too (pi-tests Test 909).
+---
+ drivers/graphics/rpi-fbd/src/main.rs | 13 +++++++++++++
+ init.initfs.d/40_rpi-fbd.service     |  1 +
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -170,6 +170,19 @@
+         daemon.ready();
+         std::process::exit(0);
+     }
++    // The display driver chosen at boot (redox-rpi#967): DISPLAY_DRIVER=vc4d
++    // in cmdline.txt leaves the display to vc4d, which starts later from the
++    // root filesystem; vesad shows the boot framebuffer until then. Unset or
++    // rpi-fb: this driver. Anything else: this driver, with a log line.
++    match setting("DISPLAY_DRIVER").as_deref() {
++        Some("vc4d") => {
++            println!("rpi-fbd: off (DISPLAY_DRIVER=vc4d)");
++            daemon.ready();
++            std::process::exit(0);
++        }
++        None | Some("") | Some("rpi-fb") => {}
++        Some(other) => println!("rpi-fbd: DISPLAY_DRIVER={other} is unknown, rpi-fbd drives the display"),
++    }
+     let requested = parse_size(&rpi_fb);
+ 
+     let firmware = match Firmware::open() {
+diff --git a/init.initfs.d/40_rpi-fbd.service b/init.initfs.d/40_rpi-fbd.service
+--- a/init.initfs.d/40_rpi-fbd.service
++++ b/init.initfs.d/40_rpi-fbd.service
+@@ -19,5 +19,6 @@ inherit_envs = [
+     "RPI_FB_BENCH",
+     "RPI_FB_VSYNC",
+     "QUIET",
++    "DISPLAY_DRIVER",
+ ]
+ type = "notify"
+-- 
+2.54.0
+
