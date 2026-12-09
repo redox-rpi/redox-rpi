@@ -8,10 +8,13 @@ picks one at boot. rpi-fbd reads it like its RPI_FB settings (the
 environment, else the firmware's command line), since it starts from
 the initfs, before /etc is there. DISPLAY_DRIVER=vc4d: rpi-fbd ends at
 once and vesad keeps the boot framebuffer until vc4d starts. Unset or
-rpi-fb: as before. Another value: as before, with a log line.
+rpi-fb: as before. Another value: as before, with a log line. The
+initfs unit passes DISPLAY_DRIVER on, so a key set in the bootloader's
+environment counts too (pi-tests Test 909).
 ---
  drivers/graphics/rpi-fbd/src/main.rs | 13 +++++++++++++
- 1 file changed, 13 insertions(+)
+ init.initfs.d/40_rpi-fbd.service     |  1 +
+ 2 files changed, 14 insertions(+)
 
 diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
 --- a/drivers/graphics/rpi-fbd/src/main.rs
@@ -36,6 +39,16 @@ diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src
      let requested = parse_size(&rpi_fb);
  
      let firmware = match Firmware::open() {
+diff --git a/init.initfs.d/40_rpi-fbd.service b/init.initfs.d/40_rpi-fbd.service
+--- a/init.initfs.d/40_rpi-fbd.service
++++ b/init.initfs.d/40_rpi-fbd.service
+@@ -19,5 +19,6 @@ inherit_envs = [
+     "RPI_FB_BENCH",
+     "RPI_FB_VSYNC",
+     "QUIET",
++    "DISPLAY_DRIVER",
+ ]
+ type = "notify"
 -- 
 2.54.0
 

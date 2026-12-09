@@ -10,10 +10,12 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
 
 - The display driver chosen at boot ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)):
   the image has `rpi-fbd` and `vc4d` (package `vc4d`,
-  [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only the `vc4d`
-  binary from the same vc4d commit as package `ddc`). `rpi-fbd` is the
-  default. To try `vc4d`, add `DISPLAY_DRIVER=vc4d` to `cmdline.txt` (on
-  the card's first partition, or next to the image on the boot server)
+  [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only `vc4d`
+  and its screenshot tool `vc4shot`, from the same vc4d commit as package
+  `ddc`). `rpi-fbd` is the default. To try `vc4d`, add
+  `DISPLAY_DRIVER=vc4d` to `cmdline.txt` (on the card's first partition,
+  or next to the image on the boot server) or to the boot environment
+  (`e` in the Redox bootloader)
   and reboot; remove it (or set `DISPLAY_DRIVER=rpi-fb`) to go back.
   `rpi-fbd` reads the key from the environment or the firmware's command
   line ([`0076`](base/0076-rpi-fbd-off-when-DISPLAY_DRIVER-vc4d-is-chosen-at-boot.patch))
