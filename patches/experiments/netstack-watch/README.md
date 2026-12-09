@@ -43,9 +43,8 @@ diagnostic, not a fix.
 images have it until #92 and #217 are caught. Releases (`--release`) never
 do: the `test-only` file here makes `--release` refuse it, and
 `scripts/publish-pkg-repo.sh` refuses to publish from a build that has it.
-`--no-test-experiments` leaves it out, for benchmark and A/B rows. It does
-not go with `ipv6` (`conflicts`), which rewrites the same receive loop; with
-`ipv6` the build leaves it out and says so.
+`--no-test-experiments` leaves it out, for benchmark and A/B rows. Its receive
+loop hook sits on top of the IPv6 default patches (base `0207`, #27).
 
 By hand: `--experiment netstack-watch`; for the Pi with `dwc2d-netstats`,
 `usb-hub-drop`, `dwc2d-restart` (is `dwc2d` still running?) and `timesync`
