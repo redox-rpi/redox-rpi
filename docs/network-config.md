@@ -64,7 +64,8 @@ off, so the join gets an address (#952). A static address stays.
 
 A change takes effect at once, without a reboot (#956). After writing
 the file, `net-setup` asks dhcpd and the Wi-Fi driver to read it again
-(`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`), waits until the
+(`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`; reading the file
+starts the reload, opening it alone does not, #1004), waits until the
 change has taken effect (at most 15 s, 45 s when Wi-Fi comes on) and
 prints the new state. It does that also when the file already says
 what was asked, since the running setup may not follow it yet (after
