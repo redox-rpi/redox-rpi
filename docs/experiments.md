@@ -25,10 +25,16 @@ State: main after v0.8.0 (2026-12-09), 119 experiments.
 | F | RedoxFS patches | no, needs a new card |
 | P | packages, recipes or files only (`config.toml`, `recipes/`) | yes, once the packages are in a repository ([packages.md](packages.md)) |
 
-**Needs**: experiments that must be given before it, in this order. Three
-experiments have a `needs` file that `check-patches.sh` and CI read
-(`homesync`, `netdiag`, `v3d-power`); `check-patches.sh` also knows
-`dwc2d-restart` and `usb-hub-drop`. All other entries come from the READMEs.
+**Needs**: experiments that must be given before it, in this order. They
+are in the experiment's `needs` file, which holds the whole list in build
+order; the column names the direct ones. `build-image.sh` refuses a build
+where one is missing or comes later and names the fix; `check-patches.sh`
+and CI read the same file (#1018). A test experiment that a chosen one
+needs is put right before it. Text in brackets is not checked: what it is
+usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
+`scripts/check-experiments.py` (CI, every pull request) fails when a
+directory under `patches/experiments/` has no row here or a row names one
+that is gone, and when a `needs` file is incomplete.
 
 **Test only**: has a `test-only` file or is in
 [`config/test-experiments.conf`](../config/test-experiments.conf);
@@ -44,13 +50,13 @@ order:
 |---|---|---|---|
 | [`timesync`](../patches/experiments/timesync/) | – | – | nothing any more: default since v0.8.0, kept as option |
 | [`rpi-fb`](../patches/experiments/rpi-fb/) | K B P | – | display through the Pi firmware (`rpi-fbd`), text console on HDMI |
-| [`orbital`](../patches/experiments/orbital/) | P | `rpi-fb` | Orbital, orbterm, launcher |
+| [`orbital`](../patches/experiments/orbital/) | P | – (a display: `rpi-fb` or `vc4d`) | Orbital, orbterm, launcher |
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
-| [`desktop`](../patches/experiments/desktop/) | P | `rpi-fb` `orbital` `orbital-apps` `cosmic-apps-source` | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
-| [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | `sound` | nothing any more: part of `sound`, kept as option |
+| [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | – | nothing any more: part of `sound`, kept as option |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
 
 A card built with `--release-netboot` and none of these has the text
@@ -64,10 +70,10 @@ Wi-Fi or compiler.
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
 | [`quiet-boot`](../patches/experiments/quiet-boot/) | K B P | – | HDMI shows only the login, no boot messages |
-| [`vc4d`](../patches/experiments/vc4d/) | K B P | `pi400` | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
-| [`gamepad-test`](../patches/experiments/gamepad-test/) | P | desktop experiments | a window that shows a gamepad live |
-| [`tuxtype`](../patches/experiments/tuxtype/) | P | `rpi-fb` `orbital` `desktop` `sound` | Tux Typing with German lessons |
-| [`pointer-bench`](../patches/experiments/pointer-bench/) | P | `cputop` `orbital`, `rpi-fb` or `vc4d` | measures pointer and window moves |
+| [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
+| [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
+| [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
+| [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 
 ### Pi 400 and V3D
 
@@ -78,7 +84,7 @@ Wi-Fi or compiler.
 | [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
-| [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` `scanf-pipe` | OpenGL ES through Mesa's v3d driver |
+| [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
 | [`sdl2-gles`](../patches/experiments/sdl2-gles/) | P | `mesa-v3d` `orbital-apps` | SDL2 with OpenGL ES |
 | [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` | V3D renders into the display buffer; test only |
 | [`orbital-gl`](../patches/experiments/orbital-gl/) | P | `v3d-prime` and its needs | Orbital composites with OpenGL ES; test only |
@@ -87,7 +93,7 @@ Wi-Fi or compiler.
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`ipv6`](../patches/experiments/ipv6/) | B L P | `multicast` | IPv6 addresses, neighbor discovery, SLAAC |
+| [`ipv6`](../patches/experiments/ipv6/) | P | – | patches are default; adds only `net6` |
 | [`multicast`](../patches/experiments/multicast/) | P | – | patches are default; adds only the test tool `mcast` |
 | [`mdns`](../patches/experiments/mdns/) | P | – | mDNS responder, `redox-rpi.local` |
 | [`sshd`](../patches/experiments/sshd/) | B L P | – | OpenSSH server instead of devshd |
@@ -96,7 +102,9 @@ Wi-Fi or compiler.
 | [`dwc2d-netstats`](../patches/experiments/dwc2d-netstats/) | B | – | network adapter counters (diagnosis) |
 | [`netstack-watch`](../patches/experiments/netstack-watch/) | B | – | watchdog for a stuck netstack; test only |
 | [`netdiag`](../patches/experiments/netdiag/) | B P | `dwc2d-netstats` `netstack-watch` | `netdiag`: driver or netstack? |
-| [`late-dhcp`](../patches/experiments/late-dhcp/) | P | `timesync` | starts dhcpd 90 s late; test |
+| [`genet-coalesce`](../patches/experiments/genet-coalesce/) | B | `pi400` | fewer interrupts from the Pi 400 Ethernet (`bcmgenetd`) |
+| [`genet-stats`](../patches/experiments/genet-stats/) | B | `pi400` `netdiag` | Pi 400 Ethernet counters in `/scheme/network.genet/stats` |
+| [`late-dhcp`](../patches/experiments/late-dhcp/) | P | – | starts dhcpd 90 s late; test |
 
 ### Tools and services
 
@@ -108,7 +116,7 @@ Wi-Fi or compiler.
 | [`welcome`](../patches/experiments/welcome/) | B P | – | first-boot setup |
 | [`bugreport`](../patches/experiments/bugreport/) | P | – | bug report file from inside the image (release variant) |
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
-| [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timesync` | backs up the home directory over SSH |
+| [`homesync`](../patches/experiments/homesync/) | P | `sshd` | backs up the home directory over SSH |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |
@@ -139,7 +147,7 @@ Wi-Fi or compiler.
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
 | [`futex-wait-lock`](../patches/experiments/futex-wait-lock/) | K | – | no lost futex wakeups (upstream backport) |
 | [`redoxfs-truncate`](../patches/experiments/redoxfs-truncate/) | F | – | frees all blocks of a removed file |
-| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | check needs `tcc` | scanf keeps its look-ahead character on a pipe |
+| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
