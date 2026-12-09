@@ -11,10 +11,21 @@ scripts/build-image.sh --experiment wifi            # Pi 3B+
 scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
 ```
 
-- base `0110`: `rpi-firmwared` gets `/scheme/rpi-firmware/wifi_power`, the
+Since #915 the code is in the default base patches `0187`-`0205` (they
+were this experiment's `0110`-`0186`; the old number is in each patch's
+history). Base builds neither the driver nor its service, so an image
+without Wi-Fi has only the source of `bcm2835-sdiod`, plus the dhcpd
+changes (`0198`, `0202`, `0204`) and `wifi_power` (`0187`). The driver,
+its init service and the dependencies come in the package `wifi`
+(`recipes/other/wifi/`, built from base's source with `same_as`):
+`pkg install wifi` pulls in `wifi-firmware` and `net-setup`. This
+experiment adds that package and the `wlan0` section of
+`/etc/net/config.toml` to the image.
+
+- base `0187`: `rpi-firmwared` gets `/scheme/rpi-firmware/wifi_power`, the
   3B+ chip's WL_REG_ON line on the firmware GPIO expander (pin 129).
-- base `0111`: `bcm2835-sdiod` in `/usr/lib/drivers`, started by
-  `50_bcm2835-sdiod.service`. It refuses to run when GPIO 48-53 are ALT3
+- base `0188`: `bcm2835-sdiod` (installed to `/usr/lib/drivers` and started
+  by `50_bcm2835-sdiod.service`, both from the package `wifi`). It refuses to run when GPIO 48-53 are ALT3
   (SD card on the Arasan), then:
   - switches WL_REG_ON off and on,
   - puts GPIO 34-39 on ALT3 with pull-ups on 35-39,
@@ -23,12 +34,12 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   - enables function 1, requests the ALP clock,
   - reads the ChipCommon chip ID at `0x18000000` with CMD52 (bytes) and
     CMD53 (4 bytes), then again with CMD53 at 25 MHz on 4 data lines.
-- base `0112`: after the chip ID it lists the backplane cores from the
+- base `0189`: after the chip ID it lists the backplane cores from the
   enumeration ROM, holds the ARM, writes firmware and NVRAM, reads both
   back, starts the ARM, waits for the HT clock and function 2, and asks the
   firmware over the SDPCM/BCDC control channel for `ver` and
   `cur_etheraddr`.
-- base `0113`: then it loads the regulatory data (CLM blob), brings the
+- base `0190`: then it loads the regulatory data (CLM blob), brings the
   radio up, scans and lists the networks (channel and dBm; see `0116`).
   With `/etc/net/wifi`:
 
@@ -39,7 +50,7 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
 
   it joins that network, WPA2-PSK through the firmware's own supplicant,
   and waits for `link up` and `WPA2 keys in place`.
-- base `0114`: after the join the driver stays and registers
+- base `0191`: after the join the driver stays and registers
   `network.wlan0`. netstack takes it as `wlan0`, and dhcpd gets a lease on
   it (the image's `/etc/net/config.toml` has `[interface.wlan0]`; the
   default route stays on `eth0` while the cable has a lease). Ethernet
@@ -51,7 +62,7 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
     PBKDF2-HMAC-SHA1 (`psk.rs`, tested with the IEEE 802.11 annex J
     vectors).
   - `/etc/net/wifi` also takes `ssid_hex=` and `psk_hex=`.
-- base `0115`: the Pi Zero 2 W.
+- base `0192`: the Pi Zero 2 W.
   - The board comes from the devicetree. WL_REG_ON is GPIO 41; the chip's
     32.768 kHz sleep clock is GPCLK2 on GPIO 43, which the driver starts
     from the 19.2 MHz oscillator if the firmware did not.
@@ -69,22 +80,22 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
     the 43436 firmware only the chip can tell).
   - `wlan0` reports its link state: up after the join, then as the
     firmware's link events say, so netstack and dhcpd (#777) follow it.
-- base `0116`: the log names no networks. The scan list shows the number
+- base `0193`: the log names no networks. The scan list shows the number
   of networks and each one's channel and dBm; the join prints `joining
   <ssid>`, `link up (<bssid>)` and `joined <ssid>`. `bcm2835-sdiod debug`
   (alone or with `standard` or `fw=<name>`) adds names, BSSIDs and
   security, for a run at home, never for a report.
-- base `0117`: SDPCM superframes (glom channel 3) are split into their
+- base `0194`: SDPCM superframes (glom channel 3) are split into their
   frames; SET_SSID success plus the WPA2 keys count as link up when the
   firmware sends no LINK event.
-- base `0118`: without settings the boot driver keeps the radio up and
+- base `0195`: without settings the boot driver keeps the radio up and
   waits for them instead of exiting (a copy started from a login shell is
   in another namespace, and netstack does not see it).
-- base `0119`: data frames never wait for firmware credit; up to 64 queue
+- base `0196`: data frames never wait for firmware credit; up to 64 queue
   and go out when credit comes.
-- base `0120`: between polls the driver waits on an event queue (scheme
+- base `0197`: between polls the driver waits on an event queue (scheme
   requests or a 2 ms timer of the time scheme), not in `thread::sleep`.
-- base `0121` and `0122`: Wi-Fi is switched in `/etc/net/config.toml`
+- base `0198` and `0199`: Wi-Fi is switched in `/etc/net/config.toml`
   (#927), the network setup file (`docs/network-config.md`):
 
   ```toml
@@ -102,12 +113,12 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   `ssid` it takes `/etc/net/wifi` (`ssid=`, `psk=`, `ssid_hex=`,
   `psk_hex=`; written by `wifi-config.py` over devsh) or waits for either.
   The image's file has mode 600, since it can hold the passphrase.
-- base `0180`: a join the access point does not take (no answer to the
+- base `0200`: a join the access point does not take (no answer to the
   first AUTH, link down or deauth during the handshake, no link in 20 s)
   is tried again (#953): the driver disassociates, waits 5 s, doubling up
   to 60 s, and joins again, without end, logging each try as
   `join failed (…), try N; again in S s`. Setup errors still end it.
-- base `0181`: the control scheme `wifi.wlan0` (#942), for root only:
+- base `0201`: the control scheme `wifi.wlan0` (#942), for root only:
   `status` (`state=waiting|joined`, `network=`, `link=up|down`) and
   `scan`, which scans when opened (about 3 s) and gives one line per
   network name, strongest first: signal in dBm, channel, security and
@@ -118,13 +129,13 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   still names no networks. The control path waits by yielding, not with
   thread::sleep, which does not return in the driver once it serves
   network.wlan0 (Test 831; Test 857 hung on a scan after the join).
-- base `0182`: dhcpd's control scheme `dhcpd` (#956), for root only:
+- base `0202`: dhcpd's control scheme `dhcpd` (#956), for root only:
   opening `reload` makes dhcpd read `/etc/net/config.toml` again; an
   interface whose setting changed loses its address and routes and starts
   over with the new one (`DHCP: reload, new setting for eth0`). `status`
   gives the lines of `/tmp/dhcpd.status`. With a file dhcpd stays even
   when it starts nothing.
-- base `0183`: Wi-Fi on and off without a reboot (#956). With Wi-Fi off
+- base `0203`: Wi-Fi on and off without a reboot (#956). With Wi-Fi off
   the driver stays, the chip without power, and serves `wifi.wlan0`
   (`state=off`). `reload` there reads `[interface.wlan0]` again: off
   leaves the network and powers the chip down, on powers it up and
@@ -135,12 +146,12 @@ scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
   after the first join, its link down while not joined. `net-setup`
   reloads dhcpd and the driver after every change and prints the new
   state.
-- base `0184`: dhcpd sends Discover and Request again when no answer
+- base `0204`: dhcpd sends Discover and Request again when no answer
   comes: after 1 s, then 2 s, then every 4 s, within the 5 s an exchange
   may take (#973). The first Discover after a Wi-Fi join is often lost;
   with one 5 s wait `net-setup wifi on` took 14 s instead of 7 s in 2 of 3
   runs (Test 879).
-- base `0186`: a join that receives no frame at all in 30 s is left and
+- base `0205`: a join that receives no frame at all in 30 s is left and
   done again, once per join (#954). In Test 850 a join after a first
   AUTH with status 2 logged `WPA2 keys in place`, but no DHCP answer
   came and the access point dropped the link a minute later. A working

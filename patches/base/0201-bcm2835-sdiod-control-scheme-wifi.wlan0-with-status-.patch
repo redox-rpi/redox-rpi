@@ -1,8 +1,8 @@
-From 71967963817d62a93eb66d04348f735dbc73987d Mon Sep 17 00:00:00 2001
+From d5f7c6628817a61279076536172d3ebdebdbc963 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 5 Dec 2026 20:39:01 +0000
-Subject: [PATCH] bcm2835-sdiod: control scheme wifi.wlan0 with status and scan
- (redox-rpi #942)
+Subject: [PATCH 201/204] bcm2835-sdiod: control scheme wifi.wlan0 with status
+ and scan (redox-rpi #942)
 
 net-setup could only take a network name typed by hand. The driver now
 registers wifi.wlan0 next to network.wlan0: `status` (state, network,
@@ -558,3 +558,6 @@ index 0000000..d3fddb1
 +        assert_eq!(scan_text(&list), "-50\t6\topen\tCafe\n-60\t6\twpa2\tLab net\n-80\t6\twpa\ttab here\n");
 +    }
 +}
+-- 
+2.53.0
+

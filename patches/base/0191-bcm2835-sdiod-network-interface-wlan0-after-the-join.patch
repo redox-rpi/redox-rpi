@@ -1,7 +1,7 @@
-From 8474607b3b13ee4b72450c365f132d8e5c9d4b97 Mon Sep 17 00:00:00 2001
+From a036e4aa3860251b61075e59897223bb9af850b9 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 13:23:28 +0100
-Subject: [PATCH 114/115] bcm2835-sdiod: network interface wlan0 after the
+Subject: [PATCH 191/204] bcm2835-sdiod: network interface wlan0 after the
  join, PMK from the passphrase
 
 After a join the driver stays and registers network.wlan0, which netstack
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/net/bcm2835-sdiod/src/psk.rs
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index edd284ae..b6b16cf2 100644
+index edd284a..b6b16cf 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -1,12 +1,15 @@
@@ -48,7 +48,7 @@ index edd284ae..b6b16cf2 100644
  [lints]
  workspace = true
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 0a0a8c8c..0f3bf646 100644
+index 0a0a8c8..0f3bf64 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -11,8 +11,9 @@
@@ -100,7 +100,7 @@ index 0a0a8c8c..0f3bf646 100644
      }
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
 new file mode 100644
-index 00000000..1078b547
+index 0000000..1078b54
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -0,0 +1,137 @@
@@ -243,7 +243,7 @@ index 00000000..1078b547
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/psk.rs b/drivers/net/bcm2835-sdiod/src/psk.rs
 new file mode 100644
-index 00000000..c49526de
+index 0000000..c49526d
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/psk.rs
 @@ -0,0 +1,164 @@
@@ -412,7 +412,7 @@ index 00000000..c49526de
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index fd51eded..72947188 100644
+index fd51ede..7294718 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -6,6 +6,7 @@ use std::time::Duration;
@@ -525,7 +525,7 @@ index fd51eded..72947188 100644
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 60974779..349793cc 100644
+index 6097477..349793c 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -55,6 +55,9 @@ const F2_ADDR: u32 = 0x8000;

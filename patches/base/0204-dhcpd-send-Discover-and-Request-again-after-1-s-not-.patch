@@ -1,8 +1,8 @@
-From 7e5a71dd7a55016421e6c7b4f23864991b426627 Mon Sep 17 00:00:00 2001
+From 33809066493614eaec117c894b0bf22408e7c0ac Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 7 Dec 2026 19:36:44 +0000
-Subject: [PATCH] dhcpd: send Discover and Request again after 1 s, not one 5 s
- wait (redox-rpi #973)
+Subject: [PATCH 204/204] dhcpd: send Discover and Request again after 1 s, not
+ one 5 s wait (redox-rpi #973)
 
 ---
  Cargo.lock        |  5 ++++
