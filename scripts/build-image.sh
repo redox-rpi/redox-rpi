@@ -146,9 +146,39 @@ if [ -z "$release" ] && [ "$test_experiments" = 1 ]; then
             echo "test experiment $exp left out: it conflicts with $c" >&2
             continue
         fi
-        experiments+=("$exp")
+        # One that a chosen experiment needs goes right before it (netdiag
+        # needs netstack-watch), the others at the end.
+        placed=0
+        for i in "${!experiments[@]}"; do
+            if grep -qx "$exp" "$ROOT/patches/experiments/${experiments[$i]}/needs" 2>/dev/null; then
+                experiments=("${experiments[@]:0:$i}" "$exp" "${experiments[@]:$i}")
+                placed=1
+                break
+            fi
+        done
+        [ "$placed" = 1 ] || experiments+=("$exp")
     done < "$ROOT/config/test-experiments.conf"
 fi
+# An experiment's needs file lists the experiments it applies on top of, in
+# build order (#1018; docs/experiments.md). They must be given, and before it.
+for i in "${!experiments[@]}"; do
+    exp="${experiments[$i]}"
+    [ -f "$ROOT/patches/experiments/$exp/needs" ] || continue
+    for dep in $(sed 's/#.*//' "$ROOT/patches/experiments/$exp/needs"); do
+        found=""
+        for j in "${!experiments[@]}"; do
+            [ "${experiments[$j]}" = "$dep" ] && found="$j"
+        done
+        if [ -z "$found" ]; then
+            echo "experiment $exp needs $dep: add --experiment $dep before --experiment $exp (patches/experiments/$exp/needs: $(sed 's/#.*//' "$ROOT/patches/experiments/$exp/needs" | xargs))" >&2
+            exit 1
+        fi
+        if [ "$found" -gt "$i" ]; then
+            echo "experiment $exp needs $dep first: give --experiment $dep before --experiment $exp" >&2
+            exit 1
+        fi
+    done
+done
 for exp in "${experiments[@]}"; do
     if c="$(conflict_of "$exp")"; then
         echo "experiments $exp and $c do not go together" >&2
