@@ -4,6 +4,11 @@
 # @BUILD_SERVER@ is the build server's address; scripts/build-image.sh
 # fills it in from REDOX_BUILD_SERVER (scripts/lab-env.sh) and records it
 # in the manifest.
+[packages]
+# Built from source, with patches/pkgutils/: pkg also reads a flat
+# repository, the assets of a GitHub release (a "flat <url>" line, #1020).
+pkgutils = "source"
+
 [[files]]
 path = "/etc/pkg.d/40_redox-rpi"
 data = """

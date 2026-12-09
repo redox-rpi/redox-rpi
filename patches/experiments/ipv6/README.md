@@ -2,7 +2,7 @@
 
 [#27](https://github.com/redox-rpi/redox-rpi/issues/27) (IPv6, needed
 for Matter). **Default patches since step 2 of #27:** base `0207`–`0212`
-and relibc `0031`–`0032` are in every image. The experiment `ipv6` now
+and relibc `0031`–`0033` are in every image. The experiment `ipv6` now
 adds only the `net6` test tool; the QEMU test and `udp-echo.py` stay
 here. Before, the patches were this experiment's base `0025`–`0030` and
 relibc `0002`–`0003` (Pi tests 85, 210, 818).
@@ -66,12 +66,16 @@ Step 3, base `0208`–`0209` and relibc `0031`, so programs can use IPv6:
   applied only to plain reads and writes; `recvfrom` with an address (as
   std's `recv_from` does) is a `recvmsg` call and waited forever. That is
   an upstream bug, not IPv6 specific.
-- **IPv6 multicast for programs** (step 4, base `0170`, relibc `0032`):
+- **IPv6 multicast for programs** (step 4, base `0210`, relibc `0032`):
   `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` join groups on the interface,
   counted like the IPv4 ones, and smoltcp sends the MLDv2 reports. relibc
   passes `IPPROTO_IPV6` options to netstack like `IPPROTO_IP`; netstack
   accepts and ignores the others (`IPV6_V6ONLY`, `IPV6_MULTICAST_HOPS`,
   ...). Tested through `mdnsd` on branch `mdns6`.
+- **getnameinfo for IPv6** (relibc `0033`, #1007): relibc took only
+  `sockaddr_in`, so sshd dropped every IPv6 connection. It now takes
+  `AF_INET6` too, numeric (`%<scope id>` for link-local), and an IPv4
+  address without a PTR name falls back to the numeric form.
 - `udp-echo.py`: UDP echo on the build host for the Pi test
   (`net6 udp [<host>]:7777 hello`).
 - `tools/net6`: `net6 resolve <name>`, `net6 udp <[addr]:port> <text>`,

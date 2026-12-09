@@ -60,8 +60,11 @@ names; the app's Rename button gives them names of one's own, kept in
 them for all users). `desktop` typed on the console starts Orbital and its
 apps as root, so there the names go to `/home/root/.config/`. The monitor needs DDC/CI switched on in its menu. On
 the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`), which
-takes the DDC bus from the firmware. `VC4D_DDCCI=off` leaves the scheme
-out.
+takes the DDC bus from the firmware. The experiment does not ship that
+file and has no `ddcd` (that comes with the rpi-fb experiment), so on a
+Pi 4 or 400 without it there is no `/scheme/ddc` at all and `ddc` gets
+`ENODEV`, for root as well (pi-tests Test 891). `VC4D_DDCCI=off` leaves the
+scheme out.
 
 `desktop-check.py` checks the console and Orbital on vc4d without a person,
 in QEMU or on a Pi over devsh.
