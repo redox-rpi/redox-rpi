@@ -51,53 +51,23 @@
   `0024` reworked so it applies to the newest upstream base too, where
   upstream's own getty fix still stalls the output
   (`docs/upstream/rebase.md`).
+- Kernel `0013` ([#108](https://github.com/redox-rpi/redox-rpi/issues/108)): a process whose last thread calls
+  `pthread_exit` exits with 0 again, not SIGKILL; the #31 leak fix stays.
+- Kernel `0052` and `0053` ([#207](https://github.com/redox-rpi/redox-rpi/issues/207)): the context switch handles TLB
+  shootdowns while it waits for a lock, and every lock wait backs off. The
+  chaos test's `threads` round no longer freezes the Pi.
+- Chaos test ([#196](https://github.com/redox-rpi/redox-rpi/issues/196)): fault injection on the Pi (`tools/chaos`) and from
+  the build host (`scripts/chaos-host.py`), see [chaos.md](chaos.md).
+  First finding: [#205](https://github.com/redox-rpi/redox-rpi/issues/205), signals from `kill()` that never reached a
+  process looping on a pipe read.
+- Kernel `0010` ([#158](https://github.com/redox-rpi/redox-rpi/issues/158)): a blocking pipe write waits until every byte
+  is in, so `dd bs=1M … | cmd` passes whole blocks.
+- Kernel `0012` ([#157](https://github.com/redox-rpi/redox-rpi/issues/157)): a context's virtual time stays at most one
+  slice ahead of the run queue it joins; long downloads no longer stall.
+- devshd ([#11](https://github.com/redox-rpi/redox-rpi/issues/11)): a session whose client drops without `exit` is hung
+  up, so no `login` or shell is left behind.
 
 ## In progress
-
-- [#207](https://github.com/redox-rpi/redox-rpi/issues/207) (branch `tlb-switch-shootdown`): the chaos test's `threads`
-  round froze the whole Pi (test 237) and QEMU. The context switch waited
-  for a context lock with interrupts masked and without handling TLB
-  shootdowns (`RwLock::write_arc`), while the CPU holding the lock waited
-  for its shootdown acknowledgement. Kernel `0052` (default, PR #209)
-  handles shootdowns in that wait. QEMU: 600 `threads`
-  rounds pass; without it the first one freezes. On the Pi it froze
-  again, more rarely, in tests 238 and 240 (once in 7 runs). Test 241 ran
-  1360 rounds without a freeze, so #207 stays open for that.
-  Without the watches it froze again (row 379, 2 in 3 loops): likely a
-  livelock on spin's RwLock word. Kernel `0053` (PR #209) adds backoff to
-  every lock wait and shootdown handling to `upgrade()`; Pi row 384.
-  Experiment `kernel-tlb-debug` (debug only) prints each CPU's shootdown state and lock
-  waits longer than 3 s.
-  Upstream note in [docs/upstream/kernel.md](../upstream/kernel.md).
-
-- [#196](https://github.com/redox-rpi/redox-rpi/issues/196) chaos test (branch `chaos-test`): fault injection on
-  the Pi (`tools/chaos`, in C) and from the build host
-  (`scripts/chaos-host.py`), see [chaos.md](chaos.md). First finding:
-  [#205](https://github.com/redox-rpi/redox-rpi/issues/205), signals that never arrive.
-
-- [#158](https://github.com/redox-rpi/redox-rpi/issues/158) (PR #160, branch
-  `pipe-write-all`): a blocking pipe write returned after 64 KiB, and
-  uutils `dd` does not retry short writes, so `dd bs=1M … | cmd` passed on
-  64 KiB of each block (Pi test 177). Kernel `0010` makes the write wait
-  until every byte is in. QEMU and Pi test 180: `dd bs=1M count=16 |`
-  passes all 16 MiB, checksums match. Upstream notes in
-  [docs/upstream/kernel.md](../upstream/kernel.md).
-
-- [#157](https://github.com/redox-rpi/redox-rpi/issues/157) (branch `t157-vtime-pr`, PR #168): long downloads stalled because the
-  scheduler's virtual time ran away and wrapped past `u64::MAX`; a runnable
-  context then stayed queued and was never picked. Kernel patch `0012` caps
-  a context's virtual time at one slice ahead of the run queue it joins.
-  Pi test 189: no wrap in 6 downloads. Found with experiment `pi-heartbeat`
-  (tests 179–188). Upstream note in
-  [docs/upstream/kernel.md](../upstream/kernel.md).
-
-- [#11](https://github.com/redox-rpi/redox-rpi/issues/11) (branch
-  `devshd-hangup`): devshd kept `login` and the shell running when a client
-  closed the connection without `exit`, two threads each, so every dropped
-  devsh call left a session behind. devshd now hangs up such a session
-  (SIGHUP to the terminal's foreground group, then SIGKILL). QEMU: 6
-  dropped sessions leave nothing; real Pi (#21): 13 dropped sessions
-  leave nothing. Ready to merge.
 
 - [#3](https://github.com/redox-rpi/redox-rpi/issues/3) (v0.4.0, branch `t3-icache`): nothing cleaned the data
   cache and invalidated the instruction cache after user code was loaded.
@@ -106,8 +76,8 @@
   faults that copy a frame (`0002`). **Pi test 162: the gap is real.**
   Without it, the new stress test `icachetest` ran stale code in about a
   third of the rounds on a fresh page and half on a reused one; with it,
-  0 on both boots, 0 of 1000 failed starts and no measurable cost. Pull
-  request #148; upstream note in `docs/upstream/kernel.md`. Found on the way: RedoxFS maps the old data of a freed disk block
+  0 on both boots, 0 of 1000 failed starts and no measurable cost. PR #153
+  makes them default kernel `0068` and `0069`; upstream note in `docs/upstream/kernel.md`. Found on the way: RedoxFS maps the old data of a freed disk block
   (a file deleted or truncated, then a new one written), in QEMU too.
 
 - [#55](https://github.com/redox-rpi/redox-rpi/issues/55) (v0.7.0, branch `pty-sigint`): a Ctrl-C while a

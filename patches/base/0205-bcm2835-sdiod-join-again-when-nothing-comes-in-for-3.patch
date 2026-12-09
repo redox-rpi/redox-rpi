@@ -1,0 +1,100 @@
+From 565a1bf832182613842c7ae9dcc5a852eec54b16 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 7 Dec 2026 21:26:26 +0000
+Subject: [PATCH] bcm2835-sdiod: join again when nothing comes in for 30 s
+ after a join (redox-rpi #954)
+
+---
+ drivers/net/bcm2835-sdiod/src/netif.rs | 41 ++++++++++++++++++++++++--
+ 1 file changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 8aaa556..656fd3d 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -61,6 +61,11 @@ const RETRY_FIRST: Duration = Duration::from_secs(5);
+ const RETRY_MAX: Duration = Duration::from_secs(60);
+ /// How often the frame counters are logged, when they changed.
+ const STATS_EVERY: Duration = Duration::from_secs(60);
++/// A join that receives no frame at all in this time is done again
++/// (#954). A working network sends at least the DHCP offer and some
++/// broadcasts; in Test 850 a join after a first AUTH with status 2 got no
++/// DHCP answer, and the access point dropped it a minute later.
++const QUIET_REJOIN: Duration = Duration::from_secs(30);
+ 
+ /// A CLOCK_MONOTONIC timer of the time scheme, armed for one deadline.
+ struct Timer(File);
+@@ -241,7 +246,14 @@ enum State {
+         error: Option<String>,
+         watch: Option<JoinWatch>,
+     },
+-    Joined { settings: Settings },
++    Joined {
++        settings: Settings,
++        /// When the join was done and the received-frame count then; until
++        /// `checked`, a join that receives nothing is tried again (#954).
++        since: Instant,
++        rx_then: u64,
++        checked: bool,
++    },
+ }
+ 
+ impl State {
+@@ -419,6 +431,7 @@ impl Driver {
+                     if self.iface.wlan().poll() {
+                         continue;
+                     }
++                    self.check_quiet();
+                     if Instant::now() >= next_stats {
+                         next_stats = Instant::now() + STATS_EVERY;
+                         let a = self.iface.wlan();
+@@ -572,6 +585,27 @@ impl Driver {
+     }
+ 
+     /// Stops a join that did not work.
++    /// A join that has received nothing for `QUIET_REJOIN` is left and
++    /// done again, once per join (#954).
++    fn check_quiet(&mut self) {
++        let rx = self.iface.wlan().rx_frames;
++        let State::Joined { settings, since, rx_then, checked } = &mut self.state else { return };
++        if *checked || since.elapsed() < QUIET_REJOIN {
++            return;
++        }
++        *checked = true;
++        if rx != *rx_then {
++            return;
++        }
++        let settings = settings.clone();
++        println!(
++            "bcm2835-sdiod: no frame received in {} s after the join; joining again",
++            QUIET_REJOIN.as_secs()
++        );
++        self.iface.wlan().leave();
++        self.state = State::joining(settings);
++    }
++
+     fn stop_join(&mut self) {
+         if let Some(r) = self.iface.wlan().radio.as_mut() {
+             station::leave(&mut r.control, &mut r.bus);
+@@ -586,7 +620,8 @@ impl Driver {
+         let wlan = self.iface.wlan();
+         wlan.ssid = settings.0.clone();
+         wlan.link = true;
+-        self.state = State::Joined { settings };
++        let rx_then = wlan.rx_frames;
++        self.state = State::Joined { settings, since: Instant::now(), rx_then, checked: false };
+         if self.iface.register() {
+             // Requests from netstack must wake the loop in every state:
+             // with the chip off there is no timer, and an unanswered link
+@@ -651,7 +686,7 @@ impl Driver {
+         }
+         // Joined to the same network: nothing to do. Joining: a reload
+         // tries again at once, as a new network would.
+-        let same = matches!(&self.state, State::Joined { settings } if Some(settings) == want.as_ref());
++        let same = matches!(&self.state, State::Joined { settings, .. } if Some(settings) == want.as_ref());
+         let idle = matches!(self.state, State::Waiting { .. }) && want.is_none();
+         if same || idle {
+             println!("bcm2835-sdiod: reload: no change");
+-- 
+2.53.0
+

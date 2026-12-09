@@ -25,9 +25,17 @@ change ([CONTRIBUTING.md](../../CONTRIBUTING.md#topics-and-issues)).
 | Assistant, local language model (effort analysis) | [assistant.md](assistant.md) | [topic:assistant](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aassistant) |
 | Native C compilers (TinyCC, QBE) | [tcc.md](tcc.md) | [topic:tcc](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Atcc) |
 | Audio (plan) | [audio.md](audio.md) | [#250](https://github.com/redox-rpi/redox-rpi/issues/250), [topic:audio](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aaudio) |
-| DMA | [dma.md](dma.md) | [#21](https://github.com/redox-rpi/redox-rpi/issues/21) |
+| Quality: test coverage, regressions, known issues | [quality.md](quality.md) | [topic:quality](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aquality) |
+| DMA | [dma.md](dma.md) | [#21](https://github.com/redox-rpi/redox-rpi/issues/21), [topic:dma](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Adma) |
+| Applications and ported software (own repository, packages) | [apps.md](apps.md) | [redox-rpi/apps](https://github.com/redox-rpi/apps/issues) |
 | Open-source VPU firmware (experiment, own repository) | [open-firmware.md](open-firmware.md) | [topic:boot](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aboot) |
+| Smart home: MQTT, Home Assistant | no topic page yet; user guide [smarthome.md](../smarthome.md) | [topic:smarthome](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Asmarthome) |
+| Verification and validation: Pi tests, regression set | no topic page; queue and reports in [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) | [topic:verification](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Averification) |
+| Process rules | no topic page; the rules are in [docs/process/](../process/pmp.md) | [topic:process](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aprocess) |
 
 Each page has the same sections: **State** (on `main` and tested on a real
 Pi), **In progress** (branch, experiment, Pi test number), **Next**
 (issues) and **Later** (wish list).
+
+[pr-triage.md](pr-triage.md) is not a topic page: it is a dated report
+(2026-11-12) on the old open pull requests.

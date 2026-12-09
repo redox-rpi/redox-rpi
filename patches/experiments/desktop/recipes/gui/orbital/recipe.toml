@@ -1,0 +1,25 @@
+# Experiment desktop (#805): Orbital from source, pinned to the commit of
+# the upstream package, so that it ends with its session (0001,
+# ORBITAL_EXIT_WITH_SESSION) and "Exit" can bring the console back, and
+# so that it switches to the VT it really got and writes the number for
+# `desktop` (0002, ORBITAL_VT_FILE, Tests 855, 861). 0003 is experiment
+# orbital's input-before-delayed-reads.patch (#456): new input is queued
+# before held window reads are answered, so a blocking window gets each
+# event at once (Pi test 431); this recipe replaces orbital's, so it
+# carries the patch too.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/orbital.git"
+rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
+patches = [
+    "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
+    "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
+    "0003-Queue-input-before-answering-held-window-reads.patch",
+]
+
+[build]
+template = "cargo"
+
+[package]
+dependencies = [
+    "orbdata"
+]
