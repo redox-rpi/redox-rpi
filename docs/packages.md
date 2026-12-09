@@ -134,6 +134,10 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   follows GitHub's download redirect.
 - `pkg` names a repository by its host: for a GitHub release that is
   `github.com`, also in `/etc/pkg/hold`.
+- Of two lines on the same host (another port or path), the first one in
+  `/etc/pkg.d` order counts; `pkg` warns about the later one. A package
+  comes from the first repository in that order that has it, so the flat
+  line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
 
 ## Things to check for a port
 
