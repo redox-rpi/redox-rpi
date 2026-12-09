@@ -13,7 +13,7 @@ Three display paths exist; each image uses one of them:
 |---|---|---|---|
 | `vesad` | the boot framebuffer that U-Boot (UEFI GOP) or the boot stub hands over, one fixed mode, software drawing | every board | default in every image |
 | `rpi-fbd` | the firmware framebuffer through the mailbox (`rpi-firmwared`'s `property` file): EDID, mode list, double buffering, DMA blits, blanking | Pi 3B+, Zero 2 W, Pi 400 | experiment [`rpi-fb`](../../patches/experiments/rpi-fb/README.md); the desktop of the release options |
-| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit; in `rpi-fb` images chosen at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt` ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)) |
+| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit; in `rpi-fb` images chosen at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt` or the boot environment ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)) |
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
