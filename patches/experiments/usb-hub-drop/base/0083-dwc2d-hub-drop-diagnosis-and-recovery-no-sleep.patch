@@ -1,4 +1,4 @@
-From 22a025a2335f968b746b77a2fc47ab885cbcc16c Mon Sep 17 00:00:00 2001
+From 012cacce80637b128fd7fea7b2f4b7ff6a283787 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 31 Oct 2026 21:44:29 +0000
 Subject: [PATCH] dwc2d: hub drop diagnosis and recovery, no sleep (#151)
@@ -23,7 +23,7 @@ test 168). delay() yields until the time has passed.
  create mode 100644 drivers/usb/dwc2d/src/usbdiag.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index fd2ae059..98296ff5 100644
+index fd2ae05..98296ff 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -242,6 +242,42 @@ impl Dwc2 {
@@ -108,7 +108,7 @@ index fd2ae059..98296ff5 100644
              }
              std::hint::spin_loop();
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index d49d9cbd..495f0848 100644
+index acf86c0..80fd1d2 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
@@ -177,7 +177,7 @@ index d49d9cbd..495f0848 100644
          }
      }
  
-@@ -340,6 +368,7 @@ impl Bus {
+@@ -346,6 +374,7 @@ impl Bus {
      fn attach(&mut self, hub: Hub, port: u16) -> Result<(), Error> {
          let Hub { address, max_packet, speed, depth, tt: hub_tt, .. } = hub;
          let indent = "  ".repeat(depth);
@@ -185,7 +185,7 @@ index d49d9cbd..495f0848 100644
          self.request(address, max_packet, speed, 0x23, REQ_CLEAR_FEATURE, C_PORT_CONNECTION, port, 0)?;
  
          self.request(address, max_packet, speed, 0x23, REQ_SET_FEATURE, PORT_RESET, port, 0)?;
-@@ -479,17 +508,32 @@ impl Bus {
+@@ -485,17 +514,32 @@ impl Bus {
          let mut changes = Changes::default();
          let before: Vec<u8> = self.devices.iter().map(|d| d.address).collect();
  
@@ -228,7 +228,7 @@ index d49d9cbd..495f0848 100644
              for address in before.iter().copied() {
                  changes.removed.push(address);
              }
-@@ -529,29 +573,65 @@ impl Bus {
+@@ -535,29 +579,65 @@ impl Bus {
      }
  
      fn scan_port(&mut self, hub: Hub, port: u16, removed: &mut Vec<u8>) -> Result<(), Error> {
@@ -300,18 +300,18 @@ index d49d9cbd..495f0848 100644
          Ok(())
      }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index eafa6b01..0993aad9 100644
+index ab5f2b8..d6bebea 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -26,6 +26,7 @@ mod mouse;
- mod regs;
+@@ -29,6 +29,7 @@ mod regs;
  mod rtl8152;
+ mod smsc95xx;
  mod stats;
 +mod usbdiag;
  
  use driver_network::{NetworkAdapter, NetworkScheme};
  use dwc2::Dwc2;
-@@ -721,6 +722,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -732,6 +733,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();
@@ -319,7 +319,7 @@ index eafa6b01..0993aad9 100644
                  let mut cycled = Vec::new();
                  let t = Instant::now();
                  if let Ok(request) = aside::cycle_request() {
-@@ -773,6 +775,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -777,6 +779,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
                          continue;
                      };
@@ -327,7 +327,7 @@ index eafa6b01..0993aad9 100644
                      match probe(&mut bus, &hc, &device, dt_mac, &led_modes, Duration::ZERO) {
                          Some(Found::Net(adapter, _, link)) => net.adapters.push((adapter, link)),
                          Some(Found::Input(k, m)) => {
-@@ -805,6 +808,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -799,6 +802,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  net.select(&mut bus);
                  scheme.tick().expect("dwc2d: network scheme failed");
                  wake.part(3, t.elapsed());
@@ -338,7 +338,7 @@ index eafa6b01..0993aad9 100644
          }
 diff --git a/drivers/usb/dwc2d/src/usbdiag.rs b/drivers/usb/dwc2d/src/usbdiag.rs
 new file mode 100644
-index 00000000..a4c39792
+index 0000000..a4c3979
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/usbdiag.rs
 @@ -0,0 +1,135 @@
@@ -477,6 +477,3 @@ index 00000000..a4c39792
 +    let _ = writeln!(s, "gintsts {gintsts:#x}");
 +    let _ = std::fs::write("/tmp/dwc2d-usbstats", s);
 +}
--- 
-2.53.0
-

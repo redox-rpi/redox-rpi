@@ -49,7 +49,7 @@ order:
 | Experiment | Type | Needs | What it adds |
 |---|---|---|---|
 | [`timesync`](../patches/experiments/timesync/) | – | – | nothing any more: default since v0.8.0, kept as option |
-| [`rpi-fb`](../patches/experiments/rpi-fb/) | K B P | – | display through the Pi firmware (`rpi-fbd`), text console on HDMI |
+| [`rpi-fb`](../patches/experiments/rpi-fb/) | K B P | – | display through the Pi firmware (`rpi-fbd`), text console on HDMI; `vc4d` instead with `DISPLAY_DRIVER=vc4d` at boot |
 | [`orbital`](../patches/experiments/orbital/) | P | – (a display: `rpi-fb` or `vc4d`) | Orbital, orbterm, launcher |
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
