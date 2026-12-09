@@ -84,8 +84,9 @@ Build it after the experiments it configures:
 The desktop is one package, `rpi-desktop` (`tools/rpi-desktop/`). It
 holds the `desktop` command and its scripts (`desktop-quit`,
 `desktop-session`, `desktop-welcome`), `/usr/share/desktop/info.txt`,
-`/etc/motd`, the launcher entries for Sopwith and Ri-li and the
-`cosmic-term` link to orbterm. It depends on Orbital, orbdata, orbterm,
+the launcher entries for Sopwith and Ri-li and the `cosmic-term` link
+to orbterm. `/etc/motd` stays with the experiment: userutils ships that
+file, and a second package owning it would be a pkg file conflict. It depends on Orbital, orbdata, orbterm,
 orbutils, desktop-runas, COSMIC Files with its icons, Sopwith, Ri-li and
 their SDL libraries. This experiment puts the package into the image. On
 a card built with `rpi-fb` and `pkg-repo` but without the desktop

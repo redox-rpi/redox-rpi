@@ -8,8 +8,8 @@
 
 [packages]
 # The desktop itself is the package rpi-desktop (tools/rpi-desktop/, #1019):
-# the `desktop` command and its scripts, the info text, /etc/motd and the
-# launcher entries, plus Orbital, the apps and icons as dependencies. The
+# the `desktop` command and its scripts, the info text and the launcher
+# entries, plus Orbital, the apps and icons as dependencies. The
 # same package is what `pkg install rpi-desktop` gets on a card with rpi-fb.
 rpi-desktop = "source"
 # grep on the console: upstream extrautils dropped it (its build of
@@ -21,6 +21,17 @@ desktop-runas = "source"
 # Orbital from source with the end-with-session patch
 # (recipes/gui/orbital/).
 orbital = "source"
+
+# Shown by login after every login on the console (userutils prints
+# /etc/motd). userutils ships its own /etc/motd, so this stays a file of the
+# image and is not part of rpi-desktop (two packages owning one file make
+# pkg report a conflict).
+[[files]]
+path = "/etc/motd"
+data = """
+Type `desktop` to start the graphical desktop (beta).
+
+"""
 
 # Experiment orbital starts Orbital at boot and stays on its VT: undo both.
 [[files]]
