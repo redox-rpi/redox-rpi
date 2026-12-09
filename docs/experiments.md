@@ -102,6 +102,8 @@ Wi-Fi or compiler.
 | [`dwc2d-netstats`](../patches/experiments/dwc2d-netstats/) | B | – | network adapter counters (diagnosis) |
 | [`netstack-watch`](../patches/experiments/netstack-watch/) | B | – | watchdog for a stuck netstack; test only |
 | [`netdiag`](../patches/experiments/netdiag/) | B P | `dwc2d-netstats` `netstack-watch` | `netdiag`: driver or netstack? |
+| [`genet-coalesce`](../patches/experiments/genet-coalesce/) | B | `pi400` | fewer interrupts from the Pi 400 Ethernet (`bcmgenetd`) |
+| [`genet-stats`](../patches/experiments/genet-stats/) | B | `pi400` `netdiag` | Pi 400 Ethernet counters in `/scheme/network.genet/stats` |
 | [`late-dhcp`](../patches/experiments/late-dhcp/) | P | – | starts dhcpd 90 s late; test |
 
 ### Tools and services
