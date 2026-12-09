@@ -13,6 +13,11 @@
   panicking (base `0037`, PR #84; the panic of test 98, Pi test 105
   5 of 5 boots).
 - USB keyboard on the HDMI console of a real Pi 3B+ and Zero 2 W.
+- LAN9514 Ethernet of the Pi 3 Model B (USB ID 0424:ec00,
+  [#981](https://github.com/redox-rpi/redox-rpi/issues/981), base `0206`):
+  `dwc2d` runs it next to the LAN7800 (`smsc95xx.rs`, polled, all
+  multicast, MAC from the devicetree). Beta: tested on one real Pi 3B
+  (link, board MAC, DHCP, ping, DNS).
 - Hotplug ([#17](https://github.com/redox-rpi/redox-rpi/issues/17), base
   `0031`–`0033`): dwc2d rescans the root port and all hub ports every
   second. A keyboard or network adapter plugged in later is used, and the
@@ -51,12 +56,6 @@
 
 ## In progress
 
-- [#981](https://github.com/redox-rpi/redox-rpi/issues/981) LAN9514
-  Ethernet of the Pi 3 Model B (USB ID 0424:ec00), base `0206`: `dwc2d`
-  runs it next to the LAN7800 (`smsc95xx.rs`, polled, all multicast, MAC
-  from the devicetree). QEMU has no LAN9514 and the lab no Pi 3B, so it
-  waits for a test on a real board; until then the 3B stays unsupported
-  for network in the README.
 - [#25](https://github.com/redox-rpi/redox-rpi/issues/25) USB sticks,
   branch [`usb-storage`](https://github.com/redox-rpi/redox-rpi/tree/usb-storage)
   (on `usb-hotplug`), experiment `usb-storage` (base `0038` there).
