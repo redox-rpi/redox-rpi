@@ -1,0 +1,185 @@
+From cc7a6fe0a62c4b54a2eaf04cfdb36c678fd96586 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:04:35 +0000
+Subject: [PATCH 37/38] relibc: close the handles of a thread once it is gone
+
+A thread ends with a write to a status handle it opens for that, and
+its thread handle is kept until then, so neither could be closed: every
+thread that ended left two upper fds behind. A long-running server that
+starts threads per client, like devshd, grew its upper fd table without
+end (redox-rpi#1016).
+
+An ending thread now records both handles before a joiner can wake.
+They are closed once a read of the status handle reports the thread
+dead (on the next thread start, thread end or join); the thread handle
+of a joinable thread only after the join, as pthread_kill may use it
+until then.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-rt/src/thread.rs | 93 +++++++++++++++++++++++++++++++++++++++++-
+ src/pthread/mod.rs     | 19 ++++++++-
+ 2 files changed, 109 insertions(+), 3 deletions(-)
+
+diff --git a/redox-rt/src/thread.rs b/redox-rt/src/thread.rs
+index 853d8d61..9845c1de 100644
+--- a/redox-rt/src/thread.rs
++++ b/redox-rt/src/thread.rs
+@@ -2,10 +2,100 @@ use core::mem::size_of;
+ 
+ use syscall::Result;
+ 
+-use crate::{RtTcb, arch::*, proc::*, static_proc_info};
++use alloc::vec::Vec;
++
++use crate::{RtTcb, arch::*, proc::*, static_proc_info, sync::Mutex};
++
++/// The handles of a thread that ended. The thread cannot close them itself: it ends with a
++/// write to its status handle, and its thread handle is needed until then. Without this
++/// list both stay open for good, two upper fds per thread (redox-rpi#1016).
++struct Grave {
++    status_fd: usize,
++    thr_fd: usize,
++    /// The thread handle may be closed: the thread was detached, or it has been joined.
++    /// Until then pthread_kill() may still use its number.
++    thr_released: bool,
++    /// The kernel reported the thread dead, and its status handle is closed.
++    dead: bool,
++}
++
++static GRAVES: Mutex<Vec<Grave>> = Mutex::new(Vec::new());
++
++/// Whether the kernel reports the thread of this status handle as gone. Reading a status
++/// handle does not block.
++fn thread_is_dead(status_fd: usize) -> bool {
++    use syscall::ContextStatus;
++    let mut buf = [0_usize; 32];
++    let bytes = unsafe {
++        core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), size_of_val(&buf))
++    };
++    match syscall::read(status_fd, bytes) {
++        Ok(n) if n >= size_of::<usize>() => {
++            let status = buf[0];
++            status == ContextStatus::Dead as usize
++                || status == ContextStatus::ForceKilled as usize
++                || status == ContextStatus::UnhandledExcp as usize
++        }
++        _ => false,
++    }
++}
++
++/// Close the handles of threads that are gone. Call with signals disabled: GRAVES is a
++/// spin lock.
++fn reap(graves: &mut Vec<Grave>) {
++    graves.retain_mut(|grave| {
++        if !grave.dead {
++            if !thread_is_dead(grave.status_fd) {
++                return true;
++            }
++            grave.dead = true;
++            let _ = crate::sys::close(grave.status_fd);
++        }
++        if grave.thr_released {
++            let _ = crate::sys::close(grave.thr_fd);
++            return false;
++        }
++        true
++    });
++}
++
++/// Called by a thread about to end, before anything can wake a joiner: its status handle and
++/// thread handle are closed once it is gone.
++pub fn bury(status_fd: usize, thr_fd: usize, thr_released: bool) {
++    let _guard = crate::signal::tmp_disable_signals();
++    let mut graves = GRAVES.lock();
++    reap(&mut graves);
++    graves.push(Grave {
++        status_fd,
++        thr_fd,
++        thr_released,
++        dead: false,
++    });
++}
++
++/// Called after a join: the thread handle of the joined thread is no longer needed.
++pub fn release_thread_fd(thr_fd: usize) {
++    let _guard = crate::signal::tmp_disable_signals();
++    let mut graves = GRAVES.lock();
++    if let Some(grave) = graves
++        .iter_mut()
++        .find(|grave| grave.thr_fd == thr_fd && !grave.thr_released)
++    {
++        grave.thr_released = true;
++    }
++    reap(&mut graves);
++}
++
++/// Close the handles of threads that are gone by now.
++pub fn reap_graves() {
++    let _guard = crate::signal::tmp_disable_signals();
++    reap(&mut GRAVES.lock());
++}
+ 
+ /// Spawns a new context sharing the same address space as the current one (i.e. a new thread).
+ pub unsafe fn rlct_clone_impl(stack: *mut usize, tcb: &RtTcb) -> Result<usize> {
++    reap_graves();
++
+     let proc_info = static_proc_info();
+     let cur_proc_fd = proc_info.proc_fd.as_ref().unwrap();
+ 
+@@ -57,6 +147,7 @@ pub unsafe fn exit_this_thread(stack_base: *mut (), stack_size: usize) -> ! {
+ 
+     // TODO: modify interface so it writes directly to the thread fd?
+     let status_fd = thread_fd.dup_into_upper(b"status").unwrap();
++    bury(status_fd.as_raw_fd(), thread_fd.as_raw_fd(), true);
+     unsafe { exit_this_thread_inner(stack_base, stack_size, status_fd) }
+ }
+ 
+diff --git a/src/pthread/mod.rs b/src/pthread/mod.rs
+index 00649115..22e5d5fa 100644
+--- a/src/pthread/mod.rs
++++ b/src/pthread/mod.rs
+@@ -274,8 +274,16 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
+     // pthread_t of this thread, will no longer be valid. In practice, we can thus deallocate the
+     // thread state.
+ 
++    // The thread state lives in the TCB, which dealloc_thread() unmaps.
++    #[cfg(target_os = "redox")]
++    let thread_fd = unsafe { thread.os_tid.get().read().thread_fd };
++
+     unsafe { dealloc_thread(thread) };
+ 
++    // Its thread handle is closed once the thread is gone (redox-rpi#1016).
++    #[cfg(target_os = "redox")]
++    redox_rt::thread::release_thread_fd(thread_fd);
++
+     Ok(retval)
+ }
+ 
+@@ -311,14 +319,21 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
+     let stack_size = this.stack_size;
+ 
+     // dealloc_thread() or waitval.post() might unmaps the tcb so extract the thread_fd now
++    let detached = this.flags.load(Ordering::Acquire) & PthreadFlags::DETACHED.bits() != 0;
++
++    // Before a joiner can wake: the status handle and the thread handle are closed once this
++    // thread is gone, the thread handle of a joinable thread only after the join
++    // (redox-rpi#1016).
+     #[cfg(target_os = "redox")]
+     let status_fd = {
+         let _guard = redox_rt::signal::tmp_disable_signals();
+         let thread_fd = RtTcb::current().thread_fd();
+-        thread_fd.dup_into_upper(b"status").unwrap()
++        let status_fd = thread_fd.dup_into_upper(b"status").unwrap();
++        redox_rt::thread::bury(status_fd.as_raw_fd(), thread_fd.as_raw_fd(), detached);
++        status_fd
+     };
+ 
+-    if this.flags.load(Ordering::Acquire) & PthreadFlags::DETACHED.bits() != 0 {
++    if detached {
+         // When detached, the thread state no longer makes any sense, and can immediately be
+         // deallocated.
+         unsafe { dealloc_thread(this) };
+-- 
+2.53.0
+
