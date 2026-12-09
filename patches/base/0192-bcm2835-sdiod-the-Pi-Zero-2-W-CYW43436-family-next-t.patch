@@ -1,7 +1,7 @@
-From 30ef85738180c2fdc41676f1650ff5a4ccd39120 Mon Sep 17 00:00:00 2001
+From b5b80850bd0408934eb4473507d062f4a9a5c084 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 11:37:07 +0000
-Subject: [PATCH 115/115] bcm2835-sdiod: the Pi Zero 2 W (CYW43436 family) next
+Subject: [PATCH 192/204] bcm2835-sdiod: the Pi Zero 2 W (CYW43436 family) next
  to the Pi 3B+
 
 Board from the devicetree. On the Zero 2 W WL_REG_ON is GPIO 41 and the
@@ -17,11 +17,10 @@ reports its link state (up after the join, then from link events).
  drivers/net/bcm2835-sdiod/src/erom.rs  |   4 +
  drivers/net/bcm2835-sdiod/src/main.rs  | 221 ++++++++++++++++++++++---
  drivers/net/bcm2835-sdiod/src/netif.rs |  25 ++-
- init.d/50_bcm2835-sdiod.service        |   2 +-
- 6 files changed, 350 insertions(+), 54 deletions(-)
+ 5 files changed, 349 insertions(+), 53 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index b6b16cf2..d54b7dfa 100644
+index b6b16cf..d54b7df 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -1,6 +1,6 @@
@@ -33,7 +32,7 @@ index b6b16cf2..d54b7dfa 100644
  edition = "2021"
  
 diff --git a/drivers/net/bcm2835-sdiod/src/chip.rs b/drivers/net/bcm2835-sdiod/src/chip.rs
-index bf2d8fd4..7fcd923d 100644
+index bf2d8fd..7fcd923 100644
 --- a/drivers/net/bcm2835-sdiod/src/chip.rs
 +++ b/drivers/net/bcm2835-sdiod/src/chip.rs
 @@ -1,11 +1,18 @@
@@ -233,7 +232,7 @@ index bf2d8fd4..7fcd923d 100644
      let cap = bus.read32(cr4.base + ARMCR4_CAP)?;
      let banks = (cap & 0xf) + (cap >> 4 & 0xf);
 diff --git a/drivers/net/bcm2835-sdiod/src/erom.rs b/drivers/net/bcm2835-sdiod/src/erom.rs
-index 0d11227c..cdfe067f 100644
+index 0d11227..cdfe067 100644
 --- a/drivers/net/bcm2835-sdiod/src/erom.rs
 +++ b/drivers/net/bcm2835-sdiod/src/erom.rs
 @@ -23,6 +23,10 @@ pub const CORE_CHIPCOMMON: u16 = 0x800;
@@ -248,7 +247,7 @@ index 0d11227c..cdfe067f 100644
  /// Broadcom's designer code. ARM's (0x43b) entries are bus components.
  const DESIGNER_BROADCOM: u32 = 0x4bf;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 0f3bf646..616e2b1d 100644
+index 0f3bf64..616e2b1 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,9 +1,13 @@
@@ -545,7 +544,7 @@ index 0f3bf646..616e2b1d 100644
  fn emmc_clock() -> u32 {
      let rate = fs::read_to_string("/scheme/rpi-firmware/clocks").ok().and_then(|text| {
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 1078b547..db1d951e 100644
+index 1078b54..db1d951 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -31,6 +31,10 @@ struct Wlan {
@@ -601,17 +600,6 @@ index 1078b547..db1d951e 100644
          let mut scheme = NetworkScheme::new(move || adapter, daemon, SCHEME.to_string());
          println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
          let mut logged = (0, 0);
-diff --git a/init.d/50_bcm2835-sdiod.service b/init.d/50_bcm2835-sdiod.service
-index 97076562..30dfab2f 100644
---- a/init.d/50_bcm2835-sdiod.service
-+++ b/init.d/50_bcm2835-sdiod.service
-@@ -1,5 +1,5 @@
- [unit]
--description = "Raspberry Pi 3B+ Wi-Fi chip probe over SDIO"
-+description = "Wi-Fi chip over SDIO (Pi 3B+, Pi Zero 2 W)"
- condition_architecture = ["aarch64"]
- condition_board = ["raspi3bp"]
- 
 -- 
 2.53.0
 

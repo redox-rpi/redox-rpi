@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f090b856c7823fd03f56089a887808d812750494 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 19:00:20 +0100
 Subject: [PATCH] rpi-firmwared: clock_states, which clocks run
@@ -16,7 +16,7 @@ gated (#126).
  2 files changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 5875830..fd81c76 100644
+index e4ca845..5681dba 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -12,6 +12,12 @@
@@ -32,16 +32,16 @@ index 5875830..fd81c76 100644
  //! - `/scheme/rpi-firmware/board`: one `key value` line per board property
  //! - `/scheme/rpi-firmware/arm_clock`: the ARM clock in Hz; writing a rate
  //!   in Hz, `max` or `min` sets it and stops the governor (mode `fixed`)
-@@ -56,7 +62,7 @@ use mbox::*;
+@@ -60,7 +66,7 @@ use mbox::*;
  const MBOX_BUS_ADDR: usize = 0x7e00_b880;
  const PAGE_SIZE: usize = 4096;
  
--const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled"];
-+const FILES: &[&str] = &["arm_clock", "board", "clock_states", "clocks", "governor", "power_led", "temperature", "throttled"];
+-const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
++const FILES: &[&str] = &["arm_clock", "board", "clock_states", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
  /// Files that can be written: settings.
- const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led"];
+ const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
  
-@@ -121,6 +127,24 @@ impl FirmwareScheme {
+@@ -125,6 +131,24 @@ impl FirmwareScheme {
                      writeln!(text, "{name} {rate} {max}").unwrap();
                  }
              }
@@ -64,10 +64,10 @@ index 5875830..fd81c76 100644
 +                }
 +            }
              "board" => board(mbox, &mut text),
-             _ => return Err(Error::new(ENOENT)),
-         }
+             "wifi_power" => {
+                 let gpio = wifi_power_gpio(mbox).ok_or(Error::new(ENOENT))?;
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 39ad30e..790f7a6 100644
+index 4c912fa..05eadf9 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -37,11 +37,13 @@ pub const TAG_BOARD_REVISION: u32 = 0x0001_0002;

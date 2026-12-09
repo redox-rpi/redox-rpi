@@ -22,7 +22,7 @@ Per `[interface.<name>]` section:
 | `address` | `"192.168.1.20/24"` | with `ipv4 = "static"`: needed, address and prefix length |
 | `router` | `"192.168.1.1"` | with `ipv4 = "static"`: optional, the default route |
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
-| `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver starts and joins; off, it prints one line and leaves the chip alone. Read at boot |
+| `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver powers the chip and joins; off, it prints one line and leaves the chip without power. `net-setup` applies a change at once (#956) |
 | `ssid` | `"<network name>"` | with `wifi = "on"`: the network to join; empty: the driver takes `/etc/net/wifi` or waits |
 | `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` (as root) offers the networks the driver sees and asks for the passphrase without showing it; `wifi-set` asks for both without echo; both write all three keys |
 
@@ -42,26 +42,47 @@ net-setup off eth1
 net-setup wifi                     # network from the scan list or typed, passphrase (not shown); Wi-Fi on
 net-setup wifi off
 net-setup wifi scan                # the networks the Wi-Fi driver sees
+net-setup apply                    # apply the file after an edit by hand
 ```
 
 While Wi-Fi is on, the driver offers a scan list (`/scheme/wifi.wlan0`,
 #942): `net-setup wifi` shows it numbered, strongest first, and takes a
 number or a typed name; an open network from the list needs no
-passphrase. With Wi-Fi off the driver does not run, so the name is
-typed. `net-setup` also shows the driver's state (radio on and waiting,
+passphrase. With Wi-Fi off the chip has no power and there is no list:
+switch Wi-Fi on first (`net-setup wifi on`), or type the name. `net-setup` also shows the driver's state (radio on and waiting,
 or joined and the link).
 
 `net-setup` shows the network name, which is not secret; Enter at the
 name question keeps the current one. The passphrase is never shown.
 `wifi-set`, for scripts over the serial console, asks for both without
-echo (#942).
+echo (#942). It only writes the file; `net-setup apply` puts it to use
+without a reboot.
 
 Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
 off, so the join gets an address (#952). A static address stays.
 
-dhcpd and the Wi-Fi driver read the file when they start: a change takes
-effect at the next boot.
+A change takes effect at once, without a reboot (#956). After writing
+the file, `net-setup` asks dhcpd and the Wi-Fi driver to read it again
+(`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`), waits until the
+change has taken effect (at most 15 s, 45 s when Wi-Fi comes on) and
+prints the new state. It does that also when the file already says
+what was asked, since the running setup may not follow it yet (after
+`wifi-set`, #994):
+
+- Wi-Fi off: the driver leaves the network and powers the chip down;
+  dhcpd drops the wlan0 lease when the link goes down.
+- Wi-Fi on: the driver powers the chip up and joins; dhcpd asks for a
+  lease once the link is up.
+- A new network name or passphrase: the driver leaves the old network
+  and joins the new one.
+- `dhcp`, `static`, `off`: dhcpd drops the address and routes of that
+  interface and starts the new setting, as at boot. Other interfaces go
+  on.
+
+The setting is in the file, so it also holds after a reboot. When a
+service is not running (an image without the scheme), `net-setup` says
+so and the change takes effect at the next boot.
 
 ## Board names
 
@@ -98,11 +119,11 @@ adapter on the Zero 2 W.
   route and the name server. A missing or malformed `address`, `router` or
   `dns` gives one line and nothing starts on that interface.
 - `ipv4 = "off"`, or no section for the interface: nothing.
-- No file, or no interface with DHCP or a fixed address: dhcpd exits at
-  once, without a line.
+- No file: dhcpd exits at once, without a line. A file that starts
+  nothing: dhcpd stays, idle, so `net-setup` can start something later.
 
-The file is read once, when dhcpd starts. A change needs a reboot (or
-`dhcpd` started again by hand).
+dhcpd reads the file when it starts and on `reload` (#956). On reload, a
+file that does not parse leaves the setup in use (one line).
 
 ## Defaults
 
