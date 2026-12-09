@@ -1,0 +1,319 @@
+From c44718eaf7d1eda62fec54e0a0bdf71e1b5e3829 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Wed, 9 Dec 2026 17:12:53 +0000
+Subject: [PATCH] bcm2835-sdiod, rpi-firmwared: Wi-Fi on the Pi 3B (CYW43438)
+
+The Pi 3B is detected from the devicetree (raspberrypi,3-model-b). Its
+WL_REG_ON is pin 1 of the firmware GPIO expander, as on the 3B+, so
+rpi-firmwared gives wifi_power for board type 0x08 too. The sleep clock
+on GPIO 43 is started when the firmware has not, as on the Zero 2 W.
+
+The firmware is chosen by board, chip ID and revision: a CYW43430
+revision 1 is brcmfmac43430-sdio on the 3B and still brcmfmac43436s-sdio
+on the Zero 2 W. Board files are looked up as <name>.<compatible>.<ext>
+on every board. Unit tests for the board, the firmware name and the
+wifi_power boards. redox-rpi #1030.
+---
+ drivers/net/bcm2835-sdiod/src/main.rs | 132 ++++++++++++++++++--------
+ drivers/rpi-firmwared/src/main.rs     |  27 +++++-
+ 2 files changed, 118 insertions(+), 41 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index 7dd4041..57cccd6 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -1,13 +1,14 @@
+-//! Wi-Fi on the Raspberry Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436
+-//! family) over SDIO.
++//! Wi-Fi on the Raspberry Pi 3B+ (CYW43455), the Pi 3B (CYW43438) and the
++//! Pi Zero 2 W (CYW43436 family) over SDIO.
+ //!
+-//! Both boards wire their Wi-Fi chip to GPIO 34-39, which ALT3 connects to
++//! All three boards wire their Wi-Fi chip to GPIO 34-39, which ALT3 connects to
+ //! the Arasan SDHCI controller ("EMMC"). The SD card uses the other
+ //! controller, sdhost, on GPIO 48-53 (ALT0), so the Arasan is free for SDIO.
+ //! The chip's power line WL_REG_ON is pin 129 on the firmware's GPIO
+-//! expander on the 3B+ (`/scheme/rpi-firmware/wifi_power`) and GPIO 41 on
+-//! the Zero 2 W, whose chip also needs a 32.768 kHz sleep clock on GPIO 43
+-//! (GPCLK2).
++//! expander on the 3B+ and the 3B (`/scheme/rpi-firmware/wifi_power`) and
++//! GPIO 41 on the Zero 2 W. The chip needs a 32.768 kHz sleep clock on
++//! GPIO 43 (GPCLK2): the firmware starts it on the 3B+; on the Zero 2 W and
++//! the 3B the driver starts it when the firmware has not.
+ //!
+ //! This probe powers the chip up, initialises the SDIO card, reads the CCCR
+ //! and CIS, enables function 1, wakes the backplane clock and reads the
+@@ -38,7 +39,7 @@
+ //! `bcm2835-sdiod standard` loads the standard firmware instead of the
+ //! minimal one (CYW43455). `bcm2835-sdiod fw=<name>` loads
+ //! `<name>.bin`/`.txt`/`.clm_blob` (for example `brcmfmac43436s-sdio`)
+-//! instead of the files chosen by chip ID and revision.
++//! instead of the files chosen by board, chip ID and revision.
+ //!
+ //! The log names no networks: the scan list shows the number of networks
+ //! and each one's channel and signal level, the join writes `<ssid>` and
+@@ -103,8 +104,8 @@ const GPFSEL_ALT3: u32 = 7;
+ 
+ const FIRMWARE_DIR: &str = "/usr/lib/firmware/brcm";
+ 
+-/// The chips this driver knows: CYW43455 (Pi 3B+), CYW43430 and CYW43436
+-/// (the Pi Zero 2 W has one of these, depending on the board revision).
++/// The chips this driver knows: CYW43455 (Pi 3B+), CYW43430 (the Pi 3B's
++/// CYW43438, and some Pi Zero 2 W) and CYW43436 (other Pi Zero 2 W).
+ const CHIP_43455: u16 = 0x4345;
+ const CHIP_43430: u16 = 0xa9a6;
+ const CHIP_43436: u16 = 0xaa6c;
+@@ -112,6 +113,7 @@ const CHIP_43436: u16 = 0xaa6c;
+ #[derive(Clone, Copy, PartialEq)]
+ enum Board {
+     Pi3BPlus,
++    Pi3B,
+     Zero2W,
+ }
+ 
+@@ -119,23 +121,32 @@ impl Board {
+     fn name(self) -> &'static str {
+         match self {
+             Board::Pi3BPlus => "Pi 3B+",
++            Board::Pi3B => "Pi 3B",
+             Board::Zero2W => "Pi Zero 2 W",
+         }
+     }
++
++    /// The board's `compatible`, which Raspberry Pi OS puts in the names of
++    /// the board's own firmware files.
++    fn compatible(self) -> &'static str {
++        match self {
++            Board::Pi3BPlus => "raspberrypi,3-model-b-plus",
++            Board::Pi3B => "raspberrypi,3-model-b",
++            Board::Zero2W => "raspberrypi,model-zero-2-w",
++        }
++    }
+ }
+ 
+ /// The board, from the devicetree's root `compatible`.
+ fn board(fdt: &Fdt) -> Board {
+-    let zero = fdt
+-        .root()
+-        .compatible()
+-        .all()
+-        .any(|c| c == "raspberrypi,model-zero-2-w");
+-    if zero {
+-        Board::Zero2W
+-    } else {
+-        Board::Pi3BPlus
+-    }
++    board_from(fdt.root().compatible().all())
++}
++
++/// The board for a list of `compatible` strings; the 3B+ when none matches.
++fn board_from<'a>(mut compatible: impl Iterator<Item = &'a str>) -> Board {
++    compatible
++        .find_map(|c| [Board::Pi3B, Board::Zero2W, Board::Pi3BPlus].into_iter().find(|b| b.compatible() == c))
++        .unwrap_or(Board::Pi3BPlus)
+ }
+ 
+ /// Firmware, NVRAM and regulatory data for a chip.
+@@ -148,9 +159,10 @@ struct Files {
+     label: String,
+ }
+ 
+-/// Picks the files as Raspberry Pi OS does: by chip ID and revision, the
+-/// board's own file first (`<name>.raspberrypi,model-zero-2-w.<ext>`),
+-/// else the plain one. `fw=<name>` on the command line overrides the name.
++/// Picks the files as Raspberry Pi OS does: by board, chip ID and revision
++/// (see [`firmware_name`]), the board's own file first
++/// (`<name>.<compatible>.<ext>`), else the plain one. `fw=<name>` on the
++/// command line overrides the name.
+ fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
+     let mut variant = "minimal".to_string();
+     let mut name = None;
+@@ -169,21 +181,15 @@ fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
+             label: format!("{variant} firmware"),
+         });
+     }
+-    // Raspberry Pi OS (firmware-nonfree) links the CYW43430 revision 1 name
+-    // to the 43436S files and the B0 (revision 2 and later) name to the
+-    // 43436 files for the Zero 2 W; a CYW43436 chip ID takes the 43436 files.
+     let name = match name {
+         Some(n) => n,
+-        None => match (id, rev) {
+-            (CHIP_43436, _) => "brcmfmac43436-sdio".into(),
+-            (CHIP_43430, 1) => "brcmfmac43436s-sdio".into(),
+-            (CHIP_43430, r) if r >= 2 => "brcmfmac43436-sdio".into(),
+-            _ => return Err(format!("no firmware known for chip 0x{id:04x} rev {rev}")),
+-        },
++        None => firmware_name(board, id, rev)
++            .ok_or_else(|| format!("no firmware known for chip 0x{id:04x} rev {rev} on the {}", board.name()))?
++            .to_string(),
+     };
+     let pick = |ext: &str| {
+-        let own = format!("{FIRMWARE_DIR}/{name}.raspberrypi,model-zero-2-w.{ext}");
+-        if board == Board::Zero2W && fs::metadata(&own).is_ok() {
++        let own = format!("{FIRMWARE_DIR}/{name}.{}.{ext}", board.compatible());
++        if fs::metadata(&own).is_ok() {
+             own
+         } else {
+             format!("{FIRMWARE_DIR}/{name}.{ext}")
+@@ -267,6 +273,23 @@ pub struct Powered {
+     pub control: wifi::Control,
+     pub mac: [u8; 6],
+ }
++/// The firmware name for a CYW43430/43436 family chip, as Raspberry Pi OS
++/// (firmware-nonfree) links it. Linux asks for `brcmfmac43430-sdio` for a
++/// CYW43430 revision 1 and `brcmfmac43430b0-sdio` for revision 2 and later.
++/// On the Pi 3B (CYW43438, revision 1) that name is the Cypress 43430
++/// firmware; on the Zero 2 W the revision 1 name is linked to the 43436S
++/// files and the B0 name to the 43436 files. A CYW43436 chip ID takes the
++/// 43436 files. So the chip ID alone cannot tell the 3B from a Zero 2 W.
++fn firmware_name(board: Board, id: u16, rev: u32) -> Option<&'static str> {
++    match (board, id, rev) {
++        (_, CHIP_43436, _) => Some("brcmfmac43436-sdio"),
++        (Board::Pi3B, CHIP_43430, 1) => Some("brcmfmac43430-sdio"),
++        (Board::Pi3B, _, _) => None,
++        (_, CHIP_43430, 1) => Some("brcmfmac43436s-sdio"),
++        (_, CHIP_43430, r) if r >= 2 => Some("brcmfmac43436-sdio"),
++        _ => None,
++    }
++}
+ 
+ /// The board and its registers, kept between power cycles: the registers
+ /// are mapped once.
+@@ -279,7 +302,7 @@ pub struct Hw {
+ struct Maps {
+     gpio: Gpio,
+     emmc: *mut (),
+-    /// The clock manager, for the Zero 2 W's sleep clock.
++    /// The clock manager, for the sleep clock (Zero 2 W, 3B).
+     cm: Option<*mut ()>,
+ }
+ 
+@@ -296,7 +319,7 @@ impl Hw {
+                 emmc: map(emmc_phys, 0x100)?,
+                 // The clock manager sits 2 MiB below EMMC (0x7e101000).
+                 cm: match board {
+-                    Board::Zero2W => Some(map(emmc_phys - 0x1f_f000, 0x1000)?),
++                    Board::Zero2W | Board::Pi3B => Some(map(emmc_phys - 0x1f_f000, 0x1000)?),
+                     Board::Pi3BPlus => None,
+                 },
+             });
+@@ -311,6 +334,12 @@ impl Hw {
+ 
+         match board {
+             Board::Pi3BPlus => power_cycle(),
++            Board::Pi3B => {
++                if let Some(cm) = m.cm {
++                    sleep_clock(gpio, cm);
++                }
++                power_cycle();
++            }
+             Board::Zero2W => {
+                 if let Some(cm) = m.cm {
+                     sleep_clock(gpio, cm);
+@@ -454,7 +483,7 @@ impl Hw {
+     /// from reset again.
+     pub fn power_down(&mut self) {
+         match self.board {
+-            Board::Pi3BPlus => {
++            Board::Pi3BPlus | Board::Pi3B => {
+                 if let Err(err) = fs::write("/scheme/rpi-firmware/wifi_power", "0") {
+                     println!("bcm2835-sdiod: wifi_power 0: {err}");
+                 }
+@@ -475,7 +504,8 @@ impl Hw {
+ fn board_names(fdt: &Fdt, board: Board) -> Vec<String> {
+     let mut names = vec![match board {
+         Board::Zero2W => "zero2w".to_string(),
+-        _ => "raspi3bp".to_string(),
++        Board::Pi3B => "raspi3b".to_string(),
++        Board::Pi3BPlus => "raspi3bp".to_string(),
+     }];
+     names.extend(fdt.root().compatible().all().map(str::to_string));
+     names
+@@ -556,7 +586,7 @@ fn power_cycle_gpio(gpio: &Gpio) {
+     println!("bcm2835-sdiod: WL_ON cycled, level {}", gpio.read(GPLEV1) & bit != 0);
+ }
+ 
+-/// Pi Zero 2 W: the chip's 32.768 kHz sleep clock (LPO) comes from GPCLK2
++/// Pi Zero 2 W and 3B: the chip's 32.768 kHz sleep clock (LPO) comes from GPCLK2
+ /// on GPIO 43 (ALT0). If the firmware did not start it, start it from the
+ /// 19.2 MHz oscillator (divisor 585 + 3840/4096, MASH 1).
+ fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
+@@ -741,3 +771,29 @@ impl Gpio {
+         self.write(GPPUDCLK1, 0);
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn board_by_compatible() {
++        assert!(board_from(["raspberrypi,3-model-b", "brcm,bcm2837"].into_iter()) == Board::Pi3B);
++        assert!(board_from(["raspberrypi,3-model-b-plus", "brcm,bcm2837"].into_iter()) == Board::Pi3BPlus);
++        assert!(board_from(["raspberrypi,model-zero-2-w", "brcm,bcm2837"].into_iter()) == Board::Zero2W);
++        assert!(board_from(["brcm,bcm2837"].into_iter()) == Board::Pi3BPlus);
++    }
++
++    #[test]
++    fn firmware_by_board() {
++        // Pi 3B: the CYW43438 is a CYW43430 revision 1.
++        assert_eq!(firmware_name(Board::Pi3B, CHIP_43430, 1), Some("brcmfmac43430-sdio"));
++        assert_eq!(firmware_name(Board::Pi3B, CHIP_43430, 2), None);
++        // Zero 2 W: the same chip ID still takes the 43436S files.
++        assert_eq!(firmware_name(Board::Zero2W, CHIP_43430, 1), Some("brcmfmac43436s-sdio"));
++        assert_eq!(firmware_name(Board::Zero2W, CHIP_43430, 2), Some("brcmfmac43436-sdio"));
++        assert_eq!(firmware_name(Board::Zero2W, CHIP_43436, 0), Some("brcmfmac43436-sdio"));
++        assert_eq!(firmware_name(Board::Zero2W, CHIP_43430, 0), None);
++        assert_eq!(firmware_name(Board::Zero2W, CHIP_43455, 6), None);
++    }
++}
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index e4ca845..efb9b2f 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -211,13 +211,19 @@ impl FirmwareScheme {
+ }
+ 
+ /// The firmware GPIO of WL_REG_ON: pin 1 of the GPIO expander (128 + 1) on
+-/// the Pi 3B+ (`wifi_pwrseq` in Linux's devicetree). High powers the chip.
++/// the Pi 3B+ and the Pi 3B (`wifi_pwrseq` in Linux's devicetree; line
++/// `WL_ON` of `raspberrypi,firmware-gpio`). High powers the chip.
+ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
+     let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).ok()?[..] else {
+         return None;
+     };
+-    // New-style code (bit 23), type 0x0d: Pi 3 Model B+.
+-    (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(129)
++    wifi_power_pin(revision)
++}
++
++/// [`wifi_power_gpio`] for a board revision code: new-style code (bit 23),
++/// type 0x08 (Pi 3 Model B) or 0x0d (Pi 3 Model B+).
++fn wifi_power_pin(revision: u32) -> Option<u32> {
++    (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(129)
+ }
+ 
+ /// Sets the ARM clock to its maximum and says from what to what.
+@@ -556,3 +562,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         .process_requests_blocking(scheme)
+         .expect("rpi-firmwared: failed to process requests");
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::wifi_power_pin;
++
++    #[test]
++    fn wifi_power_boards() {
++        assert_eq!(wifi_power_pin(0xa020d3), Some(129)); // 3B+
++        assert_eq!(wifi_power_pin(0xa02082), Some(129)); // 3B
++        assert_eq!(wifi_power_pin(0xa22082), Some(129)); // 3B, Embest
++        assert_eq!(wifi_power_pin(0x902120), None); // Zero 2 W: GPIO 41
++        assert_eq!(wifi_power_pin(0xa020a0), None); // CM3
++        assert_eq!(wifi_power_pin(0x0010), None); // old-style code
++    }
++}
+-- 
+2.53.0
+
