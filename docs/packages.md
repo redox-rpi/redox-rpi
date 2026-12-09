@@ -113,6 +113,28 @@ scripts/publish-pkg-repo.sh myprog
 - On a card root the package stays after a reboot. On an image with its
   root in RAM it needs the `pkg-persist` experiment.
 
+### Flat repository (GitHub release)
+
+From v0.9.0 the packages of a release are the assets of the GitHub release
+of [redox-rpi/pkg](https://github.com/redox-rpi/pkg) with the same tag
+([#1020](https://github.com/redox-rpi/redox-rpi/issues/1020)). Release
+assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
+
+- `scripts/publish-pkg-repo.sh --flat --out <dir>` writes all files straight
+  into `<dir>`: `id_ed25519.pub.toml`, `repo.toml`, `<name>.pkgar` and
+  `<name>.toml`. These files are the release assets.
+- On the Pi a line in `/etc/pkg.d` starting with `flat ` names such a
+  repository (patch `patches/pkgutils/0001`):
+
+  ```
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  ```
+
+  `pkg` then fetches `<url>/<file>` and the key from the same place, and
+  follows GitHub's download redirect.
+- `pkg` names a repository by its host: for a GitHub release that is
+  `github.com`, also in `/etc/pkg/hold`.
+
 ## Things to check for a port
 
 - **Crypto:** prefer pure-Rust backends (RustCrypto, rustls with a
