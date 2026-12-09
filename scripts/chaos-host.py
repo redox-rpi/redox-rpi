@@ -26,7 +26,7 @@ Faults:
                 temporary /etc/pkg.d/05_chaos points it there
   dwc2d         force the USB driver that carries the network to cut it:
                 `network` (hub port power off and on, on main) or, with
-                --dwc2d-restart, `restart` (experiment dwc2d-restart)
+                --dwc2d-restart, `restart` (a controller restart, #835)
   netem-loss, netem-delay, netem-reorder, netem-blackout, tcp-reset
                 network faults on this host with `tc netem` and iptables,
                 only for traffic to and from the Pi's address. They need
@@ -451,7 +451,7 @@ def main():
     ap.add_argument("--netem", action="store_true", help="run tc/iptables through sudo -n")
     ap.add_argument("--print-sudo", action="store_true", help="only print the tc/iptables commands")
     ap.add_argument("--iface")
-    ap.add_argument("--dwc2d-restart", action="store_true", help="full controller restart (experiment dwc2d-restart)")
+    ap.add_argument("--dwc2d-restart", action="store_true", help="full controller restart (#835)")
     ap.add_argument("--stressor-rounds", type=int, default=20)
     ap.add_argument("--stressor-kinds", help="chaos --kind list, e.g. to leave out a known failure")
     ap.add_argument("--log", help="append one JSON object per round")

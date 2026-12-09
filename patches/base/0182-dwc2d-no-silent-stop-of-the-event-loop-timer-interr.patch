@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 3 Dec 2026 21:15:45 +0000
+Subject: [PATCH 2/2] dwc2d: no silent stop of the event loop (timer,
+ interrupt)
+
+Two ways the event loop could stop without a log line, found in the
+analysis of the Zero 2 W freeze (redox-rpi/redox-rpi#835):
+
+- Timer::arm() gave up quietly when the read or write on /scheme/time
+  failed; then no more timer events came (input polls, fallback
+  receive). It now tries three times and logs a failure.
+- After a failed or short read of the interrupt, the line stayed
+  masked, so receive interrupts stopped for good. The read is tried
+  once more; if it or the unmask still fails, dwc2d logs it and polls
+  the receive channel with the timer from then on.
+
+Refs redox-rpi/redox-rpi#835
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/dwc2d/src/main.rs | 48 ++++++++++++++++++++++++++++-------
+ 1 file changed, 39 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index d85954be..bc7c3fd3 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -453,15 +453,31 @@ impl Timer {
+             .map(Self)
+     }
+ 
++    /// Arm the timer `after` from now. A failed read or write of the time
++    /// scheme is tried again; a timer that stays unarmed would stop the
++    /// polls without a word (#835).
+     fn arm(&mut self, after: Duration) {
+-        let mut time = syscall::TimeSpec::default();
+-        if self.0.read(&mut time).is_err() {
+-            return;
++        let mut last = None;
++        for _ in 0..3 {
++            match self.try_arm(after) {
++                Ok(()) => return,
++                Err(err) => last = Some(err),
++            }
++            dwc2::delay(Duration::from_millis(10));
+         }
++        if let Some(err) = last {
++            eprintln!("dwc2d: timer not armed ({after:?}): {err}");
++        }
++    }
++
++    fn try_arm(&mut self, after: Duration) -> std::io::Result<()> {
++        let mut time = syscall::TimeSpec::default();
++        self.0.read(&mut time)?;
+         let nsec = time.tv_nsec as u64 + u64::from(after.subsec_nanos());
+         time.tv_sec += after.as_secs() as i64 + (nsec / 1_000_000_000) as i64;
+         time.tv_nsec = (nsec % 1_000_000_000) as i32;
+-        let _ = self.0.write(&time);
++        self.0.write(&time)?;
++        Ok(())
+     }
+ 
+     /// Consume the event.
+@@ -686,11 +702,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+             Source::Irq => {
+                 let file = irq_file.as_mut().unwrap();
+                 let mut irq = [0; 8];
+-                if file.read(&mut irq).unwrap_or(0) == irq.len() {
+-                    // tick() takes the received frame and clears the
+-                    // channel's interrupt; only then unmask the line.
+-                    scheme.tick().expect("dwc2d: network scheme failed");
+-                    let _ = file.write(&irq);
++                // One more try: a line left masked after a failed read
++                // would stop the receive interrupts for good (#835).
++                let read = file.read(&mut irq).or_else(|_| file.read(&mut irq));
++                match read {
++                    Ok(n) if n == irq.len() => {
++                        // tick() takes the received frame and clears the
++                        // channel's interrupt; only then unmask the line.
++                        scheme.tick().expect("dwc2d: network scheme failed");
++                        if let Err(err) = file.write(&irq) {
++                            eprintln!("dwc2d: interrupt not unmasked: {err}, polling every {POLL_FALLBACK:?} from now on");
++                            irq_file = None;
++                            timer.arm(Duration::ZERO);
++                        }
++                    }
++                    other => {
++                        eprintln!("dwc2d: interrupt read failed ({other:?}), polling every {POLL_FALLBACK:?} from now on");
++                        irq_file = None;
++                        timer.arm(Duration::ZERO);
++                    }
+                 }
+             }
+             Source::Scheme => {
+-- 
+2.53.0
+
