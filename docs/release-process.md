@@ -274,3 +274,7 @@ agent's session.
 8. The `release-v<version>` branch (checklist, candidate notes, release
    notes) reaches `main` by a docs pull request. The README, `ROADMAP.md`
    and the profile README name the new release.
+9. **Experiments overview:** [experiments.md](experiments.md) gets the
+   release's experiments (section "In the release"), new experiments, and
+   those that became default patches, and its "State" line names the
+   release.

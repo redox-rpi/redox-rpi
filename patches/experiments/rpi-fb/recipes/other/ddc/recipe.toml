@@ -1,0 +1,26 @@
+# Package ddc (#958): ddcd, which serves /scheme/ddc (RFC 0008) next to
+# rpi-fbd, the `ddc` tool and ddcd's init service. Both programs live in
+# redox-rpi/vc4d (GPL-2.0-only); this recipe only builds a pinned commit
+# of it, no vc4d source in redox-rpi. The service is part of the package,
+# so `pkg install ddc` starts ddcd at the next boot.
+[source]
+git = "https://github.com/redox-rpi/vc4d.git"
+rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
+
+[build]
+template = "custom"
+script = """
+cookbook_cargo --bin ddcd --bin ddc
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/16_ddcd.service" <<'SERVICE'
+[unit]
+description = "DDC/CI to the monitor on /scheme/ddc, without vc4d (ddcd)"
+requires_weak = ["00_base.target"]
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "ddcd"
+inherit_envs = ["DDCD"]
+type = "oneshot_async"
+SERVICE
+"""

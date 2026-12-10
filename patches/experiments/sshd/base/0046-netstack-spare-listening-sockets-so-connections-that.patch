@@ -1,6 +1,8 @@
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index 01af5663..2e00423b 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -81,6 +81,14 @@ impl<DataT> SocketFile<DataT> {
+@@ -85,6 +85,14 @@ impl<DataT> SocketFile<DataT> {
          }
      }
  
@@ -15,7 +17,7 @@
      pub fn new_with_data(socket_handle: SocketHandle, data: DataT) -> SocketFile<DataT> {
          SocketFile {
              flags: 0,
-@@ -145,10 +153,10 @@ where
+@@ -149,10 +157,10 @@ where
              ..
          }) = self
          {
@@ -28,7 +30,7 @@
              {
                  if !*read_notified {
                      *read_notified = true;
-@@ -216,6 +224,18 @@ where
+@@ -220,6 +228,18 @@ where
          self.can_recv(data) || !self.may_recv()
      }
  
@@ -47,7 +49,7 @@
      fn hop_limit(&self) -> u8;
      fn set_hop_limit(&mut self, hop_limit: u8);
  
-@@ -782,6 +802,9 @@ where
+@@ -859,6 +879,9 @@ where
                  };
  
                  if remove {
@@ -57,6 +59,8 @@
                      if SocketT::start_close(&mut socket_set, socket_handle) {
                          self.closing.push((socket_handle, Instant::now()));
                      } else {
+diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
+index 865f7c5a..0b11ce25 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -1,3 +1,5 @@
@@ -66,7 +70,7 @@
  
  use libredox::flag;
 @@ -11,6 +13,30 @@ use super::socket::{Context, DupResult, SchemeFile, SchemeSocket, SocketFile};
- use super::{parse_endpoint, SchemeWrapper, SocketSet};
+ use super::{parse_endpoint, PathEndpoint, SchemeWrapper, SocketSet};
  use crate::port_set::PortSet;
  
 +// A listening socket of smoltcp takes one connection, and netstack makes
@@ -96,7 +100,7 @@
  const SO_SNDBUF: usize = 7;
  const SO_RCVBUF: usize = 8;
  
-@@ -18,7 +44,7 @@ pub type TcpScheme = SchemeWrapper<TcpSocket<'static>>;
+@@ -21,7 +47,7 @@ const TCP_NODELAY: usize = 1;
  
  impl<'a> SchemeSocket for TcpSocket<'a> {
      type SchemeDataT = PortSet;
@@ -105,7 +109,7 @@
      type SettingT = ();
  
      const BASE_PATH: &'static str = "/scheme/tcp/";
-@@ -77,6 +103,26 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -86,6 +112,26 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          }
      }
  
@@ -132,7 +136,7 @@
      fn hop_limit(&self) -> u8 {
          self.hop_limit().unwrap_or(64)
      }
-@@ -169,7 +215,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -178,7 +224,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
              tcp_socket
                  .listen(local_endpoint)
                  .expect("Can't listen on local endpoint");
@@ -147,7 +151,7 @@
          };
  
          Ok((socket_handle, listen_enpoint))
-@@ -180,13 +232,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -189,13 +241,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          file: &SchemeFile<Self>,
          port_set: &mut Self::SchemeDataT,
      ) -> SyscallResult<()> {
@@ -164,7 +168,7 @@
              }
          }
          Ok(())
-@@ -247,12 +299,32 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -260,12 +312,32 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          let file = match path {
              "listen" => {
                  if let SchemeFile::Socket(ref tcp_handle) = *file {
@@ -198,7 +202,7 @@
                          // Socket listening but no connection received
                          if tcp_handle.flags & syscall::O_NONBLOCK == syscall::O_NONBLOCK {
                              return Err(SyscallError::new(syscall::EAGAIN));
-@@ -266,18 +338,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -279,18 +351,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                      let new_handle = SchemeFile::Socket(tcp_handle.clone_with_data(None));
  
                      // Creating a socket to continue listening
@@ -218,7 +222,7 @@
                      // We got a new connection to the socket so acquire the port
                      port_set.acquire_port(
                          local_endpoint
-@@ -286,7 +347,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -299,7 +360,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                      );
                      return Ok(Some((
                          new_handle,
@@ -227,7 +231,7 @@
                      )));
                  } else {
                      return Err(SyscallError::new(syscall::EBADF));
-@@ -295,7 +356,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -308,7 +369,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
              _ => {
                  trace!("TCP dup unknown {}", path);
                  if let SchemeFile::Socket(ref tcp_handle) = *file {
@@ -236,11 +240,12 @@
                  } else {
                      SchemeFile::Socket(SocketFile::new_with_data(socket_handle, None))
                  }
-@@ -328,6 +389,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -340,7 +401,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                         data: Some(endpoint),
                          ..
                      }),
-                 ) => {
-+                    let endpoint = endpoint.endpoint;
-                     if endpoint.is_specified() {
-                         write!(w, "{}", endpoint).unwrap()
-                     } else {
+-                ) => write!(w, "{}", PathEndpoint::from(*endpoint)).unwrap(),
++                ) => write!(w, "{}", PathEndpoint::from(endpoint.endpoint)).unwrap(),
+                 _ => w.push_str(unspecified),
+             }
+ 
