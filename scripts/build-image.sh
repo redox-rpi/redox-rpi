@@ -146,9 +146,39 @@ if [ -z "$release" ] && [ "$test_experiments" = 1 ]; then
             echo "test experiment $exp left out: it conflicts with $c" >&2
             continue
         fi
-        experiments+=("$exp")
+        # One that a chosen experiment needs goes right before it (netdiag
+        # needs netstack-watch), the others at the end.
+        placed=0
+        for i in "${!experiments[@]}"; do
+            if grep -qx "$exp" "$ROOT/patches/experiments/${experiments[$i]}/needs" 2>/dev/null; then
+                experiments=("${experiments[@]:0:$i}" "$exp" "${experiments[@]:$i}")
+                placed=1
+                break
+            fi
+        done
+        [ "$placed" = 1 ] || experiments+=("$exp")
     done < "$ROOT/config/test-experiments.conf"
 fi
+# An experiment's needs file lists the experiments it applies on top of, in
+# build order (#1018; docs/experiments.md). They must be given, and before it.
+for i in "${!experiments[@]}"; do
+    exp="${experiments[$i]}"
+    [ -f "$ROOT/patches/experiments/$exp/needs" ] || continue
+    for dep in $(sed 's/#.*//' "$ROOT/patches/experiments/$exp/needs"); do
+        found=""
+        for j in "${!experiments[@]}"; do
+            [ "${experiments[$j]}" = "$dep" ] && found="$j"
+        done
+        if [ -z "$found" ]; then
+            echo "experiment $exp needs $dep: add --experiment $dep before --experiment $exp (patches/experiments/$exp/needs: $(sed 's/#.*//' "$ROOT/patches/experiments/$exp/needs" | xargs))" >&2
+            exit 1
+        fi
+        if [ "$found" -gt "$i" ]; then
+            echo "experiment $exp needs $dep first: give --experiment $dep before --experiment $exp" >&2
+            exit 1
+        fi
+    done
+done
 for exp in "${experiments[@]}"; do
     if c="$(conflict_of "$exp")"; then
         echo "experiments $exp and $c do not go together" >&2
@@ -161,12 +191,6 @@ for exp in "${experiments[@]}"; do
         exit 1
     fi
 done
-# hdmi-audio only replaces the driver unit; audiod and the rest come from
-# sound (#841). Without it the HDMI driver would run with nothing above it.
-if has_experiment hdmi-audio && ! has_experiment sound; then
-    echo "experiment hdmi-audio needs experiment sound" >&2
-    exit 1
-fi
 
 image_name=netboot
 [ "$CONFIG_NAME" = minimal ] || image_name="$CONFIG_NAME"
@@ -361,9 +385,15 @@ while read -r name; do
     recipes+=("$name")
 done < <(
     awk '!/^#/ && NF == 2 { print $1 }' "$LOCK"
-    for dir in "$ROOT"/patches/*/; do basename "$dir"; done
+    # Only folders with patches name a recipe: a helper's __pycache__/ or
+    # another folder without .patch files is no recipe (#895).
+    for dir in "$ROOT"/patches/*/; do
+        if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+    done
     for exp in "${experiments[@]}"; do
-        for dir in "$ROOT/patches/experiments/$exp"/*/; do [ -d "$dir" ] && basename "$dir"; done
+        for dir in "$ROOT/patches/experiments/$exp"/*/; do
+            if compgen -G "$dir*.patch" > /dev/null; then basename "$dir"; fi
+        done
     done | sort -u
 )
 
@@ -750,6 +780,18 @@ sysroot_relibc="$(pin relibc) $(cat recipes/core/relibc/.redox-rpi-patches)"
 if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_relibc" ]; then
     echo "relibc differs from the prefix sysroot's: rebuilding the sysroot and static recipes" >&2
     CI="${CI:-1}" make static_clean "${make_vars[@]}"
+    # static_clean knows only upstream's static recipes. Ours would keep the
+    # old relibc (#1008: login missed a relibc fix): the core recipes in
+    # config/static-recipes.conf and every package of tools/ that links
+    # statically (no DYNAMIC_INIT line and not the cargo template; comments
+    # do not count, devshd's says "no DYNAMIC_INIT").
+    for name in $static_recipes; do
+        rm -rf "recipes/core/$name/target"
+    done
+    for file in "$ROOT"/tools/*/recipe.toml; do
+        grep -v '^[[:space:]]*#' "$file" | grep -q '^DYNAMIC_INIT$\|^template = "cargo"' && continue
+        rm -rf "recipes/other/$(basename "$(dirname "$file")")/target"
+    done
     # static_clean removed their target/: reset the sources we patch, as
     # above, or cook trips over the files our patches created.
     for name in kernel "${recipes[@]}"; do

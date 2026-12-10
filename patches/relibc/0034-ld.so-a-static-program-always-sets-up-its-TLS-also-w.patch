@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 23:21:30 +0000
+Subject: [PATCH] ld.so: a static program always sets up its TLS, also with a
+ stale thread pointer
+
+ld_so::init() skipped static_init() when TPIDR_EL0 was non-zero at
+entry, taking that as "ld.so already made the TCB". A static program is
+never started by ld.so. When exec left the old process's thread pointer
+set, a static program (login, devshd since redox-rpi#799) skipped its
+TLS setup and faulted on its first TCB access, a load through a pointer
+into the old address space (redox-rpi#1008).
+
+init() now asks whether this relibc is linked into the program (its own
+code lies in one of the program's PT_LOAD segments). A static program
+always runs static_init(); the thread pointer decides only for programs
+loaded by ld.so, as before.
+
+When a static program finds a thread pointer set, it writes one line to
+/scheme/debug (serial console) with its name, pid and the value, so the
+exec path that leaves it set can be found.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ld_so/mod.rs | 58 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/start.rs     | 29 ++++++++++++++++++++++++
+ 2 files changed, 86 insertions(+), 1 deletion(-)
+
+diff --git a/src/ld_so/mod.rs b/src/ld_so/mod.rs
+index af5b90ea..76d8861e 100644
+--- a/src/ld_so/mod.rs
++++ b/src/ld_so/mod.rs
+@@ -20,6 +20,54 @@ use crate::{
+ 
+ pub const PATH_SEP: char = ':';
+ 
++/// The thread pointer a static program found set at its entry, or 0
++/// (redox-rpi#1008). exec clears it; when an old value survives, the program
++/// sets up its TLS all the same, and start reports the value once.
++pub static STALE_TP_AT_START: core::sync::atomic::AtomicUsize =
++    core::sync::atomic::AtomicUsize::new(0);
++
++/// Whether this copy of relibc is linked into the program itself (a static
++/// program) rather than loaded as libc.so by ld.so: the address of this
++/// function lies in one of the program's PT_LOAD segments (from AT_PHDR,
++/// biased by PT_PHDR when the program has one). A static program is never
++/// started by ld.so, so it must set up its own TLS, whatever the thread
++/// pointer holds.
++fn linked_into_program(sp: &'static Stack) -> bool {
++    let (mut phdr, mut phent, mut phnum) = (0usize, 0usize, 0usize);
++    let mut auxv = sp.auxv();
++    loop {
++        let (kind, value) = unsafe { *auxv };
++        if kind == AT_NULL {
++            break;
++        }
++        match kind {
++            AT_PHDR => phdr = value,
++            AT_PHENT => phent = value,
++            AT_PHNUM => phnum = value,
++            _ => (),
++        }
++        auxv = unsafe { auxv.add(1) };
++    }
++    if phdr == 0 || phent != mem::size_of::<ProgramHeader64<Endianness>>() {
++        return false;
++    }
++    let endian = Endianness::default();
++    let phdrs = unsafe {
++        core::slice::from_raw_parts(phdr as *const ProgramHeader64<Endianness>, phnum)
++    };
++    let bias = phdrs
++        .iter()
++        .find(|ph| ph.p_type(endian) == elf::PT_PHDR)
++        .map_or(0, |ph| phdr.wrapping_sub(ph.p_vaddr(endian) as usize));
++    let here = linked_into_program as fn(&'static Stack) -> bool as usize;
++    phdrs.iter().any(|ph| {
++        ph.p_type(endian) == elf::PT_LOAD && {
++            let start = bias.wrapping_add(ph.p_vaddr(endian) as usize);
++            here >= start && here - start < ph.p_memsz(endian) as usize
++        }
++    })
++}
++
+ mod access;
+ pub mod debug;
+ pub mod dso;
+@@ -185,7 +233,15 @@ pub unsafe fn init(
+         );
+     }
+ 
+-    if tp == 0 {
++    // A program started by ld.so finds its TCB in place (tp != 0). A static
++    // program always sets up its own: a thread pointer left over from the
++    // process that called exec points into the old address space
++    // (redox-rpi#1008).
++    let static_program = linked_into_program(sp);
++    if tp != 0 && static_program {
++        STALE_TP_AT_START.store(tp, core::sync::atomic::Ordering::Relaxed);
++    }
++    if tp == 0 || static_program {
+         static_init(
+             sp,
+             #[cfg(target_os = "redox")]
+diff --git a/src/start.rs b/src/start.rs
+index 4cdfdcb1..38d198df 100644
+--- a/src/start.rs
++++ b/src/start.rs
+@@ -141,6 +141,34 @@ extern "C" fn init_array() {
+     }
+ }
+ 
++/// A static program that found a thread pointer left set at its entry
++/// (redox-rpi#1008) says so once, on the kernel's debug output (the serial
++/// console), so the process that left it can be found.
++fn report_stale_tp() {
++    let tp = ld_so::STALE_TP_AT_START.load(core::sync::atomic::Ordering::Relaxed);
++    if tp == 0 {
++        return;
++    }
++    let name = unsafe { platform::program_invocation_name };
++    let name = if name.is_null() {
++        alloc::borrow::Cow::Borrowed("?")
++    } else {
++        unsafe { core::ffi::CStr::from_ptr(name) }.to_string_lossy()
++    };
++    let line = alloc::format!(
++        "relibc: {} (pid {}) started with a stale thread pointer {:#x}, TLS set up again (redox-rpi#1008)\n",
++        name,
++        crate::header::unistd::getpid(),
++        tp
++    );
++    log::warn!("{}", line.trim_end());
++    #[cfg(target_os = "redox")]
++    if let Ok(fd) = Sys::open(c"/scheme/debug".into(), crate::header::fcntl::O_WRONLY, 0) {
++        let _ = Sys::write(fd, line.as_bytes());
++        let _ = Sys::close(fd);
++    }
++}
++
+ #[inline(never)]
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn relibc_start_v1(
+@@ -239,6 +267,7 @@ pub unsafe extern "C" fn relibc_start_v1(
+         if unsafe { crate::platform::logger::init().is_err() } {
+             log::error!("Logger has already been initialised");
+         }
++        report_stale_tp();
+     }
+ 
+     // (It would technically have been equally valid to just allow the option to be set to "1".)
+-- 
+2.53.0
+

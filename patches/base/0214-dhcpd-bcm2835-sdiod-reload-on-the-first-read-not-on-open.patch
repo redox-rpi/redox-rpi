@@ -1,0 +1,177 @@
+From e733c622c7ac68d9ce7387e2dd0ee2531da6b1cf Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Wed, 9 Dec 2026 16:45:37 +0000
+Subject: [PATCH] dhcpd, bcm2835-sdiod: reload on the first read, not on open
+
+A reload of /etc/net/config.toml started when /scheme/dhcpd/reload or
+/scheme/wifi.wlan0/reload was opened. A tool that opens the path only to
+check it (cat does a check before the real open) started a second
+reload, so one cat logged "DHCP: reload, no change" twice
+(redox-rpi #1004). The reload now starts on the first read at offset 0
+of a handle. net-setup reads the file, so it still reloads once.
+---
+ dhcpd/src/ctl.rs                         | 32 +++++++++++++++++-------
+ drivers/net/bcm2835-sdiod/src/wifictl.rs | 31 +++++++++++++++++------
+ 2 files changed, 46 insertions(+), 17 deletions(-)
+
+diff --git a/dhcpd/src/ctl.rs b/dhcpd/src/ctl.rs
+index 17fca3b..9fdefbc 100644
+--- a/dhcpd/src/ctl.rs
++++ b/dhcpd/src/ctl.rs
+@@ -1,10 +1,11 @@
+ //! The control scheme `dhcpd` (redox-rpi #956): lets `net-setup` apply a
+ //! changed `/etc/net/config.toml` without a reboot. Only root may open it.
+ //!
+-//! - `/scheme/dhcpd/reload`: opening it makes dhcpd read the file again
+-//!   before it answers anything else. Interfaces whose setting changed
+-//!   lose their address and routes; then the new setting starts as at
+-//!   boot. Reading it gives `reload`.
++//! - `/scheme/dhcpd/reload`: reading it (the first read at offset 0 of
++//!   a handle) makes dhcpd read the file again before it answers anything
++//!   else. Interfaces whose setting changed lose their address and routes;
++//!   then the new setting starts as at boot. It gives `reload`. Opening
++//!   it alone, as a check for the path does, starts nothing (#1004).
+ //! - `/scheme/dhcpd/status`: one line per interface, as in
+ //!   `/tmp/dhcpd.status` (`eth0: bound 192.0.2.5/24 via 192.0.2.1`).
+ 
+@@ -21,8 +22,12 @@ enum Handle {
+     Root,
+     Top,
+     File(Vec<u8>),
++    /// `reload`; true once its first read started the reload.
++    Reload(bool),
+ }
+ 
++const RELOAD: &[u8] = b"reload\n";
++
+ pub struct Ctl {
+     socket: Socket,
+     state: SchemeState,
+@@ -110,17 +115,21 @@ impl SchemeSync for Serving<'_> {
+         let handle = match path.trim_matches('/') {
+             "" => Handle::Top,
+             "status" => Handle::File(self.status.as_bytes().to_vec()),
+-            "reload" => {
+-                self.reload = true;
+-                Handle::File(b"reload\n".to_vec())
+-            }
++            "reload" => Handle::Reload(false),
+             _ => return Err(Error::new(ENOENT)),
+         };
+         Ok(OpenResult::ThisScheme { number: self.handles.insert(handle), flags: NewFdFlags::POSITIONED })
+     }
+ 
+     fn read(&mut self, id: usize, buf: &mut [u8], offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
+-        let data: &[u8] = match self.handles.get(id)? {
++        let data: &[u8] = match self.handles.get_mut(id)? {
++            Handle::Reload(started) => {
++                if offset == 0 && !*started {
++                    *started = true;
++                    self.reload = true;
++                }
++                RELOAD
++            }
+             Handle::File(data) => data,
+             Handle::Top => b"reload\nstatus\n",
+             Handle::Root => return Err(Error::new(EISDIR)),
+@@ -141,6 +150,10 @@ impl SchemeSync for Serving<'_> {
+                 stat.st_mode = MODE_FILE | 0o400;
+                 stat.st_size = data.len() as u64;
+             }
++            Handle::Reload(_) => {
++                stat.st_mode = MODE_FILE | 0o400;
++                stat.st_size = RELOAD.len() as u64;
++            }
+             _ => stat.st_mode = MODE_DIR | 0o500,
+         }
+         Ok(())
+@@ -149,6 +162,7 @@ impl SchemeSync for Serving<'_> {
+     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         match self.handles.get(id)? {
+             Handle::File(data) => Ok(data.len() as u64),
++            Handle::Reload(_) => Ok(RELOAD.len() as u64),
+             _ => Err(Error::new(EINVAL)),
+         }
+     }
+diff --git a/drivers/net/bcm2835-sdiod/src/wifictl.rs b/drivers/net/bcm2835-sdiod/src/wifictl.rs
+index e851606..7d1b16b 100644
+--- a/drivers/net/bcm2835-sdiod/src/wifictl.rs
++++ b/drivers/net/bcm2835-sdiod/src/wifictl.rs
+@@ -6,9 +6,11 @@
+ //!   `joined`), `network` (the name, while joining and once joined), `try`
+ //!   (joining), `error` (why the last power-up or join did not work) and
+ //!   `link` (`up` or `down`).
+-//! - `/scheme/wifi.wlan0/reload`: opening it makes the driver read
+-//!   `[interface.wlan0]` of `/etc/net/config.toml` again before it answers
+-//!   anything else (#956); see `netif`. Reading it gives `reload`.
++//! - `/scheme/wifi.wlan0/reload`: reading it (the first read at offset 0
++//!   of a handle) makes the driver read `[interface.wlan0]` of
++//!   `/etc/net/config.toml` again before it answers anything else (#956);
++//!   see `netif`. It gives `reload`. Opening it alone starts nothing
++//!   (#1004).
+ //! - `/scheme/wifi.wlan0/scan`: opening it scans (about 3 s) and gives one
+ //!   line per network, strongest first: signal in dBm, channel, security
+ //!   (`open`, `wep`, `wpa`, `wpa2`) and the name, separated by tabs, the
+@@ -44,8 +46,12 @@ enum Handle {
+     Root,
+     Top,
+     File(Vec<u8>),
++    /// `reload`; true once its first read started the reload.
++    Reload(bool),
+ }
+ 
++const RELOAD: &[u8] = b"reload\n";
++
+ pub struct WifiScheme {
+     socket: Socket,
+     state: SchemeState,
+@@ -175,10 +181,7 @@ impl SchemeSync for Serving<'_> {
+         let handle = match path.trim_matches('/') {
+             "" => Handle::Top,
+             "status" => Handle::File(self.radio.status().into_bytes()),
+-            "reload" => {
+-                self.reload = true;
+-                Handle::File(b"reload\n".to_vec())
+-            }
++            "reload" => Handle::Reload(false),
+             "scan" => match self.radio.scan() {
+                 Ok(list) => Handle::File(scan_text(&list).into_bytes()),
+                 Err(e) => {
+@@ -192,7 +195,14 @@ impl SchemeSync for Serving<'_> {
+     }
+ 
+     fn read(&mut self, id: usize, buf: &mut [u8], offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
+-        let data = match self.handles.get(id)? {
++        let data: &[u8] = match self.handles.get_mut(id)? {
++            Handle::Reload(started) => {
++                if offset == 0 && !*started {
++                    *started = true;
++                    self.reload = true;
++                }
++                RELOAD
++            }
+             Handle::File(data) => data,
+             Handle::Top => {
+                 let names = b"reload\nscan\nstatus\n";
+@@ -219,6 +229,10 @@ impl SchemeSync for Serving<'_> {
+                 stat.st_mode = MODE_FILE | 0o400;
+                 stat.st_size = data.len() as u64;
+             }
++            Handle::Reload(_) => {
++                stat.st_mode = MODE_FILE | 0o400;
++                stat.st_size = RELOAD.len() as u64;
++            }
+             _ => stat.st_mode = MODE_DIR | 0o500,
+         }
+         Ok(())
+@@ -227,6 +241,7 @@ impl SchemeSync for Serving<'_> {
+     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         match self.handles.get(id)? {
+             Handle::File(data) => Ok(data.len() as u64),
++            Handle::Reload(_) => Ok(RELOAD.len() as u64),
+             _ => Err(Error::new(EINVAL)),
+         }
+     }
+-- 
+2.53.0
+
