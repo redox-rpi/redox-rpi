@@ -604,16 +604,39 @@ title="$build_id"
 # pkg-persist): filled in from REDOX_BUILD_SERVER (scripts/lab-env.sh, the
 # admins' lab.env on the build server) and recorded in the manifest, so the
 # build stays reproducible. No value, no build: never a guessed address.
+# A release image never names the build server (#1020, as the log server,
+# #842): an experiment with @BUILD_SERVER@ is refused there.
+# pkg-repo's @PKG_REPO@ and @PKG_HOST@ name our package repository: on a
+# release the GitHub release of redox-rpi/pkg with the release's tag (a
+# candidate's -rcN dropped: the packages are published under the final tag),
+# otherwise the repository on the build server.
 build_server=""
+pkg_repo=""
+pkg_host=""
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
-    if [ -f "$conf" ] && grep -q '@BUILD_SERVER@' "$conf"; then
+    [ -f "$conf" ] || continue
+    if [ -n "$release" ] && grep -q '@BUILD_SERVER@' "$conf"; then
+        echo "--release builds never name the build server: experiment $exp uses @BUILD_SERVER@ (#1020)" >&2
+        exit 1
+    fi
+    if [ -z "$release" ] && grep -q '@BUILD_SERVER@\|@PKG_REPO@\|@PKG_HOST@' "$conf" && [ -z "$build_server" ]; then
         . "$ROOT/scripts/lab-env.sh"
         lab_need REDOX_BUILD_SERVER
         build_server="$REDOX_BUILD_SERVER"
         [[ "$build_server" =~ ^[A-Za-z0-9.:-]+$ ]] ||
             { echo "REDOX_BUILD_SERVER is not an address or host name: $build_server" >&2; exit 1; }
-        break
+    fi
+done
+for exp in "${experiments[@]}"; do
+    conf="$ROOT/patches/experiments/$exp/config.toml"
+    [ -f "$conf" ] && grep -q '@PKG_REPO@\|@PKG_HOST@' "$conf" || continue
+    if [ -n "$release" ]; then
+        pkg_repo="flat https://github.com/redox-rpi/pkg/releases/download/${release%-rc*}"
+        pkg_host="github.com"
+    else
+        pkg_repo="http://$build_server:8080/pkg"
+        pkg_host="$build_server"
     fi
 done
 
@@ -645,6 +668,7 @@ manifest_head="$(mktemp)"
     echo "commit = \"$(git -C "$ROOT" rev-parse HEAD)\""
     echo "dirty = \"${dirty_sum:-no}\""
     [ -n "$build_server" ] && echo "build_server = \"$build_server\""
+    [ -n "$pkg_repo" ] && echo "pkg_repo = \"$pkg_repo\""
     [ -n "$log_server" ] && echo "log_server = \"$log_server\""
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
@@ -721,9 +745,10 @@ exp_configs=()
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
     [ -f "$conf" ] || continue
-    if grep -q '@BUILD_SERVER@' "$conf"; then
+    if grep -q '@BUILD_SERVER@\|@PKG_REPO@\|@PKG_HOST@' "$conf"; then
         mkdir -p "$ROOT/build/experiments"
-        sed "s/@BUILD_SERVER@/$build_server/g" "$conf" > "$ROOT/build/experiments/$exp.toml"
+        sed -e "s|@BUILD_SERVER@|$build_server|g" -e "s|@PKG_REPO@|$pkg_repo|g" -e "s|@PKG_HOST@|$pkg_host|g" \
+            "$conf" > "$ROOT/build/experiments/$exp.toml"
         conf="$ROOT/build/experiments/$exp.toml"
     fi
     exp_configs+=("$conf")
