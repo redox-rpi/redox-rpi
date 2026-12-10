@@ -19,7 +19,10 @@ scripts/build-image.sh --experiment pi400 --experiment vc4d \
 ```
 
 Not together with `--experiment rpi-fb` (`conflicts`): `rpi-fbd` would take
-the display first. Without it, `vesad` shows the boot framebuffer until
+the display first. Images with experiment `rpi-fb` have `vc4d` too and
+choose it at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt`
+([#967](https://github.com/redox-rpi/redox-rpi/issues/967), see
+[`rpi-fb`](../rpi-fb/README.md)). Without it, `vesad` shows the boot framebuffer until
 `vc4d` starts (`/usr/lib/init.d/15_vc4d.service`, before Orbital).
 
 On the Pi 4 and 400, vc4d shows a waiting flip on pixel valve 2's vertical

@@ -9,6 +9,8 @@
 # ddcd, the tool and ddcd's init service (recipes/other/ddc/).
 [packages]
 ddc = "source"
+# vc4d as the display driver chosen at boot (#967, recipes/other/vc4d/).
+vc4d = "source"
 
 # Besides root, the members of the group display may open /scheme/ddc,
 # so the monitor app runs as the logged-in user (as in experiment vc4d).
@@ -61,4 +63,23 @@ schemes = [
   # DDC/CI (#958): ddcd's /scheme/ddc checks the group display itself
   "ddc",
 ]
+"""
+
+# The display driver is chosen at boot (#967): rpi-fbd (initfs) unless
+# DISPLAY_DRIVER=vc4d is in cmdline.txt; then rpi-fbd stays off (base
+# 0076), vesad keeps the boot framebuffer, and vc4d takes the display here,
+# before Orbital (20_orbital). With VC4D_OPT_IN=1 vc4d ends at once when
+# it is not chosen. ddcd (16_ddcd) ends when vc4d is chosen.
+[[files]]
+path = "/usr/lib/init.d/15_vc4d.service"
+data = """
+[unit]
+description = "VideoCore display driver vc4d, when DISPLAY_DRIVER=vc4d is set at boot"
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "vc4d"
+envs = { VC4D_OPT_IN = "1" }
+inherit_envs = ["DISPLAY_DRIVER", "VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
+type = "notify"
 """

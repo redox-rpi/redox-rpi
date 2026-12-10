@@ -58,18 +58,10 @@ pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
 netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
 
-# Experiments that apply only after another one (see their READMEs).
-# $1 the tree, $2 the experiment.
+# Experiments that apply only after others: the experiment's file "needs"
+# (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.
 needs() {
-    case "$2" in
-        sdhost-boot) echo sdhost-driver ;;
-        sdhost-stats) echo sdhost-driver sdhost-boot ;;
-        dwc2-interrupts) echo rtl8152 ;;
-        usb-hub-drop) echo dwc2d-netstats ;;
-        dwc2d-restart) echo dwc2d-netstats usb-hub-drop ;;
-        # Or the experiment's own file "needs" (the relibc CI reads it too).
-        *) cat "$1/patches/experiments/$2/needs" 2>/dev/null || true ;;
-    esac
+    sed 's/#.*//' "$1/patches/experiments/$2/needs" 2>/dev/null || true
 }
 
 shopt -s nullglob

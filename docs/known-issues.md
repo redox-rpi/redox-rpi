@@ -38,7 +38,9 @@ for contributors in the wish list in [ROADMAP.md](../ROADMAP.md).
 
 ## Limits
 
-- **Pi 3 Model B+ and Zero 2 W.** Pi 3 Model B and Pi 4 are not supported.
+- **Pi 3 Model B+ and Zero 2 W.** Pi 4 is not supported.
+- **Pi 3 Model B: beta.** Its Ethernet (LAN9514) works, tested on one
+  board so far ([#981](https://github.com/redox-rpi/redox-rpi/issues/981)).
   The Zero 2 W has network only with an RTL8152/RTL8153 USB Ethernet adapter
   or hub (experimental driver).
 - **No Wi-Fi, no Bluetooth, no audio, no GPU acceleration.** Ethernet and a

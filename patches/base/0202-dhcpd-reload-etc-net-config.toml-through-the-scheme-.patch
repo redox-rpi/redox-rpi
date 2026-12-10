@@ -1,0 +1,465 @@
+From 4f2744567c6717936bb04c207508f034847e501c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 6 Dec 2026 14:20:46 +0000
+Subject: [PATCH 202/204] dhcpd: reload /etc/net/config.toml through the scheme
+ dhcpd (redox-rpi #956)
+
+net-setup opens /scheme/dhcpd/reload after it changed the file: dhcpd reads it again, drops address and routes of every interface whose setting changed and starts the new setting as at boot. /scheme/dhcpd/status gives the status lines. With a file dhcpd now stays even when it starts nothing, so a reload can start something later; without a file it still exits.
+---
+ dhcpd/Cargo.toml  |   4 ++
+ dhcpd/src/ctl.rs  | 164 ++++++++++++++++++++++++++++++++++++++++++++++
+ dhcpd/src/main.rs | 164 +++++++++++++++++++++++++++++++++++++++-------
+ 3 files changed, 308 insertions(+), 24 deletions(-)
+ create mode 100644 dhcpd/src/ctl.rs
+
+diff --git a/dhcpd/Cargo.toml b/dhcpd/Cargo.toml
+index fac0fe3..37aa503 100644
+--- a/dhcpd/Cargo.toml
++++ b/dhcpd/Cargo.toml
+@@ -13,6 +13,10 @@ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ [target.'cfg(target_os = "redox")'.dependencies]
+ # Link and interface events from netcfg (redox-rpi #764).
+ redox_event.workspace = true
++# The control scheme `dhcpd` for net-setup (redox-rpi #956).
++redox-scheme.workspace = true
++redox_syscall.workspace = true
++scheme-utils = { path = "../scheme-utils" }
+ 
+ [lints]
+ workspace = true
+diff --git a/dhcpd/src/ctl.rs b/dhcpd/src/ctl.rs
+new file mode 100644
+index 0000000..17fca3b
+--- /dev/null
++++ b/dhcpd/src/ctl.rs
+@@ -0,0 +1,164 @@
++//! The control scheme `dhcpd` (redox-rpi #956): lets `net-setup` apply a
++//! changed `/etc/net/config.toml` without a reboot. Only root may open it.
++//!
++//! - `/scheme/dhcpd/reload`: opening it makes dhcpd read the file again
++//!   before it answers anything else. Interfaces whose setting changed
++//!   lose their address and routes; then the new setting starts as at
++//!   boot. Reading it gives `reload`.
++//! - `/scheme/dhcpd/status`: one line per interface, as in
++//!   `/tmp/dhcpd.status` (`eth0: bound 192.0.2.5/24 via 192.0.2.1`).
++
++use redox_scheme::scheme::{SchemeState, SchemeSync};
++use redox_scheme::{CallerCtx, OpenResult, RequestKind, SignalBehavior, Socket};
++use scheme_utils::{FpathWriter, HandleMap};
++use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, EROFS};
++use syscall::schemev2::NewFdFlags;
++use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
++
++pub const SCHEME: &str = "dhcpd";
++
++enum Handle {
++    Root,
++    Top,
++    File(Vec<u8>),
++}
++
++pub struct Ctl {
++    socket: Socket,
++    state: SchemeState,
++    handles: HandleMap<Handle>,
++}
++
++/// The scheme for the time of one `serve` call.
++struct Serving<'a> {
++    handles: &'a mut HandleMap<Handle>,
++    status: &'a str,
++    reload: bool,
++}
++
++impl Ctl {
++    pub fn register() -> std::result::Result<Self, String> {
++        let socket = Socket::nonblock().map_err(|e| format!("{SCHEME}: {e}"))?;
++        let mut handles = HandleMap::new();
++        redox_scheme::scheme::register_sync_scheme(
++            &socket,
++            SCHEME,
++            &mut Serving { handles: &mut handles, status: "", reload: false },
++        )
++        .map_err(|e| format!("{SCHEME}: {e}"))?;
++        Ok(Self { socket, state: SchemeState::new(), handles })
++    }
++
++    /// For the event queue: readable when a request is waiting.
++    pub fn fd(&self) -> usize {
++        self.socket.inner().raw()
++    }
++
++    /// Answers the waiting requests; `status` is the `status` file now.
++    /// Returns true after a `reload` request, at once, so the caller
++    /// reads the file before the next request (a `status` right after
++    /// the reload then shows the new setup).
++    pub fn serve(&mut self, status: &str) -> bool {
++        let mut serving = Serving { handles: &mut self.handles, status, reload: false };
++        loop {
++            let request = match self.socket.next_request(SignalBehavior::Restart) {
++                Ok(Some(r)) => r,
++                Ok(None) => return false,
++                Err(e) if e.errno == syscall::EAGAIN || e.errno == syscall::EWOULDBLOCK => return false,
++                Err(e) => {
++                    eprintln!("dhcpd: {SCHEME}: {e}");
++                    return false;
++                }
++            };
++            let response = match request.kind() {
++                RequestKind::Call(call) => call.handle_sync(&mut serving, &mut self.state),
++                RequestKind::OnClose { id } => {
++                    serving.on_close(id);
++                    continue;
++                }
++                _ => continue,
++            };
++            if let Err(e) = self.socket.write_response(response, SignalBehavior::Restart) {
++                eprintln!("dhcpd: {SCHEME}: {e}");
++            }
++            if serving.reload {
++                return true;
++            }
++        }
++    }
++}
++
++impl SchemeSync for Serving<'_> {
++    fn scheme_root(&mut self) -> Result<usize> {
++        Ok(self.handles.insert(Handle::Root))
++    }
++
++    fn openat(
++        &mut self,
++        dirfd: usize,
++        path: &str,
++        flags: usize,
++        _fcntl_flags: u32,
++        ctx: &CallerCtx,
++    ) -> Result<OpenResult> {
++        if !matches!(self.handles.get(dirfd)?, Handle::Root) || ctx.uid != 0 {
++            return Err(Error::new(EACCES));
++        }
++        if flags & O_WRONLY != 0 {
++            return Err(Error::new(EROFS));
++        }
++        let handle = match path.trim_matches('/') {
++            "" => Handle::Top,
++            "status" => Handle::File(self.status.as_bytes().to_vec()),
++            "reload" => {
++                self.reload = true;
++                Handle::File(b"reload\n".to_vec())
++            }
++            _ => return Err(Error::new(ENOENT)),
++        };
++        Ok(OpenResult::ThisScheme { number: self.handles.insert(handle), flags: NewFdFlags::POSITIONED })
++    }
++
++    fn read(&mut self, id: usize, buf: &mut [u8], offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
++        let data: &[u8] = match self.handles.get(id)? {
++            Handle::File(data) => data,
++            Handle::Top => b"reload\nstatus\n",
++            Handle::Root => return Err(Error::new(EISDIR)),
++        };
++        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
++        let len = buf.len().min(data.len() - start);
++        buf[..len].copy_from_slice(&data[start..start + len]);
++        Ok(len)
++    }
++
++    fn write(&mut self, _id: usize, _buf: &[u8], _offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
++        Err(Error::new(EBADF))
++    }
++
++    fn fstat(&mut self, id: usize, stat: &mut syscall::Stat, _ctx: &CallerCtx) -> Result<()> {
++        match self.handles.get(id)? {
++            Handle::File(data) => {
++                stat.st_mode = MODE_FILE | 0o400;
++                stat.st_size = data.len() as u64;
++            }
++            _ => stat.st_mode = MODE_DIR | 0o500,
++        }
++        Ok(())
++    }
++
++    fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
++        match self.handles.get(id)? {
++            Handle::File(data) => Ok(data.len() as u64),
++            _ => Err(Error::new(EINVAL)),
++        }
++    }
++
++    fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
++        self.handles.get(id)?;
++        FpathWriter::with(buf, SCHEME, |_| Ok(()))
++    }
++
++    fn on_close(&mut self, id: usize) {
++        self.handles.remove(id);
++    }
++}
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 08ef7df..928aec2 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -8,6 +8,8 @@ use std::{env, process, thread, time};
+ use dhcp::Dhcp;
+ use serde::Deserialize;
+ 
++#[cfg(target_os = "redox")]
++mod ctl;
+ mod dhcp;
+ 
+ macro_rules! try_fmt {
+@@ -568,18 +570,43 @@ enum Start {
+     Static(Lease),
+ }
+ 
+-/// What the configuration starts on each interface of this board. A file
+-/// that cannot be read or parsed gives one line and no interface.
+-fn start_ifaces() -> BTreeMap<String, Start> {
++/// The configuration file, read at start and on `reload` (#956).
++enum Setup {
++    /// No file: nothing starts (the minimal card, #622).
++    NoFile,
++    /// The file cannot be read or parsed; the line is printed.
++    Broken,
++    /// What starts on each interface of this board.
++    Read(BTreeMap<String, Start>),
++}
++
++fn read_setup() -> Setup {
+     let text = match std::fs::read_to_string(CONFIG) {
+         Ok(text) => text,
+-        Err(err) if err.kind() == ErrorKind::NotFound => return BTreeMap::new(),
++        Err(err) if err.kind() == ErrorKind::NotFound => return Setup::NoFile,
+         Err(err) => {
+             eprintln!("dhcpd: {CONFIG}: {err}");
+-            return BTreeMap::new();
++            return Setup::Broken;
+         }
+     };
+-    parse_start(&text, &board_names())
++    match parse_config(&text, &board_names()) {
++        Ok(start) => Setup::Read(start),
++        Err(err) => {
++            eprintln!("dhcpd: {CONFIG}: {err}");
++            Setup::Broken
++        }
++    }
++}
++
++/// The interfaces whose setting differs between two readings of the file.
++fn changed(old: &BTreeMap<String, Start>, new: &BTreeMap<String, Start>) -> Vec<String> {
++    old.keys()
++        .chain(new.keys())
++        .collect::<BTreeSet<_>>()
++        .into_iter()
++        .filter(|iface| old.get(*iface) != new.get(*iface))
++        .cloned()
++        .collect()
+ }
+ 
+ fn parse_ip(text: &str) -> Option<[u8; 4]> {
+@@ -642,15 +669,16 @@ fn names_for<'a>(compatible: impl Iterator<Item = &'a str>) -> Vec<String> {
+     names
+ }
+ 
++#[cfg(test)]
+ fn parse_start(text: &str, board: &[String]) -> BTreeMap<String, Start> {
+-    let config: NetConfig = match toml::from_str(text) {
+-        Ok(config) => config,
+-        Err(err) => {
+-            eprintln!("dhcpd: {CONFIG}: {err}");
+-            return BTreeMap::new();
+-        }
+-    };
+-    config
++    parse_config(text, board).unwrap_or_default()
++}
++
++/// What the file starts on this board; an error if it does not parse.
++/// A section with a bad value gives one line and is left out.
++fn parse_config(text: &str, board: &[String]) -> Result<BTreeMap<String, Start>, String> {
++    let config: NetConfig = toml::from_str(text).map_err(|err| err.to_string())?;
++    Ok(config
+         .interface
+         .into_iter()
+         .filter(|(_, cfg)| {
+@@ -678,7 +706,7 @@ fn parse_start(text: &str, board: &[String]) -> BTreeMap<String, Start> {
+                 None
+             }
+         })
+-        .collect()
++        .collect())
+ }
+ 
+ /// How long one DHCP exchange waits for each reply.
+@@ -771,8 +799,18 @@ fn set_status(status: &mut BTreeMap<String, String>, iface: &str, text: String)
+         return;
+     }
+     status.insert(iface.to_string(), text);
+-    let all: String = status.iter().map(|(i, t)| format!("{i}: {t}\n")).collect();
+-    let _ = std::fs::write(STATUS, all);
++    let _ = std::fs::write(STATUS, status_text(status));
++}
++
++/// Drops the line of an interface that dhcpd no longer looks after.
++fn drop_status(status: &mut BTreeMap<String, String>, iface: &str) {
++    if status.remove(iface).is_some() {
++        let _ = std::fs::write(STATUS, status_text(status));
++    }
++}
++
++fn status_text(status: &BTreeMap<String, String>) -> String {
++    status.iter().map(|(i, t)| format!("{i}: {t}\n")).collect()
+ }
+ 
+ /// One status line per interface (redox-rpi #764, RFC 0004): `no link`,
+@@ -830,6 +868,8 @@ struct Events {
+     timer: File,
+     /// Kept open: netcfg posts events on these handles.
+     watched: BTreeMap<String, File>,
++    /// The control scheme for net-setup (#956); dhcpd works without it.
++    ctl: Option<ctl::Ctl>,
+ }
+ 
+ #[cfg(target_os = "redox")]
+@@ -846,11 +886,29 @@ impl Events {
+         queue
+             .subscribe(timer.as_raw_fd() as usize, 0, event::EventFlags::READ)
+             .map_err(|e| format!("timer events: {e:?}"))?;
+-        let mut events = Events { queue, timer, watched: BTreeMap::new() };
++        let ctl = match ctl::Ctl::register() {
++            Ok(ctl) => match queue.subscribe(ctl.fd(), 2, event::EventFlags::READ) {
++                Ok(()) => Some(ctl),
++                Err(e) => {
++                    eprintln!("dhcpd: {} events: {e:?}", ctl::SCHEME);
++                    None
++                }
++            },
++            Err(e) => {
++                eprintln!("dhcpd: {e}");
++                None
++            }
++        };
++        let mut events = Events { queue, timer, watched: BTreeMap::new(), ctl };
+         events.watch("ifaces")?;
+         Ok(events)
+     }
+ 
++    /// Answers net-setup; true when it asked for a reload.
++    fn take_reload(&mut self, status: &str) -> bool {
++        self.ctl.as_mut().is_some_and(|ctl| ctl.serve(status))
++    }
++
+     /// Subscribes to a netcfg file once.
+     fn watch(&mut self, path: &str) -> Result<(), String> {
+         use std::os::fd::AsRawFd;
+@@ -907,6 +965,9 @@ impl Events {
+     fn watch(&mut self, _path: &str) -> Result<(), String> {
+         Ok(())
+     }
++    fn take_reload(&mut self, _status: &str) -> bool {
++        false
++    }
+     fn wait(&mut self, deadline: Option<Instant>) {
+         let left = deadline.map_or(SCAN, |d| d.saturating_duration_since(Instant::now()));
+         thread::sleep(left.min(SCAN));
+@@ -930,7 +991,12 @@ impl Events {
+ ///
+ /// An interface with a fixed address gets it as soon as it appears and
+ /// keeps it when the link goes down.
+-fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
++///
++/// On `reload` from the control scheme (#956) dhcpd reads the file again.
++/// An interface whose setting changed loses its address and routes (one
++/// line), then starts over with the new setting; the others go on. A file
++/// that does not parse leaves the setup in use.
++fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>) -> ! {
+     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
+     let mut renewals: BTreeMap<String, Renewal> = BTreeMap::new();
+@@ -946,6 +1012,37 @@ fn watch(verbose: bool, wanted: BTreeMap<String, Start>) -> ! {
+         }
+     };
+     loop {
++        if events.take_reload(&status_text(&status)) {
++            let new = match read_setup() {
++                Setup::Read(new) => Some(new),
++                Setup::NoFile => Some(BTreeMap::new()),
++                Setup::Broken => {
++                    eprintln!("dhcpd: reload: the setup in use stays");
++                    None
++                }
++            };
++            if let Some(new) = new {
++                let changed = changed(&wanted, &new);
++                for iface in &changed {
++                    waiting.remove(iface);
++                    renewals.remove(iface);
++                    links.remove(iface);
++                    failed.remove(iface);
++                    // The default route through it goes with addr/rm; the
++                    // comparison below moves it or clears the name server.
++                    if let Some(lease) = leases.remove(iface) {
++                        expire(iface, &lease, "setting changed");
++                    }
++                    drop_status(&mut status, iface);
++                }
++                if changed.is_empty() {
++                    println!("DHCP: reload, no change");
++                } else {
++                    println!("DHCP: reload, new setting for {}", changed.join(", "));
++                }
++                wanted = new;
++            }
++        }
+         let mut ifaces = list_ifaces();
+         ifaces.retain(|name| wanted.contains_key(name));
+         ifaces.sort_by_key(|name| iface_order(name));
+@@ -1126,11 +1223,14 @@ fn main() {
+     }
+ 
+     // Only the interfaces /etc/net/config.toml asks DHCP or a fixed address
+-    // for; none: done, silently (the minimal card has no file, #622).
+-    let wanted = start_ifaces();
+-    if wanted.is_empty() {
+-        return;
+-    }
++    // for. No file: done, silently (the minimal card, #622). With a file
++    // dhcpd stays even when it starts nothing, so net-setup can reload it
++    // (#956).
++    let wanted = match read_setup() {
++        Setup::NoFile => return,
++        Setup::Broken => BTreeMap::new(),
++        Setup::Read(wanted) => wanted,
++    };
+     watch(verbose, wanted)
+ }
+ 
+@@ -1178,6 +1278,22 @@ ipv6 = "slaac"
+         assert_eq!(parse_dhcp_ifaces(soc, &zero), names(&[]));
+     }
+ 
++    #[test]
++    fn reload_test() {
++        use super::{changed, parse_start};
++        let old = parse_start("[interface.eth0]\nipv4 = \"dhcp\"\n[interface.wlan0]\nipv4 = \"dhcp\"\n", &[]);
++        assert!(changed(&old, &old).is_empty());
++        let new = parse_start(
++            "[interface.eth0]\nipv4 = \"static\"\naddress = \"192.0.2.5/24\"\n[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"on\"\n",
++            &[],
++        );
++        assert_eq!(changed(&old, &new), ["eth0"]);
++        let off = parse_start("[interface.eth0]\nipv4 = \"dhcp\"\n[interface.eth1]\nipv4 = \"dhcp\"\n", &[]);
++        assert_eq!(changed(&old, &off), ["eth1", "wlan0"]);
++        assert_eq!(changed(&old, &Default::default()), ["eth0", "wlan0"]);
++        assert!(super::parse_config("[interface.eth0]\nipv4 = \"dhcp\"\nfoo = 1\n", &[]).is_err());
++    }
++
+     #[test]
+     fn static_test() {
+         use super::{parse_start, Lease, Start};
+-- 
+2.53.0
+
