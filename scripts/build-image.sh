@@ -60,6 +60,12 @@
 #         and its manifest in build/manifests/
 
 set -euo pipefail
+
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
 # recipes/**/recipe.toml: experiment recipes at any depth (wip/dev/lang/tcc).
 shopt -s globstar
 
@@ -283,11 +289,18 @@ mkdir -p "$UPSTREAM"
 # The build system and recipe collection, at the pinned commit.
 redox_rev="$(pin redox)"
 if [ ! -d "$REDOX" ]; then
-    git clone -q --depth 1 https://gitlab.redox-os.org/redox-os/redox.git "$REDOX"
+    git clone -q --depth 1 https://gitlab.redox-os.org/redox-os/redox.git "$REDOX" || {
+        echo "cloning redox from gitlab.redox-os.org failed or stalled (#1079)" >&2
+        rm -rf "$REDOX"
+        exit 1
+    }
 fi
 if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q -- recipes/core
-    git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev"
+    git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev" || {
+        echo "fetching redox $redox_rev from gitlab.redox-os.org failed or stalled (#1079)" >&2
+        exit 1
+    }
     git -C "$REDOX" checkout -q "$redox_rev"
 fi
 

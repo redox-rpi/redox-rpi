@@ -137,3 +137,9 @@ What the project requires from such a runner (the admins implement it):
   and RAM, so builds and Pi tests keep running.
 - **Registered for this repository only**, one job at a time.
 
+A stalled upstream server must not block the one runner: the build scripts
+set `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=120`, so a
+git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
+slow" and the step names the URL (#1079). Set them in the environment to
+change the limit.
+

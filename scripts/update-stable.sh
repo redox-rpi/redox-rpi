@@ -62,6 +62,12 @@
 
 set -euo pipefail
 
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
+
 ROOT="${UPDATE_STABLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # The script checks out origin/main in its own clone, which may change this
 # file while bash reads it: run from a copy.

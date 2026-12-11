@@ -40,6 +40,12 @@
 
 set -euo pipefail
 
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 work="$ROOT/build/check-patches"
 latest=0
@@ -119,7 +125,10 @@ source_dir() {
     if [ ! -e "$src/.fetched" ]; then
         rm -rf "$src"
         git init -q "$src"
-        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}"
+        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}" || {
+            echo "fetching $name ${rev:-HEAD} from $url failed or stalled (#1079)" >&2
+            exit 1
+        }
         git -C "$src" checkout -q FETCH_HEAD
         touch "$src/.fetched"
         echo .fetched >> "$src/.git/info/exclude"
