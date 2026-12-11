@@ -36,6 +36,14 @@ usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
 directory under `patches/experiments/` has no row here or a row names one
 that is gone, and when a `needs` file is incomplete.
 
+**Sets that must apply together**: two experiments can each apply alone
+and still change the same lines, so their patches fail in `cook` when an
+image has both (#999, #687). The sets images are built with are listed in
+[`config/experiment-combos.conf`](../config/experiment-combos.conf), and
+`check-patches.sh` (CI) applies each set too. An experiment that adds to a
+shared list or line (a Makefile line, a file list) puts its change in a
+block of its own instead, as `quiet-boot` and `wifi` (#937) do.
+
 **Test only**: has a `test-only` file or is in
 [`config/test-experiments.conf`](../config/test-experiments.conf);
 `--release` leaves it out or refuses it.
