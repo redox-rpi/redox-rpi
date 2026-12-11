@@ -6,52 +6,11 @@ Subject: [PATCH] init: start notify services in parallel, wait where a unit
 
 init no longer waits for each notify service before it goes on. It waits
 for one where a later unit requires it, directly or through a target,
-and when nothing else can start. The root file system no longer waits
-for dwc2d (USB); netstack does (#47, boot time).
+and when nothing else can start (#47, boot time). dwc2d starts from the
+root file system on the Pi since redox-rpi#642, and netstack already
+requires it, so no unit file changes here.
 ---
- init.d/10_smolnetd.service      |   2 +
- init.initfs.d/40_drivers.target |   1 -
- init.initfs.d/90_initfs.target  |   4 +-
- init/src/main.rs                |   1 +
- init/src/scheduler.rs           | 102 ++++++++++++++++++++++++++++----
- init/src/service.rs             |  70 +++++++++++++++++-----
- init/src/unit.rs                |   4 ++
- 7 files changed, 154 insertions(+), 30 deletions(-)
 
-diff --git a/init.d/10_smolnetd.service b/init.d/10_smolnetd.service
-index 1ee54ad0..18ae8b0b 100644
---- a/init.d/10_smolnetd.service
-+++ b/init.d/10_smolnetd.service
-@@ -4,6 +4,8 @@
- description = "Network stack"
- requires_weak = [
-     "00_pcid-spawner.service",
-+    # The Pi's network adapters are on USB
-+    "40_dwc2d.service",
- ]
- 
- [service]
-diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
-index 8741d3dd..364eaf0b 100644
---- a/init.initfs.d/40_drivers.target
-+++ b/init.initfs.d/40_drivers.target
-@@ -7,5 +7,4 @@ requires_weak = [
-     "40_bcm2835-sdhostd.service",
--    "40_dwc2d.service",
-     "40_hwd.service",
-     "40_pcid-spawner-initfs.service",
-     "40_rpi-firmwared.service",
-diff --git a/init.initfs.d/90_initfs.target b/init.initfs.d/90_initfs.target
-index 8b567986..fec3ee6e 100644
---- a/init.initfs.d/90_initfs.target
-+++ b/init.initfs.d/90_initfs.target
-@@ -1,3 +1,5 @@
- [unit]
- description = "initfs finalized"
--requires_weak = ["50_rootfs.service", "55_bootstep-rootfs.service"]
-+# dwc2d is not in 40_drivers.target: the root file system does not wait for
-+# USB. netstack waits for it (10_smolnetd.service).
-+requires_weak = ["50_rootfs.service", "55_bootstep-rootfs.service", "40_dwc2d.service"]
 diff --git a/init/src/main.rs b/init/src/main.rs
 index 9081e560..4495b409 100644
 --- a/init/src/main.rs
