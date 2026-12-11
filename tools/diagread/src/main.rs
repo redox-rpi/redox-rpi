@@ -163,6 +163,7 @@ fn print_event(e: &Event) {
         Event::Gap { t_us, len_us } => println!("{:>10} s  gap    no sample for {} ms (VPU busy)", secs(*t_us), len_us / 1000),
         Event::Flag { what, t_us } => println!("{:>10} s  flag   {what}", secs(*t_us)),
         Event::Clock { t_us, from_mhz, to_mhz } => println!("{:>10} s  clock  ARM {from_mhz} -> {to_mhz} MHz", secs(*t_us)),
+        Event::Hdmi { t_us, on } => println!("{:>10} s  hdmi   {}", secs(*t_us), if *on { "on" } else { "off (not sampled)" }),
     }
 }
 

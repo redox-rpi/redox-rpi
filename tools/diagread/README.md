@@ -59,6 +59,7 @@ fixes reads a fixed 268 °C and shows 600 MHz as 1200.
 | `gap` | the sampler itself had no record for MS or more (and more than 3 periods): the VPU was busy |
 | `flag` | an HVS error bit went from 0 to 1 (underflow, line or frame error, COB low, DMA error); they stay set until written back |
 | `clock` | the ARM clock changed (governor or throttling) |
+| `hdmi off` / `hdmi on` | the HDMI core was off: the firmware does not read it then (rof #78) and writes 0, so there is no HDMI stall to report |
 
 Frame counters move once per frame, so `stall hdmi` and `stall hvs1`
 need at least 40 ms (two frames at 50 Hz), even with a smaller MS.

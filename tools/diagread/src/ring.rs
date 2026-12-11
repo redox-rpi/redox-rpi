@@ -16,6 +16,12 @@
 //! words: after the 8 above, per bus watcher read transactions, write
 //! transactions and wait cycles since the last record; words 26..31 are
 //! kept for V3D counters.
+//!
+//! Since rof #78 (Test 935) PV2 STAT and the HDMI frame count are both 0
+//! while the HDMI core is off: the sampler must not read them then, or the
+//! VPU faults. Version 3 (rof #150) changes only the clock word: bits 29:0
+//! now hold the PLLB feedback with the x2 prescaler applied, so above
+//! 875 MHz it no longer reads as half the clock. The decoding is the same.
 
 pub const MAGIC: u32 = 0x4741_4944; // "DIAG"
 pub const HEADER_WORDS: usize = 16;
@@ -76,11 +82,11 @@ impl Header {
         };
         let known = match h.version {
             1 => h.rec_words == 8,
-            2 => h.rec_words == if h.axi { 32 } else { 8 },
+            2 | 3 => h.rec_words == if h.axi { 32 } else { 8 },
             _ => false,
         };
         if !known {
-            return Err(format!("ring version {} with {} words per record: this reader knows versions 1 and 2", h.version, h.rec_words));
+            return Err(format!("ring version {} with {} words per record: this reader knows versions 1 to 3", h.version, h.rec_words));
         }
         if h.recs == 0 || HEADER_WORDS + (h.recs as usize) * (h.rec_words as usize) > total_words {
             return Err(format!("ring says {} records, more than its {} bytes", h.recs, total_words * 4));
@@ -173,6 +179,12 @@ impl Record {
 
     /// The ARM channel divider in bits 31:30 (rof #67 since Test 530; 0 from
     /// older firmware, taken as 1).
+    /// Both HDMI words 0: the firmware saw the HDMI core off and did not
+    /// read it (rof #78). A running pixel valve never reads 0.
+    pub fn hdmi_off(&self) -> bool {
+        self.pv2_stat == 0 && self.hdmi_frames == 0
+    }
+
     pub fn arm_div(&self) -> u32 {
         (self.pllb >> 30).max(1)
     }
@@ -231,6 +243,8 @@ pub enum Event {
     Flag { what: &'static str, t_us: u32 },
     /// The ARM clock changed (throttling, governor).
     Clock { t_us: u32, from_mhz: u32, to_mhz: u32 },
+    /// The HDMI core went off or came on (both HDMI words 0 while off).
+    Hdmi { t_us: u32, on: bool },
 }
 
 /// Frame counters move once per frame (16.7 ms at 60 Hz, 20 ms at 50 Hz),
@@ -260,12 +274,18 @@ impl Detector {
             self.hdmi_since = r.t_us;
             self.hvs_since = r.t_us;
             self.marker_since = r.t_us;
+            if r.hdmi_off() {
+                out.push(Event::Hdmi { t_us: r.t_us, on: false });
+            }
             self.prev = Some(*r);
             return;
         };
         let dt = r.t_us.wrapping_sub(p.t_us);
         if dt > 3 * self.period_us.max(1) && dt >= self.threshold_us {
             out.push(Event::Gap { t_us: p.t_us, len_us: dt });
+        }
+        if r.hdmi_off() != p.hdmi_off() {
+            out.push(Event::Hdmi { t_us: r.t_us, on: !r.hdmi_off() });
         }
         let frame_threshold = self.threshold_us.max(FRAME_FLOOR_US);
         let mut stall = |what, since: &mut u32, moved: bool, threshold: u32| {
@@ -277,8 +297,14 @@ impl Detector {
                 *since = r.t_us;
             }
         };
-        stall("hdmi frames", &mut self.hdmi_since, r.hdmi_frames != p.hdmi_frames, frame_threshold);
-        stall("hvs1 frames", &mut self.hvs_since, r.hvs_frame() != p.hvs_frame(), frame_threshold);
+        if r.hdmi_off() || p.hdmi_off() {
+            // no frames to count while off; HVS channel 1 feeds only HDMI
+            self.hdmi_since = r.t_us;
+            self.hvs_since = r.t_us;
+        } else {
+            stall("hdmi frames", &mut self.hdmi_since, r.hdmi_frames != p.hdmi_frames, frame_threshold);
+            stall("hvs1 frames", &mut self.hvs_since, r.hvs_frame() != p.hvs_frame(), frame_threshold);
+        }
         if r.marker != p.marker {
             if self.marker_moved {
                 stall("marker", &mut self.marker_since, true, self.threshold_us);
@@ -309,8 +335,10 @@ impl Detector {
                 out.push(Event::Stall { what, t_us: since, len_us: len });
             }
         };
-        open("hdmi frames (still)", self.hdmi_since, frame_threshold);
-        open("hvs1 frames (still)", self.hvs_since, frame_threshold);
+        if !p.hdmi_off() {
+            open("hdmi frames (still)", self.hdmi_since, frame_threshold);
+            open("hvs1 frames (still)", self.hvs_since, frame_threshold);
+        }
         if self.marker_moved {
             open("marker (still)", self.marker_since, self.threshold_us);
         }
@@ -380,7 +408,7 @@ mod tests {
         w[0] = 0;
         assert!(Header::parse(&w).unwrap_err().contains("not started"));
         let mut w = ring(4, 0);
-        w[1] = 3;
+        w[1] = 4; // version 3 is known since rof #150
         assert!(Header::parse(&w).is_err());
         let mut w = ring(4, 0);
         w[3] = 100;
@@ -461,6 +489,34 @@ mod tests {
         assert!(ev.iter().any(|e| matches!(e, Event::Flag { what: "hvs1 underflow (EUFLOW)", .. })));
         assert!(ev.iter().any(|e| matches!(e, Event::Clock { from_mhz: 1400, to_mhz: 595, .. })));
         assert!(ev.iter().any(|e| matches!(e, Event::Stall { what: "marker", .. })), "{ev:?}");
+    }
+
+    #[test]
+    fn version_3_is_read() {
+        let mut w = ring(4, 4);
+        w[1] = 3;
+        assert_eq!(Header::parse(&w).unwrap().version, 3);
+        w[1] = 4;
+        assert!(Header::parse(&w).is_err());
+    }
+
+    #[test]
+    fn hdmi_off_is_no_stall() {
+        // 3 s with HDMI off, then on with frames moving: no stall, two events
+        let mut recs = stream(4000, 0..0);
+        for r in recs.iter_mut().take(3000) {
+            r.pv2_stat = 0;
+            r.hdmi_frames = 0;
+            r.dispstat1 = 0; // channel 1 idle too
+        }
+        let ev = analyse(&recs, 100_000, 1000);
+        assert!(!ev.iter().any(|e| matches!(e, Event::Stall { what, .. } if what.starts_with("hdmi"))), "{ev:?}");
+        assert!(matches!(ev[0], Event::Hdmi { on: false, .. }), "{ev:?}");
+        assert!(ev.iter().any(|e| matches!(e, Event::Hdmi { on: true, t_us } if *t_us == recs[3000].t_us)), "{ev:?}");
+        // off until the end: no "still" stall either
+        let off: Vec<Record> = recs[..3000].to_vec();
+        let ev = analyse(&off, 100_000, 1000);
+        assert_eq!(ev.len(), 1, "{ev:?}");
     }
 
     #[test]
