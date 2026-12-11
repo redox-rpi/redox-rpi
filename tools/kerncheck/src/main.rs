@@ -14,9 +14,9 @@
 //!   thread starts with cleared FP/SIMD registers), and the write succeeds.
 //! - `sighandler-edge` (#1053): a child moves its thread signal control to
 //!   the last `size_of::<Sigcontrol>()` bytes of a page, which the
-//!   `sighandler` write accepts, then signals itself. The kernel's
-//!   `sigcontrol_raw` assert (`off + size < PAGE_SIZE`) panicked. Expected:
-//!   the child exits 0.
+//!   `sighandler` write accepts, then sleeps 1 ms (nanosleep reads the
+//!   control page in the kernel). The kernel's `sigcontrol_raw` assert
+//!   (`off + size < PAGE_SIZE`) panicked. Expected: the child exits 0.
 //!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
@@ -188,7 +188,10 @@ fn sighandler_edge(mode: &str) -> i32 {
             if syscall::write(sh, &data).is_err() {
                 return 13;
             }
-            unsafe { libc::kill(libc::getpid(), libc::SIGUSR1) };
+            // Signals go through procmgr in user space; nanosleep is a
+            // kernel path that reads the control page (syscall/time.rs).
+            let ts = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+            unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
             0
         })();
         unsafe { libc::_exit(code) };
@@ -199,7 +202,7 @@ fn sighandler_edge(mode: &str) -> i32 {
         return 2;
     }
     if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
-        say(mode, "the child set the edge offset, signalled itself and exited 0, as expected");
+        say(mode, "the child set the edge offset, slept and exited 0, as expected");
         0
     } else if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) >= 10 {
         say(mode, &format!("setup in the child failed (exit {})", libc::WEXITSTATUS(status)));
