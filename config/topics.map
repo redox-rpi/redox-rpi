@@ -82,6 +82,7 @@ patches/experiments/vc4d/*              graphics
 patches/experiments/pointer-bench/*     graphics
 tools/pointer-bench/*                   graphics
 tools/desktop-runas/*                   graphics
+tools/rpi-games/*                       graphics
 patches/experiments/orbital/*           graphics
 patches/experiments/desktop/*           graphics
 patches/experiments/relibc-tests/*      relibc

@@ -24,6 +24,9 @@ libmodplug1 = "source"
 # sdl2 from source would build zlib from source too, static only: the
 # prebuilt curl and openssl3 need libz.so.1 from the binary package (#608).
 zlib = "binary"
+# The launcher entries of the two games: package rpi-games (#1019,
+# tools/rpi-games/), also `pkg install rpi-games` on a card.
+rpi-games = "source"
 # Icons the COSMIC apps look up.
 cosmic-icons = {}
 hicolor-icon-theme = {}
