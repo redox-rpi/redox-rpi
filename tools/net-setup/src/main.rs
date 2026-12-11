@@ -21,6 +21,7 @@
 //! #956), waits until the change has taken effect (at most 15 s, 45 s when
 //! Wi-Fi comes on) and prints the new state. The network name is shown, it is
 //! not secret (#942); the passphrase is never printed, only its length.
+//! For the network already set, Enter keeps its name and its passphrase.
 //! `wifi-set`, which scripts drive over the serial console, still asks for
 //! both without echo.
 
@@ -128,14 +129,25 @@ fn main() {
                     Err(name) => (name.to_string(), false),
                 },
             };
+            // The same network again: Enter keeps its passphrase (Test 915).
+            let kept = kept_psk(&old, &ssid);
             let psk = if open {
                 println!("net-setup: {ssid:?} is an open network, no passphrase");
                 String::new()
             } else {
-                let Some(psk) = ask_hidden("net-setup: passphrase (not shown, empty for an open network)") else {
-                    fail("no input", 1)
+                let question = if kept.is_some() {
+                    "net-setup: passphrase (not shown, Enter keeps it)"
+                } else {
+                    "net-setup: passphrase (not shown, empty for an open network)"
                 };
-                psk
+                let Some(typed) = ask_hidden(question) else { fail("no input", 1) };
+                match kept {
+                    Some(psk) if typed.is_empty() => {
+                        println!("net-setup: passphrase kept");
+                        psk
+                    }
+                    _ => typed,
+                }
             };
             check_wifi(ssid.as_bytes(), psk.as_bytes()).unwrap_or_else(|e| fail(&e, 2));
             println!("net-setup: network {ssid:?}, passphrase {} bytes", psk.len());
@@ -242,6 +254,16 @@ fn check_address(address: &str) -> Result<(), String> {
 fn current_ssid(text: &str) -> Option<String> {
     let s = sections(text).into_iter().find(|s| s.name == "wlan0")?;
     s.text("ssid").filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// The passphrase set for wlan0 when its network is `ssid`, so that a
+/// second `net-setup wifi` for the same network can keep it.
+fn kept_psk(text: &str, ssid: &str) -> Option<String> {
+    let s = sections(text).into_iter().find(|s| s.name == "wlan0")?;
+    if s.text("ssid") != Some(ssid) {
+        return None;
+    }
+    s.text("psk").filter(|p| !p.is_empty()).map(str::to_string)
 }
 
 /// The networks the Wi-Fi driver sees, strongest first.
@@ -443,6 +465,16 @@ mod tests {
         let new = edit(old, "wlan0", &with_dhcp(old, vec![("wifi", quote("on"))]), &[]);
         let s = &sections(&new)[0];
         assert_eq!((s.text("wifi"), s.text("ipv4")), (Some("on"), Some("dhcp")));
+    }
+
+    #[test]
+    fn keeps_passphrase_of_same_network_only() {
+        let text = "[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"on\"\nssid = \"Lab net\"\npsk = \"12345678\"\n";
+        assert_eq!(kept_psk(text, "Lab net").as_deref(), Some("12345678"));
+        assert_eq!(kept_psk(text, "Other net"), None);
+        let open = "[interface.wlan0]\nwifi = \"on\"\nssid = \"Lab net\"\npsk = \"\"\n";
+        assert_eq!(kept_psk(open, "Lab net"), None);
+        assert_eq!(kept_psk("", "Lab net"), None);
     }
 
     #[test]

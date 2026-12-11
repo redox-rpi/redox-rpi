@@ -322,6 +322,17 @@ reset_source() {
     return 1
 }
 
+# Remove the patch files this script copied into a recipe folder: the
+# untracked *.patch files (an upstream recipe's own patches are tracked and
+# stay). Run after `git checkout` of the recipe, so none of an earlier run is
+# left next to it (#789).
+drop_copied_patches() {
+    local rel="$1" file
+    git -C "$REDOX" ls-files -z --others -- ":(glob)$rel/*.patch" | while IFS= read -r -d '' file; do
+        rm -f "$REDOX/$file"
+    done
+}
+
 # Pin a core recipe, copy its patches next to it and check its source.
 # The cookbook does not notice changed patches in an already fetched recipe:
 # drop its source and build when the patch set changed.
@@ -348,6 +359,7 @@ prepare_recipe() {
 # Kernel recipe: apply our kernel patches and build against the patched fdt.
 # Rewritten on every run so changes to the patches are picked up.
 git -C "$REDOX" checkout -q -- recipes/core/kernel
+drop_copied_patches recipes/core/kernel
 prepare_recipe kernel
 cat > "$KERNEL_RECIPE/recipe.toml" <<EOF
 [source]
@@ -397,9 +409,27 @@ done < <(
     done | sort -u
 )
 
+# A core recipe an earlier run patched (it has our stamp) but this run does
+# not, for example pkgutils after a build with pkg-hold (#789): back to
+# upstream's recipe, without our patch files, stamps, build or package, so
+# the image takes upstream's binary or builds it unpatched. Its source is
+# removed, not reset: cook fetches it again.
+for stamp in "$REDOX"/recipes/core/*/.redox-rpi-patches; do
+    [ -e "$stamp" ] || continue
+    name="$(basename "$(dirname "$stamp")")"
+    case " kernel ${recipes[*]} " in *" $name "*) continue ;; esac
+    echo "recipes/core/$name: patched by an earlier build, not by this one: back to upstream's recipe" >&2
+    git -C "$REDOX" checkout -q -- "recipes/core/$name"
+    drop_copied_patches "recipes/core/$name"
+    rm -rf "$REDOX/recipes/core/$name/source" "$REDOX/recipes/core/$name/target"
+    rm -f "$stamp" "$REDOX/recipes/core/$name/.redox-rpi-link" \
+        "$REDOX/repo/aarch64-unknown-redox/$name.pkgar" "$REDOX/repo/aarch64-unknown-redox/$name.toml"
+done
+
 # Pin them and add our patches to their [source] section.
 for name in "${recipes[@]}"; do
     git -C "$REDOX" checkout -q -- "recipes/core/$name"
+    drop_copied_patches "recipes/core/$name"
     prepare_recipe "$name"
     sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" \
         "$REDOX/recipes/core/$name/recipe.toml"
@@ -438,10 +468,12 @@ done
 # its own. Recipes patched by the previous run are reset first, so an
 # experiment left out leaves no patch behind.
 extra_list="$REDOX/.redox-rpi-recipes"
+old_extra=""
+[ -f "$extra_list" ] && old_extra="$(cat "$extra_list")"
 if [ -f "$extra_list" ]; then
     while read -r rel; do
         git -C "$REDOX" checkout -q -- "recipes/$rel"
-        rm -f "$REDOX/recipes/$rel"/exp-*.patch
+        drop_copied_patches "recipes/$rel"
     done < "$extra_list"
 fi
 : > "$extra_list"
@@ -501,6 +533,17 @@ while read -r rel; do
         sed -i "0,/^\[source\]/s//[source]\npatches = [ $names]/" "$recipe/recipe.toml"
     fi
 done < <(recipe_dirs)
+while read -r rel; do
+    [ -n "$rel" ] || continue
+    grep -qxF "$rel" "$extra_list" && continue
+    # A core recipe this run pins (ion, also pty-sigint's extra recipe): the
+    # core loop above has already reset and patched it.
+    case "$rel" in core/*) case " ${recipes[*]} " in *" ${rel#core/} "*) continue ;; esac ;; esac
+    echo "recipes/$rel: patched by an earlier build, not by this one: back to upstream's recipe" >&2
+    rm -rf "$REDOX/recipes/$rel/source" "$REDOX/recipes/$rel/target"
+    rm -f "$REDOX/recipes/$rel/.redox-rpi-patches" \
+        "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").pkgar" "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").toml"
+done <<< "$old_extra"
 
 if [ "$recipes_only" = 1 ]; then
     echo "recipes: kernel ${recipes[*]}"
@@ -604,16 +647,39 @@ title="$build_id"
 # pkg-persist): filled in from REDOX_BUILD_SERVER (scripts/lab-env.sh, the
 # admins' lab.env on the build server) and recorded in the manifest, so the
 # build stays reproducible. No value, no build: never a guessed address.
+# A release image never names the build server (#1020, as the log server,
+# #842): an experiment with @BUILD_SERVER@ is refused there.
+# pkg-repo's @PKG_REPO@ and @PKG_HOST@ name our package repository: on a
+# release the GitHub release of redox-rpi/pkg with the release's tag (a
+# candidate's -rcN dropped: the packages are published under the final tag),
+# otherwise the repository on the build server.
 build_server=""
+pkg_repo=""
+pkg_host=""
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
-    if [ -f "$conf" ] && grep -q '@BUILD_SERVER@' "$conf"; then
+    [ -f "$conf" ] || continue
+    if [ -n "$release" ] && grep -q '@BUILD_SERVER@' "$conf"; then
+        echo "--release builds never name the build server: experiment $exp uses @BUILD_SERVER@ (#1020)" >&2
+        exit 1
+    fi
+    if [ -z "$release" ] && grep -q '@BUILD_SERVER@\|@PKG_REPO@\|@PKG_HOST@' "$conf" && [ -z "$build_server" ]; then
         . "$ROOT/scripts/lab-env.sh"
         lab_need REDOX_BUILD_SERVER
         build_server="$REDOX_BUILD_SERVER"
         [[ "$build_server" =~ ^[A-Za-z0-9.:-]+$ ]] ||
             { echo "REDOX_BUILD_SERVER is not an address or host name: $build_server" >&2; exit 1; }
-        break
+    fi
+done
+for exp in "${experiments[@]}"; do
+    conf="$ROOT/patches/experiments/$exp/config.toml"
+    [ -f "$conf" ] && grep -q '@PKG_REPO@\|@PKG_HOST@' "$conf" || continue
+    if [ -n "$release" ]; then
+        pkg_repo="flat https://github.com/redox-rpi/pkg/releases/download/${release%-rc*}"
+        pkg_host="github.com"
+    else
+        pkg_repo="http://$build_server:8080/pkg"
+        pkg_host="$build_server"
     fi
 done
 
@@ -645,6 +711,7 @@ manifest_head="$(mktemp)"
     echo "commit = \"$(git -C "$ROOT" rev-parse HEAD)\""
     echo "dirty = \"${dirty_sum:-no}\""
     [ -n "$build_server" ] && echo "build_server = \"$build_server\""
+    [ -n "$pkg_repo" ] && echo "pkg_repo = \"$pkg_repo\""
     [ -n "$log_server" ] && echo "log_server = \"$log_server\""
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
@@ -721,9 +788,10 @@ exp_configs=()
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
     [ -f "$conf" ] || continue
-    if grep -q '@BUILD_SERVER@' "$conf"; then
+    if grep -q '@BUILD_SERVER@\|@PKG_REPO@\|@PKG_HOST@' "$conf"; then
         mkdir -p "$ROOT/build/experiments"
-        sed "s/@BUILD_SERVER@/$build_server/g" "$conf" > "$ROOT/build/experiments/$exp.toml"
+        sed -e "s|@BUILD_SERVER@|$build_server|g" -e "s|@PKG_REPO@|$pkg_repo|g" -e "s|@PKG_HOST@|$pkg_host|g" \
+            "$conf" > "$ROOT/build/experiments/$exp.toml"
         conf="$ROOT/build/experiments/$exp.toml"
     fi
     exp_configs+=("$conf")
@@ -930,6 +998,28 @@ python3 "$ROOT/scripts/package-origins.py" stamp --config "$fs_config"
 # outputs and the packages the image was installed from.
 image="$REDOX/build/aarch64/$CONFIG_NAME/harddrive.img"
 [ -f "$image" ] || exit 0
+
+# A network-boot image must fit the RAM layout of scripts/netboot.sh (#979):
+# U-Boot unpacks it into the 256 MiB from 256 MiB on (128 MiB on the Zero 2 W),
+# and the live bootloader then copies its RedoxFS into the RAM after it. A
+# larger image does not boot, even with redox_gz_addr raised: the copy
+# overwrites the image and the bootloader stops with a setup panic
+# (docs/netboot.md, Limits).
+case "$CONFIG_NAME" in
+    minimal|release-netboot) netboot_max_mib=256 ;;
+    zero2w) netboot_max_mib=128 ;;
+    *) netboot_max_mib="" ;;
+esac
+if [ -n "$netboot_max_mib" ]; then
+    image_bytes="$(wc -c < "$image")"
+    if [ "$image_bytes" -gt $((netboot_max_mib << 20)) ]; then
+        echo "error: the network-boot image is $((image_bytes >> 20)) MiB, more than the $netboot_max_mib MiB" \
+            "a network boot can load (#979, docs/netboot.md, Limits). A config or experiment raises" \
+            "filesystem_size; keep it at $netboot_max_mib or less. Image: $image" >&2
+        exit 1
+    fi
+fi
+
 stage_file() {
     find "$REDOX/recipes/core/$1/target" -path "*/stage/$2" 2>/dev/null | head -1
 }

@@ -18,7 +18,11 @@ in every clone). The secret key is in `~/.config/redox-rpi/pkg-key/` on
 the build host. `devshd` is never published.
 
 This experiment adds `/etc/pkg.d/40_redox-rpi` with
-`http://<build-server>:8080/pkg`. `pkg` reads the files in
+`http://<build-server>:8080/pkg`. On a release build (`--release`) the
+line is `flat https://github.com/redox-rpi/pkg/releases/download/<tag>`
+instead, the assets of the GitHub release with the release's tag (a
+candidate's `-rcN` dropped), and the hold list names `github.com`: a
+release image never names the build server (#1020). `pkg` reads the files in
 `/etc/pkg.d` in name order, so it asks our repository before
 `50_redox`:
 

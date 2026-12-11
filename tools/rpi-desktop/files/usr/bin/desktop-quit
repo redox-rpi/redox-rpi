@@ -3,4 +3,3 @@ for prog in [cosmic-files cosmic-edit orbterm desktop-welcome sopwith viewer edi
     pkill -f "^/usr/bin/$prog"
 end
 pkill -f "^/usr/bin/launcher"
-inputd -A 2

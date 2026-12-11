@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 6 Dec 2026 21:30:00 +0000
+Subject: [PATCH] inputd: back to the VT that was active before when a
+ consumer ends
+
+redox-rpi#974: when the consumer on the active VT ended (Orbital after
+the desktop's Exit), inputd switched to the highest VT still in use.
+Now it switches back to the VT that was active when that VT was
+switched to, if it is still in use, else to the highest one as before.
+So the desktop's quit script no longer needs `inputd -A 2`, which a user
+other than root cannot run.
+---
+ drivers/inputd/src/main.rs | 16 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -17,7 +17,7 @@
+ //! no display.
+ 
+ use std::borrow::Cow;
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::fs::File;
+ use std::ops::ControlFlow;
+ use std::os::fd::IntoRawFd;
+@@ -89,6 +89,10 @@
+     vts: BTreeSet<usize>,
+     super_key: bool,
+     active_vt: Option<usize>,
++    /// For each VT, the VT that was active when it was switched to
++    /// (redox-rpi#974): when its consumer ends while active, the screen
++    /// goes back there, not to the highest VT in use.
++    came_from: BTreeMap<usize, usize>,
+     active_keymap: KeymapData,
+     lshift: bool,
+     rshift: bool,
+@@ -118,6 +122,7 @@
+             vts: BTreeSet::new(),
+             super_key: false,
+             active_vt: None,
++            came_from: BTreeMap::new(),
+             // TODO: configurable init?
+             active_keymap: KeymapData::new(KeymapKind::US),
+             lshift: false,
+@@ -175,6 +180,9 @@
+             vt: new_active,
+         });
+ 
++        if let Some(old) = self.active_vt {
++            self.came_from.insert(new_active, old);
++        }
+         self.active_vt = Some(new_active);
+ 
+         // The boot log holds a framebuffer and a shadow buffer of the screen
+@@ -721,8 +729,12 @@
+     fn on_close(&mut self, id: usize) {
+         if let Handle::Consumer { vt, .. } = self.handles.remove(id).unwrap() {
+             self.vts.remove(&vt);
++            let back = self.came_from.remove(&vt).filter(|from| self.vts.contains(from));
++            // A VT number may be handed out again: forget where others
++            // came from when that was this VT.
++            self.came_from.retain(|_, from| *from != vt);
+             if self.active_vt == Some(vt) {
+-                if let Some(&new_vt) = self.vts.last() {
++                if let Some(new_vt) = back.or_else(|| self.vts.last().copied()) {
+                     self.switch_vt(new_vt);
+                 } else {
+                     self.active_vt = None;
+-- 
+2.43.0
+

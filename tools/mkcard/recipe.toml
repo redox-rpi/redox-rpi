@@ -1,0 +1,13 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# mkcard is linked statically, like oomtest: dynamically linked programs
+# can fail at start on a real Pi (docs/tasks.md, T12). It must link the
+# libc.a of our relibc recipe; its fingerprint goes first so a new libc.a
+# is picked up.
+[build]
+template = "custom"
+dependencies = ["relibc"]
+script = """
+export RUSTFLAGS="${RUSTFLAGS} -L native=${COOKBOOK_SYSROOT}/lib"
+rm -rf "${COOKBOOK_BUILD}"/target/*/release/.fingerprint/mkcard-*
+COOKBOOK_CARGO_PATH=. cookbook_cargo
+"""

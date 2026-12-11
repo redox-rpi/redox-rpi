@@ -8,9 +8,10 @@
 
 [packages]
 # The desktop itself is the package rpi-desktop (tools/rpi-desktop/, #1019):
-# the `desktop` command and its scripts, the info text and the launcher
-# entries, plus Orbital, the apps and icons as dependencies. The
-# same package is what `pkg install rpi-desktop` gets on a card with rpi-fb.
+# the `desktop` command and its scripts and the info text, plus Orbital,
+# orbterm and orbutils as dependencies (a minimal desktop; apps such as
+# rpi-games are their own packages). The same package is what
+# `pkg install rpi-desktop` gets on a card with rpi-fb.
 rpi-desktop = "source"
 # grep on the console: upstream extrautils dropped it (its build of
 # 2026-11-18, source f5e8626a); uutils-grep has it now. `desktop` itself
