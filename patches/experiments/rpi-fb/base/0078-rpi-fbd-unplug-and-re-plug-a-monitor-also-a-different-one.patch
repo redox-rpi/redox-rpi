@@ -1,0 +1,354 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 18:00:00 +0000
+Subject: [PATCH] rpi-fbd: unplug and re-plug a monitor, also a different one
+
+redox-rpi#824 step 3, on top of 0077. The EDID poll now tells apart a
+monitor that came, one that was replaced (another EDID) and one that
+went (no EDID), in hotplug.rs, which needs no firmware and has host
+tests. A monitor that comes back, or a different one, gets its
+preferred mode as in step 2; the same monitor back finds HDMI at its
+mode already. When the monitor goes, the mode, the framebuffer and the
+connected connector stay, so fbcond and Orbital keep their display, and
+the log says the mode stays.
+---
+  drivers/graphics/rpi-fbd/src/hotplug.rs | 122 ++++++++++++++++++++++++
+  drivers/graphics/rpi-fbd/src/main.rs    |   6 +-
+  drivers/graphics/rpi-fbd/src/scheme.rs  |  89 +++++++++--------
+  drivers/graphics/rpi-fbd/src/timing.rs  |  39 +++++---
+  4 files changed, 206 insertions(+), 50 deletions(-)
+
+diff --git a/drivers/graphics/rpi-fbd/src/hotplug.rs b/drivers/graphics/rpi-fbd/src/hotplug.rs
+new file mode 100644
+--- /dev/null
++++ b/drivers/graphics/rpi-fbd/src/hotplug.rs
+@@ -0,0 +1,122 @@
++//! What a new EDID means for the HDMI mode (redox-rpi#824 steps 2 and 3),
++//! kept free of the firmware so it can be tested on the host.
++//!
++//! - A monitor **came** (no EDID before): ask the firmware for its
++//!   preferred timing, unless HDMI already runs it.
++//! - A monitor was **replaced** (another EDID, also without a poll in
++//!   between that saw none): the same, for the new monitor.
++//! - The monitor is **gone** (no EDID): nothing changes. The firmware keeps
++//!   driving HDMI, the framebuffer keeps its size, and the connector stays
++//!   connected, so `fbcond` and Orbital keep their display; a monitor that
++//!   comes back shows the same picture.
++
++use crate::timing::Timing;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Change {
++    Same,
++    Came,
++    Replaced,
++    Gone,
++}
++
++/// How the EDID changed between two polls.
++pub fn change(old: Option<&[u8]>, new: Option<&[u8]>) -> Change {
++    match (old, new) {
++        (old, new) if old == new => Change::Same,
++        (None, Some(_)) => Change::Came,
++        (Some(_), None) => Change::Gone,
++        _ => Change::Replaced,
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Plan {
++    /// `RPI_FB=WxH` is set: that size stays.
++    Requested,
++    /// The EDID has no preferred timing: the mode stays.
++    NoTiming,
++    /// HDMI already runs the monitor's preferred mode: offer its size.
++    Already(Timing),
++    /// Ask the firmware for this timing.
++    Ask(Timing),
++}
++
++/// What to do for a monitor with this EDID, given the timing HDMI runs now.
++pub fn plan(edid: &[u8], requested: bool, current: Option<Timing>) -> Plan {
++    if requested {
++        return Plan::Requested;
++    }
++    match Timing::from_edid(edid) {
++        None => Plan::NoTiming,
++        Some(wanted) if current.is_some_and(|now| now.same_mode(&wanted)) => Plan::Already(wanted),
++        Some(wanted) => Plan::Ask(wanted),
++    }
++}
++
++/// Whether the firmware took the timing: it reports that mode afterwards.
++pub fn took(wanted: &Timing, after: Option<Timing>) -> bool {
++    after.is_some_and(|now| now.same_mode(wanted))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::timing::test_edids::{edid_1080p, edid_720p, edid_with};
++
++    fn timing(edid: &[u8]) -> Timing {
++        Timing::from_edid(edid).unwrap()
++    }
++
++    #[test]
++    fn changes() {
++        let a = edid_1080p();
++        let b = edid_720p();
++        assert_eq!(change(None, None), Change::Same);
++        assert_eq!(change(Some(&a), Some(&a)), Change::Same);
++        assert_eq!(change(None, Some(&a)), Change::Came);
++        assert_eq!(change(Some(&a), None), Change::Gone);
++        assert_eq!(change(Some(&a), Some(&b)), Change::Replaced);
++    }
++
++    #[test]
++    fn a_late_monitor_is_asked_for() {
++        let vga = Timing { hdisplay: 640, vdisplay: 480, clock: 25_175, ..Default::default() };
++        let a = edid_1080p();
++        assert_eq!(plan(&a, false, Some(vga)), Plan::Ask(timing(&a)));
++        assert_eq!(plan(&a, false, None), Plan::Ask(timing(&a)));
++        assert_eq!(plan(&a, true, Some(vga)), Plan::Requested);
++    }
++
++    #[test]
++    fn the_same_monitor_back_needs_nothing() {
++        // Unplugged and plugged in again: the firmware still drives its mode.
++        let a = edid_1080p();
++        assert_eq!(change(Some(&a), None), Change::Gone);
++        assert_eq!(change(None, Some(&a)), Change::Came);
++        assert_eq!(plan(&a, false, Some(timing(&a))), Plan::Already(timing(&a)));
++    }
++
++    #[test]
++    fn another_monitor_gets_its_own_mode() {
++        let (a, b) = (edid_1080p(), edid_720p());
++        // Swapped between two polls, and with a poll in between that saw none.
++        assert_eq!(change(Some(&a), Some(&b)), Change::Replaced);
++        assert_eq!(plan(&b, false, Some(timing(&a))), Plan::Ask(timing(&b)));
++        assert_eq!(change(None, Some(&b)), Change::Came);
++        assert_eq!(plan(&b, false, Some(timing(&a))), Plan::Ask(timing(&b)));
++    }
++
++    #[test]
++    fn no_timing_keeps_the_mode() {
++        assert_eq!(plan(&edid_with([0; 18]), false, None), Plan::NoTiming);
++    }
++
++    #[test]
++    fn took_needs_the_mode_reported_after() {
++        let (a, b) = (timing(&edid_1080p()), timing(&edid_720p()));
++        assert!(took(&b, Some(b)));
++        assert!(!took(&b, Some(a)));
++        assert!(!took(&b, None));
++    }
++}
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -16,7 +16,10 @@
+ //! went. A monitor that comes after boot gets its preferred mode: the
+ //! driver asks the firmware to drive HDMI with the EDID's timing and, when
+ //! the firmware takes it, offers that size first, so `fbcond` and Orbital
+-//! switch to it (redox-rpi#824); else the size stays. `RPI_FB=WIDTHxHEIGHT` in the environment
++//! switch to it (redox-rpi#824); else the size stays. The same for a
++//! different monitor plugged in later. When the monitor goes away, the
++//! mode, the framebuffer and the connected connector stay, so `fbcond` and
++//! Orbital keep their display (`hotplug.rs`). `RPI_FB=WIDTHxHEIGHT` in the environment
+ //! makes that size the preferred mode, `RPI_FB=off` leaves the display to
+ //! `vesad`.
+ //!
+@@ -59,6 +62,7 @@ use crate::scheme::{new_mode, RpiAdapter, Screen};
+ 
+ mod dma;
+ mod firmware;
++mod hotplug;
+ mod scheme;
+ mod shot;
+ mod timing;
+diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/src/scheme.rs
+--- a/drivers/graphics/rpi-fbd/src/scheme.rs
++++ b/drivers/graphics/rpi-fbd/src/scheme.rs
+@@ -16,6 +16,7 @@ use syscall::PAGE_SIZE;
+ 
+ use crate::dma::{Blit, BlitDma};
+ use crate::firmware::{Firmware, Mode};
++use crate::hotplug::{self, Change, Plan};
+ 
+ /// How long the DMA test at start may take before `rpi-fbd` gives up on
+ /// DMA. QEMU, the slowest so far, needs well under a second at 1920x1200.
+@@ -217,61 +218,73 @@ impl RpiAdapter {
+     }
+ 
+     /// Asks the firmware for the EDID again. True when it changed: a monitor
+-    /// came, went or was replaced.
++    /// came, went or was replaced (`hotplug.rs`).
+     pub fn poll_edid(&mut self) -> bool {
+         let edid = self.firmware.edid();
+-        if edid == self.edid {
+-            return false;
+-        }
+-        match &edid {
+-            Some(edid) => println!(
++        let change = hotplug::change(self.edid.as_deref(), edid.as_deref());
++        let name = |edid: &[u8]| {
++            crate::monitor_name(edid).unwrap_or_else(|| "without a name".to_owned())
++        };
++        match (change, &edid) {
++            (Change::Same, _) => return false,
++            (Change::Gone, _) => println!(
++                "rpi-fbd: monitor gone (no EDID), the mode stays {}x{}",
++                self.display_size.0, self.display_size.1
++            ),
++            (Change::Came, Some(new)) => println!(
+                 "rpi-fbd: monitor connected: {} (EDID {} bytes)",
+-                crate::monitor_name(edid).unwrap_or_else(|| "without a name".to_owned()),
+-                edid.len()
++                name(new),
++                new.len()
+             ),
+-            None => println!("rpi-fbd: monitor gone (no EDID)"),
++            (Change::Replaced, Some(new)) => println!(
++                "rpi-fbd: monitor replaced: {} (EDID {} bytes)",
++                name(new),
++                new.len()
++            ),
++            _ => {}
+         }
+         self.edid = edid;
+-        if self.edid.is_some() {
++        if matches!(change, Change::Came | Change::Replaced) {
+             self.follow_monitor();
+         }
+         true
+     }
+ 
+-    /// A monitor came after boot (redox-rpi#824): the firmware set up HDMI
+-    /// at power-on, without it (640x480 with `hdmi_force_hotplug=1`), and
+-    /// scales the framebuffer to that. Ask it for the monitor's preferred
+-    /// timing from the EDID; only when it then reports that mode, offer its
+-    /// size first (`probe_connector`), so clients switch to it. Otherwise
+-    /// the size stays, which keeps the picture sharp. `RPI_FB=WxH` wins.
++    /// A monitor came or was replaced after boot (redox-rpi#824): the
++    /// firmware set up HDMI at power-on, perhaps without it (640x480 with
++    /// `hdmi_force_hotplug=1`) or for another monitor, and scales the
++    /// framebuffer to that. Ask it for the monitor's preferred timing from
++    /// the EDID; only when it then reports that mode, offer its size first
++    /// (`probe_connector`), so clients switch to it. Otherwise the size
++    /// stays, which keeps the picture sharp. `RPI_FB=WxH` wins.
+     fn follow_monitor(&mut self) {
+-        if self.requested.is_some() {
+-            return;
+-        }
+-        let Some(wanted) = self.edid.as_deref().and_then(crate::timing::Timing::from_edid) else {
+-            println!("rpi-fbd: no preferred timing in the EDID, the mode stays");
++        let Some(edid) = self.edid.as_deref() else {
+             return;
+         };
+         let before = self.firmware.display_timing();
+-        if before.is_some_and(|t| t.same_mode(&wanted)) {
+-            self.display_size = wanted.size();
+-            println!("rpi-fbd: HDMI is at the monitor's mode already: {wanted}");
+-            return;
+-        }
+-        let answered = self.firmware.set_timing(&wanted);
+-        let after = self.firmware.display_timing();
+-        match after {
+-            Some(now) if now.same_mode(&wanted) => {
++        match hotplug::plan(edid, self.requested.is_some(), before) {
++            Plan::Requested => println!("rpi-fbd: RPI_FB sets the size, the mode stays"),
++            Plan::NoTiming => println!("rpi-fbd: no preferred timing in the EDID, the mode stays"),
++            Plan::Already(wanted) => {
+                 self.display_size = wanted.size();
+-                println!("rpi-fbd: HDMI switched to the monitor's mode: {now}");
++                println!("rpi-fbd: HDMI is at the monitor's mode already: {wanted}");
++            }
++            Plan::Ask(wanted) => {
++                let answered = self.firmware.set_timing(&wanted);
++                let after = self.firmware.display_timing();
++                if hotplug::took(&wanted, after) {
++                    self.display_size = wanted.size();
++                    println!("rpi-fbd: HDMI switched to the monitor's mode: {wanted}");
++                } else {
++                    println!(
++                        "rpi-fbd: the firmware keeps HDMI at {} ({} {wanted}), the mode stays {}x{}",
++                        after.or(before).map_or_else(|| "its mode".to_owned(), |t| t.to_string()),
++                        if answered { "did not take" } else { "has no timing tag for" },
++                        self.display_size.0,
++                        self.display_size.1,
++                    );
++                }
+             }
+-            _ => println!(
+-                "rpi-fbd: the firmware keeps HDMI at {} ({} {wanted}), the mode stays {}x{}",
+-                after.or(before).map_or_else(|| "its mode".to_owned(), |t| t.to_string()),
+-                if answered { "did not take" } else { "has no timing tag for" },
+-                self.display_size.0,
+-                self.display_size.1,
+-            ),
+         }
+     }
+ 
+diff --git a/drivers/graphics/rpi-fbd/src/timing.rs b/drivers/graphics/rpi-fbd/src/timing.rs
+--- a/drivers/graphics/rpi-fbd/src/timing.rs
++++ b/drivers/graphics/rpi-fbd/src/timing.rs
+@@ -158,17 +158,21 @@ impl std::fmt::Display for Timing {
+     }
+ }
+ 
++/// EDID base blocks for tests (here and in `hotplug.rs`).
+ #[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    /// An EDID base block whose first descriptor is CEA 1080p60: 148.5 MHz,
+-    /// 1920 + 280 blank (88 front porch, 44 sync), 1080 + 45 (4, 5),
+-    /// positive syncs.
+-    fn edid_1080p() -> Vec<u8> {
++pub mod test_edids {
++    /// A base block with this first detailed timing descriptor.
++    pub fn edid_with(descriptor: [u8; 18]) -> Vec<u8> {
+         let mut edid = vec![0u8; 128];
+         edid[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+-        let d = [
++        edid[54..72].copy_from_slice(&descriptor);
++        edid
++    }
++
++    /// CEA 1080p60: 148.5 MHz, 1920 + 280 blank (88 front porch, 44 sync),
++    /// 1080 + 45 (4, 5), positive syncs.
++    pub fn edid_1080p() -> Vec<u8> {
++        edid_with([
+             0x02, 0x3a, // 14850 x 10 kHz
+             0x80, 0x18, 0x71, // h active 0x780, blank 0x118
+             0x38, 0x2d, 0x40, // v active 0x438, blank 0x02d
+@@ -176,11 +180,24 @@ mod tests {
+             0x45, 0x00, // v sync offset 4, width 5
+             0x56, 0x50, 0x21, 0x00, 0x00, // image size, border
+             0x1e, // digital separate, both positive
+-        ];
+-        edid[54..72].copy_from_slice(&d);
+-        edid
++        ])
+     }
+ 
++    /// CEA 720p60: 74.25 MHz, 1280 + 370 blank (110, 40), 720 + 30 (5, 5).
++    pub fn edid_720p() -> Vec<u8> {
++        edid_with([
++            0x01, 0x1d, 0x00, 0x72, 0x51, 0xd0, 0x1e, 0x20, 0x6e, 0x28, 0x55, 0x00, 0x56,
++            0x50, 0x21, 0x00, 0x00, 0x1e,
++        ])
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    use super::test_edids::edid_1080p;
++
+     #[test]
+     fn preferred_timing_from_edid() {
+         let t = Timing::from_edid(&edid_1080p()).unwrap();
