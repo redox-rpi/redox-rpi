@@ -1,0 +1,13 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# Linked statically against our relibc recipe's libc.a, like oomtest and
+# mmapstop (dynamically linked programs can fail at start on a real Pi);
+# its fingerprint goes first, so a build with other relibc patches does not
+# keep the old binary.
+[build]
+template = "custom"
+dependencies = ["relibc"]
+script = """
+export RUSTFLAGS="${RUSTFLAGS} -L native=${COOKBOOK_SYSROOT}/lib"
+rm -rf "${COOKBOOK_BUILD}"/target/*/release/.fingerprint/kerncheck-*
+COOKBOOK_CARGO_PATH=. cookbook_cargo
+"""

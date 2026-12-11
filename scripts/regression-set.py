@@ -73,6 +73,11 @@ Checks, in this order:
                 line holds A with X, Y and RZ set (skip without
                 gamepad-test, experiment gamepad-test, or when it reports
                 no controllers handle or no --console: #455)
+  kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
+                test experiment) makes a call that once panicked the kernel
+                and must exit 0 (the call failed with the expected error):
+                sendfd-empty (#1052). A panic shows as a lost devsh here and
+                in the end and serial checks. Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
                 pipe: each ends by SIGKILL (exit status 137), not with exit
@@ -141,6 +146,7 @@ SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPT
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output kept per failed check (the last ones)
+KERNCHECK_MODES = ("sendfd-empty",)  # tools/kerncheck; one per fixed kernel panic
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
@@ -577,6 +583,21 @@ def oom_run(sh, mode):
     return False, (f"exit {rc.group(1)}" if rc else "no exit status (devsh lost?)") + reached
 
 
+def check_kerncheck(sh, check):
+    if not has(sh, "/usr/bin/kerncheck"):
+        check("kerncheck", None, "no /usr/bin/kerncheck (experiment kerncheck)")
+        return
+    notes, ok = [], True
+    for mode in KERNCHECK_MODES:
+        out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout=60)
+        rc = re.search(r"KC-RC (\d+)", "\n".join(out))
+        said = [l.strip() for l in out if l.strip().startswith("kerncheck ")]
+        good = bool(rc) and rc.group(1) == "0"
+        ok &= good
+        notes.append(said[-1] if said else f"{mode}: " + (f"exit {rc.group(1)}" if rc else "no exit status"))
+    check("kerncheck", ok, "; ".join(notes))
+
+
 BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
                       "Summary of the kernel log", "Network", "Processes", "Previous boot", "Kernel log")
 # Both forms: aa:bb:cc:dd:ee:ff and aa-bb-cc-dd-ee-ff (netcfg has dashes, Test 680).
@@ -733,6 +754,7 @@ def main():
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
+            ("kerncheck", lambda: check_kerncheck(sh, check)),
             ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave
             # no output in both QEMU runs (2026-11-12), so nothing follows it.
