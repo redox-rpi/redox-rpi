@@ -333,21 +333,46 @@ drop_copied_patches() {
     done
 }
 
+# Recipes an experiment patches as patches/experiments/<name>/recipes/
+# <category>/<recipe>/*.patch (the "extra" recipes), and their patches.
+recipe_dirs() {
+    local exp
+    for exp in "${experiments[@]}"; do
+        [ -d "$ROOT/patches/experiments/$exp/recipes" ] || continue
+        # A folder with its own recipe.toml is a whole new recipe (below).
+        (cd "$ROOT/patches/experiments/$exp/recipes" && find . -name '*.patch' -printf '%h\n' |
+            sort -u | while read -r dir; do [ -f "$dir/recipe.toml" ] || echo "$dir"; done)
+    done | sed 's|^\./||' | sort -u
+}
+extra_patch_files() {
+    local exp patch
+    for exp in "${experiments[@]}"; do
+        for patch in "$ROOT/patches/experiments/$exp/recipes/$1"/*.patch; do
+            [ -e "$patch" ] && echo "$patch"
+        done
+    done
+    return 0
+}
+
 # Pin a core recipe, copy its patches next to it and check its source.
 # The cookbook does not notice changed patches in an already fetched recipe:
 # drop its source and build when the patch set changed.
 prepare_recipe() {
     local name="$1" recipe="$REDOX/recipes/core/$1"
-    local -a files
+    local -a files all
     mapfile -t files < <(patch_files "$name")
+    # With the patches an experiment adds as an extra recipe (ion with
+    # pty-sigint): one stamp for both sets, or each section would drop the
+    # source the other one built (#1041).
+    mapfile -t all < <(patch_files "$name"; extra_patch_files "core/$name")
     local stamp="$recipe/.redox-rpi-patches" sum patch
-    sum="$(for patch in "${files[@]}"; do recipe_patch_name "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
+    sum="$(for patch in "${all[@]}"; do recipe_patch_name "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
     if [ "$(cat "$stamp" 2>/dev/null)" != "$sum" ]; then
         rm -rf "$recipe/source" "$recipe/target"
         echo "$sum" > "$stamp"
     fi
     if reset_source "$recipe"; then
-        check_drift "$name" "$recipe/source" "${files[@]}"
+        check_drift "$name" "$recipe/source" "${all[@]}"
     fi
     recipe_patches=""
     for patch in "${files[@]}"; do
@@ -468,46 +493,38 @@ done
 # its own. Recipes patched by the previous run are reset first, so an
 # experiment left out leaves no patch behind.
 extra_list="$REDOX/.redox-rpi-recipes"
+# core/<name> of a core recipe this run pins (above): the core loop has reset
+# it and written its rev and patches; the extra section only adds the
+# experiment's patches after them and leaves stamp and source alone (#1041).
+pinned_core() {
+    case "$1" in core/*) case " kernel ${recipes[*]} " in *" ${1#core/} "*) return 0 ;; esac ;; esac
+    return 1
+}
 old_extra=""
 [ -f "$extra_list" ] && old_extra="$(cat "$extra_list")"
 if [ -f "$extra_list" ]; then
     while read -r rel; do
+        pinned_core "$rel" && continue
         git -C "$REDOX" checkout -q -- "recipes/$rel"
         drop_copied_patches "recipes/$rel"
     done < "$extra_list"
 fi
 : > "$extra_list"
-recipe_dirs() {
-    local exp
-    for exp in "${experiments[@]}"; do
-        [ -d "$ROOT/patches/experiments/$exp/recipes" ] || continue
-        # A folder with its own recipe.toml is a whole new recipe (below).
-        (cd "$ROOT/patches/experiments/$exp/recipes" && find . -name '*.patch' -printf '%h\n' |
-            sort -u | while read -r dir; do [ -f "$dir/recipe.toml" ] || echo "$dir"; done)
-    done | sed 's|^\./||' | sort -u
-}
-extra_patch_files() {
-    local exp patch
-    for exp in "${experiments[@]}"; do
-        for patch in "$ROOT/patches/experiments/$exp/recipes/$1"/*.patch; do
-            [ -e "$patch" ] && echo "$patch"
-        done
-    done
-    return 0
-}
 while read -r rel; do
     [ -n "$rel" ] || continue
     recipe="$REDOX/recipes/$rel"
     [ -f "$recipe/recipe.toml" ] || { echo "no recipe recipes/$rel" >&2; exit 1; }
     echo "$rel" >> "$extra_list"
     mapfile -t files < <(extra_patch_files "$rel")
-    stamp="$recipe/.redox-rpi-patches"
-    sum="$(for patch in "${files[@]}"; do recipe_patch_name "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
-    if [ "$(cat "$stamp" 2>/dev/null)" != "$sum" ]; then
-        rm -rf "$recipe/source" "$recipe/target"
-        echo "$sum" > "$stamp"
+    if ! pinned_core "$rel"; then
+        stamp="$recipe/.redox-rpi-patches"
+        sum="$(for patch in "${files[@]}"; do recipe_patch_name "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
+        if [ "$(cat "$stamp" 2>/dev/null)" != "$sum" ]; then
+            rm -rf "$recipe/source" "$recipe/target"
+            echo "$sum" > "$stamp"
+        fi
+        reset_source "$recipe" || true
     fi
-    reset_source "$recipe" || true
     names=""
     for patch in "${files[@]}"; do
         cp "$patch" "$recipe/$(recipe_patch_name "$patch")"
@@ -538,7 +555,7 @@ while read -r rel; do
     grep -qxF "$rel" "$extra_list" && continue
     # A core recipe this run pins (ion, also pty-sigint's extra recipe): the
     # core loop above has already reset and patched it.
-    case "$rel" in core/*) case " ${recipes[*]} " in *" ${rel#core/} "*) continue ;; esac ;; esac
+    pinned_core "$rel" && continue
     echo "recipes/$rel: patched by an earlier build, not by this one: back to upstream's recipe" >&2
     rm -rf "$REDOX/recipes/$rel/source" "$REDOX/recipes/$rel/target"
     rm -f "$REDOX/recipes/$rel/.redox-rpi-patches" \
