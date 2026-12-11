@@ -27,6 +27,7 @@ the pieces fit together, how to build and test, and what we found on the way.
 | [Hardware](hardware.md) | Boards, serial console wiring, `config.txt`, Ethernet/USB topology |
 | [Firmware properties](rpi-firmware.md) | `/scheme/rpi-firmware`: temperature, clocks, throttling and board data from the Pi firmware |
 | [Versioning](versioning.md) | Pinned upstream revisions, experiments, build IDs and manifests |
+| [Experiments](experiments.md) | All experiments: what each changes, what it needs, which are in the release, which are default now |
 | [Test plan](test-plan.md) | Who has the test Pi now and which test comes next |
 | [Test reports](test-reports.md) | Results of the standard tests on a real Pi, per build |
 | [Open tasks](tasks.md) | Small tasks for contributors and their AI agents; workflow in [CONTRIBUTING.md](../CONTRIBUTING.md) |

@@ -35,8 +35,9 @@
 
 - [#622](https://github.com/redox-rpi/redox-rpi/issues/622) one network
   config file, `/etc/net/config.toml` ([network-config.md](../network-config.md)):
-  step 1 decides which interfaces get DHCP (base `0116`); fixed address and
-  IPv6 later. The minimal card has no file and starts no network.
+  it decides which interfaces get DHCP (base `0116`) and which get IPv6
+  with `ipv6 = "slaac"` (base `0213`, #908); a fixed address comes later.
+  The minimal card has no file and starts no network.
 - [#45](https://github.com/redox-rpi/redox-rpi/issues/45) SSH server
   instead of devshd (experiment `sshd`): key logins, sessions as the user,
   host keys and `authorized_keys` on the data partition, controlling tty
@@ -54,12 +55,18 @@
   [#874](https://github.com/redox-rpi/redox-rpi/pull/874), replaces #118;
   `scripts/test-dhcpd-renew.sh`), Test 785.
 - Confirm the Zero 2 W's IP address and TCP (`timesync -n` worked).
-- [#26](https://github.com/redox-rpi/redox-rpi/issues/26) Wi-Fi step 5
-  (branch `wifi-join`): after a WPA2-PSK join through the firmware
-  supplicant, `bcm2835-sdiod` stays as `network.wlan0`; netstack takes it
-  as `wlan0` and dhcpd leases it. The network name and passphrase come
-  from `~/.config/redox-rpi/wifi` on the build server (made by the user,
-  never committed) through `wifi-config.py`.
+- [#26](https://github.com/redox-rpi/redox-rpi/issues/26) Wi-Fi: experiment `wifi`
+  (PR [#785](https://github.com/redox-rpi/redox-rpi/pull/785), #783) joins a
+  WPA2-PSK network through the firmware supplicant on the Pi 3B+ (Test 834)
+  and the Zero 2 W (Test 713); `bcm2835-sdiod` stays as `network.wlan0`,
+  netstack takes it as `wlan0` and dhcpd leases it. The boot driver waits
+  for `/etc/net/wifi`, written by `wifi-set` on the Pi or by
+  `wifi-config.py` (devsh or serial) from `~/.config/redox-rpi/wifi` on the
+  build server (made by the user, never committed). Next: the installable
+  package `wifi`
+  ([#915](https://github.com/redox-rpi/redox-rpi/issues/915)) and timesync
+  retrying once wlan0 is up
+  ([#919](https://github.com/redox-rpi/redox-rpi/issues/919)).
 - [#37](https://github.com/redox-rpi/redox-rpi/issues/37) mDNS: the Pi
   answers as `redox-rpi.local` and announces `_devsh._tcp` and `_ssh._tcp`
   (PR #93 merged, Pi tests 96 and 123).

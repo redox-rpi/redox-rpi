@@ -1,0 +1,211 @@
+From 11108177619f020c6766af59790ecbd8c18f281b Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:02:43 +0000
+Subject: [PATCH] redox-rt: exec never switches to the new program on an error
+ path
+
+fexec_impl requests the address-space switch by writing to the thread's
+current-addrspace handle; closing that handle performs the switch. Steps
+after the request used ?, so an error there (EEXIST from dup_into_upper,
+seen in a forked child of a multithreaded parent) returned early, the
+handle was dropped and the new program started anyway: without its
+O_CLOEXEC fds closed and with the parent's thread pointer (redox-rpi#1008).
+
+Now the fds that exec needs after the request (regs/env and
+filetable-binary) are opened before it, a failed request returns its
+error (no switch is pending then), and nothing after the request
+returns. deactivate_tcb takes the opened regs/env handle.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-rt/src/arch/aarch64.rs |  8 +++---
+ redox-rt/src/arch/i686.rs    |  8 +++---
+ redox-rt/src/arch/riscv64.rs |  8 +++---
+ redox-rt/src/arch/x86_64.rs  |  8 +++---
+ redox-rt/src/proc.rs         | 48 +++++++++++++++++++++++++-----------
+ 5 files changed, 49 insertions(+), 31 deletions(-)
+
+diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
+index e807ab6e..855590ce 100644
+--- a/redox-rt/src/arch/aarch64.rs
++++ b/redox-rt/src/arch/aarch64.rs
+@@ -76,14 +76,14 @@ pub struct ArchIntRegs {
+ 
+ /// Deactive TLS, used before exec() on Redox to not trick target executable into thinking TLS
+ /// is already initialized as if it was a thread.
+-pub unsafe fn deactivate_tcb(open_via_dup: &FdGuardUpper) -> Result<()> {
++/// `env_regs` is the thread's `regs/env` handle, opened by the caller before the
++/// address-space switch was requested (redox-rpi#1008).
++pub unsafe fn deactivate_tcb(env_regs: &FdGuardUpper) -> Result<()> {
+     let mut env = syscall::EnvRegisters::default();
+ 
+-    let file = open_via_dup.dup_into_upper(b"regs/env")?;
+-
+     env.tpidr_el0 = 0;
+ 
+-    file.write(&env)?;
++    env_regs.write(&env)?;
+     crate::TLS_ACTIVATED.store(false, core::sync::atomic::Ordering::Relaxed);
+     Ok(())
+ }
+diff --git a/redox-rt/src/arch/i686.rs b/redox-rt/src/arch/i686.rs
+index 96e6bc0e..10af0286 100644
+--- a/redox-rt/src/arch/i686.rs
++++ b/redox-rt/src/arch/i686.rs
+@@ -66,15 +66,15 @@ pub struct ArchIntRegs {
+ 
+ /// Deactive TLS, used before exec() on Redox to not trick target executable into thinking TLS
+ /// is already initialized as if it was a thread.
+-pub unsafe fn deactivate_tcb(open_via_dup: &FdGuardUpper) -> Result<()> {
++/// `env_regs` is the thread's `regs/env` handle, opened by the caller before the
++/// address-space switch was requested (redox-rpi#1008).
++pub unsafe fn deactivate_tcb(env_regs: &FdGuardUpper) -> Result<()> {
+     let mut env = syscall::EnvRegisters::default();
+ 
+-    let file = open_via_dup.dup_into_upper(b"regs/env")?;
+-
+     env.fsbase = 0;
+     env.gsbase = 0;
+ 
+-    file.write(&env)?;
++    env_regs.write(&env)?;
+     crate::TLS_ACTIVATED.store(false, core::sync::atomic::Ordering::Relaxed);
+     Ok(())
+ }
+diff --git a/redox-rt/src/arch/riscv64.rs b/redox-rt/src/arch/riscv64.rs
+index 56d97c8e..a5e7c513 100644
+--- a/redox-rt/src/arch/riscv64.rs
++++ b/redox-rt/src/arch/riscv64.rs
+@@ -52,14 +52,14 @@ pub struct ArchIntRegs {
+ 
+ /// Deactive TLS, used before exec() on Redox to not trick target executable into thinking TLS
+ /// is already initialized as if it was a thread.
+-pub unsafe fn deactivate_tcb(open_via_dup: &FdGuardUpper) -> Result<()> {
++/// `env_regs` is the thread's `regs/env` handle, opened by the caller before the
++/// address-space switch was requested (redox-rpi#1008).
++pub unsafe fn deactivate_tcb(env_regs: &FdGuardUpper) -> Result<()> {
+     let mut env = syscall::EnvRegisters::default();
+ 
+-    let file = open_via_dup.dup_into_upper(b"regs/env")?;
+-
+     env.tp = 0;
+ 
+-    file.write(&env)?;
++    env_regs.write(&env)?;
+     crate::TLS_ACTIVATED.store(false, core::sync::atomic::Ordering::Relaxed);
+     Ok(())
+ }
+diff --git a/redox-rt/src/arch/x86_64.rs b/redox-rt/src/arch/x86_64.rs
+index 56dd14a3..556f705a 100644
+--- a/redox-rt/src/arch/x86_64.rs
++++ b/redox-rt/src/arch/x86_64.rs
+@@ -92,15 +92,15 @@ pub struct ArchIntRegs {
+ 
+ /// Deactive TLS, used before exec() on Redox to not trick target executable into thinking TLS
+ /// is already initialized as if it was a thread.
+-pub unsafe fn deactivate_tcb(open_via_dup: &FdGuardUpper) -> Result<()> {
++/// `env_regs` is the thread's `regs/env` handle, opened by the caller before the
++/// address-space switch was requested (redox-rpi#1008).
++pub unsafe fn deactivate_tcb(env_regs: &FdGuardUpper) -> Result<()> {
+     let mut env = syscall::EnvRegisters::default();
+ 
+-    let file = open_via_dup.dup_into_upper(b"regs/env")?;
+-
+     env.fsbase = 0;
+     env.gsbase = 0;
+ 
+-    file.write(&env)?;
++    env_regs.write(&env)?;
+     crate::TLS_ACTIVATED.store(false, core::sync::atomic::Ordering::Relaxed);
+     Ok(())
+ }
+diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
+index aa9235f4..deb52f24 100644
+--- a/redox-rt/src/proc.rs
++++ b/redox-rt/src/proc.rs
+@@ -475,16 +475,32 @@ pub fn fexec_impl(
+         let _ = mmap_min_fd.write(&usize::to_ne_bytes(min_mmap_addr));
+     }
+ 
++    // Once the switch is requested, closing addrspace_selection_fd performs it,
++    // also when this function returns early with an error: the new program
++    // would then start without the steps below (thread pointer, O_CLOEXEC).
++    // So every step that can fail comes before the request, and after it
++    // nothing returns (redox-rpi#1008).
++    let exec_fds = if extrainfo.same_process {
++        Some((
++            thread_fd.dup_into_upper(b"regs/env")?,
++            thread_fd.dup_into_upper(b"filetable-binary")?,
++        ))
++    } else {
++        None
++    };
++
+     let addrspace_selection_fd = thread_fd.dup_into_upper(b"current-addrspace")?;
+ 
+-    let _ = addrspace_selection_fd.write(&create_set_addr_space_buf(
++    // Without a pending switch, closing the fd does nothing: the error goes
++    // to the caller and the process keeps running its old program.
++    addrspace_selection_fd.write(&create_set_addr_space_buf(
+         grants_fd.as_raw_fd(),
+         base_addr + header.e_entry as usize,
+         sp,
+-    ));
++    ))?;
+ 
+     // Close all O_CLOEXEC file descriptors. TODO: close_range?
+-    if extrainfo.same_process {
++    if let Some((env_regs_fd, filetable_fd)) = exec_fds {
+         // NOTE: This approach of implementing O_CLOEXEC will not work in multithreaded
+         // scenarios. While execve() is undefined according to POSIX if there exist sibling
+         // threads, it could still be allowed by keeping certain file descriptors and instead
+@@ -494,7 +510,10 @@ pub fn fexec_impl(
+             let guard = crate::current_filetable().inner.lock();
+             let mut fds = alloc::vec::Vec::new();
+             for (fd, flags) in guard.iter() {
+-                if fd == addrspace_selection_fd.as_raw_fd() {
++                if fd == addrspace_selection_fd.as_raw_fd()
++                    || fd == env_regs_fd.as_raw_fd()
++                    || fd == filetable_fd.as_raw_fd()
++                {
+                     continue; // Will be closed below
+                 }
+ 
+@@ -513,14 +532,12 @@ pub fn fexec_impl(
+             )
+         };
+ 
+-        {
+-            let filetable_fd = thread_fd.dup_into_upper(b"filetable-binary")?;
+-            let _ = filetable_fd.call_wo(
+-                fds_to_close_bytes,
+-                CallFlags::empty(),
+-                &[syscall::FileTableVerb::Close as u64],
+-            );
+-        }
++        let _ = filetable_fd.call_wo(
++            fds_to_close_bytes,
++            CallFlags::empty(),
++            &[syscall::FileTableVerb::Close as u64],
++        );
++        drop(filetable_fd);
+         {
+             let mut guard = crate::current_filetable().inner.lock();
+             for fd in fds_to_close {
+@@ -528,9 +545,10 @@ pub fn fexec_impl(
+             }
+         }
+ 
+-        unsafe {
+-            deactivate_tcb(thread_fd)?;
+-        }
++        // No return after the switch request. If this fails, the new program
++        // finds the old thread pointer; relibc sets up its TLS all the same.
++        let _ = unsafe { deactivate_tcb(&env_regs_fd) };
++        drop(env_regs_fd);
+ 
+         drop(crate::current_filetable().take());
+ 
+-- 
+2.53.0
+

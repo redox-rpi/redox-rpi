@@ -101,7 +101,11 @@ without a key it boots the default.
 
 The first network entry is the directory the script came from, the second
 `stable/` (or `redox/` when the script came from `stable/`).
-`scripts/netboot.sh --menu-delay <s>` sets the wait; `0` skips the menu.
+The menu waits 3 s on cards with Redox on them. On a network-only card it
+is skipped (delay 0, #890): it has only network entries, and the wait slowed
+every lab boot. `setenv redox_menu_delay 3; saveenv` in U-Boot brings it back
+on that card; `scripts/netboot.sh --menu-delay <s>` sets the wait for all
+cards (`0` skips the menu, `-1` waits for a key).
 Cards with Redox on them get the menu as their `boot.scr` (`boot-local.scr`
 from `netboot.sh`), so they no longer network-boot by accident. The menu needs
 a U-Boot with `bootmenu` (since #243); an older one on a card boots the
@@ -336,6 +340,15 @@ there. Release candidates are family `redox-rpi`, version
   fits the Pi 3B+ (1 GB), but not the Zero 2 W (512 MB), which gets the
   128 MiB image (`--board zero2w`, see above). Transferring only the
   RedoxFS partition would save more.
+- Image size: a network-boot image is at most **256 MiB** (128 MiB on the
+  Zero 2 W). U-Boot unpacks it between `redox_img_addr` and `redox_gz_addr`.
+  Raising `redox_gz_addr` lets a larger image unpack, but then the live
+  bootloader's copy of the RedoxFS overwrites the image, its hash check
+  fails and it stops with a setup panic; the Pi needs a power cycle (pi-tests
+  Test 881, #979). So `scripts/build-image.sh` stops when a network-boot
+  image (`minimal`, `--release-netboot`, `--zero2w`) is larger, and
+  `scripts/netboot.sh` refuses to stage one. A config or experiment that
+  raises `filesystem_size` above that does not network-boot.
 - On the Zero 2 W, Redox has no network driver for the HAT's RTL8152 yet
   (experiment `rtl8152`, branch `rtl8152`): without it, only the serial
   console reaches the shell.

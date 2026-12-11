@@ -21,6 +21,13 @@
 # one line per patch set and a Markdown summary to $GITHUB_STEP_SUMMARY when
 # that is set.
 #
+# Sets of experiments that must also apply together are listed in
+# config/experiment-combos.conf, one set per line in build order (#999,
+# #687): two experiments that each apply alone can still change the same
+# lines. A set is checked on each component where at least two of its
+# experiments have patches, and reported like an experiment, named
+# `a+b+c`. A set with a parked experiment counts as parked.
+#
 # Experiments that are knowingly broken are listed in
 # patches/experiments/parked.txt, one per line: the name, then the reason.
 # They never fail the check.
@@ -58,18 +65,25 @@ pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
 netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
 
-# Experiments that apply only after another one (see their READMEs).
-# $1 the tree, $2 the experiment.
+# Experiments that apply only after others: the experiment's file "needs"
+# (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.
 needs() {
-    case "$2" in
-        sdhost-boot) echo sdhost-driver ;;
-        sdhost-stats) echo sdhost-driver sdhost-boot ;;
-        dwc2-interrupts) echo rtl8152 ;;
-        usb-hub-drop) echo dwc2d-netstats ;;
-        dwc2d-restart) echo dwc2d-netstats usb-hub-drop ;;
-        # Or the experiment's own file "needs" (the relibc CI reads it too).
-        *) cat "$1/patches/experiments/$2/needs" 2>/dev/null || true ;;
-    esac
+    sed 's/#.*//' "$1/patches/experiments/$2/needs" 2>/dev/null || true
+}
+
+# The sets of experiments that must apply together, one per line, always
+# from this tree, so --base checks them on the base too.
+combos() {
+    sed 's/#.*//' "$ROOT/config/experiment-combos.conf" 2>/dev/null | grep -v '^[[:space:]]*$' || true
+}
+
+# The reason a patch set is parked: of the experiment, or of the first
+# parked experiment of a set `a+b`. Empty if none is parked.
+parked_reason() {
+    local e
+    for e in ${1//+/ }; do
+        [ -z "${parked[$e]:-}" ] || { echo "$e: ${parked[$e]}"; return; }
+    done
 }
 
 shopt -s nullglob
@@ -164,6 +178,25 @@ check_tree() {
                 echo "$name $exp fail $short $bad" >> "$out"
             fi
         done
+
+        # Sets that must apply together, where two or more of the set
+        # change this component.
+        while read -r combo; do
+            files=()
+            local touching=0
+            for exp in $combo; do
+                patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
+                [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
+                files+=("${patches[@]}")
+            done
+            [ "$touching" -ge 2 ] || continue
+            git -C "$src" read-tree --reset -u "$base_tree"
+            if bad="$(apply "${files[@]}")"; then
+                echo "$name ${combo// /+} ok $short -" >> "$out"
+            else
+                echo "$name ${combo// /+} fail $short $bad" >> "$out"
+            fi
+        done < <(combos)
     done <<< "$repos"
 }
 
@@ -211,9 +244,10 @@ while read -r name exp status rev info; do
             echo "note  experiment $exp applies on $name but is in parked.txt"
         continue
     fi
-    if [ -n "${parked[$exp]:-}" ]; then
-        echo "park  $name@$rev: experiment $exp, first failing: $info (parked: ${parked[$exp]})"
-        summary+=("| $name | \`$rev\` | experiment \`$exp\` | fails at \`$info\` (parked: ${parked[$exp]}) |")
+    why_parked="$(parked_reason "$exp")"
+    if [ -n "$why_parked" ]; then
+        echo "park  $name@$rev: experiment $exp, first failing: $info (parked: $why_parked)"
+        summary+=("| $name | \`$rev\` | experiment \`$exp\` | fails at \`$info\` (parked: $why_parked) |")
         continue
     fi
     broken+=("- \`$exp\` on $name \`$rev\`: fails at \`$info\`")

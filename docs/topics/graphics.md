@@ -13,12 +13,13 @@ Three display paths exist; each image uses one of them:
 |---|---|---|---|
 | `vesad` | the boot framebuffer that U-Boot (UEFI GOP) or the boot stub hands over, one fixed mode, software drawing | every board | default in every image |
 | `rpi-fbd` | the firmware framebuffer through the mailbox (`rpi-firmwared`'s `property` file): EDID, mode list, double buffering, DMA blits, blanking | Pi 3B+, Zero 2 W, Pi 400 | experiment [`rpi-fb`](../../patches/experiments/rpi-fb/README.md); the desktop of the release options |
-| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit |
+| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit; in `rpi-fb` images chosen at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt` or the boot environment ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)) |
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
-VT 3 for that user, and "Quit desktop" in the launcher ends the session and
-returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)).
+a new VT for that user and switches to it, and "Exit" in the launcher's menu ends the session and
+returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805),
+[#943](https://github.com/redox-rpi/redox-rpi/issues/943)).
 
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
@@ -45,6 +46,38 @@ composite its screen on the GPU into vc4d's buffers.
   size needs `gpu_mem=32`. vc4d's buffers are dumb buffers in Redox memory,
   physically contiguous (kernel contiguous blocks up to 16 MiB), so vc4d
   does not need GPU memory.
+
+### Monitor control (DDC/CI)
+
+[#913](https://github.com/redox-rpi/redox-rpi/issues/913): with experiment
+`vc4d`, the `ddc` tool sets the monitor's brightness, contrast, input,
+volume and power mode over DDC/CI (VESA MCCS on the HDMI DDC lines, I2C
+address 0x37).
+
+- vc4d owns the DDC bus for the EDID and offers `/scheme/ddc`: raw
+  transfers to 0x37 only (root), so the EDID EEPROM at 0x50 cannot be
+  written. The `ddc` tool builds the MCCS messages: `ddc detect`,
+  `ddc get brightness`, `ddc set brightness 30`, `ddc set power standby`,
+  `ddc set input 15`, `ddc caps`.
+- Without vc4d, next to `rpi-fbd` (experiment `rpi-fb`), `ddcd` serves the
+  same `/scheme/ddc` from the same code (package `ddc`,
+  [#958](https://github.com/redox-rpi/redox-rpi/issues/958)): it opens the
+  bus at the first use, waits while the firmware reads the EDID and tries
+  a failed transfer again.
+- Our own small tool instead of a ddcutil port: Redox has no i2c-dev, and
+  ddcutil needs GLib.
+- On the Pi 4 and 400, vc4d needs its EDID read (`/etc/vc4d-edid-on`),
+  which takes the bus from the firmware; `ddcd` takes it at the first use. The monitor needs DDC/CI switched
+  on in its menu.
+- Input codes are the monitor's own: the lab's HP 27 uses 15 for DVI,
+  17 for HDMI and 19 for USB, not the MCCS table (`/etc/ddc-inputs`
+  names them for the `monitor` app, [#917](https://github.com/redox-rpi/redox-rpi/issues/917)).
+  It answers DDC/CI on HDMI in standby and while it shows another input,
+  so the Pi can switch it away and back. Some monitors take DDC/CI only
+  on the input they show: after switching away, the way back is the
+  monitor's buttons or the other computer.
+- The NanoKVM on the lab 3B+ does not pass DDC/CI through (no answer at
+  0x37).
 
 ### Known limits
 

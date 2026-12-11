@@ -1,0 +1,153 @@
+From f1cc4ac70bf9a4ece4111295fdcbe587ae197acd Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 3 Dec 2026 21:25:50 +0000
+Subject: [PATCH 193/204] bcm2835-sdiod: no network names in the log unless
+ debug is set
+
+The scan list printed every network's BSSID and SSID, and the join
+printed the configured network name and the access point address. A
+serial log or a test report then carries the names of nearby networks.
+
+Now the scan list shows the number of networks and each one's channel
+and signal level; the join writes <ssid>, the link lines <bssid>.
+`bcm2835-sdiod debug` (alone or with standard / fw=<name>) logs names
+and addresses as before. The own MAC address is still logged.
+---
+ drivers/net/bcm2835-sdiod/src/main.rs    |  9 +++--
+ drivers/net/bcm2835-sdiod/src/netif.rs   |  3 +-
+ drivers/net/bcm2835-sdiod/src/station.rs | 43 ++++++++++++++++++------
+ 3 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index 616e2b1..9716925 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -23,6 +23,11 @@
+ //! minimal one (CYW43455). `bcm2835-sdiod fw=<name>` loads
+ //! `<name>.bin`/`.txt`/`.clm_blob` (for example `brcmfmac43436s-sdio`)
+ //! instead of the files chosen by chip ID and revision.
++//!
++//! The log names no networks: the scan list shows the number of networks
++//! and each one's channel and signal level, the join writes `<ssid>` and
++//! `<bssid>`. `bcm2835-sdiod debug` (with the other arguments or alone)
++//! adds network names and access point addresses.
+ 
+ use std::fs;
+ use std::process;
+@@ -132,7 +137,7 @@ struct Files {
+ fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
+     let mut variant = "minimal".to_string();
+     let mut name = None;
+-    for arg in std::env::args().skip(1) {
++    for arg in std::env::args().skip(1).filter(|a| a != "debug") {
+         match arg.strip_prefix("fw=") {
+             Some(n) => name = Some(n.to_string()),
+             None => variant = arg,
+@@ -347,7 +352,7 @@ fn probe() -> Result<(), String> {
+         Some(config) => {
+             let (ssid, psk) = config.map_err(|e| format!("{}: {e}", station::CONFIG_PATH))?;
+             station::join(&mut control, &mut bus, &ssid, psk.as_deref())?;
+-            println!("bcm2835-sdiod: joined {}", String::from_utf8_lossy(&ssid));
++            println!("bcm2835-sdiod: joined {}", station::ssid(&ssid));
+             println!("bcm2835-sdiod: OK");
+             netif::serve(bus, control, mac);
+         }
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index db1d951..3cb7eb3 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -16,7 +16,6 @@ use syscall::{Error, Result, EINVAL, EIO};
+ 
+ use crate::bus::Bus;
+ use crate::event;
+-use crate::station::mac;
+ use crate::wifi::{self, Control};
+ 
+ pub const SCHEME: &str = "network.wlan0";
+@@ -56,7 +55,7 @@ impl Wlan {
+                     println!(
+                         "bcm2835-sdiod: link {} ({}), reason {}",
+                         if self.link { "up" } else { "down" },
+-                        mac(&e.addr),
++                        crate::station::bssid(&e.addr),
+                         e.reason
+                     )
+                 }
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index 7294718..09dcd1a 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -124,14 +124,18 @@ pub fn scan(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
+ pub fn print_networks(list: &[Bss]) {
+     println!("bcm2835-sdiod: {} networks", list.len());
+     for b in list {
+-        println!(
+-            "bcm2835-sdiod:   {} ch {:3} {:4} dBm {:?} {}",
+-            mac(&b.bssid),
+-            b.channel,
+-            b.rssi,
+-            b.security,
+-            String::from_utf8_lossy(&b.ssid)
+-        );
++        if debug() {
++            println!(
++                "bcm2835-sdiod:   ch {:3} {:4} dBm {} {:?} {}",
++                b.channel,
++                b.rssi,
++                mac(&b.bssid),
++                b.security,
++                String::from_utf8_lossy(&b.ssid)
++            );
++        } else {
++            println!("bcm2835-sdiod:   ch {:3} {:4} dBm", b.channel, b.rssi);
++        }
+     }
+ }
+ 
+@@ -201,7 +205,7 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
+         }
+     }
+     control.command(bus, sdpcm::WLC_SET_SSID, true, &scan::ssid_le(ssid))?;
+-    println!("bcm2835-sdiod: joining {}", String::from_utf8_lossy(ssid));
++    println!("bcm2835-sdiod: joining {}", self::ssid(ssid));
+ 
+     let mut link = false;
+     let mut keyed = psk.is_none();
+@@ -215,7 +219,7 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
+                 println!(
+                     "bcm2835-sdiod: link {} ({})",
+                     if link { "up" } else { "down" },
+-                    mac(&e.addr)
++                    bssid(&e.addr)
+                 );
+                 if !link && e.reason != 0 {
+                     return Some(Err(format!("link down, reason {}", e.reason)));
+@@ -245,6 +249,25 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
+     }
+ }
+ 
++/// True when `debug` is on the command line. Only then does the driver log
++/// network names (SSIDs) and access point addresses (BSSIDs); without it the
++/// log shows counts, channels and signal levels only, so a serial log or a
++/// test report never carries the names of nearby networks.
++pub fn debug() -> bool {
++    std::env::args().skip(1).any(|a| a == "debug")
++}
++
++/// An access point address for the log: the address with `debug`, else
++/// `<bssid>`.
++pub fn bssid(a: &[u8; 6]) -> String {
++    if debug() { mac(a) } else { "<bssid>".into() }
++}
++
++/// A network name for the log: the name with `debug`, else `<ssid>`.
++pub fn ssid(s: &[u8]) -> String {
++    if debug() { String::from_utf8_lossy(s).into_owned() } else { "<ssid>".into() }
++}
++
+ pub fn mac(a: &[u8; 6]) -> String {
+     a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+ }
+-- 
+2.53.0
+
