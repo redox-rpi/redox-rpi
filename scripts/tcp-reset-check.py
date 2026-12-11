@@ -18,7 +18,8 @@ Every byte sent before the reset is in the guest's receive buffer or
 already read, so the reader must get all of them before it sees the error.
 The script prints `result: reset after N bytes` and exits 0, or 1 if no
 connection came or the guest missed a segment (it then refuses the reset
-and asks for the gap: run again). scripts/test-tcp-reset-read.sh compares N
+and asks for the gap again: the same ACK twice; run again). ACKs for the
+burst that arrive after the reset are normal (#1066). scripts/test-tcp-reset-read.sh compares N
 with what the guest read.
 
 Usage: tcp-reset-check.py [--socket 239.255.77.78:17778] [--total 65535]
@@ -62,7 +63,7 @@ class Peer:
         self.snd_max = ISS + 1
         self.wnd = 0
         self.reset_at = None
-        self.lost = False
+        self.acks = []
         self.result = None
 
     def send_frame(self, dst_mac, ethertype, payload):
@@ -101,10 +102,16 @@ class Peer:
         log(f"sent {n} bytes and the reset right behind them")
 
     def after_reset(self, ack):
-        # The guest only answers if it missed data: then it refuses the reset
-        # (wrong sequence number) and asks for the gap.
-        if ack != self.snd_max:
-            self.lost = True
+        # ACKs that the guest sent for the burst can arrive after the reset
+        # went out; under load (two QEMUs at once) they do: rising values,
+        # nothing missed (#1066). A guest that missed a segment refuses the
+        # reset and asks for the gap again and again: the same value twice.
+        self.acks.append((ack - ISS - 1) & 0xFFFFFFFF)
+
+    def lost(self):
+        acks = self.acks
+        repeated = any(b <= a for a, b in zip(acks, acks[1:]))
+        return repeated and max(acks) < self.result
 
     def tcp(self, frame):
         ip = frame[14:]
@@ -178,8 +185,11 @@ def main():
     if peer.result is None:
         print("result: no connection")
         sys.exit(1)
-    if peer.lost:
-        print(f"result: the guest missed some of the {peer.result} bytes and refused the reset")
+    if peer.acks:
+        log(f"guest ACKs after the reset: {len(peer.acks)}, up to {max(peer.acks)} of {peer.result} bytes")
+    if peer.lost():
+        print(f"result: the guest missed some of the {peer.result} bytes and refused the reset "
+              f"(ACKs {peer.acks[:12]})")
         sys.exit(1)
     print(f"result: reset after {peer.result} bytes")
     sys.exit(0)
