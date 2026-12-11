@@ -53,7 +53,9 @@ switch Wi-Fi on first (`net-setup wifi on`), or type the name. `net-setup` also 
 or joined and the link).
 
 `net-setup` shows the network name, which is not secret; Enter at the
-name question keeps the current one. The passphrase is never shown.
+name question keeps the current one. For that same network, Enter at the
+passphrase question keeps the passphrase too (Test 915). The passphrase
+is never shown.
 `wifi-set`, for scripts over the serial console, asks for both without
 echo (#942). It only writes the file; `net-setup apply` puts it to use
 without a reboot.
