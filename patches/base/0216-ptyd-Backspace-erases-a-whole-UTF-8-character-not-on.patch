@@ -1,0 +1,94 @@
+From ada70625148f49883e38fb7c7514c36e9c0a0ac0 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Thu, 10 Dec 2026 20:11:29 +0000
+Subject: [PATCH] ptyd: Backspace erases a whole UTF-8 character, not one byte
+ (#962)
+
+In canonical mode VERASE popped one byte from the line, so erasing a
+two-byte character such as the German o-umlaut left its lead byte in
+the line. erase_char drops the continuation bytes and the lead byte
+of the last character. The echo stays one backspace, space, backspace,
+since the console shows one cell per character.
+---
+ ptyd/src/pty.rs | 64 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
+index 638419d..b99c08a 100644
+--- a/ptyd/src/pty.rs
++++ b/ptyd/src/pty.rs
+@@ -130,7 +130,7 @@ impl Pty {
+                 }
+ 
+                 if is_cc(b, VERASE) && !is_vdisable(VERASE) {
+-                    if let Some(_c) = self.cooked.pop() {
++                    if erase_char(&mut self.cooked) {
+                         if echoe {
+                             self.output(&[8, b' ', 8]);
+                         }
+@@ -352,3 +352,65 @@ impl Pty {
+             .map(|_| ())?)
+     }
+ }
++
++/// Removes the last character of a canonical-mode line: all bytes of a
++/// UTF-8 character, not only its last byte (#962). Returns false on an
++/// empty line. A continuation byte without its lead byte goes alone.
++fn erase_char(cooked: &mut Vec<u8>) -> bool {
++    let Some(last) = cooked.pop() else {
++        return false;
++    };
++    if last & 0xC0 == 0x80 {
++        // At most three continuation bytes, then the lead byte.
++        let mut continuations = 1;
++        while let Some(&prev) = cooked.last() {
++            if prev & 0xC0 == 0xC0 {
++                cooked.pop();
++                break;
++            }
++            if prev & 0xC0 != 0x80 || continuations == 3 {
++                break;
++            }
++            cooked.pop();
++            continuations += 1;
++        }
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::erase_char;
++
++    fn erase(line: &str) -> Vec<u8> {
++        let mut cooked = line.as_bytes().to_vec();
++        erase_char(&mut cooked);
++        cooked
++    }
++
++    #[test]
++    fn erase_ascii() {
++        assert_eq!(erase("ab"), b"a");
++    }
++
++    #[test]
++    fn erase_whole_utf8_characters() {
++        assert_eq!(erase("a\u{f6}"), b"a"); // 2 bytes
++        assert_eq!(erase("a\u{20ac}"), b"a"); // 3 bytes
++        assert_eq!(erase("a\u{1f600}"), b"a"); // 4 bytes
++        assert_eq!(erase("\u{f6}\u{f6}"), "\u{f6}".as_bytes());
++    }
++
++    #[test]
++    fn erase_empty_line() {
++        let mut cooked = Vec::new();
++        assert!(!erase_char(&mut cooked));
++    }
++
++    #[test]
++    fn stray_continuation_byte_goes_alone() {
++        let mut cooked = vec![b'a', 0x80];
++        assert!(erase_char(&mut cooked));
++        assert_eq!(cooked, b"a");
++    }
++}
