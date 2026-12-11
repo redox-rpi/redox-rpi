@@ -76,7 +76,8 @@ Checks, in this order:
   kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
                 test experiment) makes a call that once panicked the kernel
                 and must exit 0 (the call failed with the expected error):
-                sendfd-empty (#1052), sendfd-huge (#1056). A panic shows as a lost devsh here and
+                sendfd-empty (#1052), sendfd-huge (#1056),
+                regs-float-new (#1055). A panic shows as a lost devsh here and
                 in the end and serial checks. Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
@@ -146,7 +147,7 @@ SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPT
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output kept per failed check (the last ones)
-KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge")  # tools/kerncheck; one per fixed kernel panic
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new")  # tools/kerncheck; one per fixed kernel panic
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
