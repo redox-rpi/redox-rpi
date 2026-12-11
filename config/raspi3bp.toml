@@ -22,7 +22,10 @@ devshd = "source"
 socdump = "source"
 
 # Mount the data partition of the network-boot SD card (scripts/make-sdcard.sh,
-# always the second partition) at /scheme/data. Fails harmlessly without it.
+# always the second partition) at /scheme/data. --if-redoxfs (redoxfs 0043):
+# a card without a data partition, QEMU's network-boot image (its 0p1 is no
+# RedoxFS) or a board without an SD driver gets one plain line, not redoxfs
+# errors and a failed unit (#1046).
 # Not by UUID: `redoxfs --uuid` opens every partition for writing while it
 # searches, including a root filesystem that is already mounted. And not as
 # /data: Redox does not follow symlinks into another scheme.
@@ -35,7 +38,7 @@ requires_weak = ["00_base.target"]
 
 [service]
 cmd = "redoxfs"
-args = ["/scheme/disk.mmc/0p1", "data"]
+args = ["--if-redoxfs", "/scheme/disk.mmc/0p1", "data"]
 type = "oneshot"
 """
 
