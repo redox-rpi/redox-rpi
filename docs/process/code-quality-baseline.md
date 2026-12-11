@@ -131,7 +131,7 @@ depend on very little; the large dependency trees are upstream's
 Our code and the added lines of all patches: 2 comments, neither names an
 issue:
 
-- `patches/experiments/ipv6/relibc/0002-…`: `// TODO: safe transmute`
+- `patches/relibc/0031-…`: `// TODO: safe transmute`
 - `patches/experiments/sshd/relibc/0043-…`: `TODO: pass the executable's
   path (AT_EXECFN) instead.`
 

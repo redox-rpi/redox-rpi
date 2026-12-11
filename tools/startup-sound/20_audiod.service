@@ -1,0 +1,11 @@
+[unit]
+description = "Audio multiplexer"
+requires_weak = [
+    "00_base.target",
+    "19_audiohw.service",
+]
+
+[service]
+cmd = "audiod"
+type = { scheme = "audio" }
+priority = -20

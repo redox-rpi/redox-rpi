@@ -86,6 +86,44 @@ name each bug (sightings and repro attempts): [kpis.md](../process/kpis.md#rows-
 | Half-rate PWM audio (row 279, #250) | fixed in PR #251 (row 283: 44 111 Hz) | 2026-11-07 | rate halved, DMA and tone check looked fine | release 16 only |
 | Patch fuzz breaks the drift check (base `0083` after `0041`) | fixed in PR #254 | rc1 build, 2026-11-07 | #81 merged on CI from before #194 landed; main red 10 h | CI on main, unwatched |
 
+## Kernel panic paths
+
+The kernel's `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!`/`unimplemented!` sites, sorted by what can reach them ([#679](https://github.com/redox-rpi/redox-rpi/issues/679), part of [#673](https://github.com/redox-rpi/redox-rpi/issues/673)). Sweep of 2026-12-11: kernel pin `c951af42` with our patches 0001–0071, aarch64 and generic code, `rmm` included. 328 sites. The five user-reachable ones were also checked in upstream master `85743b6`, which has all of them.
+
+**A user process, through a syscall.** Any process can panic the kernel here:
+
+| Place | What panics | Reached by | Issue |
+|---|---|---|---|
+| `scheme/proc.rs` `kfdwrite` | `descs.first().unwrap()` | sendfd with no fds to the process's own `filetable` handle; `call_fdwrite` does not reject an empty list | [#1052](https://github.com/redox-rpi/redox-rpi/issues/1052) |
+| `context/context.rs` `sigcontrol_raw` | `assert!(off + size_of::<Sigcontrol>() < PAGE_SIZE)` | `sighandler` write with the thread control page at offset 4096 − 312; `validate_off` accepts `<=` | [#1053](https://github.com/redox-rpi/redox-rpi/issues/1053) |
+| `context/memory.rs` `borrow_fmap` | `map_phys(..).unwrap()` | `mmap` of a scheme file (or another process's memory) when no page table frame is left | [#1054](https://github.com/redox-rpi/redox-rpi/issues/1054) |
+| `context/arch/aarch64.rs` `get_fx_regs`, `set_fx_regs` | `panic!("TODO: make … always work")` | `regs/float` of a context that never ran (new context in fork or spawn, a debugger) | [#1055](https://github.com/redox-rpi/redox-rpi/issues/1055) |
+| `allocator/mod.rs` `map_heap`, via `syscall/fs.rs` `call_fdwrite` | `expect("failed to allocate kernel heap")` | sendfd with a huge payload: one kernel `Vec` entry per 8 bytes, no limit | [#1056](https://github.com/redox-rpi/redox-rpi/issues/1056) |
+| `allocator/mod.rs` `map_heap` (any kernel allocation) | the same | kernel heap growth when no frame is left | [#663](https://github.com/redox-rpi/redox-rpi/issues/663) |
+
+**Fixed already** (our kernel patches):
+- `copy_mappings` (fork), `transfer` (mremap) and `zeroed_phys_contiguous` (DMA buffers): out of memory gives ENOMEM since 0070.
+- The page-fault out-of-memory panic: 0058 and 0060.
+- The two #678 `todo!`s and the `context::current()` Ref held across a switch: 0059, 0061 and 0062.
+
+**A driver or a scheme.** Through the kernel, this is only `zeroed_phys_contiguous`, fixed by 0070. The scheme-socket calls check `metadata` before they index it. A panic in our drivers' own main loops (`dwc2d`, `bcm2835-sdhostd`, `rpi-firmwared`, the gpio/i2c/spi/pwm-audio daemons) ends that driver, not the kernel. They are listed in the [first pass](https://github.com/redox-rpi/redox-rpi/issues/679#issuecomment-7134045120) and go to the driver owners.
+
+**Boot only** (about 100 sites): `startup/`, `dtb/`, the irqchip and device setup in `arch/aarch64/device/`, the heap and per-CPU setup, the bootstrap in `syscall/process.rs` (`usermode_bootstrap`), the idle contexts in `context/switch.rs`, and `memory/mod.rs` `init_sections`. A failure there stops the boot before login and is visible on the serial console.
+
+**Not reachable:**
+- Compiled only with features that are off:
+  - `busy_panic`: the six "Deadlock" panics in `sync/ordered.rs`;
+  - `drop_panic`: `AddrSpace`, `CaptureGuard`, `WaitCondition`, `BorrowedHtBuf` and "This context is not in the cpu".
+- `cfg(not(dtb))` in `scheme/irq.rs`.
+- Unit tests in `context/switch.rs`, `cpu/topology.rs` and `psci.rs`.
+- `writeln!` into a `String` (18).
+- Invariants that the code just checked or that hold for every allocated frame: "PageInfo must exist", "already validated", "checked above", "split must succeed", `NonZeroUsize::new(1)`.
+- Checked and not reachable:
+  - the `kcall`/`call` fd counts and the user-scheme `metadata[1]` (both length-checked);
+  - `mprotect` of a physically contiguous grant (pages stay present, so the `unmap` expects hold);
+  - the proc `kfdwrite` handle lookup (the caller holds the handle).
+- The 42 `rmm` sites were reviewed only where they are mapper calls.
+
 ## Requirements on V&V
 
 The gaps of the coverage audit, as requirements. V&V (and Release & CI

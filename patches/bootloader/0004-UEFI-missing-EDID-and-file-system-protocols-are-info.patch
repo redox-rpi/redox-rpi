@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:30:25 +0000
+Subject: [PATCH] UEFI: missing EDID and file system protocols are info lines
+
+---
+ src/os/uefi/device.rs | 4 +++-
+ src/os/uefi/mod.rs    | 4 +++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/os/uefi/device.rs b/src/os/uefi/device.rs
+index e4953da..b1a3729 100644
+--- a/src/os/uefi/device.rs
++++ b/src/os/uefi/device.rs
+@@ -50,7 +50,9 @@ fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Ve
+     let mut esp_fs = match FileSystem::handle_protocol(esp_handle) {
+         Ok(esp_fs) => esp_fs,
+         Err(err) => {
+-            log::warn!("Failed to find SimpleFileSystem protocol: {:?}", err);
++            // A network boot (bootloader-live.efi over TFTP) has no file
++            // system on its handle; the live image then comes from elsewhere.
++            log::info!("Failed to find SimpleFileSystem protocol: {:?}", err);
+             return None;
+         }
+     };
+diff --git a/src/os/uefi/mod.rs b/src/os/uefi/mod.rs
+index e57b595..b35401d 100644
+--- a/src/os/uefi/mod.rs
++++ b/src/os/uefi/mod.rs
+@@ -117,7 +117,9 @@ impl OsEfi {
+                                     match EdidActive::handle_protocol(handle) {
+                                         Ok(efi_edid) => Some(efi_edid),
+                                         Err(err) => {
+-                                            log::warn!(
++                                            // U-Boot's EFI has no EDID protocol:
++                                            // on the Raspberry Pi this is every boot.
++                                            log::info!(
+                                                 "Failed to get EFI EDID from handle {:?}: {:?}",
+                                                 handle,
+                                                 err
+-- 
+2.53.0
+

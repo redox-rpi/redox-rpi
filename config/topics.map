@@ -51,6 +51,7 @@ patches/experiments/usb-*               usb
 patches/experiments/termios-speed/*     usb
 patches/experiments/rtl8152/*           network,usb
 patches/experiments/netdiag/*           network
+patches/experiments/genet-*             network,pi400
 tools/netdiag/*                         network
 scripts/tcp-churn-check.py              network
 patches/experiments/lan78xx-*           network,usb
@@ -65,6 +66,7 @@ patches/experiments/ha-bridge/*         network
 patches/experiments/late-dhcp/*         network,time
 patches/experiments/timerd*             time
 patches/experiments/timesync/*          time
+patches/experiments/wifi/*         network,zero2w
 patches/experiments/timezone/*          time
 patches/experiments/sdhost-*            sdcard
 patches/experiments/redoxfs-*           sdcard
@@ -79,7 +81,9 @@ patches/experiments/rpi-fb/*            graphics
 patches/experiments/vc4d/*              graphics
 patches/experiments/pointer-bench/*     graphics
 tools/pointer-bench/*                   graphics
+tools/desktop-runas/*                   graphics
 patches/experiments/orbital/*           graphics
+patches/experiments/desktop/*           graphics
 patches/experiments/relibc-tests/*      relibc
 patches/experiments/sig*                relibc,stability
 patches/experiments/ldso-*              stability
@@ -124,6 +128,8 @@ tools/sigregs/*                         relibc,stability
 tools/chaos/*                           stability
 tools/timerd/*                          time
 tools/timesync/*                        time
+tools/wifi-firmware/*                   network,zero2w
+tools/net-setup/*                       network,zero2w
 tools/redoxfs-file/*                    sdcard
 tools/reboot/*                          boot
 tools/tcc-bench/*                       tcc

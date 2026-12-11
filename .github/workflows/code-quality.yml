@@ -70,6 +70,9 @@ jobs:
                   bad += 1
           sys.exit(1 if bad else 0)
           PY
+      - name: experiments overview and needs files (#1018)
+        run: scripts/check-experiments.py
+
       - name: cargo test (tool crates with host tests)
         run: |
           for crate in assistant cputop diagread socdump timerd timesync welcome; do

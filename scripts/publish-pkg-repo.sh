@@ -9,6 +9,10 @@
 #   <out>/aarch64-unknown-redox/repo.toml     index: package = blake3
 #   <out>/aarch64-unknown-redox/<name>.pkgar  and <name>.toml
 #
+# With --flat all files go straight into <out>, without the target
+# directory: the assets of a GitHub release of redox-rpi/pkg, read by pkg
+# through a "flat <url>" line in /etc/pkg.d (patches/pkgutils, #1020).
+#
 # Images built with --experiment pkg-repo have /etc/pkg.d/40_redox-rpi, so
 # pkg asks this repository before static.redox-os.org. Packages published
 # earlier stay in the index; a new run replaces those it publishes again.
@@ -22,7 +26,7 @@
 #   cargo install --locked --root build/tools pkgar --version 0.2.4 --features cli
 #
 # Usage:
-#   scripts/publish-pkg-repo.sh [--out <dir>] [--key-dir <dir>] [<package>...]
+#   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] [<package>...]
 #
 #   default packages: our patched upstream packages and our own tools that
 #   exist in the local repository; devshd is never published (unencrypted,
@@ -39,9 +43,11 @@ out=/srv/tftp/pkg
 key_dir="$HOME/.config/redox-rpi/pkg-key"
 pkgar="$ROOT/build/tools/bin/pkgar"
 packages=()
+flat=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;
+        --flat) flat=1; shift ;;
         --key-dir) key_dir="$2"; shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) packages+=("$1"); shift ;;
@@ -69,7 +75,9 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out/$TARGET"
+# Where the packages and repo.toml go.
+if [ "$flat" = 1 ]; then pkgdir="$out"; else pkgdir="$out/$TARGET"; fi
+mkdir -p "$pkgdir"
 
 # blake3 of a pkgar archive's entries, as in repo.toml: bytes 96..128 of the
 # header (signature 64, public key 32, blake3 32).
@@ -89,8 +97,8 @@ for name in "${packages[@]}"; do
     sed -e "s/^blake3 = .*/blake3 = \"$hash\"/" \
         -e "s/^network_size = .*/network_size = $size/" \
         "$src/$name.toml" > "$work/$name.toml"
-    mv "$work/$name.pkgar" "$out/$TARGET/$name.pkgar"
-    mv "$work/$name.toml" "$out/$TARGET/$name.toml"
+    mv "$work/$name.pkgar" "$pkgdir/$name.pkgar"
+    mv "$work/$name.toml" "$pkgdir/$name.toml"
     echo "$name $hash"
 done
 
@@ -101,11 +109,12 @@ cp "$key_dir/id_ed25519.pub.toml" "$out/id_ed25519.pub.toml"
     echo "build_id = \"${release:-unknown}\""
     echo
     echo "[packages]"
-    for toml in "$out/$TARGET"/*.toml; do
+    for toml in "$pkgdir"/*.toml; do
         name="$(basename "$toml" .toml)"
-        [ "$name" = repo ] && continue
+        # Not packages: the index itself, and the key in a flat repository.
+        case "$name" in repo|id_ed25519.pub) continue ;; esac
         echo "$name = \"$(sed -n 's/^blake3 = "\(.*\)"/\1/p' "$toml")\""
     done
 } > "$work/repo.toml"
-mv "$work/repo.toml" "$out/$TARGET/repo.toml"
-echo "repository: $out ($(sed '1,/^\[packages\]/d' "$out/$TARGET/repo.toml" | grep -c .) packages)"
+mv "$work/repo.toml" "$pkgdir/repo.toml"
+echo "repository: $out ($(sed '1,/^\[packages\]/d' "$pkgdir/repo.toml" | grep -c .) packages)"
