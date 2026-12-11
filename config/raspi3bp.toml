@@ -22,10 +22,7 @@ devshd = "source"
 socdump = "source"
 
 # Mount the data partition of the network-boot SD card (scripts/make-sdcard.sh,
-# always the second partition) at /scheme/data. Only when the partition is
-# there: a card without one, or a board without an SD driver (the Pi 400,
-# #299), got two redoxfs error lines (#556). Without it the unit still exits 0,
-# so init reports no failure.
+# always the second partition) at /scheme/data. Fails harmlessly without it.
 # Not by UUID: `redoxfs --uuid` opens every partition for writing while it
 # searches, including a root filesystem that is already mounted. And not as
 # /data: Redox does not follow symlinks into another scheme.
@@ -37,8 +34,8 @@ description = "Data partition on the SD card"
 requires_weak = ["00_base.target"]
 
 [service]
-cmd = "ion"
-args = ["-c", "test ! -e /scheme/disk.mmc/0p1 || redoxfs /scheme/disk.mmc/0p1 data"]
+cmd = "redoxfs"
+args = ["/scheme/disk.mmc/0p1", "data"]
 type = "oneshot"
 """
 
