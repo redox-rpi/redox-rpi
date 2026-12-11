@@ -14,6 +14,23 @@ This experiment covers steps I2, I3 and I5 of the quiet-boot plan.
 
 Without `QUIET` set, nothing changes.
 
+## Silent serial line: SILENT=1 (#1063)
+
+`quiet` keeps the screen clean; the serial line still gets every line.
+`SILENT=1` in `cmdline.txt` also keeps the serial line quiet until the login
+prompt, for the shortest boot (at 115200 baud the boot's lines cost about
+half a second on the Pi):
+
+| Part | What it does | Where |
+|---|---|---|
+| `rpi-boot-stub` | prints none of its lines (a panic still prints) | `tools/rpi-boot-stub` |
+| kernel | its own lines and what the boot writes to `/scheme/debug` go to the kernel log (`/scheme/sys/log`) only; writes through `/scheme/debug/no-preserve` (the serial getty's prompt and session) always print; silence ends at the first read from `/scheme/debug` (the getty) or a kernel panic | [`kernel/0002`](kernel/0002-log-SILENT-1-keeps-the-boot-lines-off-the-serial-line.patch) |
+
+In QEMU (minimal image, #1063) the serial output up to `redox login:` goes
+from 6204 to 1360 bytes; what is left comes from services that start next
+to the getty (`dwc2d`, `fbcond`). While silent, a crash before the prompt
+shows only in the kernel log, so test rows keep `SILENT` off.
+
 ## A boot that hangs
 
 A quiet boot that stops before the login would keep the firmware's picture (or black) forever, and look like a dead Pi. So:
