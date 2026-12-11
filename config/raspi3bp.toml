@@ -9,9 +9,10 @@ include = ["raspi3bp-sdcard.toml"]
 [general]
 # U-Boot loads the whole image into RAM, to at most 256 MiB
 # (scripts/netboot.sh). The live bootloader comes over the network, so the
-# EFI partition only needs to exist.
+# EFI partition only needs to exist: 1 MiB (the installer's default) leaves
+# the rest to the RedoxFS (#1068; it was 32 MiB for one 165 KB file).
 filesystem_size = 256
-efi_partition_size = 32
+efi_partition_size = 1
 
 [packages]
 # Mounts the data partition below; the minimal config has it in initfs only.

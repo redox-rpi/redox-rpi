@@ -336,7 +336,7 @@ there. Release candidates are family `redox-rpi`, version
 - The bootloader's resolution menu still waits for **Enter** on the serial
   console.
 - RAM: the unpacked image (256 MiB) sits at 256 MiB, the compressed one
-  after it, and the bootloader copies the 222 MiB RedoxFS once more. That
+  after it, and the bootloader copies the 253 MiB RedoxFS once more. That
   fits the Pi 3B+ (1 GB), but not the Zero 2 W (512 MB), which gets the
   128 MiB image (`--board zero2w`, see above). Transferring only the
   RedoxFS partition would save more.
@@ -349,6 +349,10 @@ there. Release candidates are family `redox-rpi`, version
   image (`minimal`, `--release-netboot`, `--zero2w`) is larger, and
   `scripts/netboot.sh` refuses to stage one. A config or experiment that
   raises `filesystem_size` above that does not network-boot.
+- EFI partition: 1 MiB in the 256 MiB images (`efi_partition_size = 1`;
+  the Pi 3B+ and the Pi 400, #1068). A network boot never reads it, so the
+  rest goes to the RedoxFS. The Zero 2 W image keeps 8 MiB: the live copy
+  of the RedoxFS takes RAM, which the Zero has least of.
 - On the Zero 2 W, Redox has no network driver for the HAT's RTL8152 yet
   (experiment `rtl8152`, branch `rtl8152`): without it, only the serial
   console reaches the shell.
