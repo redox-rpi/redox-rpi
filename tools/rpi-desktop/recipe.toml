@@ -17,9 +17,8 @@ ln -sfv orbterm "${COOKBOOK_STAGE}/usr/bin/cosmic-term"
 """
 
 [package]
-description = "Orbital desktop for redox-rpi: the desktop command, apps and icons"
-# Built from source in the experiments orbital, orbital-apps,
-# cosmic-apps-source and desktop; published together with this package
+description = "Minimal Orbital desktop for redox-rpi: Orbital, its terminal and tools, and the desktop command"
+# Built from source in the experiments orbital and desktop; published together with this package
 # (scripts/publish-pkg-repo.sh --closure rpi-desktop).
 dependencies = [
     "orbital",
@@ -27,9 +26,8 @@ dependencies = [
     "orbterm",
     "orbutils",
     "desktop-runas",
-    "cosmic-files",
-    "cosmic-icons",
-    "hicolor-icon-theme",
     "zlib",
 ]
-# The games are their own package, rpi-games (tools/rpi-games/).
+# A minimal desktop: each user adds the apps they want as their own
+# packages, e.g. rpi-games (tools/rpi-games/) or COSMIC Files
+# (cosmic-files cosmic-icons hicolor-icon-theme).
