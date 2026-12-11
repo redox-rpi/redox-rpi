@@ -58,7 +58,8 @@ Checks, in this order:
                 within 10 s for a fully qualified name and within 15 s for
                 a short name with a local domain set (criterion 4); with an
                 IPv6 name server from the router also "Name does not
-                resolve" within the same limits (#1061); after
+                resolve" from that server, after at least 5 s of waiting
+                for the silent one and within the same limits (#1061); after
                 the name server is set back, an unknown name gives "Name
                 does not resolve" again
   launcher-sopwith
@@ -270,6 +271,7 @@ DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN nam
 DNS_UNKNOWN_S = 1    # REQ-NET-7 criterion 3
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
+DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -422,10 +424,15 @@ def check_dns(sh, check, args):
             sh.run(f"echo {orig} > /scheme/netcfg/resolv/nameserver")
             if not orig_dom:
                 sh.run("echo > /scheme/netcfg/resolv/domain")
-        def failed_fast(out):
-            return says(out, "Try again") or (ns6 and says(out, "Name does not resolve"))
-        fqdn = failed_fast(out1) and s1 <= DNS_DEAD_FQDN_S
-        short = failed_fast(out2) and s2 <= DNS_DEAD_SHORT_S
+        def failed_fast(out, secs):
+            # "Name does not resolve" is a server's answer (no server: "Try
+            # again"). It counts only with an IPv6 name server present and
+            # after the wait for the silent one (5 s of its 6 s): then that
+            # second server answered, after the silent one was asked first.
+            return says(out, "Try again") or (
+                bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
+        fqdn = failed_fast(out1, s1) and s1 <= DNS_DEAD_FQDN_S
+        short = failed_fast(out2, s2) and s2 <= DNS_DEAD_SHORT_S
         answer = lambda out: ("Try again" if says(out, "Try again") else
                               "Name does not resolve" if says(out, "Name does not resolve") else
                               "; ".join(out[:2])[:60])
