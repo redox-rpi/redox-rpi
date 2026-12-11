@@ -1,0 +1,46 @@
+From 3cded0c4fec5ac040325d40c6110fb047248acc8 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:47:55 +0000
+Subject: [PATCH] aarch64: a new context starts with cleared FP registers,
+ regs/float works
+
+fx_loadable was false until a context had been switched away from once.
+Two effects:
+
+- get_fx_regs/set_fx_regs panicked ("TODO: make ... always work") for a
+  context that never ran. Any process reaches that through the proc
+  scheme: regs/float of a thread from new-thread before it is started
+  (redox-rpi#1055).
+- switch_to did not load the FP/SIMD registers for such a context, so a
+  new thread started with the registers of the context that ran before
+  it on that CPU, possibly another process.
+
+kfx is allocated zeroed, and all-zero is a valid AArch64 FP state (FPCR
+0). Mark it loadable from the start: regs/float reads zeros and writes
+take effect, and a new context starts with cleared registers.
+---
+ src/context/arch/aarch64.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/context/arch/aarch64.rs b/src/context/arch/aarch64.rs
+index af8949f..e81601c 100644
+--- a/src/context/arch/aarch64.rs
++++ b/src/context/arch/aarch64.rs
+@@ -44,7 +44,13 @@ impl Context {
+             tpidrro_el0: 0,
+             spsr_el1: 0,
+             esr_el1: 0,
+-            fx_loadable: false,
++            // kfx starts zeroed (Context::new in context.rs), and all-zero is a
++            // valid FP/SIMD state on AArch64 (FPCR 0: round to nearest, no
++            // traps). Loadable from the start, so a new context starts with
++            // cleared registers instead of those of the context that ran
++            // before it, and regs/float of a context that never ran works
++            // instead of panicking in get_fx_regs/set_fx_regs (redox-rpi#1055).
++            fx_loadable: true,
+             sp: 0,
+             lr: 0,
+             fp: 0,
+-- 
+2.53.0
+
