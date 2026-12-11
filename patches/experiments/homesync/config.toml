@@ -4,3 +4,18 @@
 [packages]
 rsync = "source"
 homesync = "source"
+
+# The optional daily push (#1038): off by default. homesync daily on|off
+# (as root) edits this file and writes or removes /etc/timer.d/homesync.toml
+# for timerd (needs file). Same text as DAILY_DEFAULT in tools/homesync.
+[[files]]
+path = "/etc/homesync.toml"
+data = """
+# homesync daily push (#1038). Off by default.
+# daily = "on": push the home directory of `user` once a day at `time`
+# (local time, HH:MM). After an edit by hand run homesync daily apply as
+# root; homesync daily on/off edits and applies at once.
+daily = "off"
+time = "03:30"
+user = "user"
+"""
