@@ -13,6 +13,7 @@ On the target:
 
 ```text
 kerncheck sendfd-empty; echo $?   # #1052: sendfd with no fds, 0 (EINVAL) expected
+kerncheck sendfd-huge; echo $?    # #1056: sendfd with a 768 MiB fd list, 0 (EINVAL) expected
 ```
 
 Exit code 0 means the call failed with the expected error, 1 another result,
