@@ -536,6 +536,9 @@ done < <(recipe_dirs)
 while read -r rel; do
     [ -n "$rel" ] || continue
     grep -qxF "$rel" "$extra_list" && continue
+    # A core recipe this run pins (ion, also pty-sigint's extra recipe): the
+    # core loop above has already reset and patched it.
+    case "$rel" in core/*) case " ${recipes[*]} " in *" ${rel#core/} "*) continue ;; esac ;; esac
     echo "recipes/$rel: patched by an earlier build, not by this one: back to upstream's recipe" >&2
     rm -rf "$REDOX/recipes/$rel/source" "$REDOX/recipes/$rel/target"
     rm -f "$REDOX/recipes/$rel/.redox-rpi-patches" \
