@@ -20,8 +20,15 @@ experiments=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --experiment)
-            [ -d "$ROOT/patches/experiments/$2/relibc" ] || { echo "no relibc patches in patches/experiments/$2" >&2; exit 1; }
-            experiments+=("$2"); shift 2 ;;
+            [ -d "$ROOT/patches/experiments/$2" ] || { echo "no experiment patches/experiments/$2" >&2; exit 1; }
+            # An experiment in another one's needs file may have no relibc
+            # patches (pi400 for v3d-ioctl): nothing to apply for it.
+            if [ -d "$ROOT/patches/experiments/$2/relibc" ]; then
+                experiments+=("$2")
+            else
+                echo "patches/experiments/$2: no relibc patches, skipped" >&2
+            fi
+            shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) dir="$1"; shift ;;
     esac
