@@ -33,7 +33,7 @@ With our firmware ([rpi-open-firmware](https://github.com/redox-rpi/rpi-open-fir
 | services | 75 % | `00_base.target` (`01_bootstep-base`) |
 | login (last) | 100 % | before the first console; `fbcond@` waits for it (`29_bootstep-login`) |
 
-- **The interface:** `rpi-firmwared` sends the tag. A line `PCT [fail] [last] TEXT` written to `/scheme/rpi-firmware/bootstep` is one step, and `rpi-firmwared step …` does the same for init. It only sends with `QUIET` set.
+- **The interface:** `rpi-firmwared` sends the tag. A line `PCT [fail] [last] TEXT` written to `/scheme/rpi-firmware/bootstep` is one step, and `rpi-firmwared step …` does the same for init. It only sends with `QUIET` set. The file is not listed in `ls /scheme/rpi-firmware`, and its code, tag and Makefile line are blocks of their own, so the experiment applies together with `rpi-fb` and `clock-states` (#687, #999).
 - **Other firmware:** Broadcom's `start.elf`, QEMU and a firmware without HDMI do not draw the step. `rpi-firmwared` then logs one line and sends nothing more in this boot. The boot looks as without the steps.
 - **A boot that hangs:** inputd's fallback sends a last step `boot stopped` (red) first, then shows the log.
 - **No network step:** patch `0004` (#622) removed it. The network starts in the background after the boot (dhcpd on link-up), and the step showed on cards without network (rpi-open-firmware #56).
