@@ -4,13 +4,15 @@
 # position instead of compositing and copying the screen. Drivers without
 # overlay planes, or that refuse the buffer, keep the old path.
 #
-# 0001 is experiment desktop's patch (#805, Orbital ends with its session).
-# This recipe replaces desktop's, so it carries the patch too.
+# 0001 and 0002 are experiment desktop's patches (#805, Orbital ends with
+# its session; #974, Orbital switches to the VT inputd gave it). This
+# recipe replaces desktop's, so it carries them too.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
 rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
 patches = [
     "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
+    "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
     "drag-plane.patch",
 ]
 

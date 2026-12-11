@@ -1,6 +1,6 @@
 # Experiment orbital-planes: Orbital from source (recipes/gui/orbital).
 # Build together with --experiment orbital, --experiment desktop and
-# --experiment vc4d (overlay planes).
+# --experiment rpi-fb (vc4d with DISPLAY_DRIVER=vc4d) or vc4d (overlay planes).
 
 [packages]
 orbital = "source"

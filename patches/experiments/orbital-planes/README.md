@@ -15,13 +15,15 @@ the drag ends, the next redraw composites the window in its new place and
 hides the plane. The plane buffer is opaque, and a lifted window whose
 content changes during the drag is drawn into it again (games, video).
 
-- Needs a driver with overlay planes: vc4d has three (experiment `vc4d`).
+- Needs a driver with overlay planes: vc4d has three (experiment `rpi-fb`
+  with `DISPLAY_DRIVER=vc4d` at boot, or experiment `vc4d`).
   Without one, or when the driver refuses the buffer (vc4d: not in
   contiguous memory, or as large as the screen), Orbital keeps the old
   path.
 - A window that is not on top shows above the others while it moves.
 - The recipe also applies experiment `desktop`'s `0001` (Orbital ends with
-  its session), because both experiments replace
+  its session) and `0002` (Orbital switches to the VT inputd gave it),
+  because both experiments replace
   `recipes/gui/orbital/recipe.toml` and the later one wins. Build it after
   `desktop`.
 - It does not combine with `orbital-gl` (GPU compositing) or the Orbital
@@ -30,9 +32,13 @@ content changes during the drag is drawn into it again (games, video).
   one recipe.
 
 ```bash
-scripts/build-image.sh --experiment vc4d --experiment pointer-bench \
+scripts/build-image.sh --experiment rpi-fb --experiment pointer-bench \
     --experiment orbital --experiment desktop --experiment orbital-planes
 ```
+
+Then boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt` (see experiment
+`rpi-fb`). With `--experiment vc4d` instead of `rpi-fb`, vc4d is always the
+driver.
 
 Check: `patches/experiments/vc4d/desktop-check.py --host <pi>` (console,
 desktop, cursor) and a window drag with `pointer-bench --super-drag`; with
