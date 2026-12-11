@@ -118,8 +118,9 @@ echo "desktop: on VT $vt; Super+F2 goes back to the console, desktop or Super+F$
 # it when the launcher has ended (its menu entry "Exit", or the launcher was
 # killed); typed in a terminal it ends the desktop too. The desktop's
 # programs first, then the launcher, which ends desktop-session and with it
-# Orbital, then the display back to the text console: without that last step
-# the display stayed on the desktop's VT with nothing on it (Test 829).
+# Orbital. inputd then switches back to the VT that was active before
+# (base patch 0179, #974). It runs as the user, so no `inputd -A 2` here:
+# only root may switch VTs, and as a user it failed (pi-tests Test 876).
 # Processes are named by their full path on Redox; uutils pkill matches a
 # name only up to 15 characters (Test 862: "process name longer than 15
 # characters will result in zero matches"), so -f matches the command line
@@ -133,7 +134,6 @@ for prog in [cosmic-files cosmic-edit orbterm desktop-welcome sopwith viewer edi
     pkill -f "^/usr/bin/$prog"
 end
 pkill -f "^/usr/bin/launcher"
-inputd -A 2
 """
 
 # What the desktop is and how to get back, shown by desktop on the console
