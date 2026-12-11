@@ -453,7 +453,9 @@ if reset_pi record; then
     # system still works.
     log "running the regression set's oom and end checks"
     oom_ok=1
-    python3 scripts/regression-set.py "$PI" --only oom --only end --report "$report" 2>&1 | tee "$output" ||
+    # Raw output of a failed check stays in the logs (#611); the report is a temp file.
+    python3 scripts/regression-set.py "$PI" --only oom --only end --report "$report" \
+        --raw-dir "$HOME/redox-rpi/logs/regression-raw/$build_id" 2>&1 | tee "$output" ||
         oom_ok=0
     log "running scripts/pi-test.py"
     if python3 scripts/pi-test.py "$PI" --manifest "$manifest" --report "$report" --extended \
