@@ -955,6 +955,28 @@ python3 "$ROOT/scripts/package-origins.py" stamp --config "$fs_config"
 # outputs and the packages the image was installed from.
 image="$REDOX/build/aarch64/$CONFIG_NAME/harddrive.img"
 [ -f "$image" ] || exit 0
+
+# A network-boot image must fit the RAM layout of scripts/netboot.sh (#979):
+# U-Boot unpacks it into the 256 MiB from 256 MiB on (128 MiB on the Zero 2 W),
+# and the live bootloader then copies its RedoxFS into the RAM after it. A
+# larger image does not boot, even with redox_gz_addr raised: the copy
+# overwrites the image and the bootloader stops with a setup panic
+# (docs/netboot.md, Limits).
+case "$CONFIG_NAME" in
+    minimal|release-netboot) netboot_max_mib=256 ;;
+    zero2w) netboot_max_mib=128 ;;
+    *) netboot_max_mib="" ;;
+esac
+if [ -n "$netboot_max_mib" ]; then
+    image_bytes="$(wc -c < "$image")"
+    if [ "$image_bytes" -gt $((netboot_max_mib << 20)) ]; then
+        echo "error: the network-boot image is $((image_bytes >> 20)) MiB, more than the $netboot_max_mib MiB" \
+            "a network boot can load (#979, docs/netboot.md, Limits). A config or experiment raises" \
+            "filesystem_size; keep it at $netboot_max_mib or less. Image: $image" >&2
+        exit 1
+    fi
+fi
+
 stage_file() {
     find "$REDOX/recipes/core/$1/target" -path "*/stage/$2" 2>/dev/null | head -1
 }

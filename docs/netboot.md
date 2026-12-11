@@ -336,6 +336,15 @@ there. Release candidates are family `redox-rpi`, version
   fits the Pi 3B+ (1 GB), but not the Zero 2 W (512 MB), which gets the
   128 MiB image (`--board zero2w`, see above). Transferring only the
   RedoxFS partition would save more.
+- Image size: a network-boot image is at most **256 MiB** (128 MiB on the
+  Zero 2 W). U-Boot unpacks it between `redox_img_addr` and `redox_gz_addr`.
+  Raising `redox_gz_addr` lets a larger image unpack, but then the live
+  bootloader's copy of the RedoxFS overwrites the image, its hash check
+  fails and it stops with a setup panic; the Pi needs a power cycle (pi-tests
+  Test 881, #979). So `scripts/build-image.sh` stops when a network-boot
+  image (`minimal`, `--release-netboot`, `--zero2w`) is larger, and
+  `scripts/netboot.sh` refuses to stage one. A config or experiment that
+  raises `filesystem_size` above that does not network-boot.
 - On the Zero 2 W, Redox has no network driver for the HAT's RTL8152 yet
   (experiment `rtl8152`, branch `rtl8152`): without it, only the serial
   console reaches the shell.
