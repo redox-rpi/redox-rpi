@@ -1,0 +1,32 @@
+From 9acc4a21a282732627eaefef1322bb55a0c31157 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 21:31:06 +0000
+Subject: [PATCH] netdb: no AAAA query after the A query timed out
+
+With a name server that never answers, an AF_UNSPEC lookup waited 6 s
+for the A query and then 6 s more for the AAAA query to the same
+servers: 12 s for one name, 24 s for a short name tried in the local
+domain first (redox-rpi #1061). A timed-out A query now ends the
+lookup of that name with ETIMEDOUT (EAI_AGAIN). A server that answers,
+also with no A record, still gets the AAAA query.
+---
+ src/header/netdb/lookup.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
+index c6a8c5dd..9d85f929 100644
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -105,6 +105,9 @@ fn lookup_name(host: &str, family: i32) -> Result<Vec<HostAddr>, Errno> {
+                     })
+                 })
+             })),
++            // No name server answered: the AAAA query goes to the same
++            // servers and would wait as long again (redox-rpi #1061).
++            Err(err) if err.0 == ETIMEDOUT => return Err(err),
+             Err(err) => last_err = Some(err),
+         }
+     }
+-- 
+2.53.0
+
