@@ -322,6 +322,17 @@ reset_source() {
     return 1
 }
 
+# Remove the patch files this script copied into a recipe folder: the
+# untracked *.patch files (an upstream recipe's own patches are tracked and
+# stay). Run after `git checkout` of the recipe, so none of an earlier run is
+# left next to it (#789).
+drop_copied_patches() {
+    local rel="$1" file
+    git -C "$REDOX" ls-files -z --others -- ":(glob)$rel/*.patch" | while IFS= read -r -d '' file; do
+        rm -f "$REDOX/$file"
+    done
+}
+
 # Pin a core recipe, copy its patches next to it and check its source.
 # The cookbook does not notice changed patches in an already fetched recipe:
 # drop its source and build when the patch set changed.
@@ -348,6 +359,7 @@ prepare_recipe() {
 # Kernel recipe: apply our kernel patches and build against the patched fdt.
 # Rewritten on every run so changes to the patches are picked up.
 git -C "$REDOX" checkout -q -- recipes/core/kernel
+drop_copied_patches recipes/core/kernel
 prepare_recipe kernel
 cat > "$KERNEL_RECIPE/recipe.toml" <<EOF
 [source]
@@ -397,9 +409,27 @@ done < <(
     done | sort -u
 )
 
+# A core recipe an earlier run patched (it has our stamp) but this run does
+# not, for example pkgutils after a build with pkg-hold (#789): back to
+# upstream's recipe, without our patch files, stamps, build or package, so
+# the image takes upstream's binary or builds it unpatched. Its source is
+# removed, not reset: cook fetches it again.
+for stamp in "$REDOX"/recipes/core/*/.redox-rpi-patches; do
+    [ -e "$stamp" ] || continue
+    name="$(basename "$(dirname "$stamp")")"
+    case " kernel ${recipes[*]} " in *" $name "*) continue ;; esac
+    echo "recipes/core/$name: patched by an earlier build, not by this one: back to upstream's recipe" >&2
+    git -C "$REDOX" checkout -q -- "recipes/core/$name"
+    drop_copied_patches "recipes/core/$name"
+    rm -rf "$REDOX/recipes/core/$name/source" "$REDOX/recipes/core/$name/target"
+    rm -f "$stamp" "$REDOX/recipes/core/$name/.redox-rpi-link" \
+        "$REDOX/repo/aarch64-unknown-redox/$name.pkgar" "$REDOX/repo/aarch64-unknown-redox/$name.toml"
+done
+
 # Pin them and add our patches to their [source] section.
 for name in "${recipes[@]}"; do
     git -C "$REDOX" checkout -q -- "recipes/core/$name"
+    drop_copied_patches "recipes/core/$name"
     prepare_recipe "$name"
     sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" \
         "$REDOX/recipes/core/$name/recipe.toml"
@@ -438,10 +468,12 @@ done
 # its own. Recipes patched by the previous run are reset first, so an
 # experiment left out leaves no patch behind.
 extra_list="$REDOX/.redox-rpi-recipes"
+old_extra=""
+[ -f "$extra_list" ] && old_extra="$(cat "$extra_list")"
 if [ -f "$extra_list" ]; then
     while read -r rel; do
         git -C "$REDOX" checkout -q -- "recipes/$rel"
-        rm -f "$REDOX/recipes/$rel"/exp-*.patch
+        drop_copied_patches "recipes/$rel"
     done < "$extra_list"
 fi
 : > "$extra_list"
@@ -501,6 +533,17 @@ while read -r rel; do
         sed -i "0,/^\[source\]/s//[source]\npatches = [ $names]/" "$recipe/recipe.toml"
     fi
 done < <(recipe_dirs)
+while read -r rel; do
+    [ -n "$rel" ] || continue
+    grep -qxF "$rel" "$extra_list" && continue
+    # A core recipe this run pins (ion, also pty-sigint's extra recipe): the
+    # core loop above has already reset and patched it.
+    case "$rel" in core/*) case " ${recipes[*]} " in *" ${rel#core/} "*) continue ;; esac ;; esac
+    echo "recipes/$rel: patched by an earlier build, not by this one: back to upstream's recipe" >&2
+    rm -rf "$REDOX/recipes/$rel/source" "$REDOX/recipes/$rel/target"
+    rm -f "$REDOX/recipes/$rel/.redox-rpi-patches" \
+        "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").pkgar" "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").toml"
+done <<< "$old_extra"
 
 if [ "$recipes_only" = 1 ]; then
     echo "recipes: kernel ${recipes[*]}"
