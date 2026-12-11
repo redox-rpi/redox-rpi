@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:30:25 +0000
+Subject: [PATCH] aarch64: no PSCI warning on a board that resets through the
+ BCM2835 watchdog
+
+---
+ src/arch/aarch64/device/psci.rs | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/arch/aarch64/device/psci.rs b/src/arch/aarch64/device/psci.rs
+index d5c2094..3da38b5 100644
+--- a/src/arch/aarch64/device/psci.rs
++++ b/src/arch/aarch64/device/psci.rs
+@@ -101,7 +101,17 @@ fn initialize_conduit(conduit: Conduit, source: &str) {
+ /// trees expose `arm,psci-0.2` or newer and use the standardized IDs.
+ pub fn init(fdt: &Fdt<'_>) {
+     let Some(node) = fdt.all_compatible(&["arm,psci-1.0", "arm,psci-0.2"]).next() else {
+-        warn!("PSCI v0.2+ node not found; reset and power-off are unavailable");
++        // The Raspberry Pi 3 has no PSCI: it resets and halts through the
++        // BCM2835 watchdog (bcm2835_wdt), so that is no warning there.
++        if fdt
++            .all_compatible(&["brcm,bcm2835-pm-wdt", "brcm,bcm2835-pm"])
++            .next()
++            .is_some()
++        {
++            info!("PSCI v0.2+ node not found; reset and halt through the BCM2835 watchdog");
++        } else {
++            warn!("PSCI v0.2+ node not found; reset and power-off are unavailable");
++        }
+         return;
+     };
+ 
+-- 
+2.53.0
+
