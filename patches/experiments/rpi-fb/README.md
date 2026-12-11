@@ -139,7 +139,16 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   offered first, so `fbcond` and Orbital switch to it through the hotplug
   event; otherwise the size stays and the log says why. `RPI_FB=WxH` still
   wins. At start the log has the HDMI timing (`rpi-fbd: HDMI 1920x1080 60
-  Hz, 148.500 MHz`). Unplugging stays for step 3.
+  Hz, 148.500 MHz`).
+- [`0078`](base/0078-rpi-fbd-unplug-and-re-plug-a-monitor-also-a-different-one.patch)
+  (#824 step 3): unplug and re-plug. The EDID poll tells apart a monitor
+  that came, one that was replaced (another EDID) and one that went (no
+  EDID), in `hotplug.rs` (host tests). A monitor that comes back, or a
+  different one, gets its preferred mode as in `0077`. When the monitor
+  goes, the log says `monitor gone (no EDID), the mode stays WxH`; the
+  mode, the framebuffer and the connected connector stay, so `fbcond` and
+  Orbital keep running and a monitor plugged in again shows the same
+  picture.
 
 ## What `rpi-fbd` does
 
