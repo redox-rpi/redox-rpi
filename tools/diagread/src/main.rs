@@ -195,6 +195,7 @@ fn status(src: &Source) -> Result<(), String> {
     if let Source::Memory { phys, .. } = src {
         println!("ring      0x{phys:x}");
     }
+    println!("version   {}", h.version);
     println!("period    {} us", h.period_us);
     println!("written   {} ({} in the ring of {})", h.written, h.valid(), h.recs);
     println!("dropped   {}", h.dropped);

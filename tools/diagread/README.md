@@ -10,7 +10,7 @@ It works on Redox and on Linux, with no interface that only Redox has.
 diagread status            header: period, records, dropped, marker
 diagread dump [N]          the last N records (default 20), decoded
 diagread stalls [MS]       stalls of MS or more (default 50) in the ring
-diagread watch [MS]        the same, live, until Ctrl-C
+diagread watch [MS]        the same, live, until Ctrl-C (an `alive` line every 10 s)
 diagread axi [S]           AXI bus counts per second, last S seconds (10)
 diagread save FILE         the whole ring as a file
 diagread marker VALUE      write the marker word
