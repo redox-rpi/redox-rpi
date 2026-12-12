@@ -445,7 +445,7 @@ def check_dns(sh, check, args):
         back = says(out3, "Name does not resolve") and restored
         check("dns-silent", fqdn and short and back,
               f"silent name server {args.dead_dns}"
-              + (f" (IPv6 name server from the router answers after it)" if ns6 else "")
+              + (" (IPv6 name server from the router answers after it)" if ns6 else "")
               + f": fully qualified {s1:.1f} s " + answer(out1)
               + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s " + answer(out2)
               + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
