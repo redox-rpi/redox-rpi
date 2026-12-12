@@ -11,14 +11,14 @@ IPv6 from /etc/net/dns, then those from /scheme/netcfg/resolv/nameserver6,
 with a 5 s timeout each, and closes its socket.
 
 ---
- src/header/netdb/lookup.rs   | 304 +++++++++++++++++++++--------------
- src/header/netdb/mod.rs      |  54 +++++--
+ src/header/netdb/lookup.rs   | 317 +++++++++++++++++++++--------------
+ src/header/netdb/mod.rs      |  54 ++++--
  src/header/netdb/redox.rs    |  21 ++-
  src/platform/redox/socket.rs |  67 +++++++-
- 4 files changed, 300 insertions(+), 146 deletions(-)
+ 4 files changed, 313 insertions(+), 146 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index cdf9e664..282d2d21 100644
+index cdf9e664..26e5c023 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
 @@ -3,7 +3,7 @@ use alloc::{
@@ -42,15 +42,28 @@ index cdf9e664..282d2d21 100644
      time::{self, timespec},
  };
  
-@@ -27,12 +27,27 @@ use super::{
+@@ -27,12 +27,40 @@ use super::{
  
  pub type LookupHost = Vec<in_addr>;
  
 +/// An address found by [`lookup_host_family`].
-+#[derive(Clone)]
 +pub enum HostAddr {
 +    V4(in_addr),
 +    V6(in6_addr),
++}
++
++// For the cache; in_addr and in6_addr do not derive Clone.
++impl Clone for HostAddr {
++    fn clone(&self) -> Self {
++        match self {
++            Self::V4(addr) => Self::V4(in_addr {
++                s_addr: addr.s_addr,
++            }),
++            Self::V6(addr) => Self::V6(in6_addr {
++                s6_addr: addr.s6_addr,
++            }),
++        }
++    }
 +}
 +
 +const TYPE_A: u16 = 0x0001;
@@ -73,7 +86,7 @@ index cdf9e664..282d2d21 100644
  #[thread_local]
  #[expect(clippy::type_complexity)]
  static ADDR_CACHE: RefCell<BTreeMap<u32, (Vec<Vec<u8>>, i64)>> = RefCell::new(BTreeMap::new());
-@@ -43,18 +58,6 @@ fn time_monotonic() -> timespec {
+@@ -43,18 +71,6 @@ fn time_monotonic() -> timespec {
      ts
  }
  
@@ -92,7 +105,7 @@ index cdf9e664..282d2d21 100644
  fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl: u32, now: i64) {
      if ttl == 0 || ttl == u32::MAX {
          return;
-@@ -69,50 +72,58 @@ fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl:
+@@ -69,50 +85,58 @@ fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl:
  }
  
  pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
@@ -176,7 +189,7 @@ index cdf9e664..282d2d21 100644
      }
  
      // A name without a dot is tried in the local domain first (DHCP option
-@@ -132,81 +143,138 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
+@@ -132,81 +156,138 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
          }
          names.push(host.to_string());
      }
@@ -269,7 +282,10 @@ index cdf9e664..282d2d21 100644
 +        _ => Ok((addrs, min_ttl)),
 +    }
 +}
-+
+ 
+-/// Sends one query to the name server and waits for the reply with the
+-/// same transaction id, asking again after each timeout.
+-fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
 +/// The name servers: those in the platform's config (IPv4 or IPv6), then on
 +/// Redox the IPv6 servers that netstack learned from router advertisements.
 +fn dns_servers() -> Vec<IpAddr> {
@@ -284,10 +300,7 @@ index cdf9e664..282d2d21 100644
 +    servers.extend(super::sys::get_dns_servers_ipv6().into_iter().map(IpAddr::V6));
 +    servers
 +}
- 
--/// Sends one query to the name server and waits for the reply with the
--/// same transaction id, asking again after each timeout.
--fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
++
 +/// Asks the name servers in turn until one answers.
 +fn query(name: &str, q_type: u16) -> Result<Dns, Errno> {
      let tid = (time_monotonic().tv_nsec >> 16) as u16;
@@ -366,7 +379,7 @@ index cdf9e664..282d2d21 100644
          let mut buf = vec![0u8; 65536];
          for timeout_ms in QUERY_TIMEOUTS_MS {
              let timeout = timeval {
-@@ -216,7 +284,7 @@ fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
+@@ -216,7 +297,7 @@ fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
              // SAFETY: timeval is plain data (repr(C), impl Plain).
              let timeout = unsafe { plain::as_bytes(&timeout) };
              Sys::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, timeout)?;
@@ -375,7 +388,7 @@ index cdf9e664..282d2d21 100644
              // Replies to an earlier query (another id) are skipped; a
              // timeout or error ends this try.
              while let Ok((count, _)) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None) {
-@@ -244,46 +312,23 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
+@@ -244,46 +325,23 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
              cache.remove(&addr.s_addr);
          }
      }
@@ -428,7 +441,7 @@ index cdf9e664..282d2d21 100644
                  min_ttl = min_ttl.min(answer.ttl());
                  // answer.data is encoded kinda weird.
                  // Basically length-prefixed strings for each
-@@ -296,7 +341,16 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
+@@ -296,7 +354,16 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
              }
          })
          .collect();
