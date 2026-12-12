@@ -17,6 +17,10 @@ Parts:
   has it; vc4d reads the firmware's HDMI settings through it.
 - `kernel/0049`: memory blocks of up to 16 MiB for contiguous buffers (a
   link to `rpi-fb`'s patch, as `vc4d` has it).
+- `kernel/0072`: a copy of PR #1098's kernel patch (#1091), physically
+  contiguous allocations above one top-order block, for vc4d's 1920x1080
+  buffers (8 MiB each). Test images only; it goes from here once #1098 is
+  merged.
 - `prime-probe` (`tools/prime-probe`): renders into two vc4d buffers
   through EGL dma-buf import and shows them in turn; it compares the
   CPU's view of the buffer with what the GPU drew.
