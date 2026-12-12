@@ -1,0 +1,44 @@
+[source]
+git = "https://gitlab.redox-os.org/redox-os/mesa.git"
+upstream = "https://gitlab.freedesktop.org/mesa/mesa"
+branch = "redox-24.0"
+shallow_clone = true
+[build]
+template = "custom"
+dependencies = [
+    "expat",
+    "libdrm",
+    "liborbital",
+    "zlib",
+    # disabled, see https://gitlab.redox-os.org/redox-os/redox/-/work_items/1883
+    # "libglvnd",
+]
+script = """
+DYNAMIC_INIT
+
+# As mesa-v3d (#669): Mesa's own DRM uapi header leaves out sys/ioccom.h
+# on Redox but includes nothing instead, so _IOWR is missing; relibc has it
+# in sys/ioctl.h, which the libdrm port includes.
+grep -q "sys/ioctl.h" "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h" || \\
+    sed -i '0,/^#include <stdint.h>/s//#include <stdint.h>\\n#include <sys\\/ioctl.h>/' "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h"
+
+#TODO: Should be CPPFLAGS but cookbook_meson isn't reading it
+export CFLAGS+=" -DHAVE_PTHREAD=1 -I${COOKBOOK_SYSROOT}/include/libdrm"
+export LDFLAGS+=" -lorbital"
+
+# No LLVM and no lavapipe, so Mesa fits a netboot image (as mesa-v3d).
+COOKBOOK_MESON_FLAGS+=(-Degl=enabled -Dplatforms=redox -Dvulkan-drivers=)
+
+cookbook_meson \\
+    -Ddri-drivers-path=/usr/lib/dri \\
+    -Dglx=disabled \\
+    -Dllvm=disabled \\
+    -Dzstd=disabled \\
+    -Dosmesa=true \\
+    -Dshader-cache=disabled \\
+    -Dgallium-drivers=swrast,vc4 -Dtools=
+
+# The build links every kmsro driver name to the same megadriver, and the
+# image would get each as a copy. Keep vc4 and swrast.
+find "${COOKBOOK_STAGE}/usr/lib/dri" -name "*_dri.so" ! -name vc4_dri.so ! -name swrast_dri.so -delete
+"""
