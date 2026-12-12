@@ -22,6 +22,14 @@ DYNAMIC_INIT
 grep -q "sys/ioctl.h" "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h" || \\
     sed -i '0,/^#include <stdint.h>/s//#include <stdint.h>\\n#include <sys\\/ioctl.h>/' "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h"
 
+# As mesa-v3d (#670), for vc4-prime (#1113): PIPE_CAP_DMABUF asks the DRM
+# driver for PRIME support (DRM_CAP_PRIME) only on Linux, the BSDs and
+# Managarm and answers 0 elsewhere, so EGL never offered dma-buf import on
+# Redox. A v3d21d without PRIME answers 0, as before.
+US="${COOKBOOK_SOURCE}/src/gallium/auxiliary/util/u_screen.c"
+grep -q "DETECT_OS_MANAGARM || DETECT_OS_REDOX" "$US" || \\
+    sed -i 's/DETECT_OS_BSD || DETECT_OS_MANAGARM)/DETECT_OS_BSD || DETECT_OS_MANAGARM || DETECT_OS_REDOX)/' "$US"
+
 #TODO: Should be CPPFLAGS but cookbook_meson isn't reading it
 # vc4 prints __u64 values with %llx; on Redox __u64 is unsigned long, so
 # -Werror=format would stop the build on a warning (vc4_resource.c).
