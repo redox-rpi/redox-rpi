@@ -46,6 +46,11 @@ Checks, in this order:
                 the experiment sound the audio cases find no /scheme/audio
                 and only sleep). A case in KILL_TIME_FLAKY (none now) is
                 reported but does not fail the check
+  kill-heap     #1129: 300 children blocked in pause() are each ended
+                with SIGKILL; the kernel heap in use (/scheme/sys/memory)
+                grows by at most 64 KB (the kernel once kept each killed
+                sleeper's memory; compiled with tcc; skip without the
+                experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -290,6 +295,40 @@ def check_unix_socket(sh, check, tcc):
     if res == "UNIX-OK":
         detail += f"; passes now: drop the known-failure mark ({UNIX_KNOWN_ISSUE})"
     check("unix-socket", res == "UNIX-OK", detail, raw=out)
+
+
+KILL_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);"
+    "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "int main(void){int n=0;for(int i=0;i<20;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);int s;waitpid(p,&s,0);}"
+    "long a=used();for(int i=0;i<300;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);"
+    "if(kill(p,9)==0)n++;int s;waitpid(p,&s,0);}long b=used();"
+    "printf(\"KILL-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+KILL_HEAP_MAX_KB = 64  # kernel heap growth allowed for 300 kills (without the fix: about 200 KB)
+KILL_HEAP_RE = re.compile(r"KILL-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+
+
+def check_kill_heap(sh, check, tcc):
+    if not tcc:
+        check("kill-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{KILL_HEAP_C}' > /tmp/regr-kill-heap.c; "
+                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 180)
+    m = next((KILL_HEAP_RE.search(l) for l in out if KILL_HEAP_RE.search(l)), None)
+    if not m:
+        check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("kill-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 300 and grew <= KILL_HEAP_MAX_KB
+    check("kill-heap", ok, f"{n} children killed in pause(): kernel heap in use {before} -> {after} KB "
+                           f"(+{grew} KB, limit {KILL_HEAP_MAX_KB}; #1129)", raw=out)
 
 
 # Cases of the kill-time check known to fail now and then, with the issue
@@ -812,6 +851,7 @@ def main():
                                                              for l in out) == 3
                                              and not any("FAIL" in l for l in out))),
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
+            ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
