@@ -1,4 +1,4 @@
-From 5d0bd5a76ebca557037d4a6f3203b4750d65f2fb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 18 Nov 2026 18:49:27 +0000
 Subject: [PATCH] aarch64: no avoidable warnings in a normal Raspberry Pi boot
@@ -23,10 +23,10 @@ Subject: [PATCH] aarch64: no avoidable warnings in a normal Raspberry Pi boot
  7 files changed, 41 insertions(+), 4 deletions(-)
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 46a72b41..c0588352 100644
+index 8f2c6abd..71e337c6 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -100,6 +100,8 @@ drop_panic = []
+@@ -106,6 +106,8 @@ drop_panic = []
  busy_panic = []
  qemu_debug = []
  serial_debug = []
@@ -68,7 +68,7 @@ index d33ec7c5..e26afce5 100644
  }
  
 diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
-index 6c942f12..901afd5c 100644
+index ee6f9cf0..3bcae8d2 100644
 --- a/src/arch/aarch64/start.rs
 +++ b/src/arch/aarch64/start.rs
 @@ -98,8 +98,10 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
@@ -147,5 +147,5 @@ index e186c7b0..a64b4c4f 100644
                  }
              };
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

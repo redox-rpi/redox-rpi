@@ -1,4 +1,4 @@
-From ad56995a312cc15b4e8a47e832e2bf7b59aa586c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 23:24:14 +0000
 Subject: [PATCH] Exit a thread that kills itself when its syscall returns
@@ -16,10 +16,10 @@ after the syscall, when the references are gone.
  1 file changed, 20 insertions(+), 4 deletions(-)
 
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 4d974bf4..a8049314 100644
+index 90d4902d..ddbad6ae 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -1318,8 +1318,16 @@ impl ContextHandle {
+@@ -1325,8 +1325,16 @@ impl ContextHandle {
                                      handle_notify_files(res, token);
                                  }
                              }
@@ -38,7 +38,7 @@ index 4d974bf4..a8049314 100644
                          } else {
                              let cpu_id = {
                                  let mut ctxt = context.write(token.token());
-@@ -1401,8 +1409,16 @@ impl ContextHandle {
+@@ -1408,8 +1416,16 @@ impl ContextHandle {
                                      handle_notify_files(res, token);
                                  }
                              }
@@ -58,5 +58,5 @@ index 4d974bf4..a8049314 100644
                              Err(Error::new(EPERM))
                          }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From c78f8c12c6dc59dc3f36aefb9c77200c2f220835 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 16 Nov 2026 20:10:04 +0000
 Subject: [PATCH] aarch64: halt the Raspberry Pi through the BCM2835 watchdog
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 34 insertions(+)
 
 diff --git a/src/arch/aarch64/device/bcm2835_wdt.rs b/src/arch/aarch64/device/bcm2835_wdt.rs
-index ef8d8b8..b74e03c 100644
+index ef8d8b8e..b74e03c4 100644
 --- a/src/arch/aarch64/device/bcm2835_wdt.rs
 +++ b/src/arch/aarch64/device/bcm2835_wdt.rs
 @@ -11,10 +11,15 @@ use core::{
@@ -74,7 +74,7 @@ index ef8d8b8..b74e03c 100644
          write_volatile((base + PM_WDOG) as *mut u32, PM_PASSWORD | 10);
          let rstc = read_volatile((base + PM_RSTC) as *const u32);
 diff --git a/src/arch/aarch64/stop.rs b/src/arch/aarch64/stop.rs
-index 42b9cb2..f3ada33 100644
+index 42b9cb20..f3ada339 100644
 --- a/src/arch/aarch64/stop.rs
 +++ b/src/arch/aarch64/stop.rs
 @@ -39,6 +39,12 @@ pub unsafe fn emergency_reset() -> ! {
@@ -91,5 +91,5 @@ index 42b9cb2..f3ada33 100644
          Ok(()) => unreachable!(),
          Err(error) => halt_after_failed_psci("SYSTEM_OFF", error),
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

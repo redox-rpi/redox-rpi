@@ -1,4 +1,4 @@
-From 7854df8cc33e721d43d10af00f793fe12a02179c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 1 Nov 2026 01:39:26 +0100
 Subject: [PATCH] pipe: a blocking write waits until all bytes are in the pipe
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 33 insertions(+), 11 deletions(-)
 
 diff --git a/src/scheme/pipe.rs b/src/scheme/pipe.rs
-index 118012a..e251484 100644
+index d31671a1..edc62363 100644
 --- a/src/scheme/pipe.rs
 +++ b/src/scheme/pipe.rs
 @@ -332,30 +332,48 @@ impl KernelScheme for PipeScheme {
