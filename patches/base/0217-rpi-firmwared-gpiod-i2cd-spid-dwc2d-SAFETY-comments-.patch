@@ -1,0 +1,352 @@
+From 964b7cbca3c1d3e7eda33a1126ce6849329f22e5 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 02:22:59 +0000
+Subject: [PATCH] rpi-firmwared, gpiod, i2cd, spid, dwc2d: SAFETY comments on
+ every unsafe block (#272)
+
+Each unsafe block says why it is sound: the physmap of the device's
+registers from the devicetree (device memory, one user, never unmapped),
+and the volatile register accesses (offset inside the mapping, 4-byte
+aligned). The constructors that take the register pointer become unsafe
+fn with a # Safety section, since the accessors rely on it; their one
+call in main says why the mapping fits. The Send impl of Mailbox gets a
+SAFETY comment too.
+
+No change in behaviour. Known gap: Gpio's pin methods and Dwc2::read/
+write trust their callers for the offset (#1086).
+---
+ Cargo.lock                        |  1 +
+ drivers/bcm2835-gpiod/src/gpio.rs | 15 ++++++++++++++-
+ drivers/bcm2835-gpiod/src/main.rs |  8 +++++++-
+ drivers/bcm2835-i2cd/src/bsc.rs   | 13 ++++++++++++-
+ drivers/bcm2835-i2cd/src/main.rs  |  8 +++++++-
+ drivers/bcm2835-spid/src/main.rs  |  8 +++++++-
+ drivers/bcm2835-spid/src/spi.rs   | 13 ++++++++++++-
+ drivers/rpi-firmwared/src/main.rs |  8 +++++++-
+ drivers/rpi-firmwared/src/mbox.rs | 20 +++++++++++++++++---
+ drivers/usb/dwc2d/src/dwc2.rs     | 19 ++++++++++++++++++-
+ drivers/usb/dwc2d/src/main.rs     |  8 +++++++-
+ 11 files changed, 109 insertions(+), 12 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7352bfd..9e5d03b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1361,6 +1361,7 @@ dependencies = [
+  "anyhow",
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox",
+  "log",
+  "orbclient",
+diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
+index 8128ca7..ff4f05f 100644
+--- a/drivers/bcm2835-gpiod/src/gpio.rs
++++ b/drivers/bcm2835-gpiod/src/gpio.rs
+@@ -99,15 +99,28 @@ pub struct Gpio {
+ 
+ impl Gpio {
+     /// `regs` points at GPFSEL0.
+-    pub fn new(regs: *mut u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// `regs` must point at the register block, mapped as device memory
++    /// for at least 0xa0 bytes, for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32) -> Self {
+         Self { regs }
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is a register of this file (the last,
++        // GPPUDCLK1, at 0x9c) or a bank of a pin below PINS. The pin
++        // methods trust their caller for that (main checks it, #1086).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is a register of this file (the last,
++        // GPPUDCLK1, at 0x9c) or a bank of a pin below PINS. The pin
++        // methods trust their caller for that (main checks it, #1086).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
+index c2d10b1..613fc21 100644
+--- a/drivers/bcm2835-gpiod/src/main.rs
++++ b/drivers/bcm2835-gpiod/src/main.rs
+@@ -287,12 +287,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         process::exit(0);
+     };
+     let phys = gpio_phys(&fdt);
++    // SAFETY: `phys` is the GPIO block (0xb4 bytes) from the devicetree. physmap maps it
++    // as device memory, never RAM the kernel hands out; this daemon is its
++    // only user and never unmaps it, so the mapping lives as long as the
++    // process.
+     let regs = unsafe {
+         common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("bcm2835-gpiod: failed to map registers")
+     } as *mut u32;
+     let mut scheme = GpioScheme {
+-        gpio: Gpio::new(regs),
++        // SAFETY: `regs` is the page mapped above, which holds the whole
++        // block and stays mapped.
++        gpio: unsafe { Gpio::new(regs) },
+         pulls: [None; PINS as usize],
+         handles: HandleMap::new(),
+     };
+diff --git a/drivers/bcm2835-i2cd/src/bsc.rs b/drivers/bcm2835-i2cd/src/bsc.rs
+index bdde046..ee3f4e6 100644
+--- a/drivers/bcm2835-i2cd/src/bsc.rs
++++ b/drivers/bcm2835-i2cd/src/bsc.rs
+@@ -41,15 +41,26 @@ pub struct Bsc {
+ 
+ impl Bsc {
+     /// `regs` points at the C register.
+-    pub fn new(regs: *mut u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// `regs` must point at the register block, mapped as device memory
++    /// for at least 0x20 bytes, for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32) -> Self {
+         Self { regs }
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one of the registers above (the last,
++        // DIV at 0x14).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one of the registers above (the last,
++        // DIV at 0x14).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/bcm2835-i2cd/src/main.rs b/drivers/bcm2835-i2cd/src/main.rs
+index 039fe39..e5c5463 100644
+--- a/drivers/bcm2835-i2cd/src/main.rs
++++ b/drivers/bcm2835-i2cd/src/main.rs
+@@ -265,12 +265,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         process::exit(0);
+     };
+     let phys = bsc1_phys(&fdt);
++    // SAFETY: `phys` is the BSC1 block (0x20 bytes) from the devicetree. physmap maps it
++    // as device memory, never RAM the kernel hands out; this daemon is its
++    // only user and never unmaps it, so the mapping lives as long as the
++    // process.
+     let regs = unsafe {
+         common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("bcm2835-i2cd: failed to map registers")
+     } as *mut u32;
+     route_pins();
+-    let bsc = Bsc::new(regs);
++    // SAFETY: `regs` is the page mapped above, which holds the whole block
++    // and stays mapped.
++    let bsc = unsafe { Bsc::new(regs) };
+     let core = core_clock().unwrap_or(DEFAULT_CORE_HZ);
+     let scl = bsc.set_speed(core, SCL_HZ);
+     println!("bcm2835-i2cd: bus {BUS} at 0x{phys:08x}, {} kHz (core {} MHz)", scl / 1000, core / 1_000_000);
+diff --git a/drivers/bcm2835-spid/src/main.rs b/drivers/bcm2835-spid/src/main.rs
+index f9698bc..92adda7 100644
+--- a/drivers/bcm2835-spid/src/main.rs
++++ b/drivers/bcm2835-spid/src/main.rs
+@@ -289,13 +289,19 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         process::exit(0);
+     };
+     let phys = spi0_phys(&fdt);
++    // SAFETY: `phys` is the SPI0 block (0x18 bytes) from the devicetree. physmap maps it
++    // as device memory, never RAM the kernel hands out; this daemon is its
++    // only user and never unmaps it, so the mapping lives as long as the
++    // process.
+     let regs = unsafe {
+         common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("bcm2835-spid: failed to map registers")
+     } as *mut u32;
+     route_pins();
+     let core_hz = core_clock().unwrap_or(DEFAULT_CORE_HZ);
+-    let mut spi = Spi::new(regs);
++    // SAFETY: `regs` is the page mapped above, which holds the whole block
++    // and stays mapped.
++    let mut spi = unsafe { Spi::new(regs) };
+     let hz = spi.set_speed(core_hz, DEFAULT_HZ);
+     println!("bcm2835-spid: bus {BUS} at 0x{phys:08x}, {} kHz (core {} MHz)", hz / 1000, core_hz / 1_000_000);
+ 
+diff --git a/drivers/bcm2835-spid/src/spi.rs b/drivers/bcm2835-spid/src/spi.rs
+index a26e918..518bd9e 100644
+--- a/drivers/bcm2835-spid/src/spi.rs
++++ b/drivers/bcm2835-spid/src/spi.rs
+@@ -32,7 +32,12 @@ pub struct Spi {
+ 
+ impl Spi {
+     /// `regs` points at the CS register.
+-    pub fn new(regs: *mut u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// `regs` must point at the register block, mapped as device memory
++    /// for at least 0x10 bytes, for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32) -> Self {
+         Self {
+             regs,
+             mode_bits: 0,
+@@ -41,10 +46,16 @@ impl Spi {
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one of the registers above (the last,
++        // CLK at 0x08).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one of the registers above (the last,
++        // CLK at 0x08).
++        // So the access is 4-byte aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index e4ca845..42502de 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -514,12 +514,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     let phys = mbox_phys(&fdt);
+     // The mailbox block is not page aligned; map its page.
+     let page = phys & !(PAGE_SIZE - 1);
++    // SAFETY: `page` is the page of the mailbox block from the devicetree.
++    // physmap maps it as device memory, never RAM the kernel hands out;
++    // this daemon is its only user and never unmaps it.
+     let regs = unsafe {
+         common::physmap(page, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("rpi-firmwared: failed to map registers") as usize
+             + (phys - page)
+     } as *mut u32;
+-    let mbox = Mailbox::new(regs).expect("rpi-firmwared: failed to allocate the message buffer");
++    // SAFETY: `regs` is the block's place in the page mapped above. The block
++    // (0x40 bytes) sits at 0x880 in its page on every BCM283x and BCM2711,
++    // so it ends inside the mapping, which stays mapped.
++    let mbox = unsafe { Mailbox::new(regs) }.expect("rpi-firmwared: failed to allocate the message buffer");
+     let mbox = Arc::new(Mutex::new(mbox));
+     let governor = Arc::new(Mutex::new(Governor::new(&mut mbox.lock().unwrap())));
+     let mut scheme = FirmwareScheme {
+diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
+index 4c912fa..85b06e9 100644
+--- a/drivers/rpi-firmwared/src/mbox.rs
++++ b/drivers/rpi-firmwared/src/mbox.rs
+@@ -69,13 +69,19 @@ pub struct Mailbox {
+     buf: Dma<[u32; BUF_WORDS]>,
+ }
+ 
+-// The registers are a mapping of this process; the scheme and the throttle
+-// watch share the mailbox behind a mutex.
++// SAFETY: the registers are a mapping of this process, valid in every
++// thread, and the buffer is owned DMA memory. The scheme and the throttle
++// watch share the mailbox behind a mutex, so one thread uses it at a time.
+ unsafe impl Send for Mailbox {}
+ 
+ impl Mailbox {
+     /// `regs` points at the mailbox block (MAIL0_READ).
+-    pub fn new(regs: *mut u32) -> syscall::Result<Self> {
++    ///
++    /// # Safety
++    ///
++    /// `regs` must point at the mailbox block, mapped as device memory for
++    /// at least 0x3c bytes, for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32) -> syscall::Result<Self> {
+         Ok(Self {
+             regs,
+             buf: Dma::new([0; BUF_WORDS])?,
+@@ -83,10 +89,18 @@ impl Mailbox {
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, MAIL1_STATUS, at 0x38), so the
++        // access is 4-byte aligned and inside the mapping. The scheme and
++        // the governor threads share the Mailbox behind a mutex.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, MAIL1_STATUS, at 0x38), so the
++        // access is 4-byte aligned and inside the mapping. The scheme and
++        // the governor threads share the Mailbox behind a mutex.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index fd2ae05..cfe2033 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -63,15 +63,32 @@ pub struct Phase {
+ }
+ 
+ impl Dwc2 {
+-    pub fn new(base: usize) -> Self {
++    /// # Safety
++    ///
++    /// `base` must be the address of the controller's registers, mapped as
++    /// device memory for at least 0xe04 bytes (up to PCGCCTL), for as long
++    /// as this value or a clone of it lives.
++    pub unsafe fn new(base: usize) -> Self {
+         Self { base, channels: 1 }
+     }
+ 
+     pub fn read(&self, reg: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the registers mapped. `reg` is an
++        // offset from regs.rs: a core or port register (the last, PCGCCTL,
++        // at 0xe00) or a channel register for ch < channels (at most 16, so
++        // below 0x700). So the access is 4-byte aligned and inside the
++        // mapping. Callers are trusted for `reg` (#1086). Only the main
++        // thread touches the controller.
+         unsafe { read_volatile((self.base + reg) as *const u32) }
+     }
+ 
+     pub fn write(&self, reg: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the registers mapped. `reg` is an
++        // offset from regs.rs: a core or port register (the last, PCGCCTL,
++        // at 0xe00) or a channel register for ch < channels (at most 16, so
++        // below 0x700). So the access is 4-byte aligned and inside the
++        // mapping. Callers are trusted for `reg` (#1086). Only the main
++        // thread touches the controller.
+         unsafe { write_volatile((self.base + reg) as *mut u32, value) }
+     }
+ 
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 86c825a..1f9460b 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -543,13 +543,19 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         daemon.ready();
+         process::exit(0);
+     };
++    // SAFETY: `phys` and `size` are the controller's registers from the
++    // devicetree. physmap maps them as device memory, never RAM the kernel
++    // hands out; this daemon is their only user and never unmaps them.
+     let base = unsafe {
+         common::physmap(phys, size, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("dwc2d: failed to map registers") as usize
+     };
+ 
+     let boot_start = Instant::now();
+-    let mut hc = Dwc2::new(base);
++    // SAFETY: `base` is the mapping above, which stays mapped. The
++    // devicetree gives 0x10000 bytes for the controller on every Pi, more
++    // than the 0xe04 that `new` needs.
++    let mut hc = unsafe { Dwc2::new(base) };
+     println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
+ 
+     if let Err(err) = hc.init_host() {
+-- 
+2.53.0
+
