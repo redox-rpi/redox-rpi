@@ -364,8 +364,12 @@ fi
 # 3. Build.
 # One option per word; the file may end without a newline.
 mapfile -t options < <(grep -v '^#' config/stable-image.conf | tr -s ' \t' '\n' | grep -v '^$')
+# The packages of main go into the package store for lab and rc builds
+# (#985, REDOX_PKG_STORE in lab.env); not part of the options in the log line.
+store_add=()
+[ -n "${REDOX_PKG_STORE:-}" ] && store_add=(--store-add)
 log "building with: ${options[*]}"
-if ! scripts/build-image.sh "${options[@]}"; then
+if ! scripts/build-image.sh "${options[@]}" "${store_add[@]}"; then
     # A failed build still gets the night's KPIs and TCC track record.
     log "the build failed"
     push_kpis_only
