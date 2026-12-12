@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 12:00:00 +0000
+Subject: [PATCH] rpi-fbd: the HDMI mode follows a monitor plugged in after
+ boot
+
+redox-rpi#824 step 2: with hdmi_force_hotplug=1 and no monitor at
+power-on, the firmware drives HDMI at 640x480 and rpi-fbd kept offering
+that size after a monitor came, so the console and Orbital stayed at
+640x480 until a reboot. When the EDID poll sees a monitor, rpi-fbd now
+reads its preferred timing (the EDID first detailed timing) and asks the
+firmware for it with the display timing tag 0x00048017, which Raspberry
+Pi firmware display interface uses. Only when the firmware then reports
+that mode (0x00040017) is the size offered first, so fbcond and Orbital
+switch to it through the hotplug event; otherwise the size stays, so the
+picture is not scaled down. RPI_FB=WxH still wins. At start rpi-fbd logs
+the HDMI timing the firmware reports.
+---
+ drivers/graphics/rpi-fbd/src/firmware.rs |  26 +++
+ drivers/graphics/rpi-fbd/src/main.rs     |  10 +-
+ drivers/graphics/rpi-fbd/src/scheme.rs   |  44 ++++-
+ drivers/graphics/rpi-fbd/src/timing.rs   | 230 +++++++++++++++++++++++
+ 4 files changed, 308 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd/src/firmware.rs
+--- a/drivers/graphics/rpi-fbd/src/firmware.rs
++++ b/drivers/graphics/rpi-fbd/src/firmware.rs
+@@ -6,6 +6,8 @@
+ use std::fs::{File, OpenOptions};
+ use std::os::unix::fs::FileExt;
+ 
++use crate::timing::{self, Timing};
++
+ const REQUEST: u32 = 0;
+ const RESPONSE_OK: u32 = 0x8000_0000;
+ const TAG_RESPONSE: u32 = 1 << 31;
+@@ -32,6 +34,10 @@ const TAG_SET_VIRTUAL_OFFSET: u32 = 0x0004_8009;
+ /// Not in the firmware's tag list; Raspberry Pi's Linux fbdev driver uses
+ /// it for `FBIO_WAITFORVSYNC`.
+ const TAG_SET_VSYNC: u32 = 0x0004_800E;
++/// The HDMI timing of a display, and a new one (Raspberry Pi's firmware
++/// display interface, redox-rpi#824); see `timing.rs`.
++const TAG_GET_DISPLAY_TIMING: u32 = 0x0004_0017;
++const TAG_SET_TIMING: u32 = 0x0004_8017;
+ 
+ /// "RGB" in the firmware's words: bytes B, G, R, x in memory, a
+ /// little-endian 0x00RRGGBB as Redox draws (the same as U-Boot asks for).
+@@ -204,6 +210,26 @@ impl Firmware {
+         Some(String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned())
+     }
+ 
++    /// The HDMI timing the firmware drives on display 0. None when it has
++    /// no mode or does not know the tag.
++    pub fn display_timing(&self) -> Option<Timing> {
++        let mut msg = Message::new();
++        let i = msg.tag(TAG_GET_DISPLAY_TIMING, &[0], timing::WORDS);
++        if !self.call(&mut msg) || !Self::answered(&msg, i) {
++            return None;
++        }
++        Timing::from_words(&msg.words[i..i + timing::WORDS])
++    }
++
++    /// Asks the firmware to drive display 0 with this timing. True when it
++    /// answered the tag; whether it took the mode shows in
++    /// `display_timing` afterwards.
++    pub fn set_timing(&self, timing: &Timing) -> bool {
++        let mut msg = Message::new();
++        let i = msg.tag(TAG_SET_TIMING, &timing.to_words(0), timing::WORDS);
++        self.call(&mut msg) && Self::answered(&msg, i)
++    }
++
+     /// Screen off (true) or on.
+     pub fn blank(&self, off: bool) -> bool {
+         let mut msg = Message::new();
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -13,7 +13,10 @@
+ //! (`FRAMEBUFFER_*` from U-Boot's bootloader or `rpi-boot-stub`) when the
+ //! firmware still shows it, so the handover does not flicker. Every few
+ //! seconds it reads the EDID again and tells clients when a monitor came or
+-//! went. `RPI_FB=WIDTHxHEIGHT` in the environment
++//! went. A monitor that comes after boot gets its preferred mode: the
++//! driver asks the firmware to drive HDMI with the EDID's timing and, when
++//! the firmware takes it, offers that size first, so `fbcond` and Orbital
++//! switch to it (redox-rpi#824); else the size stays. `RPI_FB=WIDTHxHEIGHT` in the environment
+ //! makes that size the preferred mode, `RPI_FB=off` leaves the display to
+ //! `vesad`.
+ //!
+@@ -58,6 +61,7 @@ mod dma;
+ mod firmware;
+ mod scheme;
+ mod shot;
++mod timing;
+ 
+ /// When the firmware reports no display size.
+ const DEFAULT_SIZE: (u32, u32) = (1024, 768);
+@@ -205,6 +209,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         ),
+         None => println!("rpi-fbd: no EDID (no monitor, or the firmware does not read it)"),
+     }
++    match firmware.display_timing() {
++        Some(timing) => println!("rpi-fbd: HDMI {timing}"),
++        None => println!("rpi-fbd: the firmware does not report the HDMI timing"),
++    }
+ 
+     // Two screens if they fit well; else keep the boot framebuffer while the
+     // firmware still shows it at that size; else (direct boot without one)
+diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/src/scheme.rs
+--- a/drivers/graphics/rpi-fbd/src/scheme.rs
++++ b/drivers/graphics/rpi-fbd/src/scheme.rs
+@@ -39,7 +39,9 @@ const EXTRA_SIZES: &[(u32, u32)] = &[
+ pub struct RpiAdapter {
+     pub firmware: Firmware,
+     pub screen: Screen,
+-    /// The monitor's mode as the firmware set it up at power-on.
++    /// The monitor's mode as the firmware set it up at power-on, or the
++    /// preferred mode of a monitor plugged in later once the firmware drives
++    /// it (`follow_monitor`).
+     pub display_size: (u32, u32),
+     /// `RPI_FB=WIDTHxHEIGHT`: offered first, so `fbcond` takes it.
+     pub requested: Option<(u32, u32)>,
+@@ -230,9 +232,49 @@ impl RpiAdapter {
+             None => println!("rpi-fbd: monitor gone (no EDID)"),
+         }
+         self.edid = edid;
++        if self.edid.is_some() {
++            self.follow_monitor();
++        }
+         true
+     }
+ 
++    /// A monitor came after boot (redox-rpi#824): the firmware set up HDMI
++    /// at power-on, without it (640x480 with `hdmi_force_hotplug=1`), and
++    /// scales the framebuffer to that. Ask it for the monitor's preferred
++    /// timing from the EDID; only when it then reports that mode, offer its
++    /// size first (`probe_connector`), so clients switch to it. Otherwise
++    /// the size stays, which keeps the picture sharp. `RPI_FB=WxH` wins.
++    fn follow_monitor(&mut self) {
++        if self.requested.is_some() {
++            return;
++        }
++        let Some(wanted) = self.edid.as_deref().and_then(crate::timing::Timing::from_edid) else {
++            println!("rpi-fbd: no preferred timing in the EDID, the mode stays");
++            return;
++        };
++        let before = self.firmware.display_timing();
++        if before.is_some_and(|t| t.same_mode(&wanted)) {
++            self.display_size = wanted.size();
++            println!("rpi-fbd: HDMI is at the monitor's mode already: {wanted}");
++            return;
++        }
++        let answered = self.firmware.set_timing(&wanted);
++        let after = self.firmware.display_timing();
++        match after {
++            Some(now) if now.same_mode(&wanted) => {
++                self.display_size = wanted.size();
++                println!("rpi-fbd: HDMI switched to the monitor's mode: {now}");
++            }
++            _ => println!(
++                "rpi-fbd: the firmware keeps HDMI at {} ({} {wanted}), the mode stays {}x{}",
++                after.or(before).map_or_else(|| "its mode".to_owned(), |t| t.to_string()),
++                if answered { "did not take" } else { "has no timing tag for" },
++                self.display_size.0,
++                self.display_size.1,
++            ),
++        }
++    }
++
+     /// Prints the blits since the last call, if there were any.
+     pub fn report(&mut self) {
+         let stats = std::mem::take(&mut self.stats);
+diff --git a/drivers/graphics/rpi-fbd/src/timing.rs b/drivers/graphics/rpi-fbd/src/timing.rs
+new file mode 100644
+--- /dev/null
++++ b/drivers/graphics/rpi-fbd/src/timing.rs
+@@ -0,0 +1,230 @@
++//! HDMI timings: the monitor's preferred one from its EDID, and the words
++//! of the firmware's display timing tags (get 0x0004_0017, set
++//! 0x0004_8017), which Raspberry Pi's firmware display interface uses to
++//! read and change the HDMI mode after boot (redox-rpi#824).
++//!
++//! The tag value is nine words: display number, padding byte and CEA video
++//! code in the first; the pixel clock in kHz; then pairs of 16-bit fields
++//! (horizontal active, sync start, sync end, total, skew; vertical active,
++//! sync start, sync end, total, scan; refresh, padding); last the flags.
++
++/// Positive horizontal sync.
++pub const FLAG_HSYNC_POS: u32 = 1 << 0;
++/// Positive vertical sync.
++pub const FLAG_VSYNC_POS: u32 = 1 << 1;
++pub const FLAG_INTERLACE: u32 = 1 << 2;
++
++/// Words of the timing tag's value.
++pub const WORDS: usize = 9;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Timing {
++    /// Pixel clock in kHz.
++    pub clock: u32,
++    pub hdisplay: u16,
++    pub hsync_start: u16,
++    pub hsync_end: u16,
++    pub htotal: u16,
++    pub vdisplay: u16,
++    pub vsync_start: u16,
++    pub vsync_end: u16,
++    pub vtotal: u16,
++    /// Hz, rounded.
++    pub vrefresh: u16,
++    pub flags: u32,
++}
++
++fn pair(low: u16, high: u16) -> u32 {
++    u32::from(low) | u32::from(high) << 16
++}
++
++fn low(word: u32) -> u16 {
++    word as u16
++}
++
++fn high(word: u32) -> u16 {
++    (word >> 16) as u16
++}
++
++impl Timing {
++    /// The first detailed timing descriptor of the EDID base block: the
++    /// monitor's preferred mode (EDID 1.3 and later require it there).
++    pub fn from_edid(edid: &[u8]) -> Option<Timing> {
++        let d = edid.get(54..72)?;
++        let clock_10khz = u32::from(d[0]) | u32::from(d[1]) << 8;
++        if clock_10khz == 0 {
++            return None; // a display descriptor, not a timing
++        }
++        let hactive = u16::from(d[2]) | u16::from(d[4] & 0xf0) << 4;
++        let hblank = u16::from(d[3]) | u16::from(d[4] & 0x0f) << 8;
++        let vactive = u16::from(d[5]) | u16::from(d[7] & 0xf0) << 4;
++        let vblank = u16::from(d[6]) | u16::from(d[7] & 0x0f) << 8;
++        let hsync_offset = u16::from(d[8]) | u16::from(d[11] & 0xc0) << 2;
++        let hsync_width = u16::from(d[9]) | u16::from(d[11] & 0x30) << 4;
++        let vsync_offset = u16::from(d[10] >> 4) | u16::from(d[11] & 0x0c) << 2;
++        let vsync_width = u16::from(d[10] & 0x0f) | u16::from(d[11] & 0x03) << 4;
++        if hactive == 0 || vactive == 0 {
++            return None;
++        }
++        let mut flags = 0;
++        if d[17] & 0x80 != 0 {
++            flags |= FLAG_INTERLACE;
++        }
++        // Digital separate sync: bit 2 vertical, bit 1 horizontal polarity.
++        if d[17] & 0x18 == 0x18 {
++            if d[17] & 0x04 != 0 {
++                flags |= FLAG_VSYNC_POS;
++            }
++            if d[17] & 0x02 != 0 {
++                flags |= FLAG_HSYNC_POS;
++            }
++        }
++        let htotal = hactive + hblank;
++        let vtotal = vactive + vblank;
++        let clock = clock_10khz * 10;
++        let frame = u32::from(htotal) * u32::from(vtotal);
++        let vrefresh = if frame == 0 { 0 } else { ((clock * 1000 + frame / 2) / frame) as u16 };
++        Some(Timing {
++            clock,
++            hdisplay: hactive,
++            hsync_start: hactive + hsync_offset,
++            hsync_end: hactive + hsync_offset + hsync_width,
++            htotal,
++            vdisplay: vactive,
++            vsync_start: vactive + vsync_offset,
++            vsync_end: vactive + vsync_offset + vsync_width,
++            vtotal,
++            vrefresh,
++            flags,
++        })
++    }
++
++    /// The tag's value for display `display`.
++    pub fn to_words(&self, display: u8) -> [u32; WORDS] {
++        [
++            u32::from(display),
++            self.clock,
++            pair(self.hdisplay, self.hsync_start),
++            pair(self.hsync_end, self.htotal),
++            pair(0, self.vdisplay),
++            pair(self.vsync_start, self.vsync_end),
++            pair(self.vtotal, 0),
++            pair(self.vrefresh, 0),
++            self.flags,
++        ]
++    }
++
++    /// The firmware's answer; None when it reports no mode (clock 0).
++    pub fn from_words(w: &[u32]) -> Option<Timing> {
++        let w: &[u32; WORDS] = w.get(..WORDS)?.try_into().ok()?;
++        (w[1] != 0).then(|| Timing {
++            clock: w[1],
++            hdisplay: low(w[2]),
++            hsync_start: high(w[2]),
++            hsync_end: low(w[3]),
++            htotal: high(w[3]),
++            vdisplay: high(w[4]),
++            vsync_start: low(w[5]),
++            vsync_end: high(w[5]),
++            vtotal: low(w[6]),
++            vrefresh: low(w[7]),
++            flags: w[8],
++        })
++    }
++
++    pub fn size(&self) -> (u32, u32) {
++        (u32::from(self.hdisplay), u32::from(self.vdisplay))
++    }
++
++    /// Same picture size and a pixel clock within 1 %: the firmware rounds
++    /// the clock to what its PLL makes.
++    pub fn same_mode(&self, other: &Timing) -> bool {
++        self.size() == other.size() && self.clock.abs_diff(other.clock) * 100 <= self.clock
++    }
++}
++
++impl std::fmt::Display for Timing {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(
++            f,
++            "{}x{}{} {} Hz, {}.{:03} MHz",
++            self.hdisplay,
++            self.vdisplay,
++            if self.flags & FLAG_INTERLACE != 0 { "i" } else { "" },
++            self.vrefresh,
++            self.clock / 1000,
++            self.clock % 1000
++        )
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// An EDID base block whose first descriptor is CEA 1080p60: 148.5 MHz,
++    /// 1920 + 280 blank (88 front porch, 44 sync), 1080 + 45 (4, 5),
++    /// positive syncs.
++    fn edid_1080p() -> Vec<u8> {
++        let mut edid = vec![0u8; 128];
++        edid[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
++        let d = [
++            0x02, 0x3a, // 14850 x 10 kHz
++            0x80, 0x18, 0x71, // h active 0x780, blank 0x118
++            0x38, 0x2d, 0x40, // v active 0x438, blank 0x02d
++            0x58, 0x2c, // h sync offset 88, width 44
++            0x45, 0x00, // v sync offset 4, width 5
++            0x56, 0x50, 0x21, 0x00, 0x00, // image size, border
++            0x1e, // digital separate, both positive
++        ];
++        edid[54..72].copy_from_slice(&d);
++        edid
++    }
++
++    #[test]
++    fn preferred_timing_from_edid() {
++        let t = Timing::from_edid(&edid_1080p()).unwrap();
++        assert_eq!(t.clock, 148_500);
++        assert_eq!((t.hdisplay, t.hsync_start, t.hsync_end, t.htotal), (1920, 2008, 2052, 2200));
++        assert_eq!((t.vdisplay, t.vsync_start, t.vsync_end, t.vtotal), (1080, 1084, 1089, 1125));
++        assert_eq!(t.vrefresh, 60);
++        assert_eq!(t.flags, FLAG_HSYNC_POS | FLAG_VSYNC_POS);
++        assert_eq!(t.to_string(), "1920x1080 60 Hz, 148.500 MHz");
++    }
++
++    #[test]
++    fn no_timing_in_a_display_descriptor() {
++        let mut edid = edid_1080p();
++        edid[54] = 0;
++        edid[55] = 0;
++        assert_eq!(Timing::from_edid(&edid), None);
++        assert_eq!(Timing::from_edid(&edid[..60]), None);
++    }
++
++    #[test]
++    fn words_round_trip() {
++        let t = Timing::from_edid(&edid_1080p()).unwrap();
++        let w = t.to_words(2);
++        assert_eq!(w[0], 2);
++        assert_eq!(w[2], 1920 | 2008 << 16);
++        assert_eq!(w[4], 1080 << 16);
++        assert_eq!(Timing::from_words(&w), Some(t));
++        let mut none = w;
++        none[1] = 0;
++        assert_eq!(Timing::from_words(&none), None);
++        assert_eq!(Timing::from_words(&w[..8]), None);
++    }
++
++    #[test]
++    fn same_mode_allows_a_rounded_clock() {
++        let t = Timing::from_edid(&edid_1080p()).unwrap();
++        let mut answer = t;
++        answer.clock = 148_352;
++        assert!(t.same_mode(&answer));
++        answer.clock = 74_250;
++        assert!(!t.same_mode(&answer));
++        let mut vga = t;
++        vga.hdisplay = 640;
++        assert!(!t.same_mode(&vga));
++    }
++}
