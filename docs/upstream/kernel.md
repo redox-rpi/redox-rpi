@@ -196,7 +196,7 @@ Our [#1091](https://github.com/redox-rpi/redox-rpi/issues/1091).
 - **Reproduce:** any Redox; a driver or a test that opens
   `/scheme/memory/zeroed@wb?phys_contiguous` and maps 8 MiB from it gets
   ENOMEM. Our `v3d21probe --alloc-test` (redox-rpi/vc4d) prints each size.
-- **Our fix:** kernel patch `0072`. `TheFrameAllocator::allocate` sends
+- **Our fix:** kernel patch `0079`. `TheFrameAllocator::allocate` sends
   requests above one top-order block to a new `allocate_run`. Under the
   free-list lock it walks RAM in 4 MiB steps, finds the lowest run of
   adjacent free top-order blocks, unlinks them, and gives the unused tail
