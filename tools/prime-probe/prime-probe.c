@@ -28,6 +28,11 @@
  *       rect uploaded into one window per frame, background plus the
  *       windows drawn with alpha blending into the display buffer, N
  *       frames.
+ *       --size WxH renders into buffers of that size instead of the
+ *       screen's, and leaves the screen alone unless --show is given
+ *       (#1113: on the Pi 3 family, V3D 2.1 has no MMU and needs
+ *       contiguous buffers, which the kernel gives up to 4 MiB until
+ *       #1091 is fixed; 1024x1024 is 4 MiB).
  *
  * Prints "prime-probe: PASS: ..." or "prime-probe: FAIL: ..." and exits 0
  * or 1.
@@ -409,6 +414,7 @@ static int compose_bench(struct buf *b, int w, int h, int frames)
 int main(int argc, char **argv)
 {
 	int frames = 300, show = 0, lifetime = 0, foreign = 0, pattern_fill = 1, compose = 0;
+	int size_w = 0, size_h = 0;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--frames") && i + 1 < argc)
@@ -423,8 +429,11 @@ int main(int argc, char **argv)
 			pattern_fill = 0;
 		else if (!strcmp(argv[i], "--compose") && i + 1 < argc)
 			compose = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--size") && i + 1 < argc &&
+			 sscanf(argv[++i], "%dx%d", &size_w, &size_h) == 2 && size_w >= 16 && size_h >= 16)
+			;
 		else {
-			printf("usage: prime-probe [--frames N] [--show] [--lifetime] [--foreign] [--no-pattern] [--compose N]\n");
+			printf("usage: prime-probe [--frames N] [--show] [--lifetime] [--foreign] [--no-pattern] [--compose N] [--size WxH]\n");
 			return 2;
 		}
 	}
@@ -461,6 +470,13 @@ int main(int argc, char **argv)
 		mode = crtc->mode;
 	int w = mode.hdisplay, h = mode.vdisplay;
 	printf("prime-probe: connector %u, CRTC %u, mode %dx%d\n", conn->connector_id, crtc_id, w, h);
+	if (size_w) {
+		w = size_w;
+		h = size_h;
+		printf("prime-probe: buffers of %dx%d (--size)%s\n", w, h, show ? "" : ", not shown");
+	}
+	/* Without --show, a sized buffer is never put on the screen. */
+	int set_crtc = show || !size_w;
 
 	/* EGL first: the extension check needs the display. */
 	PFNEGLGETPLATFORMDISPLAYEXTPROC get_display =
@@ -709,7 +725,7 @@ int main(int argc, char **argv)
 			if (cube_px * 100 < 2 * w * h || cube_px * 100 > 60 * w * h)
 				return fail("the cube covers less than 2 % or more than 60 % of the screen");
 		}
-		if (drmModeSetCrtc(dfd, crtc_id, cur->fb, 0, 0, &conn->connector_id, 1, &mode))
+		if (set_crtc && drmModeSetCrtc(dfd, crtc_id, cur->fb, 0, 0, &conn->connector_id, 1, &mode))
 			return fail("SET_CRTC");
 		t_flip += now_ms() - t1;
 		done++;

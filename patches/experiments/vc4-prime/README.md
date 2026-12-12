@@ -27,7 +27,11 @@ Steps (#1113): 1. one image with the display driver and `v3d21d`; 2.
 `v3d21d` imports vc4d's buffers (PRIME), `prime-probe` passes; 3.
 `prime-probe --show` on the screen. Until #1091's kernel fix is merged, a
 contiguous buffer is at most 4 MiB, so the screen runs at 1280x720
-(`hdmi_group=1`, `hdmi_mode=4` in `config.txt`).
+(`hdmi_group=1`, `hdmi_mode=4` in `config.txt`, which on a Pi that
+starts the firmware from a card is read from the card). At 1920x1080,
+vc4d's buffers end up in normal memory and `v3d21d` refuses them (Test
+996); `prime-probe --size 1024x1024` checks the import with smaller
+buffers that are not shown.
 
 ```bash
 scripts/build-image.sh --experiment v3d-vc4 --experiment v3d21d \
