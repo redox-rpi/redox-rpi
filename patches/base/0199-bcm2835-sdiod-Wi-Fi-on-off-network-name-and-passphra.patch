@@ -1,62 +1,19 @@
-From a034c588850e6d5fa2fca3cdf17cb2a5eb7cb554 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 18:47:36 +0000
-Subject: [PATCH 199/204] bcm2835-sdiod: Wi-Fi on/off, network name and
- passphrase from /etc/net/config.toml
+Subject: [PATCH] bcm2835-sdiod: Wi-Fi on/off, network name and passphrase from
+ /etc/net/config.toml
 
 [interface.wlan0] switches Wi-Fi with wifi = "on"/"off" and can hold ssid and psk (redox-rpi #927). Off, no section or no file: one line and the driver exits before it touches the hardware. On without ssid: /etc/net/wifi as before, or wait for either. boards is honoured as in dhcpd. once probes and scans even with Wi-Fi off.
+
 ---
- Cargo.lock                               | 18 ++++++
  drivers/net/bcm2835-sdiod/Cargo.toml     |  1 +
  drivers/net/bcm2835-sdiod/src/main.rs    | 64 +++++++++++++++----
  drivers/net/bcm2835-sdiod/src/station.rs | 80 ++++++++++++++++++++++++
- 4 files changed, 151 insertions(+), 12 deletions(-)
+ 3 files changed, 133 insertions(+), 12 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 8a4b822..44201f9 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -318,6 +318,19 @@ dependencies = [
-  "redox_syscall 0.9.5",
- ]
- 
-+[[package]]
-+name = "bcm2835-sdiod"
-+version = "0.1.0"
-+dependencies = [
-+ "common",
-+ "daemon",
-+ "driver-network",
-+ "fdt 0.2.0-alpha1",
-+ "redox_event",
-+ "redox_syscall 0.9.5",
-+ "toml",
-+]
-+
- [[package]]
- name = "bcm2835-spid"
- version = "0.1.0"
-@@ -681,6 +694,7 @@ name = "dhcpd"
- version = "0.0.0"
- dependencies = [
-  "fdt 0.2.0-alpha1",
-+ "redox_event",
-  "serde",
-  "toml",
- ]
-@@ -1125,6 +1139,10 @@ dependencies = [
-  "libc",
- ]
- 
-+[[package]]
-+name = "growfs"
-+version = "0.1.0"
-+
- [[package]]
- name = "hash32"
- version = "0.3.1"
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index 2fe2efb..55c7cbf 100644
+index 2fe2efb5..55c7cbf0 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -8,6 +8,7 @@ edition = "2021"
@@ -68,7 +25,7 @@ index 2fe2efb..55c7cbf 100644
  daemon = { path = "../../../daemon" }
  driver-network = { path = "../driver-network" }
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 4ba2878..cec8f0f 100644
+index 4ba2878e..cec8f0f6 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -15,15 +15,23 @@
@@ -198,7 +155,7 @@ index 4ba2878..cec8f0f 100644
      std::env::args().skip(1).any(|a| a == "once")
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index 11d629c..1b3c1b5 100644
+index 11d629cb..1b3c1b51 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -139,6 +139,63 @@ pub fn print_networks(list: &[Bss]) {
@@ -296,5 +253,5 @@ index 11d629c..1b3c1b5 100644
  
      #[test]
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

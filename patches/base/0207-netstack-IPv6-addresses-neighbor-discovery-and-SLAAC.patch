@@ -1,4 +1,4 @@
-From 064108ab221544a63727c47ba17b7a7a08780c0d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 11:15:05 +0100
 Subject: [PATCH] netstack: IPv6 addresses, neighbor discovery and SLAAC
@@ -15,6 +15,7 @@ SLAAC address and the router into the interface and the route table
 loopback device. The router sends IPv6 packets with the source address
 smoltcp chose. No duplicate address detection, no lifetimes beyond zero,
 no IPv6 sockets in relibc yet.
+
 ---
  netstack/Cargo.toml               |   2 +-
  netstack/src/link/ethernet.rs     | 438 +++++++++++++++++++++++++-----
@@ -25,7 +26,7 @@ no IPv6 sockets in relibc yet.
  6 files changed, 531 insertions(+), 82 deletions(-)
 
 diff --git a/netstack/Cargo.toml b/netstack/Cargo.toml
-index 967490c1..c335aef3 100644
+index 041b4039..3b1a6c2d 100644
 --- a/netstack/Cargo.toml
 +++ b/netstack/Cargo.toml
 @@ -27,7 +27,7 @@ default-features = false
@@ -38,7 +39,7 @@ index 967490c1..c335aef3 100644
      "iface-max-addr-count-8",
      "log"
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 4dfd4beb..47b52c5f 100644
+index 81faf001..940abf7e 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -5,26 +5,30 @@ use std::io::{ErrorKind, Read, Write};
@@ -207,7 +208,7 @@ index 4dfd4beb..47b52c5f 100644
      fn process_arp(&mut self, packet: &[u8], now: Instant) {
          let Some(hardware_address) = self.hardware_address else {
              return;
-@@ -193,19 +294,163 @@ impl EthernetLink {
+@@ -194,19 +295,163 @@ impl EthernetLink {
                          EthernetProtocol::Arp,
                      );
                  }
@@ -375,7 +376,7 @@ index 4dfd4beb..47b52c5f 100644
                      self.arp_state = ArpState::Discovering {
                          target: *dst,
                          tries: 0,
-@@ -225,18 +470,18 @@ impl EthernetLink {
+@@ -226,18 +471,18 @@ impl EthernetLink {
                  mac,
                  packet.len(),
                  |buf| buf.copy_from_slice(packet),
@@ -398,7 +399,7 @@ index 4dfd4beb..47b52c5f 100644
                      self.arp_state = ArpState::Discovering {
                          target: *dst,
                          tries: 0,
-@@ -271,7 +516,6 @@ impl EthernetLink {
+@@ -272,7 +517,6 @@ impl EthernetLink {
          };
          buf.copy_from_slice(packet);
  
@@ -406,7 +407,7 @@ index 4dfd4beb..47b52c5f 100644
          if let ArpState::Discovered = self.arp_state {
              self.arp_state = ArpState::Discovering {
                  target: next_hop,
-@@ -285,10 +529,9 @@ impl EthernetLink {
+@@ -286,10 +530,9 @@ impl EthernetLink {
  
      // Ask again for a stale neighbor, unless an ARP request is already going.
      fn refresh_neighbor(&mut self, next_hop: IpAddress, now: Instant) {
@@ -418,7 +419,7 @@ index 4dfd4beb..47b52c5f 100644
                  tries: 0,
                  silent_until: Instant::ZERO,
              };
-@@ -296,15 +539,13 @@ impl EthernetLink {
+@@ -297,15 +540,13 @@ impl EthernetLink {
          }
      }
  
@@ -436,7 +437,7 @@ index 4dfd4beb..47b52c5f 100644
          match self.arp_state {
              ArpState::Discovered => {}
              ArpState::Discovering { silent_until, .. } if silent_until > now => {}
-@@ -316,23 +557,50 @@ impl EthernetLink {
+@@ -317,23 +558,50 @@ impl EthernetLink {
                  ref mut tries,
                  ref mut silent_until,
              } => {
@@ -501,7 +502,7 @@ index 4dfd4beb..47b52c5f 100644
              }
          }
      }
-@@ -340,31 +608,43 @@ impl EthernetLink {
+@@ -341,31 +609,43 @@ impl EthernetLink {
  
  impl LinkDevice for EthernetLink {
      fn send(&mut self, next_hop: IpAddress, packet: &[u8], now: Instant) {
@@ -560,7 +561,7 @@ index 4dfd4beb..47b52c5f 100644
              );
              return;
          }
-@@ -378,12 +658,7 @@ impl LinkDevice for EthernetLink {
+@@ -379,12 +659,7 @@ impl LinkDevice for EthernetLink {
                  } else {
                      let mac = e.get().hardware_address;
                      let stale = e.get().expires_at < now;
@@ -574,9 +575,9 @@ index 4dfd4beb..47b52c5f 100644
                      if stale {
                          self.refresh_neighbor(next_hop, now);
                      }
-@@ -399,17 +674,22 @@ impl LinkDevice for EthernetLink {
+@@ -398,17 +673,22 @@ impl LinkDevice for EthernetLink {
  
-         let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
+         let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
 -            if let Err(e) = self.network_file.read(&mut input_buffer) {
 -                if e.kind() != ErrorKind::WouldBlock {
@@ -607,7 +608,7 @@ index 4dfd4beb..47b52c5f 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
                  continue;
-@@ -429,7 +709,18 @@ impl LinkDevice for EthernetLink {
+@@ -428,7 +708,18 @@ impl LinkDevice for EthernetLink {
              match repr.ethertype {
                  EthernetProtocol::Ipv4 => {
                      self.input_buffer = input_buffer;
@@ -627,7 +628,7 @@ index 4dfd4beb..47b52c5f 100644
                  }
                  EthernetProtocol::Arp => self.process_arp(packet.payload(), now),
                  _ => continue,
-@@ -475,7 +766,11 @@ impl LinkDevice for EthernetLink {
+@@ -474,7 +765,11 @@ impl LinkDevice for EthernetLink {
      }
  
      fn set_mac_address(&mut self, addr: EthernetAddress) {
@@ -640,7 +641,7 @@ index 4dfd4beb..47b52c5f 100644
      }
  
      fn ip_address(&self) -> Option<IpCidr> {
-@@ -483,8 +778,17 @@ impl LinkDevice for EthernetLink {
+@@ -482,8 +777,17 @@ impl LinkDevice for EthernetLink {
      }
  
      fn set_ip_address(&mut self, addr: IpCidr) {
@@ -695,10 +696,10 @@ index 78abad8e..b250e238 100644
      fn set_multicast(&mut self, _groups: &[Ipv4Address]) {}
  
 diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
-index abd7f5c2..83e814ee 100644
+index 5500f630..6b1b9e78 100644
 --- a/netstack/src/router/mod.rs
 +++ b/netstack/src/router/mod.rs
-@@ -76,6 +76,10 @@ impl Router {
+@@ -122,6 +122,10 @@ impl Router {
  
      pub fn dispatch(&mut self, now: Instant) {
          while let Ok(((), packet)) = self.tx_buffer.dequeue() {
@@ -709,7 +710,7 @@ index abd7f5c2..83e814ee 100644
              if let Ok(mut packet) = smoltcp::wire::Ipv4Packet::new_checked(packet) {
                  let dst_addr = IpAddress::Ipv4(packet.dst_addr());
                  if packet.dst_addr().is_broadcast() {
-@@ -114,11 +118,12 @@ impl Router {
+@@ -160,11 +164,12 @@ impl Router {
                          continue;
                      };
  
@@ -727,7 +728,7 @@ index abd7f5c2..83e814ee 100644
                      }
  
                      dev.send(next_hop, packet.into_inner(), now);
-@@ -183,6 +188,38 @@ fn fill_l4_checksum(packet: &mut Ipv4Packet<&mut [u8]>) {
+@@ -229,6 +234,38 @@ fn fill_l4_checksum(packet: &mut Ipv4Packet<&mut [u8]>) {
      }
  }
  
@@ -767,10 +768,10 @@ index abd7f5c2..83e814ee 100644
      type RxToken<'a> = RxToken<'a>;
  
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 32d81874..f9c6170e 100644
+index 62684679..6f236585 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -15,7 +15,7 @@ use smoltcp::phy::Tracer;
+@@ -16,7 +16,7 @@ use smoltcp::phy::Tracer;
  use smoltcp::socket::AnySocket;
  use smoltcp::time::{Duration, Instant};
  use smoltcp::wire::{
@@ -779,7 +780,7 @@ index 32d81874..f9c6170e 100644
  };
  use syscall::data::TimeSpec;
  use syscall::{self, Error as SyscallError};
-@@ -29,7 +29,7 @@ use crate::adapters::Adapter;
+@@ -30,7 +30,7 @@ use crate::adapters::Adapter;
  use crate::error::{Error, Result};
  use crate::link::ethernet::EthernetLink;
  use crate::link::loopback::LoopbackDevice;
@@ -788,7 +789,7 @@ index 32d81874..f9c6170e 100644
  use crate::router::route_table::{RouteTable, Rule};
  use crate::router::Router;
  use crate::scheme::smoltcp::iface::SocketSet as SmoltcpSocketSet;
-@@ -59,6 +59,9 @@ pub struct Smolnetd {
+@@ -60,6 +60,9 @@ pub struct Smolnetd {
      router_device: Tracer<Router>,
      devices: Rc<RefCell<DeviceList>>,
      iface: Interface,
@@ -798,7 +799,7 @@ index 32d81874..f9c6170e 100644
      time_file: File,
  
      socket_set: Rc<RefCell<SocketSet>>,
-@@ -97,6 +100,7 @@ impl Smolnetd {
+@@ -98,6 +101,7 @@ impl Smolnetd {
              //This is a placeholder IP for DHCP
              IpCidr::new(IpAddress::v4(0, 0, 0, 0), 8),
              IpCidr::new(IpAddress::v4(127, 0, 0, 1), 8),
@@ -806,7 +807,7 @@ index 32d81874..f9c6170e 100644
          ];
  
          let default_gw = Ipv4Address::from_str(getcfg("ip_router").unwrap().trim())
-@@ -127,6 +131,12 @@ impl Smolnetd {
+@@ -128,6 +132,12 @@ impl Smolnetd {
              Rc::clone(loopback.name()),
              "127.0.0.1".parse().unwrap(),
          ));
@@ -819,7 +820,7 @@ index 32d81874..f9c6170e 100644
  
          devices.borrow_mut().push(loopback);
          for adapter in adapters {
-@@ -136,6 +146,8 @@ impl Smolnetd {
+@@ -137,6 +147,8 @@ impl Smolnetd {
          Ok(Smolnetd {
              devices: Rc::clone(&devices),
              iface: Rc::clone(&iface),
@@ -828,7 +829,7 @@ index 32d81874..f9c6170e 100644
              router_device: network_device,
              socket_set: Rc::clone(&socket_set),
              timer: ::std::time::Instant::now(),
-@@ -248,7 +260,77 @@ impl Smolnetd {
+@@ -249,7 +261,77 @@ impl Smolnetd {
          Ok(())
      }
  
@@ -907,7 +908,7 @@ index 32d81874..f9c6170e 100644
              let mut iter_limit = 10usize;
              let mut iface = self.iface.borrow_mut();
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index ddfbf219..4e41cb90 100644
+index abee2ef4..2efc3af0 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -259,10 +259,17 @@ fn mk_iface_node(
@@ -965,3 +966,6 @@ index ddfbf219..4e41cb90 100644
                                      route_table.insert_rule(Rule::new(network_cidr, None, dev.name().clone(), cidr.address()));
                                      // Multicast groups (mDNS, SSDP) are reached on this link even
                                      // without a default route.
+-- 
+2.54.0 (Apple Git-157)
+

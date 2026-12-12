@@ -1,4 +1,4 @@
-From ac0b015de1fc6dc49a03b8a21e02395d9375808d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 3 Dec 2026 16:41:23 +0000
 Subject: [PATCH] dhcpd: renew leases at T1, start over when a lease ends or
@@ -20,6 +20,7 @@ every Request.
 Also: when the Request after an Offer gets a NAK or no answer, the
 address set for the Offer is removed again; before, it stayed on the
 interface without a lease.
+
 ---
  dhcpd/src/main.rs                     | 275 +++++++++++++++++++++++---
  drivers/net/testnetd/src/main.rs      |  23 ++-
@@ -27,7 +28,7 @@ interface without a lease.
  3 files changed, 310 insertions(+), 35 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 3c12538..ebf207c 100644
+index 3c125382..ebf207c5 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -121,12 +121,30 @@ struct Reply {
@@ -445,7 +446,7 @@ index 3c12538..ebf207c 100644
      fn preferred_test() {
          let lease = |r: Option<[u8; 4]>| Lease { router: r, ..Lease::default() };
 diff --git a/drivers/net/testnetd/src/main.rs b/drivers/net/testnetd/src/main.rs
-index 7270b5e..8d016df 100644
+index 7270b5e3..8d016df6 100644
 --- a/drivers/net/testnetd/src/main.rs
 +++ b/drivers/net/testnetd/src/main.rs
 @@ -11,6 +11,11 @@
@@ -502,7 +503,7 @@ index 7270b5e..8d016df 100644
          self.rx.extend(replies);
          self.log();
 diff --git a/drivers/net/testnetd/src/responder.rs b/drivers/net/testnetd/src/responder.rs
-index 4fcd55a..cd8ea17 100644
+index 4fcd55a0..cd8ea179 100644
 --- a/drivers/net/testnetd/src/responder.rs
 +++ b/drivers/net/testnetd/src/responder.rs
 @@ -18,9 +18,22 @@ pub struct Counters {
@@ -597,5 +598,5 @@ index 4fcd55a..cd8ea17 100644
      fn counts_leaks() {
          let mut r = Responder::new(NIC);
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From 58c8949fcb5ccfc44a94d7bb02bc1ce2a423dd4d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 07:28:03 +0000
 Subject: [PATCH] netstack: watchdog that names the call a stuck main loop is
@@ -24,25 +24,25 @@ received frames, so a watchdog that does not run shows too.
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 014b6427..811b6495 100644
+index 2e64f2e8..8f375ebd 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -273,7 +273,11 @@ impl EthernetLink {
+@@ -281,7 +281,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
--        if let Err(_) = self.network_file.write_all(&self.output_buffer) {
+-        if self.network_file.write_all(&self.output_buffer).is_err() {
 +        let written = {
 +            let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceWrite);
 +            self.network_file.write_all(&self.output_buffer)
 +        };
-+        if let Err(_) = written {
++        if written.is_err() {
              error!(
                  "Dropped outboud packet on {} (failed to write to network file)",
                  self.name
-@@ -764,7 +768,11 @@ impl LinkDevice for EthernetLink {
+@@ -777,7 +781,11 @@ impl LinkDevice for EthernetLink {
  
-         let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
+         let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
 -            let len = match self.network_file.read(&mut input_buffer) {
 +            let read = {
@@ -53,7 +53,7 @@ index 014b6427..811b6495 100644
                  Ok(len) => len,
                  Err(e) => {
                      if e.kind() != ErrorKind::WouldBlock {
-@@ -779,6 +787,7 @@ impl LinkDevice for EthernetLink {
+@@ -792,6 +800,7 @@ impl LinkDevice for EthernetLink {
                      return None;
                  }
              };
@@ -62,10 +62,10 @@ index 014b6427..811b6495 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index e7f02c0f..60583d33 100644
+index 4dedcb2c..cd1854d9 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
-@@ -18,6 +18,7 @@ mod logger;
+@@ -17,6 +17,7 @@ mod logger;
  mod port_set;
  mod router;
  mod scheme;
@@ -73,7 +73,7 @@ index e7f02c0f..60583d33 100644
  
  /// How often netstack looks for adapters that came up after it started.
  const ADAPTER_SCAN: std::time::Duration = std::time::Duration::from_secs(2);
-@@ -128,6 +129,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -129,6 +130,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // and with parallel init dhcpd may start right after this (test 69).
      daemon.ready();
  
@@ -86,11 +86,11 @@ index e7f02c0f..60583d33 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -152,7 +159,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -153,7 +160,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          .into_iter()
          .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
      {
--        match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
+-        let _ = match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
 +        use watch::Stage;
 +        let source = event_res.map_err(|e| anyhow!("event result is error: {:?}", e))?;
 +        let stage = match &source {
@@ -104,11 +104,11 @@ index e7f02c0f..60583d33 100644
 +        };
 +        watch::event(stage);
 +        watch::set(stage);
-+        match source {
++        let _ = match source {
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
                  while let Ok(adapter) = new_adapters.try_recv() {
-@@ -175,6 +195,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -176,6 +196,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));
@@ -340,3 +340,6 @@ index 00000000..e2abd7a6
 +        }
 +    });
 +}
+-- 
+2.54.0 (Apple Git-157)
+

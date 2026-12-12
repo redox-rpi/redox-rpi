@@ -1,8 +1,8 @@
-From d5f7c6628817a61279076536172d3ebdebdbc963 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 5 Dec 2026 20:39:01 +0000
-Subject: [PATCH 201/204] bcm2835-sdiod: control scheme wifi.wlan0 with status
- and scan (redox-rpi #942)
+Subject: [PATCH] bcm2835-sdiod: control scheme wifi.wlan0 with status and scan
+ (redox-rpi #942)
 
 net-setup could only take a network name typed by hand. The driver now
 registers wifi.wlan0 next to network.wlan0: `status` (state, network,
@@ -12,6 +12,7 @@ Only root may open it. The driver serves it while it waits for the
 settings and after the join from its event loop; a scan after the join
 keeps the link events for the interface. Names reach only the reader,
 never the log.
+
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml     |   2 +
  drivers/net/bcm2835-sdiod/src/main.rs    |  36 +++-
@@ -23,7 +24,7 @@ never the log.
  create mode 100644 drivers/net/bcm2835-sdiod/src/wifictl.rs
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index 55c7cbf..a13fe24 100644
+index 55c7cbf0..a13fe246 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -12,6 +12,8 @@ toml.workspace = true
@@ -36,7 +37,7 @@ index 55c7cbf..a13fe24 100644
  [lints]
  workspace = true
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index ce0e8cd..28feb71 100644
+index ce0e8cd2..28feb716 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -62,6 +62,7 @@ mod scan;
@@ -114,7 +115,7 @@ index ce0e8cd..28feb71 100644
  /// as in dhcpd: the short name and every root `compatible` string.
  fn board_names(fdt: &Fdt, board: Board) -> Vec<String> {
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index ab56460..0a68f3c 100644
+index ab564609..0a68f3cd 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -23,6 +23,8 @@ use syscall::{Error, Result, EINVAL, EIO};
@@ -203,7 +204,7 @@ index ab56460..0a68f3c 100644
                  continue;
              }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index da60e0e..c29e19b 100644
+index da60e0e0..c29e19ba 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -94,11 +94,25 @@ pub fn up(control: &mut Control, bus: &mut Bus) -> Result<(), String> {
@@ -241,7 +242,7 @@ index da60e0e..c29e19b 100644
          Some(event::STATUS_SUCCESS) => {}
          Some(status) => return Err(format!("scan ended with status {status}")),
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 6ce9f18..ed5f335 100644
+index 6ce9f18d..ed5f3359 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -155,6 +155,17 @@ pub struct Control {
@@ -305,7 +306,7 @@ index 6ce9f18..ed5f335 100644
      }
 diff --git a/drivers/net/bcm2835-sdiod/src/wifictl.rs b/drivers/net/bcm2835-sdiod/src/wifictl.rs
 new file mode 100644
-index 0000000..d3fddb1
+index 00000000..d3fddb15
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/wifictl.rs
 @@ -0,0 +1,249 @@
@@ -559,5 +560,5 @@ index 0000000..d3fddb1
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

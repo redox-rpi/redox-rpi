@@ -1,4 +1,4 @@
-From 537414c8852ac125bb74c37c50d45dbe8b053b9c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 20:57:22 +0000
 Subject: [PATCH] Free the last partial record when a file is truncated or
@@ -21,18 +21,18 @@ Round the upper end up, like the lower end.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/transaction.rs b/src/transaction.rs
-index 2fc5594..0ce0fe0 100644
+index 78ea311..ec21897 100644
 --- a/src/transaction.rs
 +++ b/src/transaction.rs
-@@ -1850,7 +1850,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
+@@ -1906,7 +1906,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
          } else if !node.data().has_inline_data() {
              // Deallocate records
              for record in
 -                (size.div_ceil(record_level.bytes())..old_size / record_level.bytes()).rev()
 +                (size.div_ceil(record_level.bytes())..old_size.div_ceil(record_level.bytes())).rev()
              {
-                 self.remove_node_record_ptr(node, record)?;
+                 self.remove_node_record_ptr(node, record).await?;
              }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

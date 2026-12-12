@@ -1,4 +1,4 @@
-From b30bf88040308411faec01e49743ef51e74de4c1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 7 Nov 2026 16:36:14 +0000
 Subject: [PATCH] bcm2835-pwmaudiod: headphone jack of the Raspberry Pi 3 as
@@ -41,10 +41,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-pwmaudiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 91aac71f..b1e3c330 100644
+index b2eb2c93..4789463c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -55,6 +55,7 @@ members = [
+@@ -56,6 +56,7 @@ members = [
      "drivers/net/rtl8168d",
      "drivers/net/virtio-netd",
  
@@ -53,11 +53,11 @@ index 91aac71f..b1e3c330 100644
      "drivers/bcm2835-i2cd",
      "drivers/bcm2835-spid",
 diff --git a/Makefile b/Makefile
-index 6e4d9cfc..29a06463 100644
+index 74db4599..e99d5f0d 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -21,7 +21,7 @@ DRIVERS_BINS = e1000d ihdad ihdgd ixgbed rtl8139d rtl8168d testnetd \
- 	usbctl usbhidd usbhubd usbscsid virtio-netd xhcid
+@@ -24,7 +24,7 @@ SELFTEST_DIRS := $(patsubst selftests/%/Cargo.toml,%,$(wildcard selftests/*/Carg
+ TEST_BINS := $(addsuffix -selftest,$(SELFTEST_DIRS))
  
  ifeq ($(TARGET),aarch64-unknown-redox)
 -	INITFS_BINS += rpi-firmwared bcm2835-gpiod bcm2835-i2cd bcm2835-spid
@@ -1487,5 +1487,5 @@ index 00000000..0fff6d57
 +cmd = "bcm2835-pwmaudiod"
 +type = { scheme = "audiohw" }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From c30b0f2526476e27446379dafef5d0b3c5239e47 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 14:48:14 +0000
 Subject: [PATCH] dwc2d: keyboard polls without busy waits (#787)
@@ -204,5 +204,5 @@ index 4893f088..43dfc42f 100644
                  }
              }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

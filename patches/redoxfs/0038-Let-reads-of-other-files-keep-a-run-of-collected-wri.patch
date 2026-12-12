@@ -1,19 +1,20 @@
-From 3f991418df168cf0e0657d6248dad047955a8cf4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 14:30:52 +0000
-Subject: [PATCH 2/2] Let reads of other files keep a run of collected writes
- going (redox-rpi #16)
+Subject: [PATCH] Let reads of other files keep a run of collected writes going
+ (redox-rpi #16)
 
 A file copy reads the source between the writes to the copy. Each read
 wrote the collected data, so a copy in small blocks cost as much as
 before. Only a read of the file being written needs the data first.
+
 ---
  src/mount/redox/mod.rs    |  9 +++++++--
  src/mount/redox/scheme.rs | 23 +++++++++++++++++++++++
  2 files changed, 30 insertions(+), 2 deletions(-)
 
 diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
-index 20d3ee0..70156b0 100644
+index a4df62f..bc464a9 100644
 --- a/src/mount/redox/mod.rs
 +++ b/src/mount/redox/mod.rs
 @@ -78,11 +78,16 @@ where
@@ -36,10 +37,10 @@ index 20d3ee0..70156b0 100644
                  }
                  op.handle_sync(caller, &mut scheme, &mut state)
 diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
-index d0a3a51..13717e5 100644
+index d718d09..d2388ce 100644
 --- a/src/mount/redox/scheme.rs
 +++ b/src/mount/redox/scheme.rs
-@@ -175,6 +175,29 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+@@ -177,6 +177,29 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
          }
      }
  
@@ -70,5 +71,5 @@ index d0a3a51..13717e5 100644
      fn take_pending_error(&mut self, id: usize) -> Result<()> {
          match self.pending_error {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

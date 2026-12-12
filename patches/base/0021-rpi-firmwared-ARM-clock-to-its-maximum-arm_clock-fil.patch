@@ -1,4 +1,4 @@
-From be39134f57e48cb48ee9309252df7946d176390d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 28 Oct 2026 09:11:19 +0100
 Subject: [PATCH] rpi-firmwared: ARM clock to its maximum, arm_clock file,
@@ -16,13 +16,14 @@ voltage drops.
 A thread reads the throttling flags every 5 seconds and logs each change
 (undervoltage, clock capped, throttled, soft temperature limit) with the
 temperature and the ARM clock, like Linux's raspberrypi-hwmon.
+
 ---
  drivers/rpi-firmwared/src/main.rs | 148 ++++++++++++++++++++++++++++--
  drivers/rpi-firmwared/src/mbox.rs |  19 ++++
  2 files changed, 157 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 287c0ce..4a7a018 100644
+index 287c0cee..4a7a018a 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -13,16 +13,25 @@
@@ -263,7 +264,7 @@ index 287c0ce..4a7a018 100644
      let socket = Socket::create().expect("rpi-firmwared: failed to create the rpi-firmware scheme");
      let handler = Blocking::new(Box::new(socket), 16);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 327a773..737398e 100644
+index 327a7731..737398ef 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -42,6 +42,11 @@ pub const TAG_GET_MAX_CLOCK_RATE: u32 = 0x0003_0004;

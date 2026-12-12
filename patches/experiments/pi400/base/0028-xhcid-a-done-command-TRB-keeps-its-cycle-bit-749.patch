@@ -1,7 +1,7 @@
-From d7cd6331140e3b4685d13dbc06005d0a34c7c559 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 18:01:38 +0000
-Subject: [PATCH 28/29] xhcid: a done command TRB keeps its cycle bit (#749)
+Subject: [PATCH] xhcid: a done command TRB keeps its cycle bit (#749)
 
 The IRQ reactor overwrote each completed command TRB with a Reserved
 TRB with cycle bit 0. On the first lap of the command ring (producer
@@ -18,13 +18,13 @@ on the next lap.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/xhcid/src/xhci/irq_reactor.rs | 9 ++++++++-
+ drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs | 9 ++++++++-
  1 file changed, 8 insertions(+), 1 deletion(-)
 
-diff --git a/drivers/usb/xhcid/src/xhci/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/irq_reactor.rs
-index e2be0c93..13a97e1e 100644
---- a/drivers/usb/xhcid/src/xhci/irq_reactor.rs
-+++ b/drivers/usb/xhcid/src/xhci/irq_reactor.rs
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index 41411548..492b754b 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
 @@ -451,7 +451,14 @@ impl<const N: usize> IrqReactor<N> {
                          {
                              Some(command_trb) => {
@@ -42,5 +42,5 @@ index e2be0c93..13a97e1e 100644
                              }
                              None => {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

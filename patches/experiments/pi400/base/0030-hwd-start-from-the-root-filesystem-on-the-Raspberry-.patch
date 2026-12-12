@@ -11,6 +11,7 @@ pcid: no xhcid, no keyboard, no USB network on the Pi 400.
 hwd now starts from the root filesystem on the Pi (00_hwd.service),
 before pcid-spawner. On the Pi 3 it finds no PCIe bridge and ends.
 The initfs stays as small as with 0156.
+
 ---
  Makefile                       |  4 ++++
  init.d/00_hwd.service          | 10 ++++++++++
@@ -19,10 +20,10 @@ The initfs stays as small as with 0156.
  create mode 100644 init.d/00_hwd.service
 
 diff --git a/Makefile b/Makefile
-index 05a1a6db..a62b50af 100644
+index 318caa59..6bb9f63c 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -51,6 +51,10 @@ ifeq ($(BOARD),raspi3bp)
+@@ -70,6 +70,10 @@ ifeq ($(BOARD),raspi3bp)
  		$(PI_ROOT_BINS),$(INITFS_BINS))
  	INITFS_DRIVERS_BINS :=
  	BASE_BINS += bcm2835-sdhcid $(PI_ROOT_BINS)
@@ -60,3 +61,6 @@ index 9418ebe2..4063528c 100644
  # Runs on every board: where hwd started no pcid (Raspberry Pi 3),
  # pcid-spawner finds no /scheme/pci and ends. Our builds set BOARD=raspi3bp
  # for the Pi 400 too, so a board condition would keep xhcid off there
+-- 
+2.54.0 (Apple Git-157)
+

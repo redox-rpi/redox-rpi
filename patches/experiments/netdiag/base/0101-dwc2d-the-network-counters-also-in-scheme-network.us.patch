@@ -1,4 +1,4 @@
-From 08b1b24931e5df65f5068d8c4d1fa31fee8bea48 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 19 Nov 2026 15:59:16 +0000
 Subject: [PATCH] dwc2d: the network counters also in /scheme/network.usb/stats
@@ -6,13 +6,14 @@ Subject: [PATCH] dwc2d: the network counters also in /scheme/network.usb/stats
 The counters of /tmp/dwc2d-netstats are now also read through the
 network scheme's stats file, at any time and without /tmp, plus one line
 per adapter: its kind, bus address, link and whether it is in use.
+
 ---
  drivers/usb/dwc2d/src/main.rs  | 18 ++++++++++++++++++
  drivers/usb/dwc2d/src/stats.rs | 12 +++++++++---
  2 files changed, 27 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index ab5f2b8..9d69ac6 100644
+index fd61b5fb..cc1a7328 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -268,6 +268,24 @@ impl NetworkAdapter for UsbNet {
@@ -41,7 +42,7 @@ index ab5f2b8..9d69ac6 100644
          self.multicast = addrs.map(<[_]>::to_vec);
          self.multicast_pending = true;
 diff --git a/drivers/usb/dwc2d/src/stats.rs b/drivers/usb/dwc2d/src/stats.rs
-index 9508ff8..1a9715e 100644
+index 9508ff80..1a9715e1 100644
 --- a/drivers/usb/dwc2d/src/stats.rs
 +++ b/drivers/usb/dwc2d/src/stats.rs
 @@ -1,5 +1,6 @@
@@ -75,3 +76,6 @@ index 9508ff8..1a9715e 100644
 -    let _ = std::fs::write("/tmp/dwc2d-netstats", s);
 +    s
  }
+-- 
+2.54.0 (Apple Git-157)
+

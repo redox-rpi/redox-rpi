@@ -1,4 +1,4 @@
-From 7f2e76cd806f5b28973825109e5ef092cb0f5be2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 17:10:15 +0000
 Subject: [PATCH] dwc2d: log the HID country code of each HID interface (#36)
@@ -14,10 +14,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 5574e170..91dd9b56 100644
+index d49d9cbd..c5da4b73 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
-@@ -559,6 +559,12 @@ fn print_configuration(indent: &str, config: &[u8]) {
+@@ -566,6 +566,12 @@ fn print_configuration(indent: &str, config: &[u8]) {
                  "dwc2d: {indent}  interface {} alt {}: class {:#04x} subclass {:#04x} protocol {:#04x}",
                  desc[2], desc[3], desc[5], desc[6], desc[7]
              ),
@@ -31,5 +31,5 @@ index 5574e170..91dd9b56 100644
                  "dwc2d: {indent}    endpoint {:#04x}: {} max packet {}",
                  desc[2],
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

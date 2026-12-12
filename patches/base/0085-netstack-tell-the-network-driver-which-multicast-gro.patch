@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 16:41:32 +0000
-Subject: [PATCH] netstack: tell the network driver which multicast groups
- are joined
+Subject: [PATCH] netstack: tell the network driver which multicast groups are
+ joined
 
 A new write-only file multicast in the network adapter scheme
 (driver-network) takes the multicast Ethernet addresses the stack wants,
@@ -16,6 +16,7 @@ that appear later) and writes all-hosts (01:00:5e:00:00:01) plus the MAC
 of each joined IPv4 group, at start, when an adapter is added and
 whenever the joined groups change. A driver can then program its
 hardware filter instead of passing all multicast (#216).
+
 ---
  drivers/net/driver-network/src/lib.rs | 71 +++++++++++++++++++++++++++
  netstack/src/adapters.rs              | 14 ++++--
@@ -26,7 +27,7 @@ hardware filter instead of passing all multicast (#216).
  6 files changed, 146 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
-index 0df36f5..685b035 100644
+index 3e1143cf..4e467809 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
 @@ -27,6 +27,15 @@ pub trait NetworkAdapter {
@@ -45,7 +46,7 @@ index 0df36f5..685b035 100644
  }
  
  pub struct NetworkScheme<T: NetworkAdapter> {
-@@ -122,6 +131,7 @@ resource_scheme! {
+@@ -117,6 +126,7 @@ resource_scheme! {
          SchemeRoot(SchemeRoot<T>),
          Data(Data<T>),
          Mac(Mac<T>),
@@ -53,7 +54,7 @@ index 0df36f5..685b035 100644
      }
  }
  
-@@ -168,6 +178,10 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
+@@ -163,6 +173,10 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
                  NetworkResource::Mac(Mac(PhantomData)),
                  NewFdFlags::POSITIONED,
              ),
@@ -64,7 +65,7 @@ index 0df36f5..685b035 100644
              _ => return Err(Error::new(EINVAL)),
          };
  
-@@ -284,3 +298,60 @@ impl<T: NetworkAdapter> ResourceSync for Mac<T> {
+@@ -279,3 +293,60 @@ impl<T: NetworkAdapter> ResourceSync for Mac<T> {
          Ok(())
      }
  }
@@ -126,7 +127,7 @@ index 0df36f5..685b035 100644
 +    }
 +}
 diff --git a/netstack/src/adapters.rs b/netstack/src/adapters.rs
-index 8499e04..5df6d11 100644
+index 8499e041..5df6d117 100644
 --- a/netstack/src/adapters.rs
 +++ b/netstack/src/adapters.rs
 @@ -8,7 +8,7 @@
@@ -186,7 +187,7 @@ index 8499e04..5df6d11 100644
  }
  
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index b778a21..d72322c 100644
+index e2513001..93d9829a 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -41,6 +41,7 @@ pub struct EthernetLink {
@@ -217,7 +218,7 @@ index b778a21..d72322c 100644
      fn send_to<F>(&mut self, dst: EthernetAddress, size: usize, f: F, proto: EthernetProtocol)
      where
          F: FnOnce(&mut [u8]),
-@@ -404,6 +411,21 @@ impl LinkDevice for EthernetLink {
+@@ -403,6 +410,21 @@ impl LinkDevice for EthernetLink {
          &self.name
      }
  
@@ -240,7 +241,7 @@ index b778a21..d72322c 100644
          // We don't buffer any packets so we can't receive immediatly
          false
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index e36e331..409b375 100644
+index e36e331f..409b3750 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -4,7 +4,7 @@ pub mod loopback;
@@ -263,10 +264,10 @@ index e36e331..409b375 100644
  
  #[derive(Default)]
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index e5cd6d3..451e648 100644
+index 114fb270..43941f12 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -68,6 +68,9 @@ pub struct Smolnetd {
+@@ -69,6 +69,9 @@ pub struct Smolnetd {
      tcp_scheme: TcpScheme,
      icmp_scheme: IcmpScheme,
      netcfg_scheme: NetCfgScheme,
@@ -276,7 +277,7 @@ index e5cd6d3..451e648 100644
  }
  
  impl Smolnetd {
-@@ -166,6 +169,7 @@ impl Smolnetd {
+@@ -167,6 +170,7 @@ impl Smolnetd {
                  Rc::clone(&route_table),
                  Rc::clone(&devices),
              )?,
@@ -284,7 +285,7 @@ index e5cd6d3..451e648 100644
          })
      }
  
-@@ -174,6 +178,8 @@ impl Smolnetd {
+@@ -175,6 +179,8 @@ impl Smolnetd {
          let name = adapter.name.clone();
          self.devices.borrow_mut().push(ethernet_link(adapter));
          self.netcfg_scheme.interface_added(&name);
@@ -293,7 +294,7 @@ index e5cd6d3..451e648 100644
      }
  
      pub fn on_network_scheme_event(&mut self) -> Result<()> {
-@@ -265,6 +271,7 @@ impl Smolnetd {
+@@ -266,6 +272,7 @@ impl Smolnetd {
              }
          };
  
@@ -301,7 +302,7 @@ index e5cd6d3..451e648 100644
          self.notify_sockets()?;
  
          Ok(::std::cmp::min(
-@@ -273,6 +280,27 @@ impl Smolnetd {
+@@ -274,6 +281,27 @@ impl Smolnetd {
          ))
      }
  
@@ -329,7 +330,7 @@ index e5cd6d3..451e648 100644
      fn notify_sockets(&mut self) -> Result<()> {
          self.ip_scheme.notify_sockets()?;
          self.udp_scheme.notify_sockets()?;
-@@ -286,6 +314,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
+@@ -287,6 +315,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
          File::from_raw_fd(adapter.file.into_raw() as RawFd)
      });
      link.set_mac_address(adapter.mac);
@@ -339,7 +340,7 @@ index e5cd6d3..451e648 100644
      link
  }
  
-@@ -482,6 +513,10 @@ where
+@@ -477,6 +508,10 @@ where
          Ok(result)
      }
  
@@ -347,14 +348,14 @@ index e5cd6d3..451e648 100644
 +        self.scheme.multicast_groups()
 +    }
 +
+     #[expect(clippy::useless_conversion, reason = "cur_time.tv_nsec is i32 on i586")]
      pub fn notify_sockets(&mut self) -> Result<()> {
          let cur_time = libredox::call::clock_gettime(flag::CLOCK_MONOTONIC)
-             .map_err(|e| Error::from_syscall_error(e.into(), "Can't get time"))?;
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 8bf1d7d..f337f7b 100644
+index aa5aa695..41f47bef 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -316,6 +316,11 @@ where
+@@ -324,6 +324,11 @@ where
          Ok(scheme)
      }
  
@@ -367,5 +368,5 @@ index 8bf1d7d..f337f7b 100644
          let fd = op.file_id().expect("op is not fd based request");
          let (read_timeout, write_timeout) = {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

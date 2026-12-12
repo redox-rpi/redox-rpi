@@ -1,11 +1,12 @@
-From d4be667b1365e4900ed84d1969fcd8f47f10c034 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 09:20:15 +0000
-Subject: [PATCH 130/131] testnetd: a link that a test can pull and plug (#764)
+Subject: [PATCH] testnetd: a link that a test can pull and plug (#764)
 
 echo 0 > /tmp/testnetd.link takes the fake adapter's link down: its
 link file says 0 and nothing is answered. echo 1, or no file, brings it
 back. For QEMU and Pi tests of dhcpd on link state without a person.
+
 ---
  drivers/net/testnetd/src/main.rs | 17 +++++++++++++++++
  1 file changed, 17 insertions(+)
@@ -54,5 +55,5 @@ index 32432d32..7270b5e3 100644
          self.rx.extend(replies);
          self.log();
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

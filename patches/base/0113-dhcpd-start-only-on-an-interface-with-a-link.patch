@@ -1,4 +1,4 @@
-From 5fcaa95a1012c9562a3e11a89e927d169ae7d0a6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 22 Nov 2026 14:27:46 +0000
 Subject: [PATCH] dhcpd: start only on an interface with a link
@@ -7,84 +7,13 @@ No adapter or no cable: no DHCP and no console lines. After link-up
 dhcpd asks without pause; with no lease after 60 s it prints one line
 and then asks quietly every 30 s. A link that goes down and up again
 (cable plugged in again, adapter added) starts over (redox-rpi #560).
----
- Cargo.lock        |  39 ++++++++++++++++++
- dhcpd/src/main.rs | 100 ++++++++++++++++++++++++++++++++++++----------
- 2 files changed, 118 insertions(+), 21 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index a5f72da..acc3751 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -278,6 +278,20 @@ dependencies = [
-  "scheme-utils",
- ]
- 
-+[[package]]
-+name = "bcm2835-pwmaudiod"
-+version = "0.1.0"
-+dependencies = [
-+ "common",
-+ "daemon",
-+ "fdt 0.2.0-alpha1",
-+ "libredox",
-+ "redox-scheme",
-+ "redox_event",
-+ "redox_syscall 0.9.5",
-+ "scheme-utils",
-+]
-+
- [[package]]
- name = "bcm2835-sdhcid"
- version = "0.1.0"
-@@ -304,6 +318,19 @@ dependencies = [
-  "redox_syscall 0.9.5",
- ]
- 
-+[[package]]
-+name = "bcm2835-spid"
-+version = "0.1.0"
-+dependencies = [
-+ "common",
-+ "daemon",
-+ "fdt 0.2.0-alpha1",
-+ "libredox",
-+ "redox-scheme",
-+ "redox_syscall 0.9.5",
-+ "scheme-utils",
-+]
-+
- [[package]]
- name = "bincode"
- version = "1.3.3"
-@@ -771,6 +798,7 @@ dependencies = [
-  "inputd",
-  "libredox",
-  "orbclient",
-+ "redox_event",
-  "redox_syscall 0.9.5",
- ]
- 
-@@ -2633,6 +2661,17 @@ dependencies = [
-  "numtoa",
- ]
- 
-+[[package]]
-+name = "testnetd"
-+version = "0.1.0"
-+dependencies = [
-+ "daemon",
-+ "driver-network",
-+ "libredox",
-+ "redox_event",
-+ "redox_syscall 0.9.5",
-+]
-+
- [[package]]
- name = "thiserror"
- version = "1.0.69"
+---
+ dhcpd/src/main.rs | 100 ++++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 79 insertions(+), 21 deletions(-)
+
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 5729940..25b2058 100644
+index 57299401..25b20585 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -419,55 +419,113 @@ fn list_ifaces() -> Vec<String> {
@@ -223,5 +152,5 @@ index 5729940..25b2058 100644
              }
              let want = preferred(&leases).map(|(n, l)| (n.clone(), l.clone()));
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

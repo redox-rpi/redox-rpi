@@ -1,8 +1,8 @@
-From 27f6d25c499e3fd79baaa596ea5bf96d90d4217b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 15:42:42 +0100
-Subject: [PATCH 14/16] bcm2835-sdhcid: space out register writes, print
- interrupt flags on errors
+Subject: [PATCH] bcm2835-sdhcid: space out register writes, print interrupt
+ flags on errors
 
 The Arasan controller may drop a register write that follows another
 within two SD clock cycles. Wait four cycles after each register write.
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 68 insertions(+)
 
 diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
-index cb4db51..a4d1115 100644
+index 372144e2..b0eb2c98 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 @@ -45,6 +45,40 @@ pub(crate) unsafe fn wait_msec(mut n: usize) {
@@ -103,7 +103,7 @@ index cb4db51..a4d1115 100644
          regs.irpt_mask.write(0xffff_ffff);
 +        settle(self.sd_clock);
  
-         if let Err(_) = self.sd_cmd(CMD_GO_IDLE, 0) {
+         if self.sd_cmd(CMD_GO_IDLE, 0).is_err() {
              println!("failed to go idle");
 @@ -343,6 +386,7 @@ impl SdHostCtrl {
  
@@ -111,7 +111,7 @@ index cb4db51..a4d1115 100644
          regs.blksizecnt.write(1 << 16 | 8);
 +        settle(self.sd_clock);
  
-         if let Err(_) = self.sd_cmd(CMD_SEND_SCR, 0) {
+         if self.sd_cmd(CMD_SEND_SCR, 0).is_err() {
              println!("failed to CMD_SEND_SCR");
 @@ -380,6 +424,7 @@ impl SdHostCtrl {
              }
@@ -129,7 +129,7 @@ index cb4db51..a4d1115 100644
          wait_msec(10);
  
          let c = EMMC_BASE_CLOCK / freq;
-@@ -465,6 +511,11 @@ impl SdHostCtrl {
+@@ -463,6 +509,11 @@ impl SdHostCtrl {
              s = 0;
          }
          println!("sd clk divisor: 0x{:08x}, shift: 0x{:08x}", d, s);
@@ -141,7 +141,7 @@ index cb4db51..a4d1115 100644
  
          let mut h = 0;
          if self.host_spec_ver > HOST_SPEC_V2 {
-@@ -474,9 +525,11 @@ impl SdHostCtrl {
+@@ -472,9 +523,11 @@ impl SdHostCtrl {
          d = ((d & 0xff) << 8) | h;
          reg_val = regs.control1.read() & 0xffff_003f;
          regs.control1.write(reg_val | d);
@@ -153,7 +153,7 @@ index cb4db51..a4d1115 100644
          wait_msec(10);
  
          reg_val = regs.control1.read() & C1_CLK_STABLE;
-@@ -519,8 +572,11 @@ impl SdHostCtrl {
+@@ -517,8 +570,11 @@ impl SdHostCtrl {
          let regs = self.regs.get_mut().unwrap();
          let mut reg_val = regs.interrupt.read();
          regs.interrupt.write(reg_val);
@@ -165,21 +165,21 @@ index cb4db51..a4d1115 100644
  
          if code == CMD_SEND_OP_COND {
              wait_msec(1000);
-@@ -623,10 +679,13 @@ impl SdHostCtrl {
+@@ -621,10 +677,13 @@ impl SdHostCtrl {
          let err = reg_val & (INT_CMD_TIMEOUT | INT_DATA_TIMEOUT | INT_ERROR_MASK);
  
          if cnt <= 0 || err != 0 {
 +            println!("bcm2835-sdhcid: interrupt flags 0x{:08x} (waiting for 0x{:08x})", reg_val, mask);
              regs.interrupt.write(reg_val);
 +            settle(self.sd_clock);
-             return Err(Error::new(EINVAL));
+             Err(Error::new(EINVAL))
          } else {
              regs.interrupt.write(mask);
 +            settle(self.sd_clock);
-             return Ok(());
+             Ok(())
          }
      }
-@@ -650,6 +709,7 @@ impl SdHostCtrl {
+@@ -649,6 +708,7 @@ impl SdHostCtrl {
              }
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write((num) << 16 | 512);
@@ -187,7 +187,7 @@ index cb4db51..a4d1115 100644
              if num == 1 {
                  self.sd_cmd(CMD_READ_SINGLE, lba)?;
              } else {
-@@ -658,6 +718,7 @@ impl SdHostCtrl {
+@@ -657,6 +717,7 @@ impl SdHostCtrl {
          } else {
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);
@@ -195,7 +195,7 @@ index cb4db51..a4d1115 100644
          }
  
          let mut cnt = 0;
-@@ -673,6 +734,7 @@ impl SdHostCtrl {
+@@ -672,6 +733,7 @@ impl SdHostCtrl {
  
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);

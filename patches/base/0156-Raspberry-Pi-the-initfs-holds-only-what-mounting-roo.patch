@@ -12,15 +12,16 @@ The initfs stays in memory until power-off (redox-rpi#642).
 - GPIO, I2C, SPI, sound and the DWC2 USB driver start from the root
   filesystem: their programs go to /usr/bin, their units to
   /usr/lib/init.d, and netstack and audiod wait for them.
+
 ---
  Makefile | 41 +++++++++++++++++++++++++++++++++++++++++
  1 file changed, 41 insertions(+)
 
 diff --git a/Makefile b/Makefile
-index 51043b28..05a1a6db 100644
+index 094ac5ef..1f6cd41e 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -34,6 +34,27 @@ ifeq ($(TARGET),aarch64-unknown-redox)
+@@ -45,6 +45,27 @@ ifeq ($(TARGET),aarch64-unknown-redox)
  	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
  endif
  
@@ -48,7 +49,7 @@ index 51043b28..05a1a6db 100644
  # For testing/benchmarking only
  # BASE_BINS += drawbench
  
-@@ -120,10 +141,30 @@ ifeq ($(TARGET),aarch64-unknown-redox)
+@@ -168,10 +189,30 @@ ifeq ($(TARGET),aarch64-unknown-redox)
  # growfs grows the root filesystem with it before it is mounted.
  	cp "$(SYSROOT)/bin/redoxfs-resize" "$(BUILD_DIR)/initfs/bin"
  endif
@@ -80,5 +81,5 @@ index 51043b28..05a1a6db 100644
  	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
  		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

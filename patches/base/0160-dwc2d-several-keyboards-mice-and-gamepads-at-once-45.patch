@@ -662,3 +662,6 @@ index 81ff5b62..032178da 100644
                          let what = if pressed { "pressed" } else { "released" };
                          self.send(event.to_event(), format_args!("button 0x{button:02x} {what}"));
                      }
+-- 
+2.54.0 (Apple Git-157)
+

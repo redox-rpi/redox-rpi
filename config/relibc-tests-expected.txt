@@ -23,9 +23,3 @@
 
 # No network in QEMU
 ./bins_dynamic/netdb/getaddrinfo fail
-
-# Unix sockets: bind to a path fails, ipcd of the base pin has no
-# "entrypoint" dup (#1110); passes once base moves (#790 step 3)
-./bins_dynamic/sys_socket/unixnonblock fail
-./bins_dynamic/sys_socket/unixrecv fail
-./bins_dynamic/sys_socket/unixrecvfrom fail

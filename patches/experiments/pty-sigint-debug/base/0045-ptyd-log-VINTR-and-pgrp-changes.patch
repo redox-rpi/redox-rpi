@@ -31,6 +31,6 @@
              );
              pty.pgrp = new_pgrp as usize;
 +            eprintln!("ptyd: pty {} pgrp set to {}", pty.id, new_pgrp);
- 
-             Ok(4)
-         } else {
+             // tcsetpgrp() moves the foreground group. A handle from
+             // TIOCSCTTY names the group from before (relibc passes the
+             // group of a helper process that has already exited), and

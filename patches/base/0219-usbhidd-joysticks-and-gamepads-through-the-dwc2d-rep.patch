@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 15:54:56 +0100
+Subject: [PATCH] usbhidd: joysticks and gamepads through the dwc2d report
+ parser, pads sleep their poll interval (#887, #947)
+
+Port of our two pad patches to upstream's device/input modules.
+
+On the Pi 400, USB input goes through xhcid and usbhidd, not dwc2d.
+usbhidd now includes dwc2d's hidreport.rs (#320) as a module. A device
+whose top-level collection is Joystick or GamePad gets a Pad from it,
+with the VID:PID quirk table applied, and each report goes through
+Pad::update. The rehid path is kept for pads hidreport cannot parse and
+now also takes Joystick collections.
+
+A pad's loop sleeps for its endpoint's interval (at least 4 ms) instead
+of the 1 ms spin, and skips a report that did not change: pads that
+send a report on every poll kept one core busy and starved a mouse on
+the same hub (#947).
+
+hidreport.rs: the D-pad loop uses iter().copied(), so the file also
+builds as edition 2018 (usbhidd).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../input/usbhidd/src/device/report_reader.rs | 14 ++--
+ drivers/input/usbhidd/src/input.rs            | 12 +++-
+ drivers/input/usbhidd/src/input/gamepad.rs    |  4 +-
+ drivers/input/usbhidd/src/main.rs             | 65 +++++++++++++++++++
+ drivers/usb/dwc2d/src/hidreport.rs            |  2 +-
+ 5 files changed, 88 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/input/usbhidd/src/device/report_reader.rs b/drivers/input/usbhidd/src/device/report_reader.rs
+index c8537f8e..1a38bc1b 100644
+--- a/drivers/input/usbhidd/src/device/report_reader.rs
++++ b/drivers/input/usbhidd/src/device/report_reader.rs
+@@ -25,11 +25,17 @@ pub(crate) fn read(
+     report_id: u8,
+     interface_num: u8,
+     report_buffer: &mut [u8],
++    pad_interval: Option<time::Duration>,
+ ) -> Result<()> {
+-    //TODO: get frequency from device
+-    //TODO: use sleeps when accuracy is better: thread::sleep(time::Duration::from_millis(10));
+-    while timer.elapsed() < time::Duration::from_millis(1) {
+-        thread::yield_now();
++    if let Some(interval) = pad_interval {
++        // A pad sleeps its endpoint's poll interval (#947).
++        thread::sleep(interval);
++    } else {
++        //TODO: get frequency from device
++        //TODO: use sleeps when accuracy is better: thread::sleep(time::Duration::from_millis(10));
++        while timer.elapsed() < time::Duration::from_millis(1) {
++            thread::yield_now();
++        }
+     }
+ 
+     if let Some(endpoint) = endpoint_opt {
+diff --git a/drivers/input/usbhidd/src/input.rs b/drivers/input/usbhidd/src/input.rs
+index 91830f40..c23d9553 100644
+--- a/drivers/input/usbhidd/src/input.rs
++++ b/drivers/input/usbhidd/src/input.rs
+@@ -7,7 +7,7 @@ use rehid::usage_tables::{GenericDesktopUsage, UsagePage};
+ 
+ use self::keyboard::send_key_event;
+ 
+-mod gamepad;
++pub(crate) mod gamepad;
+ mod keyboard;
+ mod pointer;
+ 
+@@ -43,6 +43,7 @@ pub(super) fn process_report(
+     last_mouse_pos: &mut (i32, i32),
+     last_buttons: &mut [bool; 3],
+     gamepad_state: &mut HashMap<(u16, u16), (i64, i64)>,
++    pad_active: bool,
+ ) {
+     let mut mouse_pos = *last_mouse_pos;
+     let mut mouse_dx = 0i32;
+@@ -60,7 +61,9 @@ pub(super) fn process_report(
+                     match UsagePage::from_repr(usage.usage_page.into()) {
+                         Some(UsagePage::GenericDesktop) => {
+                             match GenericDesktopUsage::from_repr(usage.usage_id.into()) {
+-                                Some(GenericDesktopUsage::GamePad) => {
++                                Some(
++                                    GenericDesktopUsage::GamePad | GenericDesktopUsage::Joystick,
++                                ) => {
+                                     gamepad = true;
+                                 }
+                                 _ => {}
+@@ -78,6 +81,11 @@ pub(super) fn process_report(
+             );
+         }
+ 
++        // Pad values were sent from the whole report through hidreport.
++        if gamepad && pad_active {
++            continue;
++        }
++
+         // Special handling for gamepad
+         //TODO: make this more generic
+         if gamepad {
+diff --git a/drivers/input/usbhidd/src/input/gamepad.rs b/drivers/input/usbhidd/src/input/gamepad.rs
+index 7c7a1d04..1fae2118 100644
+--- a/drivers/input/usbhidd/src/input/gamepad.rs
++++ b/drivers/input/usbhidd/src/input/gamepad.rs
+@@ -43,7 +43,7 @@ pub(crate) fn send_event(display: &mut ProducerHandle, usage_page: u16, usage: u
+     }
+ }
+ 
+-fn send_gamepad_axis(display: &mut ProducerHandle, axis: u16, value: i64) {
++pub(crate) fn send_gamepad_axis(display: &mut ProducerHandle, axis: u16, value: i64) {
+     let event = orbclient::ControllerAxisEvent {
+         // Filled in by inputd
+         id: 0,
+@@ -59,7 +59,7 @@ fn send_gamepad_axis(display: &mut ProducerHandle, axis: u16, value: i64) {
+     }
+ }
+ 
+-fn send_gamepad_button(display: &mut ProducerHandle, button: u16, pressed: bool) {
++pub(crate) fn send_gamepad_button(display: &mut ProducerHandle, button: u16, pressed: bool) {
+     let event = orbclient::ControllerButtonEvent {
+         // Filled in by inputd
+         id: 0,
+diff --git a/drivers/input/usbhidd/src/main.rs b/drivers/input/usbhidd/src/main.rs
+index db17a7a4..d03199d4 100644
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -11,6 +11,12 @@ use crate::device::profiles::xbox360;
+ use crate::device::{interface, report_reader};
+ 
+ mod device;
++// Joysticks and gamepads: the same report parser and button mapping as
++// dwc2d on the Pi 3 and Zero (#320), so a pad behaves the same on the
++// Pi 400 (#887). It is one file with no other dependencies.
++#[allow(dead_code)]
++#[path = "../../../usb/dwc2d/src/hidreport.rs"]
++mod hidreport;
+ mod input;
+ 
+ fn main() -> Result<()> {
+@@ -77,6 +83,40 @@ fn main() -> Result<()> {
+     let mut handler =
+         ReportHandler::new(&report_desc_bytes).expect("failed to parse report descriptor");
+ 
++    // A joystick or gamepad (the usage of its top-level collection) goes
++    // through hidreport: Joystick-usage pads (many cheap ones, such as the
++    // DragonRise 0079:0006) count too, sticks get a dead zone, Y is
++    // negated as SDL expects, and pads whose descriptor lists the wrong
++    // usages are mapped by VID:PID (#887).
++    let mut pad = hidreport::PadLayout::parse(&report_desc_bytes).map(|layout| {
++        let layout = layout.with_quirks(desc.vendor, desc.product);
++        log::info!(
++            "{:04x}:{:04x} interface {}: {}",
++            desc.vendor,
++            desc.product,
++            interface_num,
++            layout.describe()
++        );
++        hidreport::Pad::new(layout)
++    });
++    let mut pad_first_report = true;
++
++    // A pad is not asked for SET_IDLE (a stall can hold up xhcid, #710),
++    // and many pads, such as the DragonRise 0079:0011, send a report on
++    // every poll. With the 1 ms spin of the report reader that loop never
++    // rested: one core stayed busy and the stream of transfers through
++    // xhcid left a mouse on the same hub without data (#947). A pad's loop
++    // sleeps for its endpoint's interval instead (at least 4 ms) and skips
++    // a report that did not change.
++    let pad_interval = match (&pad, &endp_int_in_opt) {
++        (Some(_), Some((_, endp_desc))) => Some(time::Duration::from_millis(u64::from(
++            endp_desc.interval.max(4),
++        ))),
++        (Some(_), None) => Some(time::Duration::from_millis(8)),
++        _ => None,
++    };
++    let mut last_pad_report: Vec<u8> = Vec::new();
++
+     let report_len = report_reader::report_len(endp_int_in_opt, &handler);
+ 
+     let report_collections = input::collect_report_collections(&handler);
+@@ -115,8 +155,32 @@ fn main() -> Result<()> {
+             report_id,
+             interface_num,
+             &mut report_buffer,
++            pad_interval,
+         )?;
+ 
++        if let Some(pad) = &mut pad {
++            if !pad_first_report && report_buffer == last_pad_report {
++                continue;
++            }
++            last_pad_report.clear();
++            last_pad_report.extend_from_slice(&report_buffer);
++            if pad_first_report {
++                // The resting values, to see what a new pad sends.
++                log::info!("first pad report {:02x?}", report_buffer);
++                pad_first_report = false;
++            }
++            for event in pad.update(&report_buffer) {
++                match event {
++                    hidreport::PadEvent::Axis(axis, value) => {
++                        input::gamepad::send_gamepad_axis(&mut display, axis, i64::from(value))
++                    }
++                    hidreport::PadEvent::Button(button, pressed) => {
++                        input::gamepad::send_gamepad_button(&mut display, button, pressed)
++                    }
++                }
++            }
++        }
++
+         input::process_report(
+             &mut handler,
+             &report_buffer,
+@@ -127,6 +191,7 @@ fn main() -> Result<()> {
+             &mut last_mouse_pos,
+             &mut last_buttons,
+             &mut gamepad_state,
++            pad.is_some(),
+         );
+ 
+         // log::trace!("took {}ms", timer.elapsed().as_millis())
+diff --git a/drivers/usb/dwc2d/src/hidreport.rs b/drivers/usb/dwc2d/src/hidreport.rs
+index 1c3e63bd..726b3a4b 100644
+--- a/drivers/usb/dwc2d/src/hidreport.rs
++++ b/drivers/usb/dwc2d/src/hidreport.rs
+@@ -450,7 +450,7 @@ impl Pad {
+         dpad[1] |= down;
+         dpad[2] |= right;
+         dpad[3] |= left;
+-        for (n, button) in [DPAD_UP, DPAD_DOWN, DPAD_RIGHT, DPAD_LEFT].into_iter().enumerate() {
++        for (n, button) in [DPAD_UP, DPAD_DOWN, DPAD_RIGHT, DPAD_LEFT].iter().copied().enumerate() {
+             if dpad[n] != self.dpad[n] {
+                 events.push(PadEvent::Button(button, dpad[n]));
+             }
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,4 +1,4 @@
-From a46ba9426fc16a78265b7e04a51b185780de4af4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:28:23 +0100
 Subject: [PATCH] dwc2d: LAN7800 receives all multicast (mDNS, IPv6 neighbor
@@ -9,7 +9,7 @@ Subject: [PATCH] dwc2d: LAN7800 receives all multicast (mDNS, IPv6 neighbor
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index 7de1c28..0896ddf 100644
+index e1a48e1b..aedc6822 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -59,6 +59,7 @@ const PMT_CTL_PHY_RST: u32 = 1 << 4;
@@ -20,7 +20,7 @@ index 7de1c28..0896ddf 100644
  const RFE_CTL_BCAST_EN: u32 = 1 << 10;
  const FCT_CTL_EN: u32 = 1 << 31;
  const MAC_CR_AUTO_SPEED: u32 = 1 << 11;
-@@ -246,7 +247,10 @@ pub fn init(bus: &mut Bus, f: &Lan78xxFunction, dt_mac: Option<[u8; 6]>, led_mod
+@@ -259,7 +260,10 @@ pub fn init(
      r.write(INT_STS, u32::MAX)?;
      r.write(FLOW, 0)?;
      r.write(FCT_FLOW, 0)?;

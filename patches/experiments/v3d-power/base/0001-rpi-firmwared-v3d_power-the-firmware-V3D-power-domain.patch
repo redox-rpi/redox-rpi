@@ -1,4 +1,4 @@
-From a2322046815d730973d7e35321392fe1be968905 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 18:00:00 +0000
 Subject: [PATCH] rpi-firmwared: v3d_power, the firmware V3D power domain
@@ -8,13 +8,14 @@ The firmware leaves the BCM2711 V3D power domain off at boot (Pi test
 (RPI_POWER_DOMAIN_V3D = 10, SET_DOMAIN_STATE 0x38030). The new file
 /scheme/rpi-firmware/v3d_power reads on or off (GET_DOMAIN_STATE) and
 switches the domain when on or off is written. Only on BCM2711 boards.
+
 ---
  drivers/rpi-firmwared/src/main.rs | 39 +++++++++++++++++++++++++++++--
  drivers/rpi-firmwared/src/mbox.rs |  5 ++++
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index bdbd6ac..1d7a65c 100644
+index bdbd6acb..1d7a65c9 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,6 +32,11 @@
@@ -93,7 +94,7 @@ index bdbd6ac..1d7a65c 100644
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 70340fc..d8d59ab 100644
+index 70340fc1..d8d59abc 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -49,6 +49,11 @@ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
@@ -108,3 +109,6 @@ index 70340fc..d8d59ab 100644
  
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
+-- 
+2.54.0 (Apple Git-157)
+

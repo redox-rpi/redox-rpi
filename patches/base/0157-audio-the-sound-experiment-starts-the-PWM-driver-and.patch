@@ -1,4 +1,4 @@
-From 5c1ef9c4e878047956291101ab661157553a31d1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Mon, 30 Nov 2026 19:01:02 +0000
 Subject: [PATCH] audio: the sound experiment starts the PWM driver and audiod
@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  delete mode 100644 init.d/20_audiod.service
 
 diff --git a/Makefile b/Makefile
-index 05a1a6db..8c83026f 100644
+index 1f6cd41e..66320e1a 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -44,9 +44,11 @@ endif
+@@ -55,9 +55,11 @@ endif
  ifeq ($(BOARD),raspi3bp)
  	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-pwmaudiod dwc2d
  	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
@@ -43,7 +43,7 @@ index 05a1a6db..8c83026f 100644
  	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
  		$(PI_ROOT_BINS),$(INITFS_BINS))
  	INITFS_DRIVERS_BINS :=
-@@ -163,7 +165,6 @@ endif
+@@ -211,7 +213,6 @@ endif
  	@[ -z "$(PI_DROP_UNITS)" ] || rm -rfv "$(BUILD_DIR)/initfs/lib/pcid.d" "$(BUILD_DIR)/initfs/lib/drivers"
  	@[ -z "$(PI_ROOT_UNITS)" ] || { \
  		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
@@ -134,5 +134,5 @@ index 572d1c9d..00000000
 -type = { scheme = "audio" }
 -priority = -20
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

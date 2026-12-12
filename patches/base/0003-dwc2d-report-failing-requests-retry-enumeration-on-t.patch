@@ -1,8 +1,8 @@
-From 9b12113523043c1c167d1f9669c85017235fcc8b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 25 Oct 2026 20:27:42 +0100
-Subject: [PATCH 03/16] dwc2d: report failing requests, retry enumeration on
- the root port
+Subject: [PATCH] dwc2d: report failing requests, retry enumeration on the root
+ port
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -11,7 +11,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 29 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 21db27f..a532417 100644
+index 21db27fe..a5324175 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -82,13 +82,15 @@ impl<'a> Bus<'a> {
@@ -38,7 +38,7 @@ index 21db27f..a532417 100644
      }
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index eb48507..8eb575f 100644
+index eb485071..8eb575f2 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -75,11 +75,25 @@ fn enumerate(hc: &mut Dwc2) -> Result<(), dwc2::Error> {

@@ -1,4 +1,4 @@
-From 565a1bf832182613842c7ae9dcc5a852eec54b16 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 7 Dec 2026 21:26:26 +0000
 Subject: [PATCH] bcm2835-sdiod: join again when nothing comes in for 30 s
@@ -9,7 +9,7 @@ Subject: [PATCH] bcm2835-sdiod: join again when nothing comes in for 30 s
  1 file changed, 38 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 8aaa556..656fd3d 100644
+index 8aaa556f..656fd3de 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -61,6 +61,11 @@ const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -96,5 +96,5 @@ index 8aaa556..656fd3d 100644
          if same || idle {
              println!("bcm2835-sdiod: reload: no change");
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

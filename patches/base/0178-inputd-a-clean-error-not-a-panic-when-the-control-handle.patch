@@ -10,14 +10,16 @@ on the expect; the panic then hit the stack guard page and ended in
 SIGTRAP (pi-tests Test 876). The client modes -A, -K, --keymap-file,
 --keymap-boot and --keymap now print the error and exit with status 1,
 as do a missing or bad VT number and a failed VT or layout switch.
+
 ---
- drivers/inputd/src/main.rs | 41 ++++++++++++++++++++-------
+ drivers/inputd/src/main.rs | 41 ++++++++++++++++++++++++++------------
  1 file changed, 28 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index 90a8a63a..2e79225f 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
-@@ -843,6 +843,19 @@
+@@ -848,6 +848,19 @@ fn keymap_from_command_line() -> Option<(String, &'static str)> {
      Some((name.to_owned(), "the command line"))
  }
  
@@ -37,7 +39,7 @@ diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
  fn main() {
      let mut args = std::env::args().skip(1);
  
-@@ -851,13 +864,16 @@
+@@ -856,13 +869,16 @@ fn main() {
          match val.as_ref() {
              // Activates a VT.
              "-A" => {
@@ -60,7 +62,7 @@ diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
              }
              // Activates a keymap.
              "-K" | "--keymap-file" | "--keymap-boot" => {
-@@ -891,16 +907,15 @@
+@@ -896,16 +912,15 @@ fn main() {
                      std::process::exit(1);
                  });
  
@@ -84,5 +86,5 @@ diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
                      Ok(name) => println!("{name}"),
                      Err(err) => {
 -- 
-2.43.0
+2.54.0 (Apple Git-157)
 

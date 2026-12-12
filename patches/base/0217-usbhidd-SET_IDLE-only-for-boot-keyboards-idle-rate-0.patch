@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 15:54:11 +0100
+Subject: [PATCH] usbhidd: SET_IDLE only for boot keyboards, idle rate 0 (#710,
+ #721)
+
+Port of our two SET_IDLE patches to upstream's interface module.
+
+Many mice stall HID SET_IDLE, which the HID specification allows. After
+the stall, the mouse's next control transfer never completed on the Pi
+400's VL805, and every other USB device stopped (pi-tests row 620).
+Idle rate 0 makes the keyboard report only on change; rate 1 repeated
+an unchanged report every 4 ms through xhcid for nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/input/usbhidd/src/device/interface.rs | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/usbhidd/src/device/interface.rs b/drivers/input/usbhidd/src/device/interface.rs
+index 5e498677..6a40300a 100644
+--- a/drivers/input/usbhidd/src/device/interface.rs
++++ b/drivers/input/usbhidd/src/device/interface.rs
+@@ -113,11 +113,20 @@ pub(crate) fn configure(
+ 
+     //TODO: do we need to set protocol to report? It fails for mice.
+ 
+-    // Only set idle on actual HID devices (this driver also supports mapping some non-HID devices)
+-    if if_desc.class == 3 {
+-        //TODO: dynamically create good values, fix xhcid so it does not block on each request
+-        // This sets all reports to a duration of 4ms
+-        if let Err(err) = requests::set_idle(handle, 1, 0, u16::from(interface_num)) {
++    // Only set idle on actual HID devices (this driver also supports mapping
++    // some non-HID devices), and of those only on boot keyboards (interface
++    // protocol 1): many mice stall SET_IDLE (the HID spec allows that), and a
++    // stalled request used to leave the mouse's next control transfer hanging
++    // in xhcid, which held up every other USB device (#710). FreeBSD's ums
++    // does not send it to mice either.
++    //
++    // Idle rate 0: the keyboard reports only when something changes, as
++    // Linux's usbhid and FreeBSD's ukbd ask for. A rate of 1 (4 ms) made it
++    // repeat an unchanged report 250 times a second, each one a transfer
++    // through xhcid, for nothing: key repeat never came from those reports
++    // (#721).
++    if if_desc.class == 3 && if_desc.protocol == 1 {
++        if let Err(err) = requests::set_idle(handle, 0, 0, u16::from(interface_num)) {
+             log::warn!("failed to set idle: {}", err);
+         }
+     }
+-- 
+2.54.0 (Apple Git-157)
+

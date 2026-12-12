@@ -14,7 +14,6 @@ now). After boot plays audio= from the firmware command line
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- Cargo.lock                                    |   8 +-
  Cargo.toml                                    |   2 +-
  Makefile                                      |   6 +-
  .../Cargo.toml                                |   4 +-
@@ -31,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  drivers/audio/bcm2835-pwmaudiod/src/main.rs   | 754 ---------------
  init.initfs.d/40_drivers.target               |   2 +-
  ...od.service => 41_bcm2835-audiohwd.service} |   4 +-
- 17 files changed, 3114 insertions(+), 829 deletions(-)
+ 16 files changed, 3110 insertions(+), 825 deletions(-)
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/Cargo.toml (74%)
  create mode 100644 drivers/audio/bcm2835-audiohwd/src/choice.rs
  rename drivers/audio/{bcm2835-pwmaudiod => bcm2835-audiohwd}/src/dma.rs (75%)
@@ -46,56 +45,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  delete mode 100644 drivers/audio/bcm2835-pwmaudiod/src/main.rs
  rename init.initfs.d/{41_bcm2835-pwmaudiod.service => 41_bcm2835-audiohwd.service} (65%)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index e1f3d85d..8a4b822e 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -253,7 +253,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
- 
- [[package]]
--name = "bcm2835-gpiod"
-+name = "bcm2835-audiohwd"
- version = "0.1.0"
- dependencies = [
-  "common",
-@@ -261,12 +261,13 @@ dependencies = [
-  "fdt 0.2.0-alpha1",
-  "libredox",
-  "redox-scheme",
-+ "redox_event",
-  "redox_syscall 0.9.5",
-  "scheme-utils",
- ]
- 
- [[package]]
--name = "bcm2835-i2cd"
-+name = "bcm2835-gpiod"
- version = "0.1.0"
- dependencies = [
-  "common",
-@@ -279,7 +280,7 @@ dependencies = [
- ]
- 
- [[package]]
--name = "bcm2835-pwmaudiod"
-+name = "bcm2835-i2cd"
- version = "0.1.0"
- dependencies = [
-  "common",
-@@ -287,7 +288,6 @@ dependencies = [
-  "fdt 0.2.0-alpha1",
-  "libredox",
-  "redox-scheme",
-- "redox_event",
-  "redox_syscall 0.9.5",
-  "scheme-utils",
- ]
 diff --git a/Cargo.toml b/Cargo.toml
-index 95bdbbf4..b3bc2157 100644
+index 480f5288..2ce361b2 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -55,7 +55,7 @@ members = [
+@@ -56,7 +56,7 @@ members = [
      "drivers/net/rtl8168d",
      "drivers/net/virtio-netd",
  
@@ -105,10 +59,10 @@ index 95bdbbf4..b3bc2157 100644
      "drivers/bcm2835-i2cd",
      "drivers/bcm2835-spid",
 diff --git a/Makefile b/Makefile
-index 8c83026f..63976a96 100644
+index 66320e1a..32f58d34 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -32,6 +32,8 @@ endif
+@@ -43,6 +43,8 @@ endif
  
  ifeq ($(TARGET),aarch64-unknown-redox)
  	INITFS_BINS += bcm2835-sdhcid bcm2835-sdhostd dwc2d growfs
@@ -117,7 +71,7 @@ index 8c83026f..63976a96 100644
  endif
  
  # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
-@@ -42,13 +44,13 @@ endif
+@@ -53,13 +55,13 @@ endif
  # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
  # byte left out is free memory.
  ifeq ($(BOARD),raspi3bp)
@@ -4292,3 +4246,6 @@ index 0fff6d57..896af62a 100644
 -cmd = "bcm2835-pwmaudiod"
 +cmd = "bcm2835-audiohwd"
  type = { scheme = "audiohw" }
+-- 
+2.54.0 (Apple Git-157)
+

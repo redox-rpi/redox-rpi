@@ -1,8 +1,8 @@
-From d38a694de147e442cb9161e366923398b2fcbccb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 17:34:52 +0000
-Subject: [PATCH 27/29] xhcid: reset an endpoint after an error at most once a
- second (#749)
+Subject: [PATCH] xhcid: reset an endpoint after an error at most once a second
+ (#749)
 
 A device that answers nothing any more fails every transfer at once,
 and its driver retries several times a second. On the Pi 400 a hub
@@ -18,68 +18,50 @@ a second at boot (pi-tests Test 669).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/xhcid/src/xhci/scheme.rs | 46 +++++++++++++++++++++++++---
- 1 file changed, 41 insertions(+), 5 deletions(-)
+ drivers/usb/xhcid/src/xhci/scheme/endpoint.rs | 42 ++++++++++++++++++-
+ drivers/usb/xhcid/src/xhci/transfer.rs        |  6 +--
+ 2 files changed, 43 insertions(+), 5 deletions(-)
 
-diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
-index 635d6ccc..1ccfddb4 100644
---- a/drivers/usb/xhcid/src/xhci/scheme.rs
-+++ b/drivers/usb/xhcid/src/xhci/scheme.rs
-@@ -711,7 +711,7 @@ impl<const N: usize> Xhci<N> {
-                     // transaction error). Reset it, which also moves the
-                     // dequeue pointer past this transfer.
-                     warn!("port {}: endpoint 0 not stopped ({}), resetting it", port_num, err);
--                    if let Err(err) = self.recover_default_control_endpoint(port_num).await {
-+                    if let Err(err) = self.recover_default_control_endpoint(port_num, true).await {
-                         warn!("port {}: endpoint 0 not reset: {}", port_num, err);
-                     }
-                     return Err(Error::new(ETIMEDOUT));
-@@ -741,7 +741,7 @@ impl<const N: usize> Xhci<N> {
-             // split transaction or babble error halts it too (section
-             // 4.10.2): a hub whose endpoint 0 got one was lost for good
-             // (pi-tests Test 662).
--            if let Err(err) = self.recover_default_control_endpoint(port_num).await {
-+            if let Err(err) = self.recover_default_control_endpoint(port_num, event_trb.completion_code() != TrbCompletionCode::Stall as u8).await {
-                 warn!("port {}: endpoint 0 not recovered after an error: {}", port_num, err);
-             }
-         }
-@@ -851,7 +851,7 @@ impl<const N: usize> Xhci<N> {
-             // (the Pi 400 keyboard after a mouse replug, pi-tests Test 662).
-             // Reset the endpoint and move its dequeue pointer past this
-             // transfer, so the driver's next read works.
--            if let Err(err) = self.recover_endpoint(port_num, endp_num).await {
-+            if let Err(err) = self.recover_endpoint(port_num, endp_num, event_trb.completion_code() != TrbCompletionCode::Stall as u8).await {
-                 warn!("port {}: endpoint {:?} not recovered after an error: {}", port_num, endp_num, err);
-             }
-         }
-@@ -2598,7 +2598,10 @@ impl<const N: usize> Xhci<N> {
+diff --git a/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs b/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
+index c591967c..37cf9b5f 100644
+--- a/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
+@@ -1,4 +1,6 @@
+ use std::io::{self, Seek};
++use std::sync::Mutex;
++use std::time::Duration;
+ 
+ use common::io::Io;
+ use syscall::{
+@@ -240,7 +242,10 @@ impl<const N: usize> Xhci<N> {
      }
      /// Reset Endpoint on the default control endpoint (DCI 1) after a
      /// stall, then set its dequeue pointer past the stalled transfer.
--    async fn recover_default_control_endpoint(&self, port_num: PortId) -> Result<()> {
-+    async fn recover_default_control_endpoint(&self, port_num: PortId, limited: bool) -> Result<()> {
+-    pub(crate) async fn recover_default_control_endpoint(&self, port_num: PortId) -> Result<()> {
++    pub(crate) async fn recover_default_control_endpoint(&self, port_num: PortId, limited: bool) -> Result<()> {
 +        if limited && !reset_allowed(port_num, 0) {
 +            return Ok(());
 +        }
          let slot = self
              .port_states
              .get(&port_num)
-@@ -2614,7 +2617,10 @@ impl<const N: usize> Xhci<N> {
+@@ -256,7 +261,10 @@ impl<const N: usize> Xhci<N> {
      }
      /// Reset Endpoint on a halted endpoint other than endpoint 0, then set
      /// its dequeue pointer to the enqueue pointer, past the failed transfer.
--    async fn recover_endpoint(&self, port_num: PortId, endp_num: EndpNum) -> Result<()> {
-+    async fn recover_endpoint(&self, port_num: PortId, endp_num: EndpNum, limited: bool) -> Result<()> {
+-    pub(crate) async fn recover_endpoint(&self, port_num: PortId, endp_num: EndpNum) -> Result<()> {
++    pub(crate) async fn recover_endpoint(&self, port_num: PortId, endp_num: EndpNum, limited: bool) -> Result<()> {
 +        if limited && !reset_allowed(port_num, endp_num.get()) {
 +            return Ok(());
 +        }
          self.reset_endpoint(port_num, endp_num, false).await?;
          let deque_ptr_and_cycle = {
              let mut port_state = self
-@@ -3085,6 +3091,36 @@ pub fn handle_event_trb(name: &str, event_trb: &Trb, command_trb: &Trb) -> Resul
-         Err(Error::new(EIO))
+@@ -701,3 +709,33 @@ impl<const N: usize> Xhci<N> {
+         }
      }
  }
++
 +/// Whether an endpoint may be reset after an error now: at most once a
 +/// second per endpoint. A device that no longer answers at all fails every
 +/// transfer at once, and its driver retries several times a second: a hub
@@ -109,10 +91,37 @@ index 635d6ccc..1ccfddb4 100644
 +        }
 +    }
 +}
-+
- /// Completion codes after which the xHC halts the endpoint (xHCI 1.2
- /// section 4.10.2): it then needs a Reset Endpoint command.
- fn halts_endpoint(completion_code: u8) -> bool {
+diff --git a/drivers/usb/xhcid/src/xhci/transfer.rs b/drivers/usb/xhcid/src/xhci/transfer.rs
+index a3696b04..d17f9d94 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -166,7 +166,7 @@ impl<const N: usize> Xhci<N> {
+                     // transaction error). Reset it, which also moves the
+                     // dequeue pointer past this transfer.
+                     warn!("port {}: endpoint 0 not stopped ({}), resetting it", port_num, err);
+-                    if let Err(err) = self.recover_default_control_endpoint(port_num).await {
++                    if let Err(err) = self.recover_default_control_endpoint(port_num, true).await {
+                         warn!("port {}: endpoint 0 not reset: {}", port_num, err);
+                     }
+                     return Err(Error::new(ETIMEDOUT));
+@@ -196,7 +196,7 @@ impl<const N: usize> Xhci<N> {
+             // split transaction or babble error halts it too (section
+             // 4.10.2): a hub whose endpoint 0 got one was lost for good
+             // (pi-tests Test 662).
+-            if let Err(err) = self.recover_default_control_endpoint(port_num).await {
++            if let Err(err) = self.recover_default_control_endpoint(port_num, event_trb.completion_code() != TrbCompletionCode::Stall as u8).await {
+                 warn!("port {}: endpoint 0 not recovered after an error: {}", port_num, err);
+             }
+         }
+@@ -306,7 +306,7 @@ impl<const N: usize> Xhci<N> {
+             // (the Pi 400 keyboard after a mouse replug, pi-tests Test 662).
+             // Reset the endpoint and move its dequeue pointer past this
+             // transfer, so the driver's next read works.
+-            if let Err(err) = self.recover_endpoint(port_num, endp_num).await {
++            if let Err(err) = self.recover_endpoint(port_num, endp_num, event_trb.completion_code() != TrbCompletionCode::Stall as u8).await {
+                 warn!("port {}: endpoint {:?} not recovered after an error: {}", port_num, endp_num, err);
+             }
+         }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
