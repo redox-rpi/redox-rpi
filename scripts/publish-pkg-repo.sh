@@ -27,6 +27,15 @@
 #
 # Usage:
 #   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] [<package>...]
+#   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] --closure <package>
+#
+#   --closure publishes the package and everything it depends on, at any
+#   depth (`depends` in each package's .toml), so that a card gets the whole
+#   set from one build and not newer libraries from static.redox-os.org
+#   (#1019: rpi-desktop). Dependencies the build did not make itself (binary
+#   packages from upstream, such as icon themes) are taken from
+#   static.redox-os.org as the image's installer takes them, checked with
+#   upstream's key and signed again with ours. Run it right after the build.
 #
 #   default packages: our patched upstream packages and our own tools that
 #   exist in the local repository; devshd is never published (unencrypted,
@@ -43,17 +52,21 @@ out=/srv/tftp/pkg
 key_dir="$HOME/.config/redox-rpi/pkg-key"
 pkgar="$ROOT/build/tools/bin/pkgar"
 packages=()
+closure=
+upstream_pkg=https://static.redox-os.org/pkg
 flat=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;
         --flat) flat=1; shift ;;
         --key-dir) key_dir="$2"; shift 2 ;;
+        --closure) closure="$2"; shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) packages+=("$1"); shift ;;
     esac
 done
-[ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
+[ -z "$closure" ] || [ ${#packages[@]} -eq 0 ] || { echo "--closure takes one package and no list" >&2; exit 1; }
+[ -n "$closure" ] || [ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
     redoxfs pkg-persist redox-fatfs2 reboot timesync mdnsd)
 [ -x "$pkgar" ] || cargo install -q --locked --root "$ROOT/build/tools" pkgar --version 0.2.4 --features cli
 [ -f "$key_dir/id_ed25519.toml" ] || { echo "no key in $key_dir, see the header of this script" >&2; exit 1; }
@@ -85,18 +98,55 @@ header_blake3() {
     od -An -tx1 -j96 -N32 "$1" | tr -d ' \n'
 }
 
+# --closure: every package the given one depends on, at any depth. A
+# package the build made comes from $src, any other from upstream into
+# $work/up (checked with upstream's key below).
+up="$work/up"
+mkdir -p "$up"
+if [ -n "$closure" ]; then
+    curl -fsS -m 60 -o "$up/id_ed25519.pub.toml" "$upstream_pkg/id_ed25519.pub.toml"
+    queue=("$closure")
+    declare -A seen=()
+    while [ ${#queue[@]} -gt 0 ]; do
+        name="${queue[0]}"; queue=("${queue[@]:1}")
+        name="${name%%:*}"
+        [ -n "${seen[$name]:-}" ] && continue
+        seen[$name]=1
+        if [ -f "$src/$name.pkgar" ]; then
+            toml="$src/$name.toml"
+        else
+            [ "$name" = "$closure" ] && { echo "$closure is not in $src, build it first" >&2; exit 1; }
+            curl -fsS -m 60 -o "$up/$name.toml" "$upstream_pkg/$TARGET/$name.toml" ||
+                { echo "$name: neither built nor in $upstream_pkg" >&2; exit 1; }
+            curl -fsS -m 600 -o "$up/$name.pkgar" "$upstream_pkg/$TARGET/$name.pkgar"
+            toml="$up/$name.toml"
+            echo "$name: from upstream" >&2
+        fi
+        packages+=("$name")
+        for dep in $(sed -n 's/^depends = \[\(.*\)\]/\1/p' "$toml" | tr -d '",'); do
+            queue+=("$dep")
+        done
+    done
+fi
+
 for name in "${packages[@]}"; do
     [ "$name" = devshd ] && { echo "skipping devshd" >&2; continue; }
-    [ -f "$src/$name.pkgar" ] || { echo "skipping $name: not in $src" >&2; continue; }
+    if [ -f "$src/$name.pkgar" ]; then
+        from="$src"; from_pkey="$build_pkey"
+    elif [ -f "$up/$name.pkgar" ]; then
+        from="$up"; from_pkey="$up/id_ed25519.pub.toml"
+    else
+        echo "skipping $name: not in $src" >&2; continue
+    fi
     rm -rf "$work/stage"
     mkdir -p "$work/stage"
-    "$pkgar" extract --pkey "$build_pkey" --archive "$src/$name.pkgar" "$work/stage"
+    "$pkgar" extract --pkey "$from_pkey" --archive "$from/$name.pkgar" "$work/stage"
     "$pkgar" create --skey "$key_dir/id_ed25519.toml" --archive "$work/$name.pkgar" "$work/stage"
     hash="$(header_blake3 "$work/$name.pkgar")"
     size="$(stat -c %s "$work/$name.pkgar")"
     sed -e "s/^blake3 = .*/blake3 = \"$hash\"/" \
         -e "s/^network_size = .*/network_size = $size/" \
-        "$src/$name.toml" > "$work/$name.toml"
+        "$from/$name.toml" > "$work/$name.toml"
     mv "$work/$name.pkgar" "$pkgdir/$name.pkgar"
     mv "$work/$name.toml" "$pkgdir/$name.toml"
     echo "$name $hash"

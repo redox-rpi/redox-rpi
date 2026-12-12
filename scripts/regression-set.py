@@ -23,6 +23,16 @@ Checks, in this order:
                 parent only default-action signals (SIGWINCH, SIGURG)
                 returns the child with its exit status, never EINTR
                 (compiled with tcc; skip without the experiment tcc)
+  unix-socket   a stream socket bound to a file path (AF_UNIX): socket,
+                bind, listen, then a forked child connects and sends
+                "ping", the parent accepts, reads it and answers "pong"
+                (compiled with tcc; skip without the experiment tcc). The
+                relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
+                same way. Known failure on main (#1110): bind() gives
+                EINVAL, because relibc binds through dup(socket,
+                "entrypoint"), which the ipcd of our base pin lacks. That
+                result is reported but does not fail the set; any other
+                failure does
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -32,9 +42,10 @@ Checks, in this order:
                 end a process within 1 s, whether it sleeps, loops, is
                 blocked in read() or in a write to /scheme/audio, or has a
                 worker thread with SIGTERM blocked as SDL's threads have
-                (skip without the experiments kill-time and tcc). A case in
-                KILL_TIME_FLAKY (now "TERM audio", #660) is reported but
-                does not fail the check
+                (skip without the experiments kill-time and tcc; without
+                the experiment sound the audio cases find no /scheme/audio
+                and only sleep). A case in KILL_TIME_FLAKY (none now) is
+                reported but does not fail the check
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -56,7 +67,10 @@ Checks, in this order:
                 dns-outside with --outside-name: it resolves (criterion 2);
                 dns-silent with --dead-dns as name server: "Try again"
                 within 10 s for a fully qualified name and within 15 s for
-                a short name with a local domain set (criterion 4); after
+                a short name with a local domain set (criterion 4); with an
+                IPv6 name server from the router also "Name does not
+                resolve" from that server, after at least 5 s of waiting
+                for the silent one and within the same limits (#1061); after
                 the name server is set back, an unknown name gives "Name
                 does not resolve" again
   launcher-sopwith
@@ -67,7 +81,8 @@ Checks, in this order:
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
-                length (no netutils 0002 and no experiment ifconfig-mac)
+                length (no netutils 0002 and no experiment ifconfig-mac);
+                fails when ifconfig skips eth0 (#1048)
   gamepad-console  #320: `gamepad-test --console` prints every event that
                 `gamepad-test --send` sends through inputd, and the last
                 line holds A with X, Y and RZ set (skip without
@@ -159,6 +174,29 @@ WAITPID_C = (
     "printf(\"WAITPID-OK status=%d\\n\",(st>>8)&255);return 0;}"
 )
 
+# One line of C as WAITPID_C. Prints UNIX-OK, or UNIX-FAIL with the step
+# and errno (the child's step as its exit status: 2 socket, 3 connect,
+# 4 send, 5 recv). alarm() ends a hung accept() or recv().
+UNIX_C = (
+    "int socket(int,int,int);int bind(int,const void*,unsigned);int listen(int,int);"
+    "int accept(int,void*,unsigned*);int connect(int,const void*,unsigned);"
+    "long send(int,const void*,unsigned long,int);long recv(int,void*,unsigned long,int);"
+    "int unlink(const char*);int fork(void);int waitpid(int,int*,int);unsigned alarm(unsigned);"
+    "void _exit(int);int printf(const char*,...);int*__errno_location(void);"
+    "int fail(const char*s){printf(\"UNIX-FAIL %s errno=%d\\n\",s,*__errno_location());return 1;}"
+    "int main(void){alarm(20);const char*p=\"/tmp/regr-unix.sock\";char a[110];"
+    "for(int i=0;i<110;i++)a[i]=0;a[0]=1;for(int i=0;p[i];i++)a[2+i]=p[i];unlink(p);"
+    "int s=socket(1,1,0);if(s<0)return fail(\"socket\");if(bind(s,a,110)<0)return fail(\"bind\");"
+    "if(listen(s,1)<0)return fail(\"listen\");"
+    "int c=fork();if(c==0){int k=socket(1,1,0);if(k<0)_exit(2);if(connect(k,a,110)<0)_exit(3);"
+    "if(send(k,\"ping\",4,0)!=4)_exit(4);char b[8];if(recv(k,b,8,0)!=4||b[1]!=111)_exit(5);_exit(0);}"
+    "int t=accept(s,0,0);if(t<0)return fail(\"accept\");char b[8];"
+    "if(recv(t,b,8,0)!=4||b[1]!=105)return fail(\"recv\");if(send(t,\"pong\",4,0)!=4)return fail(\"send\");"
+    "int st=0;waitpid(c,&st,0);unlink(p);"
+    "if(st!=0){printf(\"UNIX-FAIL client step %d\\n\",(st>>8)&255);return 1;}"
+    "printf(\"UNIX-OK\\n\");return 0;}"
+)
+
 
 def serial_text(path):
     with open(path, "rb") as f:
@@ -231,10 +269,34 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
+# Known failure on main: relibc binds a path through dup(socket,
+# "entrypoint"), which the ipcd of our base pin does not know. Remove with
+# the base bump of #790 (step 3), where the check must pass.
+UNIX_KNOWN_FAIL = "UNIX-FAIL bind errno=22"
+UNIX_KNOWN_ISSUE = "#1110"
+
+
+def check_unix_socket(sh, check, tcc):
+    if not tcc:
+        check("unix-socket", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{UNIX_C}' > /tmp/regr-unix.c; "
+                 "tcc -o /tmp/regr-unix /tmp/regr-unix.c && /tmp/regr-unix", 120)
+    res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
+    if res == UNIX_KNOWN_FAIL:
+        check("unix-socket", True, f"{res}; known failure, not counted ({UNIX_KNOWN_ISSUE})", raw=out)
+        return
+    detail = res or "; ".join(out[-3:])
+    if res == "UNIX-OK":
+        detail += f"; passes now: drop the known-failure mark ({UNIX_KNOWN_ISSUE})"
+    check("unix-socket", res == "UNIX-OK", detail, raw=out)
+
+
 # Cases of the kill-time check known to fail now and then, with the issue
 # that fixes them: still printed in the details, but they do not fail the
-# set. Remove an entry with its fix.
-KILL_TIME_FLAKY = {"TERM audio": "#660"}
+# set. Remove an entry with its fix. "TERM audio" (#660) was fixed by
+# relibc 0022 (#695).
+KILL_TIME_FLAKY = {}
 
 
 def kill_time_passed(out):
@@ -268,6 +330,7 @@ DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN nam
 DNS_UNKNOWN_S = 1    # REQ-NET-7 criterion 3
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
+DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -404,6 +467,12 @@ def check_dns(sh, check, args):
     # 4: a silent name server: "Try again" within 10 s (fully qualified)
     #    or 15 s (short, with a local domain set)
     if args.dead_dns:
+        # On a LAN with IPv6, a router advertisement can give a second name
+        # server (resolv/nameserver6, read-only) that the resolver asks after
+        # the silent one. Its answer ("Name does not resolve") within the
+        # limit passes too: the silent server must not hold the lookup
+        # (#1061).
+        ns6 = [l.strip() for l in sh.run("cat /scheme/netcfg/resolv/nameserver6") if ":" in l]
         sh.run(f"echo {args.dead_dns} > /scheme/netcfg/resolv/nameserver")
         if not orig_dom:
             sh.run("echo regr > /scheme/netcfg/resolv/domain")
@@ -414,8 +483,18 @@ def check_dns(sh, check, args):
             sh.run(f"echo {orig} > /scheme/netcfg/resolv/nameserver")
             if not orig_dom:
                 sh.run("echo > /scheme/netcfg/resolv/domain")
-        fqdn = says(out1, "Try again") and s1 <= DNS_DEAD_FQDN_S
-        short = says(out2, "Try again") and s2 <= DNS_DEAD_SHORT_S
+        def failed_fast(out, secs):
+            # "Name does not resolve" is a server's answer (no server: "Try
+            # again"). It counts only with an IPv6 name server present and
+            # after the wait for the silent one (5 s of its 6 s): then that
+            # second server answered, after the silent one was asked first.
+            return says(out, "Try again") or (
+                bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
+        fqdn = failed_fast(out1, s1) and s1 <= DNS_DEAD_FQDN_S
+        short = failed_fast(out2, s2) and s2 <= DNS_DEAD_SHORT_S
+        answer = lambda out: ("Try again" if says(out, "Try again") else
+                              "Name does not resolve" if says(out, "Name does not resolve") else
+                              "; ".join(out[:2])[:60])
         out3, _ = lookup(sh, f"nosuch-{tag}.invalid")
         # the name server and domain read back as before (an empty write
         # sets "no domain")
@@ -424,10 +503,10 @@ def check_dns(sh, check, args):
         restored = ns_now[:1] == [orig] and (dom_now[0] if dom_now else "") == orig_dom
         back = says(out3, "Name does not resolve") and restored
         check("dns-silent", fqdn and short and back,
-              f"silent name server {args.dead_dns}: fully qualified {s1:.1f} s "
-              + ("Try again" if says(out1, "Try again") else "; ".join(out1[:2])[:60])
-              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s "
-              + ("Try again" if says(out2, "Try again") else "; ".join(out2[:2])[:60])
+              f"silent name server {args.dead_dns}"
+              + (" (IPv6 name server from the router answers after it)" if ns6 else "")
+              + f": fully qualified {s1:.1f} s " + answer(out1)
+              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s " + answer(out2)
               + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
               + ("resolves again" if says(out3, "Name does not resolve") else "; ".join(out3[:2])[:80])
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
@@ -516,6 +595,11 @@ def check_ifconfig_mac(sh, check, args):
     shown = [m.lower() for m in MAC.findall(text)]
     if want and want in shown:
         check("ifconfig-mac", True, f"ifconfig shows {want}, as netstack has it")
+        return
+    # #1048: with an IPv6 address next to the IPv4 one, ifconfig before
+    # netutils 0004 skipped eth0; that looked like the skip below.
+    if "Invalid IP address" in text or "not found" in text:
+        check("ifconfig-mac", False, "ifconfig skips eth0 (#1048): " + "; ".join(l.strip() for l in out[:2])[:120])
         return
     # netutils 0002 (and the experiment ifconfig-mac) print the netmask
     # dotted; without either, ifconfig still has upstream's placeholder.
@@ -719,6 +803,7 @@ def main():
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
+            ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,

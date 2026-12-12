@@ -1,0 +1,109 @@
+From 44599e5f22a6672daf98641dbe95ab3fd6b3aefe Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 21:59:19 +0000
+Subject: [PATCH] netdb: a silent name server is not asked again in the same
+ lookup
+
+A lookup asks for A and AAAA records, and a short name is tried in the
+local domain first: up to four queries. A name server that never
+answered made each of them wait the whole timeout (6 s), also when a
+second server (IPv6, from a router advertisement) answered right after
+it: 12 s for one name, 24 s for a short name (redox-rpi #1061).
+
+A server that timed out is now skipped for the rest of that lookup.
+When no server is left, the query ends at once with ETIMEDOUT
+(EAI_AGAIN).
+---
+ src/header/netdb/lookup.rs | 33 ++++++++++++++++++++++++---------
+ 1 file changed, 24 insertions(+), 9 deletions(-)
+
+diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
+index c6a8c5dd..e6aa902d 100644
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -76,9 +76,13 @@ pub fn lookup_host_family(host: &str, family: i32) -> Result<Vec<HostAddr>, Errn
+         }
+         names.push(host.to_string());
+     }
++    // Name servers that did not answer once in this lookup are not asked
++    // again: with one silent server every further query would wait the
++    // whole timeout for it (redox-rpi #1061).
++    let mut silent = Vec::new();
+     let mut last_err = None;
+     for name in names {
+-        match lookup_name(&name, family) {
++        match lookup_name(&name, family, &mut silent) {
+             Ok(addrs) if !addrs.is_empty() => return Ok(addrs),
+             Ok(_) => {}
+             Err(err) => last_err = Some(err),
+@@ -91,12 +95,12 @@ pub fn lookup_host_family(host: &str, family: i32) -> Result<Vec<HostAddr>, Errn
+ }
+ 
+ /// A and/or AAAA records of one name.
+-fn lookup_name(host: &str, family: i32) -> Result<Vec<HostAddr>, Errno> {
++fn lookup_name(host: &str, family: i32, silent: &mut Vec<IpAddr>) -> Result<Vec<HostAddr>, Errno> {
+ 
+     let mut addrs = Vec::new();
+     let mut last_err = None;
+     if family != AF_INET6 {
+-        match query(host, TYPE_A) {
++        match query(host, TYPE_A, silent) {
+             Ok(response) => addrs.extend(response.answers.into_iter().filter_map(|answer| {
+                 let data = <[u8; 4]>::try_from(answer.data.as_slice()).ok()?;
+                 (answer.a_type == TYPE_A && answer.a_class == CLASS_IN).then(|| {
+@@ -109,7 +113,7 @@ fn lookup_name(host: &str, family: i32) -> Result<Vec<HostAddr>, Errno> {
+         }
+     }
+     if family != AF_INET {
+-        match query(host, TYPE_AAAA) {
++        match query(host, TYPE_AAAA, silent) {
+             Ok(response) => addrs.extend(response.answers.into_iter().filter_map(|answer| {
+                 let s6_addr = <[u8; 16]>::try_from(answer.data.as_slice()).ok()?;
+                 (answer.a_type == TYPE_AAAA && answer.a_class == CLASS_IN)
+@@ -141,7 +145,9 @@ fn dns_servers() -> Vec<IpAddr> {
+ }
+ 
+ /// Asks the name servers in turn until one answers.
+-fn query(name: &str, q_type: u16) -> Result<Dns, Errno> {
++/// Asks the name servers in turn, skipping those in `silent`; one that
++/// times out is added to it.
++fn query(name: &str, q_type: u16, silent: &mut Vec<IpAddr>) -> Result<Dns, Errno> {
+     let mut timespec = timespec::default();
+     Sys::clock_gettime(
+         time::constants::CLOCK_REALTIME,
+@@ -161,11 +167,20 @@ fn query(name: &str, q_type: u16) -> Result<Dns, Errno> {
+     };
+     let packet_data = packet.compile();
+ 
+-    let mut last_err = Errno(EINVAL);
+-    for server in dns_servers() {
++    let servers = dns_servers();
++    let mut last_err = Errno(if servers.is_empty() { EINVAL } else { ETIMEDOUT });
++    for server in servers {
++        if silent.contains(&server) {
++            continue;
++        }
+         match query_server(server, &packet_data, tid) {
+             Ok(response) => return Ok(response),
+-            Err(err) => last_err = err,
++            Err(err) => {
++                if err.0 == ETIMEDOUT {
++                    silent.push(server);
++                }
++                last_err = err;
++            }
+         }
+     }
+     Err(last_err)
+@@ -244,7 +259,7 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
+         addr[3], addr[2], addr[1], addr[0]
+     );
+ 
+-    let response = query(&name, TYPE_PTR)?;
++    let response = query(&name, TYPE_PTR, &mut Vec::new())?;
+     let names = response
+         .answers
+         .into_iter()
+-- 
+2.53.0
+
