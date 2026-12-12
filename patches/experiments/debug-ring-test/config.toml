@@ -1,0 +1,67 @@
+# Test only (#1116): the kernel debug output test.
+[[files]]
+path = "/usr/share/debug-ring-test/debugw.c"
+data = '''
+/* debugw: the kernel debug output test of redox-rpi #1116.
+ *   debugw time N        N writes of 4096 bytes to /scheme/debug, each timed
+ *   debugw lines T K     T threads write K numbered lines each
+ *   debugw panic K       write K numbered lines, then panic the kernel through
+ *                        /scheme/sys/panic_test (experiment debug-ring-test)
+ * Lines: "DWT <i> <us>" per timed write, "DWL <thread> <seq> <pad>" per line,
+ * "DWR ..." as the summary. The host checks every DWL line is whole and each
+ * thread's numbers run 0..K-1 in order. */
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static int fd, K;
+static long now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000L + t.tv_nsec / 1000; }
+
+static void *liner(void *a) {
+    long t = (long)a; char b[128];
+    for (int i = 0; i < K; i++) {
+        int n = snprintf(b, sizeof b, "DWL %ld %d abcdefghijklmnopqrstuvwxyz0123456789\n", t, i);
+        write(fd, b, n);
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: debugw time N | lines T K\n"); return 2; }
+    fd = open("/scheme/debug", O_WRONLY);
+    if (fd < 0) { perror("open /scheme/debug"); return 1; }
+    if (!strcmp(argv[1], "panic")) {
+        K = atoi(argv[2]);
+        int p = open("/scheme/sys/panic_test", O_WRONLY);
+        if (p < 0) { perror("open /scheme/sys/panic_test"); return 1; }
+        liner((void *)0);
+        write(p, "panic", 5);
+        printf("DWR panic: the kernel did not panic\n");
+        return 1;
+    }
+    if (!strcmp(argv[1], "time")) {
+        int n = atoi(argv[2]); static char buf[4096]; long worst = 0, sum = 0;
+        for (int i = 0; i < 4096; i++) buf[i] = (i % 64 == 63) ? '\n' : 'a' + i % 26;
+        long r[64];
+        for (int i = 0; i < n && i < 64; i++) {
+            long t0 = now_us(); write(fd, buf, sizeof buf); long d = now_us() - t0;
+            r[i] = d; sum += d; if (d > worst) worst = d;
+            usleep(500000);
+        }
+        for (int i = 0; i < n && i < 64; i++) printf("DWT %d %ld\n", i, r[i]);
+        printf("DWR time %d writes of 4096 bytes: mean %ld us, worst %ld us\n", n, n ? sum / n : 0, worst);
+    } else {
+        int T = atoi(argv[2]); K = argc > 3 ? atoi(argv[3]) : 100; pthread_t th[16];
+        if (T > 16) T = 16;
+        long t0 = now_us();
+        for (long i = 0; i < T; i++) pthread_create(&th[i], NULL, liner, (void *)i);
+        for (int i = 0; i < T; i++) pthread_join(th[i], NULL);
+        printf("DWR lines %d threads x %d lines written in %ld us\n", T, K, now_us() - t0);
+    }
+    return 0;
+}
+'''
