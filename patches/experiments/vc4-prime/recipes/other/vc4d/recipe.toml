@@ -5,7 +5,7 @@
 # so list vc4-prime after v3d-vc4.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "5965f1a8aba8b26ded1b136cb48b1871777d084e"
+rev = "784c3c17c611845cb16d589097ac68d4852459a8"
 
 [build]
 template = "cargo"
