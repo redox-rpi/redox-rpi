@@ -1,8 +1,8 @@
-From ff607d75c679bfd2344ce62725c083b061c02133 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 08:19:12 +0000
-Subject: [PATCH 12/12] time: tm_zone is the zone abbreviation (CET, CEST), not
- the zone name
+Subject: [PATCH] time: tm_zone is the zone abbreviation (CET, CEST), not the
+ zone name
 
 localtime_r() put the tz database name ("Europe/Berlin") into tm_zone,
 so strftime("%Z") printed that instead of CET or CEST as other systems
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/src/header/time/mod.rs b/src/header/time/mod.rs
-index 70948e3e..2bafbfc9 100755
+index af585347..b3408654 100755
 --- a/src/header/time/mod.rs
 +++ b/src/header/time/mod.rs
 @@ -830,8 +830,14 @@ fn get_localtime(
@@ -36,5 +36,5 @@ index 70948e3e..2bafbfc9 100755
      let mut t = blank_tm();
      // Populate the `tm` structure
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

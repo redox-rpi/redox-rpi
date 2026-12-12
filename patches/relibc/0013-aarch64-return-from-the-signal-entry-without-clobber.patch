@@ -1,4 +1,4 @@
-From 3eee7b0253aee64f55212da0105f104e0592e3fa Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 09:38:22 +0000
 Subject: [PATCH] aarch64: return from the signal entry without clobbering a
@@ -9,16 +9,17 @@ interrupted code could continue with a wrong x18. Restore every register and
 end with svc #0x5352 instead; the kernel sets pc and x0 from the sigcontrol
 struct and enables delivery again. This also closes the window in which a
 second signal could arrive while the end of the signal entry ran.
+
 ---
  redox-rt/src/arch/aarch64.rs | 106 ++++++++++++++++++-----------------
  redox-rt/src/signal.rs       |  23 ++++++++
  2 files changed, 77 insertions(+), 52 deletions(-)
 
 diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
-index a489b050..f20cfad5 100644
+index 2fae1f05..99b0f3d7 100644
 --- a/redox-rt/src/arch/aarch64.rs
 +++ b/redox-rt/src/arch/aarch64.rs
-@@ -400,70 +400,72 @@ asmfunction!(__relibc_internal_sigentry: ["
+@@ -404,70 +404,72 @@ asmfunction!(__relibc_internal_sigentry: ["
  
      add sp, sp, #64
  
@@ -144,10 +145,10 @@ index a489b050..f20cfad5 100644
      pctl_pending = const (offset_of!(SigProcControl, pending)),
      pctl_actions = const (offset_of!(SigProcControl, actions)),
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
-index 19e7edb6..5d3a4152 100644
+index dec340a5..157eda59 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
-@@ -270,6 +270,24 @@ unsafe fn inner(stack: &mut SigStack) {
+@@ -281,6 +281,24 @@ unsafe fn inner(stack: &mut SigStack) {
  
      // TODO: Support restoring uc_stack?
  
@@ -172,7 +173,7 @@ index 19e7edb6..5d3a4152 100644
      if pending_unblocked > 0 {
          // If there were signals visible at the time we checked (otherwise it can be considered
          // "asynchronous" and will be delivered the next time an EINTR is seen, or after the
-@@ -290,6 +308,11 @@ unsafe fn inner(stack: &mut SigStack) {
+@@ -301,6 +319,11 @@ unsafe fn inner(stack: &mut SigStack) {
      }
  }
  #[cfg(not(target_arch = "x86"))]
@@ -185,5 +186,5 @@ index 19e7edb6..5d3a4152 100644
      unsafe { inner(&mut *(stack as *mut SigStack)) }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

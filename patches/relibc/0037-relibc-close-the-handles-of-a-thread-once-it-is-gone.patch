@@ -1,7 +1,7 @@
-From cc7a6fe0a62c4b54a2eaf04cfdb36c678fd96586 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 08:04:35 +0000
-Subject: [PATCH 37/38] relibc: close the handles of a thread once it is gone
+Subject: [PATCH] relibc: close the handles of a thread once it is gone
 
 A thread ends with a write to a status handle it opens for that, and
 its thread handle is kept until then, so neither could be closed: every
@@ -136,10 +136,10 @@ index 853d8d61..9845c1de 100644
  }
  
 diff --git a/src/pthread/mod.rs b/src/pthread/mod.rs
-index 00649115..22e5d5fa 100644
+index 1a5ee232..ab96548c 100644
 --- a/src/pthread/mod.rs
 +++ b/src/pthread/mod.rs
-@@ -274,8 +274,16 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
+@@ -276,8 +276,16 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
      // pthread_t of this thread, will no longer be valid. In practice, we can thus deallocate the
      // thread state.
  
@@ -156,7 +156,7 @@ index 00649115..22e5d5fa 100644
      Ok(retval)
  }
  
-@@ -311,14 +319,21 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
+@@ -313,14 +321,21 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
      let stack_size = this.stack_size;
  
      // dealloc_thread() or waitval.post() might unmaps the tcb so extract the thread_fd now
@@ -181,5 +181,5 @@ index 00649115..22e5d5fa 100644
          // deallocated.
          unsafe { dealloc_thread(this) };
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 203 insertions(+), 28 deletions(-)
 
 diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
-index 8f7cb16..e807ab6 100644
+index 99b0f3d7..5644da74 100644
 --- a/redox-rt/src/arch/aarch64.rs
 +++ b/redox-rt/src/arch/aarch64.rs
 @@ -1,11 +1,11 @@
@@ -242,11 +242,11 @@ index 8f7cb16..e807ab6 100644
 +    get_sigaltstack(os, stack.regs.sp).into()
  }
 -/// map to `si_signo` and `si_code`.
--pub(crate) fn map_err_code(_excp: &syscall::Exception) -> (i32, i32) {
+-pub(crate) fn map_err_code(_excp: &syscall::Exception) -> (usize, usize) {
 +/// map to `si_signo` and `si_code`. The kernel passes the exception class
 +/// (ESR_EL1.EC); keep update_excp_stack_bitset in signal.rs in step.
-+pub(crate) fn map_err_code(excp: &syscall::Exception) -> (i32, i32) {
-     use redox_protocols::flag::*;
++pub(crate) fn map_err_code(excp: &syscall::Exception) -> (usize, usize) {
+     use redox_protocols::protocol::*;
 -    (SIGABRT, 0 /* todo */)
 +    match excp.code & 0x3f {
 +        // Instruction or data abort from EL0. TODO: SEGV_ACCERR and SIGBUS
@@ -263,7 +263,7 @@ index 8f7cb16..e807ab6 100644
  pub fn arch_ret_to_sig(stack: &mut SigStack, control: &Sigcontrol) {
      let orig_pc = core::mem::replace(
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
-index 5d3a415..2145bbc 100644
+index 157eda59..18f835d3 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
 @@ -31,7 +31,7 @@ pub fn sighandler_function() -> usize {
@@ -275,7 +275,7 @@ index 5d3a415..2145bbc 100644
  pub fn excp_handler_function() -> usize {
      __relibc_internal_excpentry as *const () as usize
  }
-@@ -373,13 +373,30 @@ unsafe fn inner_excp(stack: &mut SigStack) {
+@@ -389,13 +389,30 @@ unsafe fn inner_excp(stack: &mut SigStack) {
          panic!()
      }
  
@@ -312,21 +312,21 @@ index 5d3a415..2145bbc 100644
 +    }
  }
  
- #[cfg(not(target_arch = "x86"))]
-@@ -628,17 +645,27 @@ fn sigaction_inner(
+ #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+@@ -683,17 +700,27 @@ fn sigaction_inner(
      let new_first = (handler as u64) | (u64::from(flags.bits() & STORED_FLAGS) << 32);
      action.first.store(new_first, Ordering::Relaxed);
      action.user_data.store(mask, Ordering::Relaxed);
 -    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 +    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-     update_excp_stack_bitset(i32::from(signal), flags);
+     update_excp_stack_bitset(usize::from(signal), flags);
      Ok(())
  }
  
 -#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 +#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
- fn update_excp_stack_bitset(sig_num: i32, flags: SigactionFlags) {
-     use redox_protocols::flag::*;
+ fn update_excp_stack_bitset(sig_num: usize, flags: SigactionFlags) {
+     use redox_protocols::protocol::*;
      let onstack = flags.contains(SigactionFlags::ONSTACK);
  
 -    // see map_err_code
@@ -344,7 +344,7 @@ index 5d3a415..2145bbc 100644
      let vectors: &[u32] = match sig_num {
          SIGSEGV => &[14][..],
          SIGILL => &[6][..],
-@@ -849,9 +876,9 @@ pub type RtSigarea = RtTcb; // TODO
+@@ -904,9 +931,9 @@ pub type RtSigarea = RtTcb; // TODO
  pub fn current_setsighandler_struct() -> SetSighandlerData {
      SetSighandlerData {
          user_handler: sighandler_function(),

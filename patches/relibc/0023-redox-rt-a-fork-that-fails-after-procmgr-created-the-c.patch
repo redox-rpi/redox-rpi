@@ -11,12 +11,13 @@ with ? and left the never-started child in the process list for good;
 a later waitpid(-1) of the caller would have got it (redox-rpi#707).
 Now fork_inner kills that child with SIGKILL and reaps it before it
 returns the error.
+
 ---
  redox-rt/src/proc.rs | 29 ++++++++++++++++++++++++++++-
  1 file changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
-index 9119fc62..37e75b31 100644
+index 31fe71bc..aa9235f4 100644
 --- a/redox-rt/src/proc.rs
 +++ b/redox-rt/src/proc.rs
 @@ -7,7 +7,7 @@ use crate::{
@@ -70,5 +71,5 @@ index 9119fc62..37e75b31 100644
          // Copy existing files into new file table, but do not reuse the same file table (i.e. new
          // parent FDs will not show up for the child).
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

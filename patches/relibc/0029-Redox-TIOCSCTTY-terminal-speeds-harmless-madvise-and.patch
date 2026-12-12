@@ -6,6 +6,9 @@ Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
 
 - ioctl TIOCSCTTY makes the caller process group the terminal foreground
   group, which ptyd sends Ctrl-C to; it logged a TODO and did nothing.
+  Upstream's TIOCSCTTY (4de0dda0) needs a newer procmgr and ptyd than
+  our base pin, and forkpty fails with it; this replaces it until base
+  moves (#790).
 - cfsetispeed/cfsetospeed accept every valid speed: Redox terminals have
   no line speed. They failed with EINVAL, and sshd logged it per login.
 - madvise with NORMAL, RANDOM, SEQUENTIAL, WILLNEED or DONTDUMP succeeds
@@ -15,26 +18,113 @@ Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/header/sys_ioctl/redox/mod.rs |  7 ++++++-
- src/header/termios/mod.rs         | 20 ++++++++++++++------
- src/platform/redox/mod.rs         | 13 +++++++++++++
- src/platform/redox/socket.rs      | 23 ++++++++++++++++++++---
- 4 files changed, 53 insertions(+), 10 deletions(-)
+ src/header/sys_ioctl/redox/mod.rs | 77 +++++--------------------------
+ src/header/termios/mod.rs         | 20 +++++---
+ src/platform/redox/mod.rs         | 13 ++++++
+ src/platform/redox/socket.rs      | 23 +++++++--
+ 4 files changed, 58 insertions(+), 75 deletions(-)
 
 diff --git a/src/header/sys_ioctl/redox/mod.rs b/src/header/sys_ioctl/redox/mod.rs
-index aedaf43b..5e6bfcce 100644
+index 7cd6b3d6..a87edf4f 100644
 --- a/src/header/sys_ioctl/redox/mod.rs
 +++ b/src/header/sys_ioctl/redox/mod.rs
-@@ -137,8 +137,13 @@ pub unsafe fn ioctl_inner(fd: c_int, request: c_ulong, out: *mut c_void) -> Resu
+@@ -1,19 +1,19 @@
+ use core::{mem, ptr, slice};
+-use redox_protocols::protocol::{ProcCall, TtyCall};
++use redox_protocols::protocol::TtyCall;
+ use syscall::{self, flag::CallFlags};
+ 
+ use crate::{
+     error::{Errno, Result},
+     header::{
+         bits_winsize::winsize,
+-        errno::{EINVAL, ENOTTY, EPERM},
++        errno::EINVAL,
+         fcntl,
+         sys_ioctl::constants::{
+             FIONBIO, SIOCATMARK, TCFLSH, TCGETS, TCSBRK, TCSETS, TCSETSF, TCSETSW, TCXONC,
+             TIOCGPGRP, TIOCGPTLCK, TIOCGPTN, TIOCGSID, TIOCGWINSZ, TIOCSCTTY, TIOCSPGRP,
+             TIOCSPTLCK, TIOCSWINSZ,
+         },
+-        sys_wait, termios, unistd,
++        termios, unistd,
+     },
+     platform::{
+         Pal, Sys,
+@@ -137,70 +137,15 @@ pub unsafe fn ioctl_inner(fd: c_int, request: c_ulong, out: *mut c_void) -> Resu
              let arg = out as c_int;
              sys_call_write(fd, TtyCall::Flow, &arg)?;
          }
++        // Until base moves to upstream (#790): upstream's TIOCSCTTY
++        // (4de0dda0) needs a newer procmgr and ptyd; with ours forkpty fails.
 +        // Redox has no controlling terminal: ptyd sends Ctrl-C and the other
 +        // job control signals to the terminal's foreground process group.
 +        // Making the terminal ours makes our group that foreground group, as
 +        // a new controlling terminal does on Linux (sshd sessions, #828).
          TIOCSCTTY => {
--            todo_skip!(0, "ioctl TIOCSCTTY");
+-            // fd, TIOCSCTTY, 0 (set cont term for caller session)
+-            // fd, TIOCSCTTY, 1 (steal cont term from another session for caller session)
+-            // both cases require caller to be session leader and caller session to have no cont term
+-            let arg = out as c_int;
+-            // only 0 and 1 are valid values for arg
+-            let should_steal = match arg {
+-                0 => 0, // don't steal
+-                1 => 1, // steal
+-                _ => return Err(Errno(EINVAL)),
+-            };
+-            let pid = unistd::getpid();
+-            let sid = unistd::getsid(0);
+-            // check if caller is session leader
+-            if pid != sid {
+-                return Err(Errno(EPERM));
+-            }
+-            // fd should refer to a terminal
+-            // TODO: remove this check? seems to be assumed that caller should ensure this beforehand
+-            if unistd::isatty(fd) == 0 {
+-                return Err(Errno(ENOTTY));
+-            }
+-            let procfd_usize = redox_rt::current_proc_fd().as_raw_fd();
+-            let target_group = usize::try_from(pid).expect("positive and within bounds");
+-            match redox_rt::sys::openat(procfd_usize, format!("pgrp/{target_group}"), 0, 0) {
+-                // caller session does not have a controlling terminal
+-                Err(e) if Errno(ENOTTY) == e.into() => {
+-                    // create a new process to assign the controlling terminal from
+-                    let child = unsafe { unistd::fork() };
+-                    // only executes in child process
+-                    if child == 0 {
+-                        let procfd_usize = redox_rt::current_proc_fd().as_raw_fd();
+-                        let _ = unistd::setsid();
+-                        // send pty to procmgr to become controlling terminal for the session
+-                        redox_rt::sys::sys_call_wo(
+-                            redox_rt::sys::dup(procfd_usize, b"proc-obj").expect("process exists"),
+-                            &redox_rt::sys::dup(fd as usize, &[])
+-                                .expect("exists")
+-                                .to_ne_bytes(),
+-                            CallFlags::FD | CallFlags::FD_CLONE, // on_sendfd in procmgr
+-                            &[ProcCall::ControlTerm as u64, should_steal],
+-                        )?;
+-                        // send process group handle to ptyd
+-                        redox_rt::sys::sys_call_wo(
+-                            redox_rt::sys::dup(fd as usize, &[])
+-                                .expect("positive and within bounds"), // the pty fd
+-                            &redox_rt::sys::dup(procfd_usize, b"pgrp-obj")
+-                                .expect("process exists")
+-                                .to_ne_bytes(),
+-                            CallFlags::FD | CallFlags::FD_CLONE, // on_sendfd in ptyd
+-                            &[],
+-                        )?;
+-                        unistd::_exit(0);
+-                    }
+-                    // wait for child process to finish
+-                    let _ = unsafe { sys_wait::waitpid(child, ptr::null_mut(), 0) };
+-                }
+-                // caller session already has a controlling terminal
+-                Ok(pgrpobj_handle) => {
+-                    let _ = unistd::close(pgrpobj_handle as c_int);
+-                    return Err(Errno(EPERM));
+-                }
+-                Err(e) => return Err(Errno::from(e)),
+-            }
 +            let pgrp = unistd::getpgrp();
 +            sys_call_write(fd, TtyCall::Pgrp, &pgrp)?;
          }
@@ -91,10 +181,10 @@ index 5b2b324f..8172de8f 100644
              -1
          }
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index bfa5cf06..57f96b0d 100644
+index e959e685..ab065dc5 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -983,6 +983,19 @@ impl Pal for Sys {
+@@ -1032,6 +1032,19 @@ impl Pal for Sys {
      }
  
      unsafe fn madvise(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
@@ -115,10 +205,10 @@ index bfa5cf06..57f96b0d 100644
              0,
              "madvise({:p}, 0x{:x}, 0x{:x}): not implemented",
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index e56f77e5..cb1bf58b 100644
+index 2093f2cb..4cad01c6 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,7 @@ use crate::{
+@@ -22,7 +22,7 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
@@ -127,7 +217,7 @@ index e56f77e5..cb1bf58b 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -730,6 +730,23 @@ impl PalSocket for Sys {
+@@ -747,6 +747,23 @@ impl PalSocket for Sys {
              }
          }
  
@@ -151,7 +241,7 @@ index e56f77e5..cb1bf58b 100644
          todo_skip!(
              0,
              "getsockopt({}, {}, {}, {:#x?})",
-@@ -1015,11 +1032,11 @@ impl PalSocket for Sys {
+@@ -1065,11 +1082,11 @@ impl PalSocket for Sys {
          }
          // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
          // the level as third metadata word so they do not mix with SO_*.
@@ -166,5 +256,5 @@ index e56f77e5..cb1bf58b 100644
              redox_rt::sys::sys_call_wo(
                  socket as usize,
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

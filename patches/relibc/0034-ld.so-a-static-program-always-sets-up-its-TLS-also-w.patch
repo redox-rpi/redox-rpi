@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 86 insertions(+), 1 deletion(-)
 
 diff --git a/src/ld_so/mod.rs b/src/ld_so/mod.rs
-index af5b90ea..76d8861e 100644
+index 7e19414d..f046d049 100644
 --- a/src/ld_so/mod.rs
 +++ b/src/ld_so/mod.rs
 @@ -20,6 +20,54 @@ use crate::{
@@ -82,10 +82,10 @@ index af5b90ea..76d8861e 100644
 +    })
 +}
 +
- mod access;
  pub mod debug;
  pub mod dso;
-@@ -185,7 +233,15 @@ pub unsafe fn init(
+ pub mod file;
+@@ -186,7 +234,15 @@ pub unsafe fn init(
          );
      }
  
@@ -103,11 +103,11 @@ index af5b90ea..76d8861e 100644
              sp,
              #[cfg(target_os = "redox")]
 diff --git a/src/start.rs b/src/start.rs
-index 4cdfdcb1..38d198df 100644
+index 1164b78c..7e12fd59 100644
 --- a/src/start.rs
 +++ b/src/start.rs
-@@ -141,6 +141,34 @@ extern "C" fn init_array() {
-     }
+@@ -146,6 +146,34 @@ pub(crate) unsafe fn init_argv_and_environ(sp: &Stack) {
+     unsafe { platform::environ = platform::OUR_ENVIRON.unsafe_mut().as_mut_ptr() };
  }
  
 +/// A static program that found a thread pointer left set at its entry
@@ -141,7 +141,7 @@ index 4cdfdcb1..38d198df 100644
  #[inline(never)]
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn relibc_start_v1(
-@@ -239,6 +267,7 @@ pub unsafe extern "C" fn relibc_start_v1(
+@@ -233,6 +261,7 @@ pub unsafe extern "C" fn relibc_start_v1(
          if unsafe { crate::platform::logger::init().is_err() } {
              log::error!("Logger has already been initialised");
          }
@@ -150,5 +150,5 @@ index 4cdfdcb1..38d198df 100644
  
      // (It would technically have been equally valid to just allow the option to be set to "1".)
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
