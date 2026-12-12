@@ -1,0 +1,7 @@
+# Experiment mesa-vc4 (#664, test only): Mesa with the vc4 Gallium driver
+# (V3D 2.1, Pi 3 family) and gles-probe, an OpenGL ES test through EGL
+# surfaceless.
+
+[packages]
+mesa = "source"
+gles-probe = "source"
