@@ -13,6 +13,10 @@
 //!   With MIB small (e.g. 1), it checks that the child's writes reach the
 //!   parent (exit code 0) and that fork works at all.
 //!
+//! - `hold MIB`: allocate and touch MIB MiB, then sleep for ever. Another
+//!   process that needs memory next meets the shortage, so a test can see
+//!   which process the kernel ends (redox-rpi out-of-memory victim).
+//!
 //! `-t N` starts N idle threads first: all of them must end with the process.
 //!
 //! The kernel should end the process (SIGKILL, exit status 137 in the shell).
@@ -52,15 +56,20 @@ fn report(total: usize) {
     }
 }
 
-fn touch() {
+fn touch(limit: usize) {
     let mut total = 0;
-    loop {
+    while total < limit {
         let b = block(total);
         for i in (0..BLOCK).step_by(PAGE) {
             unsafe { std::ptr::write_volatile(&mut b[i], 1) };
         }
         total += BLOCK;
         report(total);
+    }
+    println!("oomtest: holding {} MiB", total >> 20);
+    let _ = std::io::stdout().flush();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
     }
 }
 
@@ -132,12 +141,19 @@ fn main() {
                     i += 1;
                 }
             }
+            "hold" => {
+                mode = "hold";
+                if let Some(n) = args.get(i + 1).and_then(|s| s.parse().ok()) {
+                    mib = n;
+                    i += 1;
+                }
+            }
             "-t" => {
                 i += 1;
                 threads = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
             }
             _ => {
-                eprintln!("usage: oomtest [touch|pipe|fork-shared [MIB]] [-t THREADS]");
+                eprintln!("usage: oomtest [touch|pipe|fork-shared [MIB]|hold MIB] [-t THREADS]");
                 std::process::exit(64);
             }
         }
@@ -152,6 +168,7 @@ fn main() {
     match mode {
         "pipe" => pipe(),
         "fork-shared" => fork_shared(mib),
-        _ => touch(),
+        "hold" => touch(mib << 20),
+        _ => touch(usize::MAX),
     }
 }
