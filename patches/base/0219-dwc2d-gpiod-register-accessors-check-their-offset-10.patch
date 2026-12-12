@@ -1,0 +1,154 @@
+From 7c810b71eeb88cd81206f97d4ab2ca90c5efa311 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:04:35 +0000
+Subject: [PATCH] dwc2d, gpiod: register accessors check their offset (#1086)
+
+Dwc2::read/write are pub and took any offset; Gpio's pin methods took
+any pin. Both rested on their callers. Now read/write assert a 4-byte
+aligned offset inside the block that `new` requires mapped (dwc2d:
+REGS_END = PCGCCTL + 4; gpiod: REGS_LEN = 0xa0), so they are sound by
+themselves; the SAFETY comments say so. Gpio's pin methods add a
+debug_assert for pin < PINS (a larger pin stays inside the block).
+
+The check is one compare and a cold branch; with #[inline] it folds
+away for constant offsets. No change for any valid caller.
+---
+ drivers/bcm2835-gpiod/src/gpio.rs | 30 ++++++++++++++++++--------
+ drivers/usb/dwc2d/src/dwc2.rs     | 35 +++++++++++++++++++------------
+ 2 files changed, 43 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
+index ff4f05f..bd7fd13 100644
+--- a/drivers/bcm2835-gpiod/src/gpio.rs
++++ b/drivers/bcm2835-gpiod/src/gpio.rs
+@@ -93,6 +93,11 @@ impl Pull {
+     }
+ }
+ 
++/// Bytes of the register block the driver uses (GPPUDCLK1 at 0x9c is the
++/// last); `new` needs this much mapped, `read` and `write` check
++/// against it (#1086).
++const REGS_LEN: usize = 0xa0;
++
+ pub struct Gpio {
+     regs: *mut u32,
+ }
+@@ -103,39 +108,46 @@ impl Gpio {
+     /// # Safety
+     ///
+     /// `regs` must point at the register block, mapped as device memory
+-    /// for at least 0xa0 bytes, for as long as this value lives.
++    /// for at least REGS_LEN (0xa0) bytes, for as long as this value lives.
+     pub unsafe fn new(regs: *mut u32) -> Self {
+         Self { regs }
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
+-        // SAFETY: `new`'s contract keeps the block mapped; `offset` is a register of this file (the last,
+-        // GPPUDCLK1, at 0x9c) or a bank of a pin below PINS. The pin
+-        // methods trust their caller for that (main checks it, #1086).
+-        // So the access is 4-byte aligned and inside the mapping.
++        assert!(
++            offset < REGS_LEN && offset.is_multiple_of(4),
++            "bcm2835-gpiod: register offset {offset:#x}"
++        );
++        // SAFETY: `new`'s contract keeps the first REGS_LEN bytes mapped,
++        // and the check above keeps `offset` 4-byte aligned and inside them.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
+-        // SAFETY: `new`'s contract keeps the block mapped; `offset` is a register of this file (the last,
+-        // GPPUDCLK1, at 0x9c) or a bank of a pin below PINS. The pin
+-        // methods trust their caller for that (main checks it, #1086).
+-        // So the access is 4-byte aligned and inside the mapping.
++        assert!(
++            offset < REGS_LEN && offset.is_multiple_of(4),
++            "bcm2835-gpiod: register offset {offset:#x}"
++        );
++        // SAFETY: `new`'s contract keeps the first REGS_LEN bytes mapped,
++        // and the check above keeps `offset` 4-byte aligned and inside them.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+     /// Register offset and bit of a pin in a two-register bank (set, clear,
+     /// level, pull clock).
+     fn bank(base: usize, pin: u32) -> (usize, u32) {
++        debug_assert!(pin < PINS, "bcm2835-gpiod: pin {pin}");
+         (base + (pin as usize / 32) * 4, 1 << (pin % 32))
+     }
+ 
+     pub fn mode(&self, pin: u32) -> Mode {
++        debug_assert!(pin < PINS, "bcm2835-gpiod: pin {pin}");
+         let reg = GPFSEL0 + (pin as usize / 10) * 4;
+         Mode::from_code(self.read(reg) >> ((pin % 10) * 3))
+     }
+ 
+     pub fn set_mode(&self, pin: u32, mode: Mode) {
++        debug_assert!(pin < PINS, "bcm2835-gpiod: pin {pin}");
+         let reg = GPFSEL0 + (pin as usize / 10) * 4;
+         let shift = (pin % 10) * 3;
+         let value = self.read(reg) & !(0b111 << shift) | (mode.code() << shift);
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index cfe2033..4730e40 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -62,33 +62,42 @@ pub struct Phase {
+     pub len: usize,
+ }
+ 
++/// End of the registers this driver uses (PCGCCTL is the last); `new`
++/// needs this much mapped, `read` and `write` check against it (#1086).
++const REGS_END: usize = PCGCCTL + 4;
++
+ impl Dwc2 {
+     /// # Safety
+     ///
+     /// `base` must be the address of the controller's registers, mapped as
+-    /// device memory for at least 0xe04 bytes (up to PCGCCTL), for as long
++    /// device memory for at least REGS_END (0xe04) bytes, for as long
+     /// as this value or a clone of it lives.
+     pub unsafe fn new(base: usize) -> Self {
+         Self { base, channels: 1 }
+     }
+ 
++    /// Reads the register at offset `reg`. Panics unless `reg` is a
++    /// 4-byte aligned offset below REGS_END.
++    #[inline]
+     pub fn read(&self, reg: usize) -> u32 {
+-        // SAFETY: `new`'s contract keeps the registers mapped. `reg` is an
+-        // offset from regs.rs: a core or port register (the last, PCGCCTL,
+-        // at 0xe00) or a channel register for ch < channels (at most 16, so
+-        // below 0x700). So the access is 4-byte aligned and inside the
+-        // mapping. Callers are trusted for `reg` (#1086). Only the main
+-        // thread touches the controller.
++        // A constant offset folds the check away; a channel register costs
++        // one compare next to an uncached device access.
++        assert!(reg < REGS_END && reg.is_multiple_of(4), "dwc2d: register offset {reg:#x}");
++        // SAFETY: `new`'s contract keeps the first REGS_END bytes mapped,
++        // and the check above keeps `reg` 4-byte aligned and inside them.
++        // Only the main thread touches the controller.
+         unsafe { read_volatile((self.base + reg) as *const u32) }
+     }
+ 
++    /// Writes the register at offset `reg`. Panics unless `reg` is a
++    /// 4-byte aligned offset below REGS_END.
++    #[inline]
+     pub fn write(&self, reg: usize, value: u32) {
+-        // SAFETY: `new`'s contract keeps the registers mapped. `reg` is an
+-        // offset from regs.rs: a core or port register (the last, PCGCCTL,
+-        // at 0xe00) or a channel register for ch < channels (at most 16, so
+-        // below 0x700). So the access is 4-byte aligned and inside the
+-        // mapping. Callers are trusted for `reg` (#1086). Only the main
+-        // thread touches the controller.
++        // The check costs as in `read`.
++        assert!(reg < REGS_END && reg.is_multiple_of(4), "dwc2d: register offset {reg:#x}");
++        // SAFETY: `new`'s contract keeps the first REGS_END bytes mapped,
++        // and the check above keeps `reg` 4-byte aligned and inside them.
++        // Only the main thread touches the controller.
+         unsafe { write_volatile((self.base + reg) as *mut u32, value) }
+     }
+ 
+-- 
+2.53.0
+
