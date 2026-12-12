@@ -23,6 +23,11 @@ Checks, in this order:
                 parent only default-action signals (SIGWINCH, SIGURG)
                 returns the child with its exit status, never EINTR
                 (compiled with tcc; skip without the experiment tcc)
+  fs-wake       #1123: while a second process writes 100 bytes every
+                0.3 s (redoxfs collects them and sleeps on its flush
+                timer), 40 opens of a file each answer within 500 ms; a
+                lost wakeup would make one wait for the 2 s timer or hang
+                (compiled with tcc; skip without the experiment tcc)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -176,6 +181,24 @@ FS_HEAP_C = (
 )
 FS_HEAP_MAX_KB = 256  # kernel heap growth allowed (with the fix: under 20 KB)
 FS_HEAP_RE = re.compile(r"FS-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+FS_WAKE_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);int fflush(void*);"
+    "unsigned long fwrite(const void*,unsigned long,unsigned long,void*);int printf(const char*,...);"
+    "int fork(void);int usleep(unsigned);void _exit(int);int waitpid(int,int*,int);int unlink(const char*);"
+    "struct tv{long s;long u;};int gettimeofday(struct tv*,void*);"
+    "double now(void){struct tv t;gettimeofday(&t,0);return t.s+t.u/1e6;}"
+    "int main(void){const char*w=\"/tmp/regr-fs-wake-w\";const char*p=\"/tmp/regr-fs-wake-p\";"
+    "void*f=fopen(p,\"w\");if(!f){printf(\"FS-WAKE-FAIL create\\n\");return 1;}fclose(f);"
+    "int c=fork();if(c==0){void*g=fopen(w,\"w\");char b[100];for(int i=0;i<100;i++)b[i]=120;"
+    "for(int i=0;i<20;i++){fwrite(b,1,100,g);fflush(g);usleep(300000);}fclose(g);_exit(0);}"
+    "usleep(200000);double worst=0,sum=0;int n=0;"
+    "for(int i=0;i<40;i++){usleep(50000+(i*37%200)*1000);double a=now();void*h=fopen(p,\"r\");if(h)fclose(h);"
+    "double d=now()-a;sum+=d;if(d>worst)worst=d;n++;}"
+    "int st=0;waitpid(c,&st,0);unlink(w);unlink(p);"
+    "printf(\"FS-WAKE n=%d mean_us=%d worst_us=%d\\n\",n,(int)(sum/n*1e6),(int)(worst*1e6));return 0;}"
+)
+FS_WAKE_MAX_US = 500000  # worst open while redoxfs sleeps on its 2 s flush timer
+FS_WAKE_RE = re.compile(r"FS-WAKE n=(\d+) mean_us=(-?\d+) worst_us=(-?\d+)")
 
 def serial_text(path):
     with open(path, "rb") as f:
@@ -265,6 +288,22 @@ def check_fs_heap(sh, check, tcc):
     ok = n == 20000 and grew <= FS_HEAP_MAX_KB
     check("fs-heap", ok, f"{n} opens and closes on /tmp: kernel heap in use {before} -> {after} KB "
                          f"(+{grew} KB, limit {FS_HEAP_MAX_KB}; #1121)", raw=out)
+
+def check_fs_wake(sh, check, tcc):
+    if not tcc:
+        check("fs-wake", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_WAKE_C}' > /tmp/regr-fs-wake.c; "
+                 "tcc -o /tmp/regr-fs-wake /tmp/regr-fs-wake.c && /tmp/regr-fs-wake", 60)
+    m = next((FS_WAKE_RE.search(l) for l in out if FS_WAKE_RE.search(l)), None)
+    if not m:
+        check("fs-wake", False, "; ".join(out[-3:]) or "no output (redoxfs hung?)", raw=out)
+        return
+    n, mean, worst = (int(x) for x in m.groups())
+    ok = n == 40 and worst <= FS_WAKE_MAX_US
+    check("fs-wake", ok, f"{n} opens while a second process writes every 0.3 s: mean {mean // 1000} ms, "
+                         f"worst {worst // 1000} ms (limit {FS_WAKE_MAX_US // 1000} ms; #1123)", raw=out)
+
 
 # Cases of the kill-time check known to fail now and then, with the issue
 # that fixes them: still printed in the details, but they do not fail the
@@ -755,6 +794,7 @@ def main():
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
             ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
+            ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,

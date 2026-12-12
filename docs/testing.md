@@ -141,6 +141,7 @@ failed: fix it before the row. The checks:
 | signals-stop | #345 | inputd and logd survive SIGSTOP/SIGCONT with the same PIDs; `/scheme/log` still reaches the console |
 | waitpid | #386 | `waitpid` while only default-action signals arrive returns the child, never EINTR (needs the experiment tcc) |
 | fs-heap | #1121 | 20,000 opens and closes of a `/tmp` file leave at most 256 KB more kernel heap in use (`/scheme/sys/memory`); redoxfs once left one kernel event per request (needs the experiment tcc) |
+| fs-wake | #1123 | While a second process writes to a file every 0.3 s, so redoxfs collects writes and sleeps on its flush timer, 40 opens of another file each answer within 500 ms (needs the experiment tcc) |
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
