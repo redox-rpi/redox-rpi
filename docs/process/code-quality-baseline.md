@@ -13,7 +13,7 @@ code.
   shellcheck error and warning was checked by hand and is a false
   positive. Tool crates: 12 clippy warnings, all style. No advisories in
   any `Cargo.lock`.
-- **The risk is in code no analysis reached** (drivers: since 2026-11-11 `scripts/clippy-redox.py`, see below). The drivers we add as base
+- **The risk is in code no analysis reached** (drivers: `scripts/clippy-redox.py` in the nightly since 2026-12, see below). The drivers we add as base
   patches (dwc2d 5 076 added lines, pwmaudiod, sdhcid, sdhostd,
   rpi-firmwared, gpio/i2c/spi) and our kernel and relibc patches run
   clippy nowhere: they build only for the Redox target inside the
@@ -45,22 +45,34 @@ code.
 
 relibc: `relibc.yml` already runs clippy report-only on the mirror.
 
-## Rust: clippy for the Redox target (2026-11-11)
+## Rust: clippy for the Redox target
 
-`scripts/clippy-redox.py` (#272) on our drivers in base, `main` with
-`patches/base` applied, `cargo clippy --target aarch64-unknown-redox
--Zbuild-std` with `clippy::undocumented_unsafe_blocks` (only type-checks,
-22 s on homenodellm). Each crate's own warnings only.
+`scripts/clippy-redox.py` (#272) on the driver crates in
+`config/clippy-redox.txt`: base at `config/upstream.lock` with
+`patches/base`, `cargo clippy --target aarch64-unknown-redox -Zbuild-std`
+with `clippy::undocumented_unsafe_blocks`, deny lints counted as warnings.
+It only type-checks (about 20 s on the build host) and counts each crate's
+own warnings. The nightly runs it before the KPIs: the totals are the
+`clippy_redox` row of the KPI page, the table per crate is in the day's
+report. Report-only. The baseline is `config/clippy-redox-baseline.json`;
+the table shows each crate's change against it.
+
+Baseline, main `d9e60fe1`, 2026-12-12:
 
 | Crate | Warnings | of them undocumented `unsafe` |
 |---|---|---|
 | bcm2835-sdhcid (upstream driver, patched) | 66 | 14 |
-| bcm2835-pwmaudiod | 17 | 16 |
-| dwc2d | 16 | 3 |
-| bcm2835-sdhostd | 9 | 8 |
-| rpi-firmwared | 5 | 4 |
+| bcm2835-audiohwd (was pwmaudiod) | 33 | 26 |
+| dwc2d | 18 | 3 |
+| bcm2835-sdiod | 16 | 9 |
+| bcm2835-sdhostd | 9 | 7 |
+| rpi-firmwared | 5 | 3 |
 | bcm2835-gpiod, -i2cd, -spid | 3 each | 3 each |
-| **total** | **122** | **54** |
+| growfs | 2 | 0 |
+| **total** | **158** | **71** |
+
+The first count (2026-11-11, PR #355, not merged) was 122 and 54 on eight
+crates; sdiod, growfs and audiohwd came later.
 
 Not yet: kernel patches (needs its own target spec), relibc patches
 (`relibc.yml` runs clippy on the mirror) and vc4d.

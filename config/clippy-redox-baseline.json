@@ -1,0 +1,42 @@
+{
+ "bcm2835-audiohwd": {
+  "undocumented_unsafe": 26,
+  "warnings": 33
+ },
+ "bcm2835-gpiod": {
+  "undocumented_unsafe": 3,
+  "warnings": 3
+ },
+ "bcm2835-i2cd": {
+  "undocumented_unsafe": 3,
+  "warnings": 3
+ },
+ "bcm2835-sdhcid": {
+  "undocumented_unsafe": 14,
+  "warnings": 66
+ },
+ "bcm2835-sdhostd": {
+  "undocumented_unsafe": 7,
+  "warnings": 9
+ },
+ "bcm2835-sdiod": {
+  "undocumented_unsafe": 9,
+  "warnings": 16
+ },
+ "bcm2835-spid": {
+  "undocumented_unsafe": 3,
+  "warnings": 3
+ },
+ "dwc2d": {
+  "undocumented_unsafe": 3,
+  "warnings": 18
+ },
+ "growfs": {
+  "undocumented_unsafe": 0,
+  "warnings": 2
+ },
+ "rpi-firmwared": {
+  "undocumented_unsafe": 3,
+  "warnings": 5
+ }
+}

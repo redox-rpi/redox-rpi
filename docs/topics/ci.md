@@ -54,10 +54,9 @@
 ## In progress
 
 - [#272](https://github.com/redox-rpi/redox-rpi/issues/272) clippy for our Redox drivers,
-  report-only: `scripts/clippy-redox.py` (PR
-  [#355](https://github.com/redox-rpi/redox-rpi/pull/355)), and the nightly
-  runs it before the KPIs (PR
-  [#360](https://github.com/redox-rpi/redox-rpi/pull/360)).
+  report-only: `scripts/clippy-redox.py --fetch` in the nightly before the
+  KPIs, per-crate table in the day's report, baseline in
+  `config/clippy-redox-baseline.json` (replaces PRs #355 and #360).
 - [#309](https://github.com/redox-rpi/redox-rpi/issues/309) upstream drift: a patch that
   merges 3-way to nothing (already upstream) stopped the script (PR
   [#879](https://github.com/redox-rpi/redox-rpi/pull/879)).

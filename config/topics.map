@@ -103,6 +103,8 @@ scripts/check-topics.py                 ci
 scripts/pr-order.py                     ci
 scripts/pi-test.py                      ci,quality
 scripts/quality-kpis.py                 quality
+scripts/clippy-redox.py                 quality
+config/clippy-redox*                    quality
 scripts/devsh.py                        ci
 scripts/qemu-*                          ci,quality
 scripts/regression-*                    ci
