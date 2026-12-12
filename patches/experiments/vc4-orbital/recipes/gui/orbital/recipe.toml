@@ -10,6 +10,7 @@ patches = [
     "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
     "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
     "orbital-gl.patch",
+    "0003-gl-fall-back-to-an-OpenGL-ES-2-context.patch",
 ]
 
 [build]

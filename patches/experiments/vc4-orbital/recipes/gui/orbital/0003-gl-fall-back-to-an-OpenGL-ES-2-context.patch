@@ -1,0 +1,29 @@
+diff --git a/src/compositor/gl.rs b/src/compositor/gl.rs
+index bee021e..12e0683 100644
+--- a/src/compositor/gl.rs
++++ b/src/compositor/gl.rs
+@@ -399,10 +399,21 @@ impl Renderer {
+         if unsafe { eglBindAPI(EGL_OPENGL_ES_API) } == 0 {
+             return Err("eglBindAPI".into());
+         }
+-        let attribs = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE];
+-        let ctx = unsafe { eglCreateContext(dpy, ptr::null_mut(), ptr::null_mut(), attribs.as_ptr()) };
++        // OpenGL ES 3 where there is one (V3D 4.2), else 2 (V3D 2.1, Mesa's
++        // vc4 driver, redox-rpi#1113): the shaders are GLSL ES 1.00, and
++        // GL_UNPACK_ROW_LENGTH comes with GL_EXT_unpack_subimage on ES 2.
++        let mut ctx = ptr::null_mut();
++        let mut errors = Vec::new();
++        for major in [3, 2] {
++            let attribs = [EGL_CONTEXT_MAJOR_VERSION, major, EGL_NONE];
++            ctx = unsafe { eglCreateContext(dpy, ptr::null_mut(), ptr::null_mut(), attribs.as_ptr()) };
++            if !ctx.is_null() {
++                break;
++            }
++            errors.push(format!("ES {major}: EGL error {:#x}", unsafe { eglGetError() }));
++        }
+         if ctx.is_null() {
+-            return Err(format!("eglCreateContext: EGL error {:#x}", unsafe { eglGetError() }));
++            return Err(format!("eglCreateContext: {}", errors.join(", ")));
+         }
+         if unsafe { eglMakeCurrent(dpy, ptr::null_mut(), ptr::null_mut(), ctx) } == 0 {
+             return Err("eglMakeCurrent".into());
