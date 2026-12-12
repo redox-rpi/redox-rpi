@@ -162,6 +162,16 @@ build_one() {
             { log "$name: build-uboot.sh failed, see $CLONE/build/build-uboot.log"; result[$name]="failed - ${commit:0:9} ${ref:-stable} u-boot"; return 1; }
     fi
 
+    # German keyboard (#1089): /etc/keymap de in the image. A commit from
+    # before build-image.sh --keymap gets it on the card instead
+    # (make-sdcard.sh --keymap, #36; older ones write KEYMAP=de anyway).
+    local image_keymap=() card_keymap=()
+    if grep -q -- '--keymap)' scripts/build-image.sh; then
+        image_keymap=(--keymap de)
+    elif grep -q -- '--keymap)' scripts/make-sdcard.sh; then
+        card_keymap=(--keymap de)
+    fi
+
     # Network-boot image, then the SD card image with the same options.
     for variant in netboot ${sdcard:+sdcard}; do
         left="$(seconds_left)"
@@ -169,7 +179,7 @@ build_one() {
         log "$name: building $variant of ${ref:-stable} ${commit:0:9} with ${options[*]} (${left}s left)"
         local extra=()
         [ "$variant" = sdcard ] && extra=(--sdcard)
-        timeout --kill-after=120 "$left" scripts/build-image.sh "${extra[@]}" "${options[@]}"
+        timeout --kill-after=120 "$left" scripts/build-image.sh "${extra[@]}" "${image_keymap[@]}" "${options[@]}"
         local rc=$?
         if [ "$rc" -ne 0 ]; then
             local why=build
@@ -206,11 +216,7 @@ build_one() {
         else
             # A whole card (make-sdcard.sh --local), published by the one
             # script for the image server (docs/topics/ci.md, "Image server").
-            # German keyboard (#36). A make-sdcard.sh from before --keymap
-            # writes KEYMAP=de anyway and refuses the option.
-            local keymap=()
-            grep -q -- '--keymap)' scripts/make-sdcard.sh && keymap=(--keymap de)
-            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img "${keymap[@]}" \
+            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img "${card_keymap[@]}" \
                 --family "redox-rpi-visit-$name" --out build/visit-sdcard.img > /dev/null &&
                 "$ROOT/scripts/publish-sdcard.sh" build/visit-sdcard.img --family "redox-rpi-visit-$name" \
                     --manifest "$manifest" --owner "$owner" --visit "$name" --latest ||
