@@ -177,6 +177,7 @@ Wi-Fi or compiler.
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
+| [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
 | [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check |
 | [`sigcont-restart`](../patches/experiments/sigcont-restart/) | P | `tcc` | fix is default; only the check |
 | [`waitpid-signal`](../patches/experiments/waitpid-signal/) | P | `tcc` | fix is default; only the check |
