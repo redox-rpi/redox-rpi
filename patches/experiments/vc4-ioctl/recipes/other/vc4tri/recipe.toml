@@ -5,7 +5,7 @@
 # redox-rpi.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "a866dc3087a0945af8b6e28981dccae23e8066f8"
+rev = "85f9827e6f2bab1bdba44dd09e4e7bde1bf99db0"
 
 [build]
 template = "custom"
