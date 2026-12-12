@@ -1,4 +1,4 @@
-From 00ccdec8ccaad0197c7d6afff1a36cfdd1b3017b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 22:54:47 +0000
 Subject: [PATCH] dlfcn: dlclose keeps the object loaded, as musl does
@@ -15,10 +15,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+), 3 deletions(-)
 
 diff --git a/src/header/dlfcn/mod.rs b/src/header/dlfcn/mod.rs
-index 7968202d..194292db 100644
+index 4c4f1f79..caca53fb 100644
 --- a/src/header/dlfcn/mod.rs
 +++ b/src/header/dlfcn/mod.rs
-@@ -206,9 +206,11 @@ pub unsafe extern "C" fn dlclose(handle: *mut c_void) -> c_int {
+@@ -214,9 +214,11 @@ pub unsafe extern "C" fn dlclose(handle: *mut c_void) -> c_int {
          return -1;
      }
  
@@ -34,5 +34,5 @@ index 7968202d..194292db 100644
  }
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
