@@ -90,6 +90,7 @@ Wi-Fi or compiler.
 | [`pi400`](../patches/experiments/pi400/) | K B | – | first test version on the Pi 400 (BCM2711) |
 | [`pi400-mem`](../patches/experiments/pi400-mem/) | K | – | all RAM on the Pi 4 and 400 |
 | [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
+| [`v3d-vc4`](../patches/experiments/v3d-vc4/) | B P | `pi400` `v3d-power` | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |

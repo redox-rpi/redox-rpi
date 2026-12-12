@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 12 Dec 2026 12:00:00 +0000
+Subject: [PATCH] rpi-firmwared: v3d_power on the BCM2837 too
+
+V3D 2.1 on the Pi 3 family (#664). Linux powers the VideoCore IV 3D block
+through the same firmware domain as on the BCM2711
+(RPI_POWER_DOMAIN_V3D), so /scheme/rpi-firmware/v3d_power now also
+answers on the BCM2837 (processor 2 in the board revision).
+---
+ drivers/rpi-firmwared/src/main.rs | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -35,5 +35,6 @@
+ //! - `/scheme/rpi-firmware/v3d_power`: the firmware's V3D power domain
+-//!   (BCM2711), `on` or `off`; writing switches it, as Linux's
++//!   (BCM2711, and BCM2837 with experiment v3d-vc4), `on` or `off`;
++//!   writing switches it, as Linux's
+ //!   raspberrypi-power does with SET_DOMAIN_STATE before v3d probes.
+ //!   The firmware leaves it off at boot. Other boards do not have this
+ //!   file.
+@@ -261,8 +262,9 @@
+ /// The V3D power domain's state (GET_DOMAIN_STATE); None where the
+-/// firmware does not know the domain (not a BCM2711) or the tag.
++/// firmware does not know the domain (not a BCM2711 or BCM2837) or the tag.
+ fn v3d_power(mbox: &mut Mailbox) -> Option<bool> {
+-    // Only the BCM2711's firmware has a separate V3D domain.
++    // The BCM2711 (processor 3) and the BCM2837 (processor 2, V3D 2.1,
++    // #664); Linux uses RPI_POWER_DOMAIN_V3D on both.
+     let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).ok()?[..] else { return None };
+-    if revision & (1 << 23) == 0 || (revision >> 12) & 0xf != 3 {
++    if revision & (1 << 23) == 0 || !matches!((revision >> 12) & 0xf, 2 | 3) {
+         return None;
+     }
