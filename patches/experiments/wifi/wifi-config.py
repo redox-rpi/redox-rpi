@@ -55,7 +55,9 @@ APPLY_CMD = (
 )
 # At a line start; devsh puts a NUL in front of each line. The echo of the
 # command line has the words after "echo ", so it never matches.
-APPLY_RESULT = re.compile(rb"(?:^|[\n\x00])APPLY (applied|partly|failed)\r?$", re.M)
+# The Pi's console ends this line with "\r\r\n" (Test 968), so any number
+# of carriage returns may come before the line end.
+APPLY_RESULT = re.compile(rb"(?:^|[\n\x00])APPLY (applied|partly|failed)\r*$", re.M)
 
 
 # Key names taken for the network name and the passphrase, compared in
