@@ -117,6 +117,10 @@ maintainer decision 2026-11-10; Pi 3B+ row 205, Zero 2 W row 415 with
   with the kernel) and the `initramfs` (initfs plus the image's RedoxFS
   partition); partition 2 is the data partition. The whole system runs from
   RAM, as with network boot, so the filesystem is at most 256 MiB.
+- Keyboard layout: release cards are US, so `make-sdcard.sh` runs without
+  `--keymap` and `cmdline.txt` has no `KEYMAP=` (maintainer decision
+  2026-12-12, #36). Internal cards (lab, test, homenode, visit) pass
+  `--keymap de`.
 - The card's banner and release files say `direct` (`scripts/fw-direct-boot.sh`);
   the build ID is the release-netboot build's.
 - The `--sdcard` build and the U-Boot card (`make-sdcard.sh --local`) stay

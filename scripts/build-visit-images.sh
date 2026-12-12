@@ -206,7 +206,7 @@ build_one() {
         else
             # A whole card (make-sdcard.sh --local), published by the one
             # script for the image server (docs/topics/ci.md, "Image server").
-            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img \
+            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img --keymap de \
                 --family "redox-rpi-visit-$name" --out build/visit-sdcard.img > /dev/null &&
                 "$ROOT/scripts/publish-sdcard.sh" build/visit-sdcard.img --family "redox-rpi-visit-$name" \
                     --manifest "$manifest" --owner "$owner" --visit "$name" --latest ||
