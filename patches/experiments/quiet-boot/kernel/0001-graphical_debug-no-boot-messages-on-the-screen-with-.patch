@@ -1,4 +1,4 @@
-From feb9b5bd9e8b8fc439dbe002f1181ecaf93dee3a Mon Sep 17 00:00:00 2001
+From 217fd10ce64db12b3b2dca5f96a6dfe4b89db0ca Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 16 Nov 2026 17:33:18 +0000
 Subject: [PATCH] graphical_debug: no boot messages on the screen with QUIET=1
@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 33 insertions(+)
 
 diff --git a/src/devices/graphical_debug/mod.rs b/src/devices/graphical_debug/mod.rs
-index b701c9a8..1cbb6cfb 100644
+index b701c9a..1cbb6cf 100644
 --- a/src/devices/graphical_debug/mod.rs
 +++ b/src/devices/graphical_debug/mod.rs
 @@ -7,6 +7,10 @@ pub mod debug;
@@ -93,13 +93,13 @@ index b701c9a8..1cbb6cfb 100644
      println!("Finished graphical debug");
  }
 diff --git a/src/panic.rs b/src/panic.rs
-index ded62e62..20df5107 100644
+index d3161c9..56df12e 100644
 --- a/src/panic.rs
 +++ b/src/panic.rs
-@@ -34,6 +34,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
- 
+@@ -35,6 +35,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
  #[cfg_attr(test, expect(dead_code))]
  fn panic_handler_inner(info: &PanicInfo) -> ! {
+     crate::devices::serial::SYNC_OUTPUT.store(true, core::sync::atomic::Ordering::Relaxed);
 +    crate::devices::graphical_debug::show_for_panic();
      println!("KERNEL PANIC: {}", info);
  
