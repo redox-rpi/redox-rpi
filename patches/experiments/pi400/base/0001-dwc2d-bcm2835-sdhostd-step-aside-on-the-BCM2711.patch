@@ -1,8 +1,4 @@
-<<<<<<< HEAD
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-=======
-From 40314c197cfaae8437d115150870b2126118f75b Mon Sep 17 00:00:00 2001
->>>>>>> origin/relibc-bump-790
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 15:57:54 +0000
 Subject: [PATCH] dwc2d, bcm2835-sdhostd: step aside on the BCM2711
@@ -21,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 16 insertions(+)
 
 diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
-index 7725b894..eee71a2c 100644
+index 1e0ad7e9..dd2aab11 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/main.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
 @@ -130,6 +130,15 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
@@ -41,17 +37,10 @@ index 7725b894..eee71a2c 100644
      println!("bcm2835-sdhostd: controller at 0x{phys:08x}");
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-<<<<<<< HEAD
-index be340f57..c43a7a2b 100644
---- a/drivers/usb/dwc2d/src/main.rs
-+++ b/drivers/usb/dwc2d/src/main.rs
-@@ -536,6 +536,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-=======
-index 53e30576..cbcace3f 100644
+index 6c7ce34c..74ad118b 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -537,6 +537,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
->>>>>>> origin/relibc-bump-790
      common::init();
  
      let dtb = get_dtb();
