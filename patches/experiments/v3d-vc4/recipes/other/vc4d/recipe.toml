@@ -5,7 +5,7 @@
 # with this one until the pins meet.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "a44ed6e264c99555b174ec0edc5354c49fb89d73"
+rev = "b00b3792c2b79874ac6b6e8eafb31e62ec8c4f66"
 
 [build]
 template = "cargo"
