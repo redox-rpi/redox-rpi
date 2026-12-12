@@ -20,7 +20,7 @@ new scheme takes the name. Both cases are logged.
  1 file changed, 15 insertions(+), 2 deletions(-)
 
 diff --git a/bootstrap/src/initnsmgr.rs b/bootstrap/src/initnsmgr.rs
-index 707b896d..24abf60c 100644
+index 707b896d..93b316df 100644
 --- a/bootstrap/src/initnsmgr.rs
 +++ b/bootstrap/src/initnsmgr.rs
 @@ -81,8 +81,21 @@ struct SchemeRegister {
@@ -32,10 +32,10 @@ index 707b896d..24abf60c 100644
 +        if let Some(old) = ns.schemes.get(&self.scheme_name) {
 +            // A scheme whose process ended keeps its name: nothing tells the
 +            // namespace manager. The kernel then answers calls through the old
-+            // capability with ENODEV. For F_GETFD it looks the scheme up without
-+            // sending it a request, so a live scheme is not asked anything. (The
-+            // raw syscall: redox-rt answers F_GETFD from its own table.)
-+            match syscall::fcntl(old.as_raw_fd(), syscall::F_GETFD, 0) {
++            // capability with ENODEV. For F_GET_SCHEMEID it looks the scheme up
++            // without sending it a request, so a live scheme is not asked
++            // anything.
++            match syscall::fcntl(old.as_raw_fd(), syscall::F_GET_SCHEMEID, 0) {
 +                Err(err) if err.errno == ENODEV => {
 +                    log::warn!("nsmgr: scheme {} ended, registering it again", self.scheme_name);
 +                }

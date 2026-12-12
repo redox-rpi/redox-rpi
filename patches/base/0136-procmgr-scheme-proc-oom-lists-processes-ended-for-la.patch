@@ -21,11 +21,11 @@ it with a read-only file.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- bootstrap/src/procmgr.rs | 159 +++++++++++++++++++++++++++++++++++++--
- 1 file changed, 153 insertions(+), 6 deletions(-)
+ bootstrap/src/procmgr.rs | 161 +++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 155 insertions(+), 6 deletions(-)
 
 diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
-index 1bb60500..6b67acaa 100644
+index 1bb60500..82ab8e51 100644
 --- a/bootstrap/src/procmgr.rs
 +++ b/bootstrap/src/procmgr.rs
 @@ -36,6 +36,12 @@ use syscall::{
@@ -41,24 +41,26 @@ index 1bb60500..6b67acaa 100644
  mod crashdump;
  
  #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-@@ -78,6 +84,16 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
+@@ -78,6 +84,18 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
      let mut new_awoken = VecDeque::new();
  
      'outer: loop {
 +        // Read events for `oom` handles after an out of memory kill.
 +        for id in core::mem::take(&mut scheme.oom_fevents) {
-+            let resp = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
-+            while let Err(err) = socket.write_response(resp, SignalBehavior::Interrupt) {
-+                if err.errno != EINTR {
-+                    log::error!("failed to post oom event: {err}");
-+                    break;
++            loop {
++                let resp = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
++                match socket.write_response(resp, SignalBehavior::Interrupt) {
++                    Err(err) if err.errno == EINTR => continue,
++                    Err(err) => log::error!("failed to post oom event: {err}"),
++                    Ok(_) => {}
 +                }
++                break;
 +            }
 +        }
          log::trace!("AWOKEN {awoken:#?}");
          while !awoken.is_empty() || !new_awoken.is_empty() {
              awoken.append(&mut new_awoken);
-@@ -136,14 +152,21 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
+@@ -136,14 +154,21 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
              };
              let thread = thread_rc.borrow();
              let pid = thread.pid;
@@ -82,7 +84,7 @@ index 1bb60500..6b67acaa 100644
  
              let status = if sts_buf.status == ContextStatus::Dead as usize {
                  // dont-care, already called explicit exit()
-@@ -168,6 +191,14 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
+@@ -168,6 +193,14 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
              scheme.thread_lookup.remove(&event.data);
              proc.threads.retain(|rc| !Rc::ptr_eq(rc, &thread_rc));
  
@@ -97,7 +99,7 @@ index 1bb60500..6b67acaa 100644
              if matches!(proc.status, ProcessStatus::Exiting { .. }) {
                  log::trace!("WAKING UP {}", proc.awaiting_threads_term.len(),);
                  awoken.extend(proc.awaiting_threads_term.drain(..)); // TODO(opt)
-@@ -212,6 +243,24 @@ fn handle_scheme<'a>(
+@@ -212,6 +245,24 @@ fn handle_scheme<'a>(
                      op,
                  )),
                  Op::Dup(op) => Ready(Response::open_dup_like(scheme.on_dup(op.fd, op.buf()), op)),
@@ -122,7 +124,7 @@ index 1bb60500..6b67acaa 100644
                  Op::Read(mut op) => Ready(Response::new(
                      scheme.on_read(op.fd, op.offset, op.buf()),
                      op,
-@@ -244,6 +293,40 @@ fn handle_scheme<'a>(
+@@ -244,6 +295,40 @@ fn handle_scheme<'a>(
                          Response::ready_err(EOPNOTSUPP, req)
                      }
                  }
@@ -163,7 +165,7 @@ index 1bb60500..6b67acaa 100644
                  Op::Fstat(mut op) => {
                      if let Handle::Ps(b) = &scheme.handles[op.fd] {
                          op.buf().st_size = b.len() as _;
-@@ -495,6 +578,13 @@ struct ProcScheme<'a> {
+@@ -495,6 +580,13 @@ struct ProcScheme<'a> {
  
      queue: &'a RawEventQueue,
      auth: FdGuard,
@@ -177,7 +179,7 @@ index 1bb60500..6b67acaa 100644
  }
  #[derive(Debug, Default)]
  struct Pgrp {
-@@ -544,6 +634,10 @@ enum Handle {
+@@ -544,6 +636,10 @@ enum Handle {
  
      // A handle that grants the holder the capability to open process scheme resource.
      SchemeRoot,
@@ -188,7 +190,7 @@ index 1bb60500..6b67acaa 100644
  }
  
  #[derive(Clone, Copy, Debug)]
-@@ -598,6 +692,10 @@ impl<'a> ProcScheme<'a> {
+@@ -598,6 +694,10 @@ impl<'a> ProcScheme<'a> {
              next_internal_id: 1,
              queue,
              auth,
@@ -199,7 +201,7 @@ index 1bb60500..6b67acaa 100644
          }
      }
      fn new_id(&mut self) -> ProcessId {
-@@ -908,6 +1006,14 @@ impl<'a> ProcScheme<'a> {
+@@ -908,6 +1008,14 @@ impl<'a> ProcScheme<'a> {
                              flags: NewFdFlags::POSITIONED,
                          })
                      }
@@ -214,7 +216,7 @@ index 1bb60500..6b67acaa 100644
                      "proc-creds-capability" => {
                          if ctx.uid != 0 {
                              return Err(Error::new(EACCES));
-@@ -1033,9 +1139,11 @@ impl<'a> ProcScheme<'a> {
+@@ -1033,9 +1141,11 @@ impl<'a> ProcScheme<'a> {
                  *dst_buf = (pid.0).to_ne_bytes();
                  Ok(dst_buf.len())
              }
@@ -229,7 +231,7 @@ index 1bb60500..6b67acaa 100644
          }
      }
      fn on_dup(&mut self, old_id: usize, buf: &[u8]) -> Result<OpenResult> {
-@@ -1092,6 +1200,7 @@ impl<'a> ProcScheme<'a> {
+@@ -1092,6 +1202,7 @@ impl<'a> ProcScheme<'a> {
              }
              Handle::Init
              | Handle::Ps(_)
@@ -237,7 +239,7 @@ index 1bb60500..6b67acaa 100644
              | Handle::ProcCredsCapability
              | Handle::SchemeRoot
              | Handle::ProcObj(_)
-@@ -1389,7 +1498,7 @@ impl<'a> ProcScheme<'a> {
+@@ -1389,7 +1500,7 @@ impl<'a> ProcScheme<'a> {
                      }
                  }
              }
@@ -246,7 +248,7 @@ index 1bb60500..6b67acaa 100644
              Handle::ProcCredsCapability => {
                  let Some(verb) = ProcCall::try_from_raw(metadata[0] as usize) else {
                      log::trace!("Invalid proc call: {metadata:?}");
-@@ -2013,6 +2122,43 @@ impl<'a> ProcScheme<'a> {
+@@ -2013,6 +2124,43 @@ impl<'a> ProcScheme<'a> {
              procs: &self.processes,
          }
      }
@@ -290,7 +292,7 @@ index 1bb60500..6b67acaa 100644
      fn work_on(
          &mut self,
          mut state_entry: OccupiedEntry<VirtualId, PendingState, DefaultHashBuilder>,
-@@ -2862,6 +3008,7 @@ impl<'a> ProcScheme<'a> {
+@@ -2862,6 +3010,7 @@ impl<'a> ProcScheme<'a> {
          Ok(())
      }
      fn on_close(&mut self, id: usize) {
