@@ -10,8 +10,10 @@ the later daemon with validated jobs is on #664.
 
 V3D gets its power as in mainline Linux on the BCM2835 family
 (`bcm2835-power`: `PM_GRAFX`, the V3D reset, the async bridges), not
-through the firmware's V3D power domain. Pi test 966 showed that switching
-the firmware's domain on blocks the `PM_GRAFX` power-up on the BCM2837.
+through the firmware's V3D power domain. During the power-up the V3D
+clock runs from the 19.2 MHz crystal: at the firmware's turbo V3D clock
+(about 60 s after boot, and whenever the ARM clock is at its maximum)
+`PM_GRAFX` never reports power (Pi tests 969 to 971).
 
 Nothing starts at boot. As root:
 
