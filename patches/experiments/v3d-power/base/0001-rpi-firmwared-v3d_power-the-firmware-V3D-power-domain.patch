@@ -1,4 +1,4 @@
-From a2322046815d730973d7e35321392fe1be968905 Mon Sep 17 00:00:00 2001
+From 6432a7030f8657fd2ee6dede0449a8bdfe772c65 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 18:00:00 +0000
 Subject: [PATCH] rpi-firmwared: v3d_power, the firmware V3D power domain
@@ -14,7 +14,7 @@ switches the domain when on or off is written. Only on BCM2711 boards.
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index bdbd6ac..1d7a65c 100644
+index 61268de..d544e00 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,6 +32,11 @@
@@ -71,8 +71,8 @@ index bdbd6ac..1d7a65c 100644
              _ => Err(Error::new(EROFS)),
          }
      }
-@@ -237,6 +258,20 @@ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
-     (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(129)
+@@ -243,6 +264,20 @@ fn wifi_power_pin(revision: u32) -> Option<u32> {
+     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(129)
  }
  
 +/// The V3D power domain's state (GET_DOMAIN_STATE); None where the
