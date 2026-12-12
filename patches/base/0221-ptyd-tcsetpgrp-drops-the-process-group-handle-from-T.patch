@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 19:25:07 +0100
+Subject: [PATCH] ptyd: tcsetpgrp drops the process group handle from TIOCSCTTY
+ (redox-rpi #790)
+
+relibc's TIOCSCTTY hands ptyd the process group of a helper process
+that exits right away, and ptyd sent VINTR, VQUIT and VSUSP signals to
+that handle in preference to the group tcsetpgrp set. So Ctrl-C in an
+ssh session never reached the foreground command. A tcsetpgrp now
+drops the handle, so the signals go to the group it names.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ptyd/src/pgrp.rs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/ptyd/src/pgrp.rs b/ptyd/src/pgrp.rs
+index d0a9a06c..22effada 100644
+--- a/ptyd/src/pgrp.rs
++++ b/ptyd/src/pgrp.rs
+@@ -68,6 +68,12 @@ impl Resource for PtyPgrp {
+                     .ok_or(Error::new(EBADF))?,
+             );
+             pty.pgrp = new_pgrp as usize;
++            // tcsetpgrp() moves the foreground group. A handle from
++            // TIOCSCTTY names the group from before (relibc passes the
++            // group of a helper process that has already exited), and
++            // signals for VINTR/VQUIT/VSUSP go to the handle first: drop it,
++            // so they reach the new group (redox-rpi #790).
++            pty.pgrp_handle = None;
+ 
+             Ok(4)
+         } else {
+-- 
+2.54.0 (Apple Git-157)
+
