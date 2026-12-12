@@ -1,4 +1,4 @@
-From fb15c7ebcc88d02acd2358f903671c8aa2df2416 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 07:56:22 +0000
 Subject: [PATCH] cpu_stats: keep CPU times in nanoseconds
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 16 insertions(+), 14 deletions(-)
 
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 84013be8..fdd70385 100644
+index 8a0ee27f..f6823189 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -459,8 +459,7 @@ fn schedule(
+@@ -457,8 +457,7 @@ fn schedule(
      // Update per-cpu times
      let percpu_nanos =
          schedule_time.saturating_sub(percpu.switch_internals.schedule_time.get()) as u64;
@@ -29,9 +29,9 @@ index 84013be8..fdd70385 100644
 +    let was_idle = percpu.stats.add_time(percpu_nanos) == CpuState::Idle as u8;
      percpu.switch_internals.schedule_time.set(schedule_time);
  
-     let Some((mut next_sched_context, next_address_space)) = select_next_context(
+     let (mut next_sched_context, next_address_space, already_current) = match select_next_context(
 diff --git a/src/cpu_stats.rs b/src/cpu_stats.rs
-index aa02fd46..bed5a8d9 100644
+index e8777c20..c8b1a0ec 100644
 --- a/src/cpu_stats.rs
 +++ b/src/cpu_stats.rs
 @@ -27,13 +27,13 @@ pub enum CpuState {
@@ -70,7 +70,7 @@ index aa02fd46..bed5a8d9 100644
      pub idle: u64,
      /// Number of times the CPU handled an interrupt
      pub irq: u64,
-@@ -148,13 +148,16 @@ impl fmt::Display for CpuStatsData {
+@@ -158,13 +158,16 @@ impl fmt::Display for CpuStatsData {
      }
  }
  
@@ -92,5 +92,5 @@ index aa02fd46..bed5a8d9 100644
              context_switches: val.context_switches.load(Ordering::Relaxed),
              syscall_switches: val.syscall_switches.load(Ordering::Relaxed),
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

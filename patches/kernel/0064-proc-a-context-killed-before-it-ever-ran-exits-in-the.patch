@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 1b817110..7f9acf7f 100644
+index 179a9714..6efd4411 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -309,7 +309,20 @@ impl ProcScheme {
+@@ -310,7 +310,20 @@ impl ProcScheme {
                  }
              },
              OpenTy::Auth => {
@@ -47,5 +47,5 @@ index 1b817110..7f9acf7f 100644
                      "new-context" => {
                          let id = NonZeroUsize::new(NEXT_ID.fetch_add(1, Ordering::Relaxed))
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

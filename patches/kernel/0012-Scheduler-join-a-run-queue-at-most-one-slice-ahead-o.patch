@@ -1,4 +1,6 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 00:35:50 +0000
 Subject: [PATCH] Scheduler: join a run queue at most one slice ahead of its v
 
 Each CPU has its own virtual time v, and they drift far apart. A woken
@@ -9,10 +11,14 @@ until they wrapped past u64::MAX, and a runnable context was never picked.
 On wakeup and when stolen, clamp vtime to at most one slice ahead of the
 queue v.
 ---
-diff -ruN a/src/context/switch.rs b/src/context/switch.rs
---- a/src/context/switch.rs	2026-11-01 09:07:01.512266225 +0000
-+++ b/src/context/switch.rs	2026-11-01 09:07:01.521063630 +0000
-@@ -397,6 +397,14 @@
+ src/context/switch.rs | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 044e4667..8a0ee27f 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -396,6 +396,14 @@ fn schedule(
                  let weight = SCHED_PRIO_TO_WEIGHT[guard.prio] as u64;
                  let scaled_slice = (BASE_SLICE_TICKS as u128 * SCALE) / weight as u128;
  
@@ -27,9 +33,9 @@ diff -ruN a/src/context/switch.rs b/src/context/switch.rs
                  if !guard.is_active {
                      guard.is_active = true;
                      run_queue.total_weight += weight;
-@@ -870,6 +878,15 @@
-                     let scaled_slice = guard.rem_slice / weight;
+@@ -912,6 +920,15 @@ fn select_next_context(
                      guard.vd = guard.vtime.saturating_add(scaled_slice);
+                     contexts_data.total_weight = contexts_data.total_weight.saturating_add(weight);
  
 +                    // As on wakeup: join at most one slice ahead of this queue's v.
 +                    let max_vtime = contexts_data
@@ -41,5 +47,8 @@ diff -ruN a/src/context/switch.rs b/src/context/switch.rs
 +                    }
 +
                      if final_winner.is_none() && !prev_runnable {
-                         final_winner = Some((guard, addr_space));
+                         final_winner = NextContextResult::Other(guard, addr_space);
                      } else {
+-- 
+2.54.0 (Apple Git-157)
+

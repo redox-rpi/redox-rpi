@@ -1,8 +1,7 @@
-From f77436fe7107d134cbdf03fc19838ad02278106c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 27 Oct 2026 09:28:06 +0100
-Subject: [PATCH 5/6] irq: keep reservations apart from the lines an irq chip
- has
+Subject: [PATCH] irq: keep reservations apart from the lines an irq chip has
 
 All aarch64 irq chips set `used` for each of their lines at init, and
 the irq scheme read the same flag as "reserved", so opening any line
@@ -15,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/dtb/irqchip.rs b/src/dtb/irqchip.rs
-index b320d1f..f591df3 100644
+index b320d1f6..f591df3b 100644
 --- a/src/dtb/irqchip.rs
 +++ b/src/dtb/irqchip.rs
 @@ -81,7 +81,8 @@ pub struct IrqDescItem {

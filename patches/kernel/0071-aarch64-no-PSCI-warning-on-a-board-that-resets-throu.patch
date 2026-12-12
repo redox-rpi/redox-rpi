@@ -9,7 +9,7 @@ Subject: [PATCH] aarch64: no PSCI warning on a board that resets through the
  1 file changed, 11 insertions(+), 1 deletion(-)
 
 diff --git a/src/arch/aarch64/device/psci.rs b/src/arch/aarch64/device/psci.rs
-index d5c2094..3da38b5 100644
+index d5c20947..3da38b50 100644
 --- a/src/arch/aarch64/device/psci.rs
 +++ b/src/arch/aarch64/device/psci.rs
 @@ -101,7 +101,17 @@ fn initialize_conduit(conduit: Conduit, source: &str) {
@@ -32,5 +32,5 @@ index d5c2094..3da38b5 100644
      };
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

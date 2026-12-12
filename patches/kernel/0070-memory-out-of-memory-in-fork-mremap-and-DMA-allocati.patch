@@ -1,4 +1,4 @@
-From adbb89dec6a32731b52c6a9367fa584a33e4477f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <noreply@anthropic.com>
 Date: Tue, 24 Nov 2026 15:33:42 +0000
 Subject: [PATCH] memory: out of memory in fork, mremap and DMA allocation is
@@ -45,10 +45,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 115 insertions(+), 31 deletions(-)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index b99f589d..86dc650f 100644
+index 5dae6d36..1b058527 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -488,7 +488,7 @@ impl AddrSpaceWrapper {
+@@ -645,7 +645,7 @@ impl AddrSpace {
              let dst_grant_base = dst_base.next_by(middle.base.offset_from(src_span.base));
              let middle_span = middle.span();
  
@@ -57,7 +57,7 @@ index b99f589d..86dc650f 100644
                  Some((_, other_mapper, other_flusher)) => middle.transfer(
                      dst_grant_base,
                      page_flags(new_flags),
-@@ -496,7 +496,7 @@ impl AddrSpaceWrapper {
+@@ -653,7 +653,7 @@ impl AddrSpace {
                      Some(&mut dst.table.utable),
                      other_flusher,
                      &mut dst_flusher,
@@ -66,7 +66,7 @@ index b99f589d..86dc650f 100644
                  None => middle.transfer(
                      dst_grant_base,
                      page_flags(new_flags),
-@@ -504,8 +504,20 @@ impl AddrSpaceWrapper {
+@@ -661,8 +661,20 @@ impl AddrSpace {
                      None,
                      &mut dst_flusher,
                      &mut NopFlusher,
@@ -89,7 +89,7 @@ index b99f589d..86dc650f 100644
  
              prev_grant_end = middle_span.base.next_by(middle_span.count);
              let pages_advanced = prev_grant_end.offset_from(remaining_src_span.base);
-@@ -1373,18 +1385,34 @@ impl Grant {
+@@ -1520,18 +1532,34 @@ impl Grant {
              clean_and_invalidate_dcache(base, span.count);
          }
  
@@ -131,7 +131,7 @@ index b99f589d..86dc650f 100644
                  result.ignore();
  
                  flusher.queue(frame, None, TlbShootdownActions::NEW_MAPPING);
-@@ -1796,8 +1824,15 @@ impl Grant {
+@@ -1904,8 +1932,15 @@ impl Grant {
              CopyMappingsMode::Borrowed => (true, RefKind::Shared),
          };
  
@@ -147,7 +147,7 @@ index b99f589d..86dc650f 100644
              let src_page = src_base.next_by(page_idx);
              let dst_page = dst_base.next_by(page_idx).start_address();
  
-@@ -1827,12 +1862,12 @@ impl Grant {
+@@ -1935,12 +1970,12 @@ impl Grant {
                          // TODO: Omit the unnecessary subsequent add_ref call.
                          let must_be_zero = true;
                          let new_frame =
@@ -166,7 +166,7 @@ index b99f589d..86dc650f 100644
                          };
                          unsafe {
                              src_flush.ignore();
-@@ -1914,7 +1949,9 @@ impl Grant {
+@@ -2022,7 +2057,9 @@ impl Grant {
                      0,
                  )
              }) else {
@@ -177,7 +177,7 @@ index b99f589d..86dc650f 100644
              };
              unsafe {
                  map_result.ignore();
-@@ -1922,6 +1959,20 @@ impl Grant {
+@@ -2030,6 +2067,20 @@ impl Grant {
  
              dst_flusher.queue(src_frame, None, TlbShootdownActions::NEW_MAPPING);
          }
@@ -198,7 +198,7 @@ index b99f589d..86dc650f 100644
  
          Ok(Grant {
              base: dst_base,
-@@ -1950,13 +2001,58 @@ impl Grant {
+@@ -2058,13 +2109,58 @@ impl Grant {
          mut dst_mapper: Option<&mut PageMapper>,
          src_flusher: &mut Flusher,
          dst_flusher: &mut impl GenericFlusher,
@@ -258,7 +258,7 @@ index b99f589d..86dc650f 100644
              let Some((phys, lvl, _flags, flush)) =
                  (unsafe { src_mapper.unmap_phys(src_page.start_address()) })
              else {
-@@ -1969,18 +2065,6 @@ impl Grant {
+@@ -2077,18 +2173,6 @@ impl Grant {
              debug_assert_eq!(lvl, 0, "no userspace pages have huge mappings");
  
              src_flusher.queue(Frame::containing(phys), None, TlbShootdownActions::MOVE);
@@ -278,5 +278,5 @@ index b99f589d..86dc650f 100644
                  Frame::containing(phys),
                  None,
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

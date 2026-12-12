@@ -45,7 +45,7 @@ index f17ef4ab..4823739e 100644
  
  unsafe impl GlobalAlloc for Allocator {
 diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
-index 65d09bdd..d638be2c 100644
+index bf9d58d2..4bc9e344 100644
 --- a/src/scheme/sys/context.rs
 +++ b/src/scheme/sys/context.rs
 @@ -5,11 +5,76 @@ use alloc::{
@@ -202,9 +202,9 @@ index 65d09bdd..d638be2c 100644
              rows.push((
 @@ -138,6 +200,7 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
                  sch_time_string,
-                 format_bytes(priv_memory),
-                 format_bytes(shared_memory),
-+                format_bytes(virt_memory),
+                 super::format_bytes(priv_memory),
+                 super::format_bytes(shared_memory),
++                super::format_bytes(virt_memory),
                  name,
              ));
          }
@@ -312,7 +312,7 @@ index 00000000..6105f579
 +    Ok(text.into_bytes())
 +}
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
-index f4c0dba6..d16049cc 100644
+index 0c86c5f4..f29cc056 100644
 --- a/src/scheme/sys/mod.rs
 +++ b/src/scheme/sys/mod.rs
 @@ -33,6 +33,7 @@ mod fdstat;
@@ -320,17 +320,17 @@ index f4c0dba6..d16049cc 100644
  mod irq;
  mod log;
 +mod memory;
+ mod memstat;
  #[cfg(all(feature = "numa", target_arch = "x86_64"))]
  mod numa;
- mod stat;
-@@ -78,6 +79,7 @@ const FILES: &[(&str, Kind)] = &[
+@@ -79,6 +80,7 @@ const FILES: &[(&str, Kind)] = &[
      ("iostat", Rd(iostat::resource)),
      ("irq", Rd(irq::resource)),
      ("log", Rd(log::resource)),
 +    ("memory", Rd(memory::resource)),
+     ("memstat", Rd(memstat::resource)),
      #[cfg(all(feature = "numa", target_arch = "x86_64"))]
      ("numa", Rd(numa::resource)),
-     ("syscall", Rd(syscall::resource)),
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

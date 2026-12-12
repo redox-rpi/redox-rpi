@@ -1,0 +1,598 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 02:03:45 +0100
+Subject: [PATCH] Keep the old file syscalls until userland moves (redox-rpi
+ #790)
+
+Revert of upstream 1a1295b0 ("Replace fstat, flink, frename, and
+unlinkat with std_fs_call, and dup2 with FileTableVerb"). That commit
+removed SYS_DUP2, SYS_FSTAT, SYS_FLINK, SYS_FRENAME and SYS_UNLINKAT.
+Our pinned base still links bootstrap and other programs against an
+older redox-rt that calls SYS_DUP2: without them bootstrap panics with
+"failed to populate fds: Function not implemented" before init.
+
+std_fs_call stays, so programs built against the newer relibc work too.
+Drop this patch when base and its redox-rt move past 1a1295b0's
+counterpart in relibc (38862a5e).
+---
+ Cargo.lock            |   2 +-
+ src/scheme/mod.rs     |  10 +++
+ src/scheme/user.rs    |  31 ++++++++
+ src/syscall/debug.rs  |  52 ++++++++++++-
+ src/syscall/fs.rs     | 168 ++++++++++++++++++++++++++++++++++++++++--
+ src/syscall/mod.rs    |  10 +++
+ syscall/Cargo.toml    |   2 +-
+ syscall/src/call.rs   |  36 ++++++++-
+ syscall/src/flag.rs   |   3 +
+ syscall/src/number.rs |   5 ++
+ 10 files changed, 307 insertions(+), 12 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index a8acd502..a2092887 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -283,7 +283,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "redox_syscall"
+-version = "0.10.0"
++version = "0.9.6"
+ dependencies = [
+  "bitflags 2.9.1",
+  "loom",
+diff --git a/src/scheme/mod.rs b/src/scheme/mod.rs
+index e646affb..53931645 100644
+--- a/src/scheme/mod.rs
++++ b/src/scheme/mod.rs
+@@ -758,6 +758,16 @@ pub trait KernelScheme: Send + Sync + 'static {
+     ) -> Result<usize> {
+         Ok(0)
+     }
++    fn unlinkat(
++        &self,
++        file: usize,
++        path: &str,
++        flags: usize,
++        ctx: CallerCtx,
++        token: &mut CleanLockToken,
++    ) -> Result<()> {
++        Err(Error::new(ENOENT))
++    }
+     fn close(&self, id: usize, token: &mut CleanLockToken) -> Result<()> {
+         Ok(())
+     }
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index a1dcd131..b7822b78 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -1507,6 +1507,36 @@ impl KernelScheme for UserScheme {
+         }
+     }
+ 
++    fn unlinkat(
++        &self,
++        file: usize,
++        path: &str,
++        flags: usize,
++        ctx: CallerCtx,
++        token: &mut CleanLockToken,
++    ) -> Result<()> {
++        let mut address = self.inner.copy_and_capture_tail(path.as_bytes(), token)?;
++        match self.inner.call(
++            ctx,
++            Vec::new(),
++            Opcode::UnlinkAt,
++            [file, address.base(), address.len(), flags],
++            address.span(),
++            token,
++            DEF_ALLOW_DIRECT_SWITCH,
++        ) {
++            Ok(res) => {
++                address.release(token)?;
++                res.into_regular()
++            }
++            Err(e) => {
++                let _ = address.release(token);
++                Err(e)
++            }
++        }?;
++        Ok(())
++    }
++
+     fn fsize(&self, file: usize, token: &mut CleanLockToken) -> Result<u64> {
+         let ctx = { context::current().read(token.token()).caller_ctx() };
+         self.inner
+@@ -1980,6 +2010,7 @@ impl KernelScheme for UserScheme {
+             )
+         }
+     }
++
+     fn kfdwrite(
+         &self,
+         number: usize,
+diff --git a/src/syscall/debug.rs b/src/syscall/debug.rs
+index 5709eeeb..7341d6e9 100644
+--- a/src/syscall/debug.rs
++++ b/src/syscall/debug.rs
+@@ -3,7 +3,7 @@ use core::{ascii, fmt::Debug};
+ 
+ use super::{
+     copy_path_to_buf,
+-    data::{Map, TimeSpec},
++    data::{Map, Stat, TimeSpec},
+     flag::*,
+     number::*,
+     usercopy::UserSlice,
+@@ -54,6 +54,14 @@ pub fn format_call(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g
+             d & O_FCNTL_MASK,
+             f
+         ),
++        SYS_UNLINKAT => format!(
++            "unlinkat({} {:?}, {:#0x}, {}, {})",
++            b,
++            debug_path(c, d).as_ref().map(|p| ByteStr(p.as_bytes())),
++            e,
++            f,
++            g,
++        ),
+         SYS_CLOSE => format!("close({})", b),
+         SYS_DUP_INTO => format!(
+             "dup_into({}, {:?}, out: {})",
+@@ -61,6 +69,12 @@ pub fn format_call(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g
+             debug_buf(c, d).as_ref().map(|b| ByteStr(b)),
+             e,
+         ),
++        SYS_DUP2 => format!(
++            "dup2({}, {}, {:?})",
++            b,
++            c,
++            debug_buf(d, e).as_ref().map(|b| ByteStr(b)),
++        ),
+         SYS_READ => format!("read({}, {:#X}, {})", b, c, d),
+         SYS_READ2 => format!(
+             "read2({}, {:#X}, {}, {}, {:?})",
+@@ -96,6 +110,9 @@ pub fn format_call(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g
+             "fcntl({}, {} ({}), {:#X})",
+             b,
+             match c {
++                F_DUPFD => "F_DUPFD",
++                F_GETFD => "F_GETFD",
++                F_SETFD => "F_SETFD",
+                 F_SETFL => "F_SETFL",
+                 F_GETFL => "F_GETFL",
+                 F_GET_SCHEMEID => "F_GET_SCHEMEID",
+@@ -110,7 +127,14 @@ pub fn format_call(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g
+             UserSlice::ro(c, d).and_then(|buf| unsafe { buf.read_exact::<Map>() }),
+         ),
+         SYS_FUNMAP => format!("funmap({:#X}, {:#X})", b, c,),
++        SYS_FLINK => format!("flink({}, {:?})", b, debug_path(c, d),),
+         SYS_FPATH => format!("fpath({}, {:#X}, {})", b, c, d),
++        SYS_FRENAME => format!("frename({}, {:?})", b, debug_path(c, d),),
++        SYS_FSTAT => format!(
++            "fstat({}, {:?})",
++            b,
++            UserSlice::ro(c, d).and_then(|buf| unsafe { buf.read_exact::<Stat>() }),
++        ),
+         SYS_FSYNC => format!("fsync({})", b),
+         SYS_CALL => {
+             let flags = CallFlags::from_bits_retain(e & !0xff);
+@@ -144,8 +168,30 @@ pub fn format_call(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g
+             };
+ 
+             format!(
+-                "std_fs_call({:?}, {fds}, {c:x}+{d}, {:?}, {:0x?})",
+-                StdFsCallKind::try_from_raw(kind as u8),
++                "std_fs_call({}, {fds}, {c:x}+{d}, {:?}, {:0x?})",
++                match StdFsCallKind::try_from_raw(kind as u8) {
++                    Some(kind) => {
++                        use StdFsCallKind::*;
++                        match kind {
++                            Fchmod => "Fchmod",
++                            Fchown => "Fchown",
++                            Getdents => "Getdents",
++                            Fstat => "Fstat",
++                            Fstatvfs => "Fstatvfs",
++                            Fsync => "Fsync",
++                            Ftruncate => "Ftruncate",
++                            Futimens => "Futimens",
++                            Unlinkat => "Unlinkat",
++                            Relpathat => "Relpathat",
++                            Lock => "Lock",
++                            Unlock => "Unlock",
++                            GetLock => "GetLock",
++                            Frenameat => "Frenameat",
++                            Flinkat => "Flinkat",
++                        }
++                    }
++                    None => "UNKNOWN",
++                },
+                 flags,
+                 // TODO: u64
+                 metadata,
+diff --git a/src/syscall/fs.rs b/src/syscall/fs.rs
+index 6773c106..22bfc375 100644
+--- a/src/syscall/fs.rs
++++ b/src/syscall/fs.rs
+@@ -16,10 +16,10 @@ use crate::{
+     memory::{Page, VirtualAddress, PAGE_SIZE},
+     scheme::{CallerCtx, FileHandle, KernelScheme, OpenResult, StrOrBytes},
+     sync::{CleanLockToken, LockToken, RwLock, L4},
+-    syscall::{error::*, flag::*},
++    syscall::{data::Stat, error::*, flag::*},
+ };
+ 
+-use super::usercopy::{UserSliceRo, UserSliceRw, UserSliceWo};
++use super::usercopy::{UserSlice, UserSliceRo, UserSliceRw, UserSliceWo};
+ 
+ fn with_current_ctx<T>(
+     token: &mut CleanLockToken,
+@@ -126,6 +126,28 @@ pub fn openat_into(
+             .ok_or(Error::new(EEXIST))
+     })
+ }
++/// Unlinkat syscall
++pub fn unlinkat(
++    fh: FileHandle,
++    raw_path: UserSliceRo,
++    flags: usize,
++    token: &mut CleanLockToken,
++) -> Result<()> {
++    let path_buf = copy_path_to_buf(raw_path, PATH_MAX)?;
++
++    let (caller_ctx, number, scheme) = with_current_ctx(token, |context, token| {
++        let caller_ctx = context.caller_ctx();
++        let pipe = context.get_file(fh, token).ok_or(Error::new(EBADF))?;
++        let desc = pipe.description.read(token.token());
++        Ok((caller_ctx, desc.number, desc.scheme_ref.upgrade()?))
++    })?;
++
++    /*
++    let mut path_buf = BorrowedHtBuf::head()?;
++    let path = path_buf.use_for_string(raw_path)?;
++    */
++    scheme.unlinkat(number, &path_buf, flags, caller_ctx, token)
++}
+ 
+ /// Close syscall
+ pub fn close(fd: FileHandle, token: &mut CleanLockToken) -> Result<()> {
+@@ -188,6 +210,51 @@ pub fn dup_into(
+     })
+ }
+ 
++/// Duplicate file descriptor, replacing another
++pub fn dup2(
++    fd: FileHandle,
++    new_fd: FileHandle,
++    buf: UserSliceRo,
++    token: &mut CleanLockToken,
++) -> Result<FileHandle> {
++    if fd == new_fd && buf.is_empty() {
++        return Ok(new_fd);
++    }
++
++    let (caller_ctx, file) = with_current_ctx(token, |context, token| {
++        Ok((
++            context.caller_ctx(),
++            context.get_file(fd, token).ok_or(Error::new(EBADF))?,
++        ))
++    })?;
++
++    let new_file = duplicate_file(file, buf, caller_ctx, token)?;
++
++    let old_file = {
++        let current_lock = context::current();
++        let mut current = current_lock.write(token.token());
++        let (context, mut split_token) = current.token_split();
++
++        let old_file = context.remove_file(new_fd, &mut split_token.token());
++
++        if context
++            .insert_file(new_fd, new_file, &mut split_token.token())
++            .is_none()
++        {
++            if let Some(old) = old_file {
++                context.insert_file(new_fd, old, &mut split_token.token());
++            }
++            return Err(Error::new(EMFILE));
++        }
++        old_file
++    };
++
++    if let Some(old) = old_file {
++        let _ = old.close(token);
++    }
++
++    Ok(new_fd)
++}
+ pub fn call(
+     fds: &[usize],
+     payload: UserSliceRw,
+@@ -375,8 +442,11 @@ fn call_fdread(
+ 
+ /// File descriptor controls
+ pub fn fcntl(fd: FileHandle, cmd: usize, arg: usize, token: &mut CleanLockToken) -> Result<usize> {
+-    let file = with_current_ctx(token, |context, token| {
+-        context.get_file(fd, token).ok_or(Error::new(EBADF))
++    let (caller_ctx, file) = with_current_ctx(token, |context, token| {
++        Ok((
++            context.caller_ctx(),
++            context.get_file(fd, token).ok_or(Error::new(EBADF))?,
++        ))
+     })?;
+ 
+     let (scheme, number, flags) = {
+@@ -384,10 +454,21 @@ pub fn fcntl(fd: FileHandle, cmd: usize, arg: usize, token: &mut CleanLockToken)
+         (desc.scheme_ref.upgrade()?, desc.number, desc.flags)
+     };
+ 
++    if cmd == F_DUPFD {
++        let new_file = duplicate_file(file, UserSlice::empty(), caller_ctx, token)?;
++
++        return with_current_ctx(token, |context, token| {
++            context
++                .insert_file(FileHandle::from(arg), new_file, token)
++                .ok_or(Error::new(EMFILE))
++                .map(FileHandle::into)
++        });
++    }
++
+     // Communicate fcntl with scheme
+-    if cmd != F_GET_SCHEMEID {
++    if cmd != F_GETFD && cmd != F_SETFD && cmd != F_GET_SCHEMEID {
+         scheme.fcntl(number, cmd, arg, token)?;
+-    }
++    };
+ 
+     // Perform kernel operation if scheme agrees
+     with_current_ctx(token, |context, token| {
+@@ -395,6 +476,8 @@ pub fn fcntl(fd: FileHandle, cmd: usize, arg: usize, token: &mut CleanLockToken)
+         let (files, mut token) = files.token_split();
+         match files.get_file_mut(fd) {
+             Some(ref mut file) => match cmd {
++                F_GETFD => Ok(0),
++                F_SETFD => Ok(0),
+                 F_GETFL => Ok(flags as usize),
+                 F_SETFL => {
+                     let new_flags = (flags & O_ACCMODE as u32) | (arg as u32 & !O_ACCMODE as u32);
+@@ -415,6 +498,79 @@ pub fn fcntl(fd: FileHandle, cmd: usize, arg: usize, token: &mut CleanLockToken)
+     })
+ }
+ 
++pub fn flink(fd: FileHandle, raw_path: UserSliceRo, token: &mut CleanLockToken) -> Result<()> {
++    let (caller_ctx, file) = with_current_ctx(token, |context, token| {
++        Ok((
++            context.caller_ctx(),
++            context.get_file(fd, token).ok_or(Error::new(EBADF))?,
++        ))
++    })?;
++
++    /*
++    let mut path_buf = BorrowedHtBuf::head()?;
++    let path = path_buf.use_for_string(raw_path)?;
++    */
++    let path_buf = copy_path_to_buf(raw_path, PATH_MAX)?;
++
++    let (number, scheme) = {
++        let desc = file.description.read(token.token());
++        (desc.number, desc.scheme_ref.upgrade()?)
++    };
++
++    scheme.flink(number, path_buf.as_ref(), caller_ctx, token)
++}
++
++pub fn frename(fd: FileHandle, raw_path: UserSliceRo, token: &mut CleanLockToken) -> Result<()> {
++    let (caller_ctx, file) = with_current_ctx(token, |context, token| {
++        Ok((
++            context.caller_ctx(),
++            context.get_file(fd, token).ok_or(Error::new(EBADF))?,
++        ))
++    })?;
++
++    /*
++    let mut path_buf = BorrowedHtBuf::head()?;
++    let path = path_buf.use_for_string(raw_path)?;
++    */
++    let path_buf = copy_path_to_buf(raw_path, PATH_MAX)?;
++
++    let (number, scheme) = {
++        let desc = file.description.read(token.token());
++        (desc.number, desc.scheme_ref.upgrade()?)
++    };
++
++    scheme.frename(number, path_buf.as_ref(), caller_ctx, token)
++}
++
++/// File status
++pub fn fstat(fd: FileHandle, user_buf: UserSliceWo, token: &mut CleanLockToken) -> Result<()> {
++    file_op_generic_ext(
++        fd,
++        token,
++        |_, desc| {
++            (
++                desc.number,
++                desc.scheme_ref.upgrade().map(|scheme| scheme.scheme_id().get()),
++            )
++        },
++        |scheme, (number, scheme_id), token| {
++            scheme.kfstat(number, user_buf, token)?;
++
++            // TODO: Ensure only the kernel can access the stat when st_dev is set, or use another
++            // API for retrieving the scheme ID from a file descriptor.
++            // TODO: Less hacky method.
++            let st_dev = scheme_id?.try_into().map_err(|_| Error::new(EOVERFLOW))?;
++            user_buf
++                .advance(core::mem::offset_of!(Stat, st_dev))
++                .and_then(|b| b.limit(8))
++                .ok_or(Error::new(EIO))?
++                .copy_from_slice(&u64::to_ne_bytes(st_dev))?;
++
++            Ok(())
++        },
++    )
++}
++
+ pub fn funmap(virtual_address: usize, length: usize, token: &mut CleanLockToken) -> Result<usize> {
+     // Partial lengths in funmap are allowed according to POSIX, but not particularly meaningful;
+     // since the memory needs to SIGSEGV if later read, the entire page needs to disappear.
+diff --git a/src/syscall/mod.rs b/src/syscall/mod.rs
+index d422b0c9..15e4ac6f 100644
+--- a/src/syscall/mod.rs
++++ b/src/syscall/mod.rs
+@@ -149,9 +149,16 @@ pub fn syscall(
+                 scheme.kfpath(number, UserSlice::wo(c, d)?, token)
+             }),
+ 
++            // TODO: Can't replace yet with std_fs_call, as fstat overrides device ID, but that can
++            // be moved to UserScheme.
++            SYS_FSTAT => fstat(fd, UserSlice::wo(c, d)?, token).map(|()| 0),
++
+             SYS_DUP_INTO => {
+                 dup_into(fd, FileHandle::from(e), UserSlice::ro(c, d)?, token).map(FileHandle::into)
+             }
++            SYS_DUP2 => {
++                dup2(fd, FileHandle::from(c), UserSlice::ro(d, e)?, token).map(FileHandle::into)
++            }
+ 
+             SYS_LSEEK => lseek(fd, c as i64, d, token),
+             SYS_FCHOWN => file_op_generic(fd, token, |scheme, number, token| {
+@@ -163,6 +170,8 @@ pub fn syscall(
+                     .fevent(number, EventFlags::from_bits_truncate(c), token)?
+                     .bits())
+             }),
++            SYS_FLINK => flink(fd, UserSlice::ro(c, d)?, token).map(|()| 0),
++            SYS_FRENAME => frename(fd, UserSlice::ro(c, d)?, token).map(|()| 0),
+             SYS_FUNMAP => funmap(b, c, token),
+ 
+             // TODO: This can't be removed yet, since the pre-libredox softbuffer crate is a blocker.
+@@ -257,6 +266,7 @@ pub fn syscall(
+                 token,
+             )
+             .map(FileHandle::into),
++            SYS_UNLINKAT => unlinkat(fd, UserSlice::ro(c, d)?, e, token).map(|()| 0),
+             SYS_YIELD => sched_yield(token).map(|()| 0),
+             SYS_NANOSLEEP => nanosleep(
+                 UserSlice::ro(b, size_of::<TimeSpec>())?,
+diff --git a/syscall/Cargo.toml b/syscall/Cargo.toml
+index bbbb997f..308e69eb 100644
+--- a/syscall/Cargo.toml
++++ b/syscall/Cargo.toml
+@@ -7,7 +7,7 @@ name = "redox_syscall"
+ 
+ # When publishing to crates.io, bump the version in its own commit, that
+ # doesn't change anything else.
+-version = "0.10.0"
++version = "0.9.6"
+ description = "A Rust library to access raw Redox system calls"
+ license = "MIT"
+ authors = ["Jeremy Soller <jackpot51@gmail.com>"]
+diff --git a/syscall/src/call.rs b/syscall/src/call.rs
+index 94861470..8084beed 100644
+--- a/syscall/src/call.rs
++++ b/syscall/src/call.rs
+@@ -1,6 +1,6 @@
+ use super::{
+     arch::*,
+-    data::{Map, StdFsCallMeta, TimeSpec},
++    data::{Map, Stat, StdFsCallMeta, TimeSpec},
+     error::Result,
+     flag::*,
+     number::*,
+@@ -18,6 +18,11 @@ pub fn dup_into(fd: usize, out: usize, buf: &[u8]) -> Result<usize> {
+     unsafe { syscall4(SYS_DUP_INTO, fd, buf.as_ptr() as usize, buf.len(), out) }
+ }
+ 
++/// Copy and transform a file descriptor
++pub fn dup2(fd: usize, newfd: usize, buf: &[u8]) -> Result<usize> {
++    unsafe { syscall4(SYS_DUP2, fd, newfd, buf.as_ptr() as usize, buf.len()) }
++}
++
+ /// Change file ownership
+ pub fn fchown(fd: usize, uid: u32, gid: u32) -> Result<usize> {
+     unsafe { syscall3(SYS_FCHOWN, fd, uid as usize, gid as usize) }
+@@ -57,6 +62,30 @@ pub fn fpath(fd: usize, buf: &mut [u8]) -> Result<usize> {
+     unsafe { syscall3(SYS_FPATH, fd, buf.as_mut_ptr() as usize, buf.len()) }
+ }
+ 
++/// Create a link to a file
++pub fn flink<T: AsRef<str>>(fd: usize, path: T) -> Result<usize> {
++    let path = path.as_ref();
++    unsafe { syscall3(SYS_FLINK, fd, path.as_ptr() as usize, path.len()) }
++}
++
++/// Rename a file
++pub fn frename<T: AsRef<str>>(fd: usize, path: T) -> Result<usize> {
++    let path = path.as_ref();
++    unsafe { syscall3(SYS_FRENAME, fd, path.as_ptr() as usize, path.len()) }
++}
++
++/// Get metadata about a file
++pub fn fstat(fd: usize, stat: &mut Stat) -> Result<usize> {
++    unsafe {
++        syscall3(
++            SYS_FSTAT,
++            fd,
++            stat as *mut Stat as usize,
++            mem::size_of::<Stat>(),
++        )
++    }
++}
++
+ /// Sync a file descriptor to its underlying medium
+ pub fn fsync(fd: usize) -> Result<usize> {
+     unsafe { syscall1(SYS_FSYNC, fd) }
+@@ -122,6 +151,11 @@ pub fn openat_into(
+     }
+ }
+ 
++/// Remove a file at at specific path
++pub fn unlinkat<T: AsRef<str>>(fd: usize, path: T, flags: usize) -> Result<usize> {
++    let path = path.as_ref();
++    unsafe { syscall4(SYS_UNLINKAT, fd, path.as_ptr() as usize, path.len(), flags) }
++}
+ /// Read from a file descriptor into a buffer
+ pub fn read(fd: usize, buf: &mut [u8]) -> Result<usize> {
+     unsafe { syscall3(SYS_READ, fd, buf.as_mut_ptr() as usize, buf.len()) }
+diff --git a/syscall/src/flag.rs b/syscall/src/flag.rs
+index 096de7ab..f3445062 100644
+--- a/syscall/src/flag.rs
++++ b/syscall/src/flag.rs
+@@ -53,6 +53,9 @@ bitflags! {
+     }
+ }
+ 
++pub const F_DUPFD: usize = 0;
++pub const F_GETFD: usize = 1;
++pub const F_SETFD: usize = 2;
+ pub const F_GETFL: usize = 3;
+ pub const F_SETFL: usize = 4;
+ pub const F_GET_SCHEMEID: usize = 0x1000 | 1;
+diff --git a/syscall/src/number.rs b/syscall/src/number.rs
+index 31f8153a..53f4f44c 100644
+--- a/syscall/src/number.rs
++++ b/syscall/src/number.rs
+@@ -12,9 +12,11 @@ pub const SYS_RET_FILE: usize = 0x0010_0000;
+ 
+ pub const SYS_OPENAT_INTO: usize = SYS_CLASS_PATH | SYS_RET_FILE | 987; // TODO: remove
+ pub const SYS_OPENAT_INTO2: usize = SYS_CLASS_PATH | SYS_RET_FILE | 986;
++pub const SYS_UNLINKAT: usize = SYS_CLASS_PATH | 263;
+ 
+ pub const SYS_CLOSE: usize = SYS_CLASS_FILE | 6;
+ pub const SYS_DUP_INTO: usize = SYS_CLASS_FILE | SYS_RET_FILE | 988;
++pub const SYS_DUP2: usize = SYS_CLASS_FILE | SYS_RET_FILE | 63;
+ pub const SYS_READ: usize = SYS_CLASS_FILE | SYS_ARG_MSLICE | 3;
+ pub const SYS_READ2: usize = SYS_CLASS_FILE | SYS_ARG_MSLICE | 35;
+ pub const SYS_WRITE: usize = SYS_CLASS_FILE | SYS_ARG_SLICE | 4;
+@@ -34,7 +36,10 @@ pub const SYS_FMAP: usize = SYS_CLASS_FILE | SYS_ARG_SLICE | 900;
+ pub const SYS_FUNMAP: usize = SYS_CLASS_FILE | 92;
+ pub const SYS_MREMAP: usize = 155;
+ 
++pub const SYS_FLINK: usize = SYS_CLASS_FILE | SYS_ARG_PATH | 9;
+ pub const SYS_FPATH: usize = SYS_CLASS_FILE | SYS_ARG_MSLICE | 928;
++pub const SYS_FRENAME: usize = SYS_CLASS_FILE | SYS_ARG_PATH | 38;
++pub const SYS_FSTAT: usize = SYS_CLASS_FILE | SYS_ARG_MSLICE | 28;
+ pub const SYS_FSYNC: usize = SYS_CLASS_FILE | 118;
+ 
+ pub const SYS_CLOCK_GETTIME: usize = 265;
+-- 
+2.54.0 (Apple Git-157)
+

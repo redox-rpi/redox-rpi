@@ -1,4 +1,4 @@
-From 1258a59291225b65ba2f4d6eb5e384152bc96d7e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 16:23:34 +0000
 Subject: [PATCH] aarch64: an external abort is not a page fault
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 10 insertions(+)
 
 diff --git a/src/arch/aarch64/interrupt/exception.rs b/src/arch/aarch64/interrupt/exception.rs
-index 75c10726..fc9d61c5 100644
+index 75c10726..931f1c7f 100644
 --- a/src/arch/aarch64/interrupt/exception.rs
 +++ b/src/arch/aarch64/interrupt/exception.rs
 @@ -46,6 +46,16 @@ unsafe fn instr_data_abort_inner(
@@ -41,5 +41,5 @@ index 75c10726..fc9d61c5 100644
          //let was_permission_fault = fsc >= 0b001101 && fsc <= 0b001111;
          let write_not_read_if_data = iss & (1 << 6) != 0;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
