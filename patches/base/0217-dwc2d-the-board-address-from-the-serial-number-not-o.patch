@@ -1,0 +1,231 @@
+From 3ed2143f530a26930dd4c679a4852f4286a02db9 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.net>
+Date: Sat, 12 Dec 2026 01:21:33 +0000
+Subject: [PATCH] dwc2d: the board address from the serial number, not one
+ fixed address (#1032)
+
+An adapter without an address of its own (and a board whose devicetree
+has none, like the Zero 2 W) took the fixed address 02:52:65:64:6f:78,
+so two such boards on one network collided. The address is now 02:52
+and four bytes from the board serial number: from the devicetree
+(serial-number, written by the firmware), else from rpi-firmwared
+(/scheme/rpi-firmware/board, started first now). It stays the same
+across boots. The devicetree address and an address the chip already
+has still come first; the fixed address is the last fallback (serial
+number 0, as in QEMU).
+---
+ drivers/usb/dwc2d/src/boardmac.rs | 92 +++++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/lan78xx.rs  |  4 +-
+ drivers/usb/dwc2d/src/main.rs     | 22 +++++++-
+ drivers/usb/dwc2d/src/rtl8152.rs  |  4 +-
+ drivers/usb/dwc2d/src/smsc95xx.rs |  4 +-
+ init.initfs.d/40_dwc2d.service    |  3 +-
+ 6 files changed, 121 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/boardmac.rs
+
+diff --git a/drivers/usb/dwc2d/src/boardmac.rs b/drivers/usb/dwc2d/src/boardmac.rs
+new file mode 100644
+index 00000000..5681dbd6
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/boardmac.rs
+@@ -0,0 +1,92 @@
++//! The board's own Ethernet address, for an adapter that has none of its
++//! own and when the devicetree gives none (redox-rpi #1032). The Zero 2 W
++//! has no Ethernet, so its firmware writes no address; every such board
++//! used the same fixed address, and two of them on one network collided.
++//!
++//! The address is made from the board's serial number, so it stays the same
++//! across boots and differs from board to board: `02:52` (locally
++//! administered, unicast; 0x52 is "R" as in the old fixed address) and four
++//! bytes from the serial number. The fixed address stays the last fallback,
++//! for a board whose serial number cannot be read (QEMU gives 0).
++
++use std::sync::OnceLock;
++
++/// The address before #1032, "Redox" after the locally administered 0x02.
++pub const PLACEHOLDER: [u8; 6] = [0x02, 0x52, 0x65, 0x64, 0x6F, 0x78];
++
++static BOARD: OnceLock<[u8; 6]> = OnceLock::new();
++
++/// Sets the board address once, from the serial number if there is one.
++pub fn init(serial: Option<u64>) -> Option<[u8; 6]> {
++    let mac = serial.and_then(from_serial);
++    let _ = BOARD.set(mac.unwrap_or(PLACEHOLDER));
++    mac
++}
++
++/// The board address for an adapter without one of its own.
++pub fn fallback() -> [u8; 6] {
++    *BOARD.get().unwrap_or(&PLACEHOLDER)
++}
++
++/// `02:52` and the serial number's two 32-bit halves folded into four bytes
++/// (the Pi 3 serial has a zero upper half); none for serial number 0.
++pub fn from_serial(serial: u64) -> Option<[u8; 6]> {
++    if serial == 0 {
++        return None;
++    }
++    let b = ((serial as u32) ^ ((serial >> 32) as u32)).to_be_bytes();
++    let mac = [0x02, 0x52, b[0], b[1], b[2], b[3]];
++    (mac != PLACEHOLDER).then_some(mac)
++}
++
++/// A serial number as the firmware writes it: hexadecimal, in the
++/// devicetree's `serial-number` (with a NUL at the end) or after `serial `
++/// in `/scheme/rpi-firmware/board`.
++pub fn parse_serial(text: &str) -> Option<u64> {
++    let hex = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
++    if hex.is_empty() || hex.len() > 16 {
++        return None;
++    }
++    u64::from_str_radix(hex, 16).ok()
++}
++
++/// The `serial` line of `/scheme/rpi-firmware/board`.
++pub fn serial_from_board(board: &str) -> Option<u64> {
++    board.lines().find_map(|line| parse_serial(line.strip_prefix("serial ")?))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn address_from_serial() {
++        let mac = from_serial(0x0000_0000_1234_abcd).unwrap();
++        assert_eq!(mac, [0x02, 0x52, 0x12, 0x34, 0xab, 0xcd]);
++        assert_eq!(mac[0] & 0x03, 0x02, "locally administered, unicast");
++        // the upper half counts too
++        assert_ne!(from_serial(0x1000_0000_1234_abcd), Some(mac));
++        assert_eq!(from_serial(0), None);
++        // never the placeholder
++        assert_eq!(from_serial(0x6564_6f78), None);
++    }
++
++    #[test]
++    fn serial_texts() {
++        assert_eq!(parse_serial("000000001234abcd\0"), Some(0x1234_abcd));
++        assert_eq!(parse_serial("  1234abcd\n"), Some(0x1234_abcd));
++        assert_eq!(parse_serial(""), None);
++        assert_eq!(parse_serial("xyz"), None);
++        assert_eq!(parse_serial("1234567890abcdef0"), None);
++        let board = "revision 0x00a020d3\nmodel 3B+\nserial 000000001234abcd\nfirmware 0x5f1a2b3c\n";
++        assert_eq!(serial_from_board(board), Some(0x1234_abcd));
++        assert_eq!(serial_from_board("revision 0x00a020d3\n"), None);
++    }
++
++    #[test]
++    fn fallback_without_serial() {
++        // BOARD is set once per process; without a serial it is the placeholder
++        assert_eq!(init(None), None);
++        assert_eq!(fallback(), PLACEHOLDER);
++    }
++}
+diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
+index 3968cdb8..35b39a6c 100644
+--- a/drivers/usb/dwc2d/src/lan78xx.rs
++++ b/drivers/usb/dwc2d/src/lan78xx.rs
+@@ -310,8 +310,8 @@ pub fn init(
+     let mac = match dt_mac.filter(valid_mac) {
+         Some(mac) => mac,
+         None if valid_mac(&chip_mac) => chip_mac,
+-        // Locally administered fallback.
+-        None => [0x02, 0x52, 0x65, 0x64, 0x6F, 0x78],
++        // The board's address: from its serial number (#1032).
++        None => crate::boardmac::fallback(),
+     };
+ 
+     r.write(HW_CFG, HW_CFG_LRST)?;
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 86c825a7..53e30576 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
+ use fdt::Fdt;
+ 
+ mod aside;
++mod boardmac;
+ mod dwc2;
+ mod wakeups;
+ mod ecm;
+@@ -537,6 +538,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+ 
+     let dtb = get_dtb();
+     let dt_mac = Fdt::new(&dtb).ok().and_then(|fdt| find_mac(&fdt));
++    // The board's own address for an adapter without one (#1032): from the
++    // serial number the firmware writes into the devicetree, else from
++    // rpi-firmwared (started first, see 40_dwc2d.service).
++    let serial = Fdt::new(&dtb)
++        .ok()
++        .and_then(|fdt| fdt.find_node("/")?.property("serial-number")?.as_str().and_then(boardmac::parse_serial))
++        .map(|s| (s, "devicetree"))
++        .or_else(|| {
++            let board = std::fs::read_to_string("/scheme/rpi-firmware/board").ok()?;
++            boardmac::serial_from_board(&board).map(|s| (s, "firmware"))
++        });
++    match boardmac::init(serial.map(|(s, _)| s)) {
++        Some(m) => println!(
++            "dwc2d: board address {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} from the serial number ({})",
++            m[0], m[1], m[2], m[3], m[4], m[5],
++            serial.map_or("", |(_, from)| from)
++        ),
++        None => println!("dwc2d: no board serial number; board address is the fixed one"),
++    }
+     let led_modes = Fdt::new(&dtb).map(|fdt| find_led_modes(&fdt)).unwrap_or_default();
+     let Some((phys, size)) = Fdt::new(&dtb).ok().and_then(|fdt| find_controller(&fdt)) else {
+         eprintln!("dwc2d: no DWC2 controller in the devicetree");
+@@ -621,7 +641,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     // an adapter plugged in later works; it takes the board's address.
+     let name = net.active_adapter().map_or("network.usb", |a| a.scheme_name());
+     if net.active.is_none() {
+-        net.mac = dt_mac.unwrap_or([0x02, 0x52, 0x65, 0x64, 0x6F, 0x78]);
++        net.mac = dt_mac.unwrap_or_else(boardmac::fallback);
+     }
+     let mac = net.mac;
+     println!(
+diff --git a/drivers/usb/dwc2d/src/rtl8152.rs b/drivers/usb/dwc2d/src/rtl8152.rs
+index c958f5d2..6ad94139 100644
+--- a/drivers/usb/dwc2d/src/rtl8152.rs
++++ b/drivers/usb/dwc2d/src/rtl8152.rs
+@@ -808,8 +808,8 @@ pub fn init(bus: &mut Bus, f: &Rtl8152Function, link_wait: Duration) -> Result<(
+         mac.copy_from_slice(&backup[..6]);
+     }
+     if !valid_mac(&mac) {
+-        // Locally administered fallback.
+-        mac = [0x02, 0x52, 0x65, 0x64, 0x6F, 0x78];
++        // The board's address: from its serial number (#1032).
++        mac = crate::boardmac::fallback();
+     }
+ 
+     match chip {
+diff --git a/drivers/usb/dwc2d/src/smsc95xx.rs b/drivers/usb/dwc2d/src/smsc95xx.rs
+index 1cd8d73d..fc0201eb 100644
+--- a/drivers/usb/dwc2d/src/smsc95xx.rs
++++ b/drivers/usb/dwc2d/src/smsc95xx.rs
+@@ -250,8 +250,8 @@ pub fn init(bus: &mut Bus, f: &Smsc95xxFunction, dt_mac: Option<[u8; 6]>, link_w
+     let mac = match dt_mac.filter(valid_mac) {
+         Some(mac) => mac,
+         None if valid_mac(&chip_mac) => chip_mac,
+-        // Locally administered fallback, as for the LAN7800.
+-        None => [0x02, 0x52, 0x65, 0x64, 0x6F, 0x78],
++        // The board's address, as for the LAN7800 (#1032).
++        None => crate::boardmac::fallback(),
+     };
+ 
+     r.write(HW_CFG, HW_CFG_LRST)?;
+diff --git a/init.initfs.d/40_dwc2d.service b/init.initfs.d/40_dwc2d.service
+index e9e0ecf0..0ca017b7 100644
+--- a/init.initfs.d/40_dwc2d.service
++++ b/init.initfs.d/40_dwc2d.service
+@@ -1,6 +1,7 @@
+ [unit]
+ description = "DWC2 USB host controller driver"
+-requires_weak = ["10_inputd.service", "20_graphics.target"]
++# rpi-firmwared first: the board serial number gives the address (#1032).
++requires_weak = ["10_inputd.service", "20_graphics.target", "40_rpi-firmwared.service"]
+ condition_architecture = ["aarch64"]
+ condition_board = ["raspi3bp"]
+ 
+-- 
+2.53.0
+

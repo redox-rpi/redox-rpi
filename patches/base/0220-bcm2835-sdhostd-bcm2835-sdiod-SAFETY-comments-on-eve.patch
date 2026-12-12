@@ -1,0 +1,287 @@
+From 75c28be6e41dcc2c6bb9807d37b73d84d31e1e32 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:45:08 +0000
+Subject: [PATCH] bcm2835-sdhostd, bcm2835-sdiod: SAFETY comments on every
+ unsafe (#272)
+
+Each unsafe block and the Send impl of SdHost says why it is sound: the
+physmap of the device blocks (device memory, kept for the process), and
+the volatile register accesses (offset inside the mapping, aligned).
+
+SdHost::new and sdiod's Host::new take the register pointer the
+accessors rely on and become unsafe fn with a # Safety section.
+sdiod's sleep_clock took a raw pointer in a safe fn and becomes unsafe
+fn too. sdiod's Gpio read/write did not bound their offset; they assert
+it against the mapped length (as #1086 for gpiod). sdhostd's
+route_sd_pins had no precondition and becomes a safe fn.
+
+No change in behaviour for any valid offset.
+---
+ Cargo.lock                                  |  1 +
+ drivers/net/bcm2835-sdiod/src/host.rs       | 14 +++++++-
+ drivers/net/bcm2835-sdiod/src/main.rs       | 39 ++++++++++++++++++---
+ drivers/storage/bcm2835-sdhostd/src/host.rs | 20 +++++++++--
+ drivers/storage/bcm2835-sdhostd/src/main.rs | 19 ++++++++--
+ 5 files changed, 83 insertions(+), 10 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7352bfd..9e5d03b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1361,6 +1361,7 @@ dependencies = [
+  "anyhow",
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox",
+  "log",
+  "orbclient",
+diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
+index 70ce25a..0777aba 100644
+--- a/drivers/net/bcm2835-sdiod/src/host.rs
++++ b/drivers/net/bcm2835-sdiod/src/host.rs
+@@ -90,7 +90,13 @@ pub struct Host {
+ 
+ impl Host {
+     /// `base` is the mapped register block, `base_clock` the EMMC clock.
+-    pub fn new(base: *mut u32, base_clock: u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// `base` must point at the EMMC (Arasan) register block, mapped as
++    /// device memory for at least 0x100 bytes, for as long as this value
++    /// lives.
++    pub unsafe fn new(base: *mut u32, base_clock: u32) -> Self {
+         Host {
+             base,
+             base_clock,
+@@ -99,6 +105,9 @@ impl Host {
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, SLOTISR_VER, at 0xfc), so the
++        // access is 4-byte aligned and inside the mapping.
+         unsafe { self.base.add(offset / 4).read_volatile() }
+     }
+ 
+@@ -106,6 +115,9 @@ impl Host {
+     /// Arasan controller can lose a write that follows another too closely
+     /// (see bcm2835-sdhcid and Linux' sdhci-iproc).
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, SLOTISR_VER, at 0xfc), so the
++        // access is 4-byte aligned and inside the mapping.
+         unsafe { self.base.add(offset / 4).write_volatile(value) };
+         spin(Duration::from_nanos(4_000_000_000 / self.sd_clock.max(1) as u64 + 1000));
+     }
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index 7dd4041..e0e2f0c 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -292,7 +292,7 @@ impl Hw {
+         if self.maps.is_none() {
+             self.maps = Some(Maps {
+                 // GPIO sits 1 MiB below EMMC on all BCM283x.
+-                gpio: Gpio(map(emmc_phys - 0x10_0000, 0x1000)?),
++                gpio: Gpio(map(emmc_phys - 0x10_0000, GPIO_LEN)?),
+                 emmc: map(emmc_phys, 0x100)?,
+                 // The clock manager sits 2 MiB below EMMC (0x7e101000).
+                 cm: match board {
+@@ -313,7 +313,9 @@ impl Hw {
+             Board::Pi3BPlus => power_cycle(),
+             Board::Zero2W => {
+                 if let Some(cm) = m.cm {
+-                    sleep_clock(gpio, cm);
++                    // SAFETY: `cm` is the clock manager page mapped above,
++                    // kept for the life of the process.
++                    unsafe { sleep_clock(gpio, cm) };
+                 }
+                 power_cycle_gpio(gpio);
+             }
+@@ -334,7 +336,9 @@ impl Hw {
+ 
+         let base_clock = emmc_clock();
+         let emmc = m.emmc;
+-        let mut host = Host::new(emmc as *mut u32, base_clock);
++        // SAFETY: `emmc` is the 0x100-byte EMMC mapping made above, which
++        // Maps keeps for the life of the process.
++        let mut host = unsafe { Host::new(emmc as *mut u32, base_clock) };
+         println!(
+             "bcm2835-sdiod: base clock {base_clock} Hz, SLOTISR_VER 0x{:08x}",
+             host.version()
+@@ -509,6 +513,9 @@ fn emmc_address(fdt: &Fdt) -> Option<usize> {
+ }
+ 
+ fn map(phys: usize, len: usize) -> Result<*mut (), String> {
++    // SAFETY: the callers pass blocks of the BCM283x peripherals (GPIO,
++    // EMMC, clock manager). physmap maps them as device memory, never RAM
++    // the kernel hands out; the maps are kept for the life of the process.
+     unsafe { common::physmap(phys, len, common::Prot::RW, common::MemoryType::DeviceMemory) }
+         .map_err(|e| format!("cannot map 0x{phys:08x}: {e:?}"))
+ }
+@@ -559,7 +566,12 @@ fn power_cycle_gpio(gpio: &Gpio) {
+ /// Pi Zero 2 W: the chip's 32.768 kHz sleep clock (LPO) comes from GPCLK2
+ /// on GPIO 43 (ALT0). If the firmware did not start it, start it from the
+ /// 19.2 MHz oscillator (divisor 585 + 3840/4096, MASH 1).
+-fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
++///
++/// # Safety
++///
++/// `cm` must point at the clock manager block, mapped as device memory
++/// for at least 0x88 bytes (up to CM_GP2DIV).
++unsafe fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
+     const PIN: usize = 43;
+     const GPFSEL_ALT0: u32 = 4;
+     const CM_GP2CTL: usize = 0x80;
+@@ -569,14 +581,21 @@ fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
+     const BUSY: u32 = 1 << 7;
+     const SRC_OSC: u32 = 1;
+     const MASH_1: u32 = 1 << 9;
++    // SAFETY: `off` is CM_GP2CTL or CM_GP2DIV, inside the block the
++    // caller maps (see # Safety), so the pointer stays in the mapping.
+     let reg = |off: usize| unsafe { (cm as *mut u32).add(off / 4) };
++    // SAFETY: an aligned register inside the mapping (see `reg`).
+     let ctl = unsafe { reg(CM_GP2CTL).read_volatile() };
++    // SAFETY: as for `ctl`.
+     let div = unsafe { reg(CM_GP2DIV).read_volatile() };
+     println!(
+         "bcm2835-sdiod: GPIO 43 function {}, GPCLK2 ctl 0x{ctl:08x} div 0x{div:08x}",
+         gpio.function(PIN)
+     );
+     if ctl & ENAB == 0 || ctl & 0xf != SRC_OSC {
++        // SAFETY: aligned registers inside the mapping (see `reg`). Only
++        // this daemon writes GPCLK2; the password field makes the clock
++        // manager take the writes.
+         unsafe {
+             reg(CM_GP2CTL).write_volatile(PASSWD | (ctl & !ENAB & 0xffff));
+             let _ = wait_until(Duration::from_millis(10), || reg(CM_GP2CTL).read_volatile() & BUSY == 0);
+@@ -705,14 +724,26 @@ fn set_window(host: &mut Host, addr: u32) -> Result<(), String> {
+     Ok(())
+ }
+ 
++/// The GPIO block, mapped by `map` for GPIO_LEN bytes (Hw::power_up is
++/// the only place that builds one).
+ struct Gpio(*mut ());
+ 
++/// Bytes of the GPIO block that `Hw::power_up` maps.
++const GPIO_LEN: usize = 0x1000;
++
+ impl Gpio {
+     fn read(&self, offset: usize) -> u32 {
++        assert!(offset < GPIO_LEN && offset.is_multiple_of(4), "bcm2835-sdiod: GPIO offset {offset:#x}");
++        // SAFETY: the block is mapped for GPIO_LEN bytes for the life of
++        // the process, and the check above keeps `offset` aligned and
++        // inside it. Device registers are not Rust memory, so the other
++        // daemons that map GPIO do not alias it.
+         unsafe { (self.0 as *mut u32).add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        assert!(offset < GPIO_LEN && offset.is_multiple_of(4), "bcm2835-sdiod: GPIO offset {offset:#x}");
++        // SAFETY: as in `read`.
+         unsafe { (self.0 as *mut u32).add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/storage/bcm2835-sdhostd/src/host.rs b/drivers/storage/bcm2835-sdhostd/src/host.rs
+index 1b5b27d..2ec5fe9 100644
+--- a/drivers/storage/bcm2835-sdhostd/src/host.rs
++++ b/drivers/storage/bcm2835-sdhostd/src/host.rs
+@@ -215,12 +215,20 @@ impl Stats {
+     }
+ }
+ 
+-// The registers belong to this driver alone.
++// SAFETY: the registers are a mapping of this process, valid in every
++// thread, and belong to this driver alone; SdHost holds no other raw
++// pointer.
+ unsafe impl Send for SdHost {}
+ 
+ impl SdHost {
+     /// `core_clock` is the highest rate of the VPU core clock in Hz.
+-    pub fn new(regs: *mut u32, core_clock: u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// `regs` must point at the sdhost register block, mapped as device
++    /// memory for at least 0x54 bytes (up to SDHBLC), for as long as this
++    /// value lives.
++    pub unsafe fn new(regs: *mut u32, core_clock: u32) -> Self {
+         SdHost {
+             regs,
+             core_clock,
+@@ -239,10 +247,18 @@ impl SdHost {
+     }
+ 
+     fn reg(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, SDHBLC, at 0x50; SDRSP0 + 12
++        // is RSP3 at 0x1c), so the access is 4-byte aligned and inside the
++        // mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn set_reg(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, SDHBLC, at 0x50; SDRSP0 + 12
++        // is RSP3 at 0x1c), so the access is 4-byte aligned and inside the
++        // mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
+index 7725b89..1e0ad7e 100644
+--- a/drivers/storage/bcm2835-sdhostd/src/main.rs
++++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
+@@ -133,6 +133,9 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
+     let phys = sdhost_phys(&fdt);
+     println!("bcm2835-sdhostd: controller at 0x{phys:08x}");
+ 
++    // SAFETY: `phys` is the sdhost block from the devicetree. physmap maps
++    // it as device memory, never RAM the kernel hands out; this daemon is
++    // its only user and never unmaps it.
+     let regs = unsafe {
+         common::physmap(
+             phys,
+@@ -142,9 +145,11 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
+         )
+         .expect("bcm2835-sdhostd: failed to map registers") as *mut u32
+     };
+-    unsafe { route_sd_pins(phys - GPIO_OFFSET) };
++    route_sd_pins(phys - GPIO_OFFSET);
+ 
+-    let mut sdhost = host::SdHost::new(regs, core_clock());
++    // SAFETY: `regs` is the mapping above, SDHOST_SIZE (0x100) bytes, more
++    // than the 0x54 `new` needs, and it stays mapped.
++    let mut sdhost = unsafe { host::SdHost::new(regs, core_clock()) };
+     if env::var_os("SDHOSTD_STATS").is_some() {
+         sdhost.enable_stats();
+     }
+@@ -179,7 +184,11 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
+ 
+ /// Connect the SD card slot (GPIO 48-53) to sdhost and pull CMD and DAT0-3
+ /// up. sdhost could also use GPIO 22-27; make sure it does not.
+-unsafe fn route_sd_pins(gpio_phys: usize) {
++fn route_sd_pins(gpio_phys: usize) {
++    // SAFETY: `gpio_phys` is the GPIO block (sdhost sits 0x2000 above it on
++    // every BCM283x), mapped as device memory, never RAM. bcm2835-gpiod and
++    // bcm2835-sdiod map it too; device registers are not Rust memory, so
++    // that is no aliasing, only the usual read-modify-write race on GPFSEL.
+     let gpio = match unsafe {
+         common::physmap(
+             gpio_phys,
+@@ -194,7 +203,11 @@ unsafe fn route_sd_pins(gpio_phys: usize) {
+             return;
+         }
+     };
++    // Every offset below is a constant or GPFSEL of a pin up to 53 (0x14);
++    // the last, GPPUDCLK1, is at 0x9c, inside the 0x1000 bytes mapped.
++    // SAFETY: see above; the mapping is never unmapped.
+     let read = |offset: usize| unsafe { gpio.add(offset / 4).read_volatile() };
++    // SAFETY: as for `read`.
+     let write = |offset: usize, value: u32| unsafe { gpio.add(offset / 4).write_volatile(value) };
+     // GPFSELn holds the function of GPIO 10n..10n+9, three bits each.
+     let function = |pin: usize| read(pin / 10 * 4) >> (pin % 10 * 3) & 7;
+-- 
+2.53.0
+
