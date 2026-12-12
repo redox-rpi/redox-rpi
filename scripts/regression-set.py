@@ -114,22 +114,30 @@ Checks, in this order:
                 (#92, #151) in the whole log, and no pcid or rtcd (base 0030)
 
 Prints one line per check (PASS, FAIL or SKIP) and, with --report, appends a
-Markdown table to that file. A failed check that has raw output (tcc: the
-failed steps' sections of run.ion; sig-pipe, scanf-pipe: the script's
-output) prints it after its FAIL line, each line indented by "  | ", and
-the report gets it below the table (at most RAW_MAX lines each, #611).
+Markdown table to that file. Every failed check keeps its raw output (#611):
+what the check names itself (tcc: the failed steps' sections of run.ion;
+sig-pipe, scanf-pipe: the script's output; basics: pi-test.py's output;
+serial: the bad lines), otherwise every devsh command the check ran with
+its output. It goes to <raw dir>/<check>.txt (--raw-dir, at most
+RAW_FILE_BYTES, the end kept), whose path ends the FAIL line; the summary
+line names the folder. The last RAW_MAX lines are also printed after the
+FAIL line, each indented by "  | ", and the report gets them below the
+table.
 Exits 1 if a check failed. A check that is
 skipped never fails the set. QEMU does not see hardware (audio rate, real
 USB, the 3B+ external abort): those stay with pi-test.py --extended on the Pi.
 """
 
 import argparse
+import datetime
 import importlib.util
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -137,10 +145,31 @@ spec = importlib.util.spec_from_file_location("pi_test", os.path.join(HERE, "pi-
 pi_test = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pi_test)
 
+# Every devsh command line the current check ran, with its output: the raw
+# output of a failed check that names none itself (#611). main() empties it
+# before each check.
+TRANSCRIPT = []
+_shell_run = pi_test.Shell.run
+
+
+def _recorded_run(self, command, timeout=120):
+    TRANSCRIPT.append(f"$ {command}")
+    try:
+        out = _shell_run(self, command, timeout)
+    except Exception as e:
+        TRANSCRIPT.append(f"(no output: {type(e).__name__}: {e})")
+        raise
+    TRANSCRIPT.extend(out)
+    return out
+
+
+pi_test.Shell.run = _recorded_run
+
 SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPTION|main loop stuck", re.I)
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
-RAW_MAX = 200  # lines of raw output kept per failed check (the last ones)
+RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
+RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
@@ -195,7 +224,8 @@ def check_basics(sh, check, args):
     fails = [l for l in lines if l.startswith("FAIL ")]
     detail = (f"{len(lines) - len(fails)} of {len(lines)} pass in {time.time() - t0:.0f} s"
               + ("; " + "; ".join(f[:120] for f in fails[:3]) if fails else ""))
-    check("basics", r.returncode == 0 and lines and not fails, detail or r.stderr.strip()[-200:])
+    check("basics", r.returncode == 0 and lines and not fails, detail or r.stderr.strip()[-200:],
+          raw=(r.stdout + r.stderr).splitlines())
 
 
 def check_signals_stop(sh, check, args):
@@ -668,7 +698,8 @@ def check_serial(check, args):
     pcid = SERIAL_PCID.findall(text)
     detail = (f"{len(bad)} bad lines" + (": " + "; ".join(bad[:3]) if bad else "")
               + ("; pcid or rtcd started" if pcid else "; no pcid, no rtcd"))
-    check("serial", not bad and not pcid, detail)
+    raw = [l for l in text.splitlines() if SERIAL_BAD.search(l) or SERIAL_PCID.search(l)]
+    check("serial", not bad and not pcid, detail, raw=raw)
 
 
 def main():
@@ -688,18 +719,44 @@ def main():
     ap.add_argument("--desktop", action="store_true",
                     help="also run sopwith: starts the desktop, which then runs until the next reboot")
     ap.add_argument("--report")
+    ap.add_argument("--raw-dir", help="where the raw output of failed checks goes (default: "
+                    "<report>.raw with --report, else a new folder in the temp directory)")
     ap.add_argument("--only", action="append", help="run only these checks")
     args = ap.parse_args()
 
     results = []
     raws = {}  # name: raw output of a failed check (#611)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    raw_dir = args.raw_dir or (args.report + ".raw" if args.report
+                               else os.path.join(tempfile.gettempdir(), f"regression-raw-{stamp}"))
+    raw_files = []
+
+    def write_raw(name, lines):
+        """The raw output of a failed check to <raw dir>/<name>.txt, at most
+        RAW_FILE_BYTES (the end kept). Returns its path."""
+        os.makedirs(raw_dir, exist_ok=True)
+        path = os.path.join(raw_dir, f"{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.txt")
+        data = ("\n".join(lines) + "\n").encode("utf-8", "replace")
+        if len(data) > RAW_FILE_BYTES:
+            data = (f"[first {len(data) - RAW_FILE_BYTES} bytes left out]\n".encode()
+                    + data[-RAW_FILE_BYTES:])
+        with open(path, "wb") as f:
+            f.write(data)
+        raw_files.append(path)
+        return path
 
     def check(name, ok, detail, raw=None):
         word = "SKIP" if ok is None else "PASS" if ok else "FAIL"
+        if word == "FAIL":
+            # What the check names, else every devsh command it ran (#611).
+            lines = [ANSI_TEXT.sub("", l).rstrip() for l in (raw if raw else TRANSCRIPT)]
+            if not lines:
+                lines = ["(no raw output: the check ran no devsh command)"]
+            detail = f"{detail} (raw: {write_raw(name, lines)})"
+            raws[name] = lines[-RAW_MAX:]
         results.append((name, word, detail))
         print(f"{word} {name}: {detail}", flush=True)
-        if word == "FAIL" and raw:
-            raws[name] = [ANSI_TEXT.sub("", l).rstrip() for l in raw][-RAW_MAX:]
+        if word == "FAIL":
             for l in raws[name]:
                 print(f"  | {l}", flush=True)
 
@@ -740,33 +797,40 @@ def main():
         ]
         for name, step in steps:
             if want(name):
+                TRANSCRIPT.clear()
                 try:
                     step()
                 except Exception as e:  # one broken check must not hide the others
-                    check(name, False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
+                    check(name, False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}",
+                          raw=TRANSCRIPT + traceback.format_exc().splitlines())
     finally:
         sh.close()
     # Last, in its own session (nothing follows tcp in one): it leaves
     # Orbital running, so the caller reboots afterwards.
     if want("sopwith"):
+        TRANSCRIPT.clear()
         sh = pi_test.Shell(args.host, args.port)
         try:
             check_sopwith(sh, check, args)
         except Exception as e:
-            check("sopwith", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
+            check("sopwith", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}",
+                  raw=TRANSCRIPT + traceback.format_exc().splitlines())
         finally:
             sh.close()
     if want("end"):
+        TRANSCRIPT.clear()
         try:
             check_end(check, args, first_free)
         except Exception as e:
-            check("end", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
+            check("end", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}",
+                  raw=TRANSCRIPT + traceback.format_exc().splitlines())
     if args.serial_log and want("serial"):
         check_serial(check, args)
 
     fails = [r for r in results if r[1] == "FAIL"]
     summary = (f"{sum(r[1] == 'PASS' for r in results)} pass, {len(fails)} fail, "
-               f"{sum(r[1] == 'SKIP' for r in results)} skip in {time.time() - t0:.0f} s")
+               f"{sum(r[1] == 'SKIP' for r in results)} skip in {time.time() - t0:.0f} s"
+               + (f"; raw output of the failed checks in {raw_dir}" if raw_files else ""))
     print(summary)
     if args.report:
         with open(args.report, "a") as f:
@@ -775,7 +839,8 @@ def main():
                 f.write(f"| {name} | {word} | {detail.replace('|', '/')} |\n")
             f.write("\n")
             for name, lines in raws.items():
-                f.write(f"### {name}: raw output of the failed check (last {RAW_MAX} lines at most)\n\n"
+                f.write(f"### {name}: raw output of the failed check (last {RAW_MAX} lines at most; "
+                        f"all of it in {os.path.join(raw_dir, name + '.txt')})\n\n"
                         "```text\n" + "\n".join(l.replace("```", "'''") for l in lines) + "\n```\n\n")
     sys.exit(1 if fails else 0)
 
