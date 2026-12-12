@@ -22,6 +22,13 @@ whole core on polling the keyboard.
 - [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
   56620bba; the upstream recipe has no rev and today's master needs
   libxkbcommon.
+  It carries one fix,
+  [`input-before-delayed-reads.patch`](recipes/gui/orbital/input-before-delayed-reads.patch):
+  when input arrived, Orbital first answered the reads it holds for
+  blocking windows and only then queued the new events, so a blocking
+  window saw each event only with the next input. A gamepad press showed
+  only at the release (Pi test 431); a key press the same way, hidden by
+  the many events of mouse motion. The patch queues the events first.
 - [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
   (`orblogin`, the launcher) built from source, pinned, with
   [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
