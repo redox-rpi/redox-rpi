@@ -20,3 +20,10 @@ cmd = "vc4d"
 inherit_envs = ["VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
 type = "notify"
 """
+
+# Test 1000 (#1113): with flip on, vc4d puts screen-sized dumb buffers in
+# normal memory (it copies from them), which V3D 2.1 cannot render into.
+# With flip off every dumb buffer is contiguous and scanned out directly.
+[[files]]
+path = "/etc/vc4d-flip-off"
+data = ""
