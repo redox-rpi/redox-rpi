@@ -1,11 +1,11 @@
 # vc4d is GPL-2.0-only and lives in its own repository; this recipe only
 # builds a pinned commit of it. No vc4d source in redox-rpi. This pin adds
-# v3d21probe (#664, redox-rpi/vc4d branch v3d21-probe); experiments vc4d,
+# v3d21probe (#664, redox-rpi/vc4d branch v3d21-triangle, step 2); experiments vc4d,
 # rpi-fb and v3dd pin an older commit of the same recipe, so they conflict
 # with this one until the pins meet.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "c8dd42b9289ea04a94e2cd97da185592fa48c5b9"
+rev = "d1b08c1f433584528a3740e8f4cf64658ab44584"
 
 [build]
 template = "cargo"

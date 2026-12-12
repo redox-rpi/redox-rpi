@@ -17,6 +17,8 @@ Nothing starts at boot. As root:
 v3d21probe                 # power, V3D_IDENT0..2
 v3d21probe --clear         # one render job: a 256x256 BO cleared to a colour, read back
 v3d21probe --clear --width 1920 --height 1080 --colour 0xff00ff00
+v3d21probe --triangle      # step 2: bin + render job, one flat-shaded triangle, checked job
+v3d21probe --check-only    # the job checker's cases only, no V3D access (QEMU)
 ```
 
 `v3d21probe` powers V3D through `v3d_power` if it is off, arms the SoC
