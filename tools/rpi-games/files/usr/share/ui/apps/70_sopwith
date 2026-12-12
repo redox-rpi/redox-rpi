@@ -1,0 +1,4 @@
+name=Sopwith
+binary=/usr/bin/sopwith
+icon=/usr/share/icons/hicolor/128x128/apps/sopwith.png
+description=Biplane game: arrows fly, space fires, b drops a bomb

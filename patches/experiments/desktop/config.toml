@@ -6,15 +6,33 @@
 # launcher's menu ends it and the console takes the display back (#805,
 # #943). Build after rpi-fb, orbital, orbital-apps and cosmic-apps-source.
 
-# `desktop` looks for Orbital with grep. Upstream extrautils dropped grep
-# (its build of 2026-11-18, source f5e8626a); uutils-grep has it now.
 [packages]
+# The desktop itself is the package rpi-desktop (tools/rpi-desktop/, #1019):
+# the `desktop` command and its scripts and the info text, plus Orbital,
+# orbterm and orbutils as dependencies (a minimal desktop; apps such as
+# rpi-games are their own packages). The same package is what
+# `pkg install rpi-desktop` gets on a card with rpi-fb.
+rpi-desktop = "source"
+# grep on the console: upstream extrautils dropped it (its build of
+# 2026-11-18, source f5e8626a); uutils-grep has it now. `desktop` itself
+# no longer needs it (ion's $find).
 uutils-grep = {}
 # Runs the session as the user who typed `desktop` (tools/desktop-runas).
 desktop-runas = "source"
 # Orbital from source with the end-with-session patch
 # (recipes/gui/orbital/).
 orbital = "source"
+
+# Shown by login after every login on the console (userutils prints
+# /etc/motd). userutils ships its own /etc/motd, so this stays a file of the
+# image and is not part of rpi-desktop (two packages owning one file make
+# pkg report a conflict).
+[[files]]
+path = "/etc/motd"
+data = """
+Type `desktop` to start the graphical desktop (beta).
+
+"""
 
 # Experiment orbital starts Orbital at boot and stays on its VT: undo both.
 [[files]]
@@ -26,168 +44,4 @@ data = """
 path = "/usr/lib/init.d/30_console_switch"
 data = """
 inputd -A 2
-"""
-
-# Shown by login after every login on the console (userutils prints
-# /etc/motd); the image without this experiment has no motd.
-[[files]]
-path = "/etc/motd"
-data = """
-Type `desktop` to start the graphical desktop (beta).
-
-"""
-
-[[files]]
-path = "/usr/bin/desktop"
-mode = 0o755
-data = """
-#!/usr/bin/ion
-# Starts the desktop (Orbital) from the text console for the user who is
-# logged in, or switches to it when it already runs (#805). Orbital needs
-# root: a user's `desktop` runs itself again through sudo with --user.
-# Orbital then starts the session through desktop-runas as that user, so
-# there is no second login. "Exit" in the launcher's menu ends the session,
-# Orbital ends with it (ORBITAL_EXIT_WITH_SESSION) and the console comes
-# back. It shows /usr/share/desktop/info.txt first, here and after the start
-# in a window (desktop-session). --yes is still accepted, it changes nothing.
-# inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
-# never reuses one, so Orbital (patch 0002) switches to the VT it really
-# got and writes its number to /tmp/desktop.vt (ORBITAL_VT_FILE); this
-# script switches there when Orbital already runs (Tests 855, 861).
-let who = $USER
-let next_is_user = 0
-let skip = 1
-for arg in @args
-    if test $skip = 1
-        let skip = 0
-    else if test $next_is_user = 1
-        let who = $arg
-        let next_is_user = 0
-    else if test $arg = --user
-        let next_is_user = 1
-    else if test $arg != --yes && test $arg != -y
-        echo "usage: desktop"
-        exit 2
-    end
-end
-if test "$USER" != root
-    exec sudo /usr/bin/desktop --user $USER
-end
-# Whether Orbital runs, from ps (test -e cannot stat its scheme). ion's
-# own $find looks for it in ps's output, so the image needs no grep.
-fn orbital_runs
-    let list = $(ps)
-    test $find($list, /usr/bin/orbital) -ge 0
-end
-if not orbital_runs
-    cat /usr/share/desktop/info.txt
-    echo "desktop: starting Orbital for $who, its log goes to /tmp/desktop.log"
-    rm -f /tmp/desktop.vt
-    # Only the fallback: orbital 0002 asks inputd for its VT (Test 861:
-    # without VT, unpatched Orbital panics).
-    export VT=3
-    export ORBITAL_EXIT_WITH_SESSION=1
-    export ORBITAL_VT_FILE=/tmp/desktop.vt
-    # &! runs it in the background, disowned: else ion waits for it before
-    # this script ends.
-    orbital /usr/bin/desktop-runas $who /usr/bin/desktop-session &> /tmp/desktop.log &!
-    # Wait up to 30 s for it and its VT number (ion has no `while not`).
-    let tries = 0
-    while test $tries -lt 30
-        if orbital_runs && test -e /tmp/desktop.vt
-            break
-        end
-        sleep 1
-        let tries += 1
-    end
-    if not orbital_runs
-        echo "desktop: Orbital did not start, see /tmp/desktop.log"
-        exit 1
-    end
-end
-if not test -e /tmp/desktop.vt
-    echo "desktop: Orbital runs, but its VT is not known, see /tmp/desktop.log"
-    exit 1
-end
-let vt = $(cat /tmp/desktop.vt)
-inputd -A $vt
-echo "desktop: on VT $vt; Super+F2 goes back to the console, desktop or Super+F$vt to the desktop"
-"""
-
-# Ends the desktop session of this user (#805, #943). desktop-session runs
-# it when the launcher has ended (its menu entry "Exit", or the launcher was
-# killed); typed in a terminal it ends the desktop too. The desktop's
-# programs first, then the launcher, which ends desktop-session and with it
-# Orbital. inputd then switches back to the VT that was active before
-# (base patch 0179, #974). It runs as the user, so no `inputd -A 2` here:
-# only root may switch VTs, and as a user it failed (pi-tests Test 876).
-# Processes are named by their full path on Redox; uutils pkill matches a
-# name only up to 15 characters (Test 862: "process name longer than 15
-# characters will result in zero matches"), so -f matches the command line
-# from its start instead.
-[[files]]
-path = "/usr/bin/desktop-quit"
-mode = 0o755
-data = """
-#!/usr/bin/ion
-for prog in [cosmic-files cosmic-edit orbterm desktop-welcome sopwith viewer editor calculator]
-    pkill -f "^/usr/bin/$prog"
-end
-pkill -f "^/usr/bin/launcher"
-"""
-
-# What the desktop is and how to get back, shown by desktop on the console
-# and in a window after the login (desktop-welcome).
-[[files]]
-path = "/usr/share/desktop/info.txt"
-data = """
-Redox desktop (beta)
-
-  Super+F2   back to the text console
-  desktop    on the console: back to the desktop
-  Super+T    a terminal
-  Exit (launcher menu): back to the console,
-             the desktop ends
-
-Known limits:
-- Slow: everything draws in software; dragging a
-  window costs much of a core.
-- Exit (in the launcher menu) ends it and gives
-  its memory back.
-- No browser, one screen resolution, no HDMI hotplug.
-
-"""
-
-# The session Orbital starts (through desktop-runas): the launcher, then
-# the info window. The launcher comes first (#449): Orbital sends Super+key
-# to the window it made first, and the launcher handles Super+T; the info
-# window, made a second later, is the newest and has the focus, so Enter
-# reaches it. The launcher's menu calls its last entry "Exit" here, not
-# "Logout" (orbutils 0004, #943): there was no login. When the launcher
-# ends, desktop-quit ends the rest and gives the display back to the
-# console; then the session ends, and Orbital with it.
-[[files]]
-path = "/usr/bin/desktop-session"
-mode = 0o755
-data = """
-#!/usr/bin/ion
-export LAUNCHER_EXIT_LABEL=Exit
-launcher &
-sleep 1
-orbterm /usr/bin/desktop-welcome &!
-wait
-/usr/bin/desktop-quit
-"""
-
-[[files]]
-path = "/usr/bin/desktop-welcome"
-mode = 0o755
-data = """
-#!/usr/bin/ion
-# clear: orbterm leaves a relibc log line at the top.
-clear
-cat /usr/share/desktop/info.txt
-echo "Press Enter to close this window."
-# head reads the line without echoing a variable name, as ion's read does.
-head -n 1 > /dev/null
 """

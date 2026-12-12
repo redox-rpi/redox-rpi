@@ -1,0 +1,7 @@
+#!/usr/bin/ion
+# clear: orbterm leaves a relibc log line at the top.
+clear
+cat /usr/share/desktop/info.txt
+echo "Press Enter to close this window."
+# head reads the line without echoing a variable name, as ion's read does.
+head -n 1 > /dev/null
