@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 18:30:00 +0000
+Subject: [PATCH] rpi-fbd: vc4d is the default display driver on the BCM2711
+
+redox-rpi#667 (Pi 400 graphics G1): with DISPLAY_DRIVER unset, the board
+decides. On the BCM2711 (Pi 4, Pi 400) with a monitor at boot (the
+firmware reads a valid EDID) rpi-fbd ends at once and leaves the display
+to vc4d, which keeps the display the firmware enabled. With no monitor at
+boot, and on the BCM283x, rpi-fbd drives the display as before (Test 929:
+without the EDID check no driver ran on a Pi 400 without a monitor). The
+board is the firmware's board revision (tag 0x00010002): a new-style code
+with processor 3. If the revision cannot be read, rpi-fbd stays.
+DISPLAY_DRIVER=rpi-fb keeps rpi-fbd on any board, =vc4d hands over as
+before. vc4d decides the same way (redox-rpi/vc4d ddcbus/src/choice.rs).
+---
+diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd/src/firmware.rs
+--- a/drivers/graphics/rpi-fbd/src/firmware.rs
++++ b/drivers/graphics/rpi-fbd/src/firmware.rs
+@@ -128,6 +128,15 @@
+         (w != 0 && h != 0).then_some((w, h))
+     }
+ 
++    /// The board revision code (new-style codes: the processor in bits
++    /// 12-15, redox-rpi#667).
++    pub fn board_revision(&self) -> Option<u32> {
++        const TAG_GET_BOARD_REVISION: u32 = 0x0001_0002;
++        let mut msg = Message::new();
++        let i = msg.tag(TAG_GET_BOARD_REVISION, &[], 1);
++        (self.call(&mut msg) && Self::answered(&msg, i)).then(|| msg.words[i])
++    }
++
+     /// Size of the GPU's memory (`gpu_mem` in config.txt), in bytes.
+     pub fn gpu_memory(&self) -> Option<usize> {
+         let mut msg = Message::new();
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -80,6 +80,20 @@
+     daemon::Daemon::new(daemon);
+ }
+ 
++/// True on a BCM2711 (Pi 4, Pi 400, CM4), the firmware's board revision
++/// being a new-style code (bit 23) with processor 3, when the firmware also
++/// reads a valid EDID (a monitor at boot). False when either is missing.
++fn bcm2711_with_monitor() -> bool {
++    let Ok(firmware) = Firmware::open() else { return false };
++    let bcm2711 = firmware
++        .board_revision()
++        .is_some_and(|rev| rev & (1 << 23) != 0 && (rev >> 12) & 0xf == 3);
++    if bcm2711 && firmware.edid().is_none() {
++        println!("rpi-fbd: BCM2711 with no monitor at boot (no EDID): rpi-fbd drives the display");
++    }
++    bcm2711 && firmware.edid().is_some()
++}
++
+ /// `name` from the environment (the bootloader's), else `name=value` from
+ /// the firmware's command line (`cmdline.txt`), which can be set without
+ /// typing at the bootloader menu.
+@@ -172,14 +186,24 @@
+     }
+     // The display driver chosen at boot (redox-rpi#967): DISPLAY_DRIVER=vc4d
+     // in cmdline.txt leaves the display to vc4d, which starts later from the
+-    // root filesystem; vesad shows the boot framebuffer until then. Unset or
+-    // rpi-fb: this driver. Anything else: this driver, with a log line.
++    // root filesystem; vesad shows the boot framebuffer until then. rpi-fb:
++    // this driver. Unset, the board decides (redox-rpi#667): vc4d on the
++    // BCM2711 (Pi 4 and 400) when the firmware read an EDID at boot (vc4d
++    // keeps the display the firmware enabled, so it needs a monitor), else
++    // this driver, which draws the console anyway and follows a monitor
++    // plugged in later. vc4d's ddcbus/src/choice.rs decides the same way.
++    // Anything else: this driver, with a log line.
+     match setting("DISPLAY_DRIVER").as_deref() {
+         Some("vc4d") => {
+             println!("rpi-fbd: off (DISPLAY_DRIVER=vc4d)");
+             daemon.ready();
+             std::process::exit(0);
+         }
++        None | Some("") if bcm2711_with_monitor() => {
++            println!("rpi-fbd: off (vc4d is the default on the BCM2711 with a monitor at boot; DISPLAY_DRIVER=rpi-fb keeps rpi-fbd)");
++            daemon.ready();
++            std::process::exit(0);
++        }
+         None | Some("") | Some("rpi-fb") => {}
+         Some(other) => println!("rpi-fbd: DISPLAY_DRIVER={other} is unknown, rpi-fbd drives the display"),
+     }
