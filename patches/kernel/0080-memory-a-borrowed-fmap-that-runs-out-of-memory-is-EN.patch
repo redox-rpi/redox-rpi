@@ -1,0 +1,150 @@
+From 80e91074a5f4e6b94af4aeed98561e4c92a8a2c4 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 15:21:30 +0000
+Subject: [PATCH] memory: a borrowed fmap that runs out of memory is ENOMEM,
+ not a panic
+
+Grant::borrow_fmap maps each page of a file that a user-space scheme
+provides (mmap of a scheme file, or of another process's memory through
+proc:) with map_phys(..).unwrap(). map_phys returns None when it finds
+no frame for a page table, and page tables do not count against the
+out-of-memory reserve, so any process could run the free frames down
+by mapping one page of a file many times far apart, and then panic the
+kernel (redox-rpi#1054).
+
+Now the borrow is done completely or not at all: on a failed map_phys
+the ref taken for that page is dropped, the pages mapped so far are
+unmapped and their refs dropped, and the call fails with ENOMEM. The
+early returns of the same loop (EIO when the scheme gives no page,
+ENOMEM from cow or a full refcount) used to leave the pages mapped so
+far, with their refs, behind; they take the same path now.
+
+Source-side changes stay: a page the scheme had to fault in, or a page
+made copy-on-write, is a valid page of the scheme's own mapping.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/memory.rs | 52 ++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 41 insertions(+), 11 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 9d93eeff..009ab169 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -1602,6 +1602,11 @@ impl Grant {
+             let mut src_flusher_state =
+                 Flusher::with_cpu_set(&src.addr_space_lock.used_by, &src.addr_space_lock.tlb_ack)
+                     .detach();
++            // Pages [0, mapped) of the span are mapped into the destination,
++            // each with a ref. On an error they are unmapped again and their
++            // refs dropped, so a failed borrow leaves nothing behind.
++            let mut mapped = 0;
++            let result: Result<()> = 'pages: {
+             for dst_page in span.pages() {
+                 let src_page = src.src_base.next_by(dst_page.offset_from(span.base));
+ 
+@@ -1616,14 +1621,16 @@ impl Grant {
+                             Some((phys, page_flags)) => (Frame::containing(phys), page_flags),
+                             // TODO: ensure the correct context is hardblocked, if necessary
+                             None => {
+-                                let (frame, _, new_guard) = correct_inner(
++                                let (frame, _, new_guard) = match correct_inner(
+                                     src.addr_space_lock,
+                                     guard,
+                                     src_page,
+                                     AccessMode::Read,
+                                     0,
+-                                )
+-                                .map_err(|_| Error::new(EIO))?;
++                                ) {
++                                    Ok(found) => found,
++                                    Err(_) => break 'pages Err(Error::new(EIO)),
++                                };
+                                 let page_flags = new_guard
+                                     .table
+                                     .utable
+@@ -1646,14 +1653,16 @@ impl Grant {
+                             Some((page_flags, phys, _)) => (Frame::containing(phys), page_flags),
+                             // TODO: ensure the correct context is hardblocked, if necessary
+                             None => {
+-                                let (frame, _, new_guard) = correct_inner(
++                                let (frame, _, new_guard) = match correct_inner(
+                                     src.addr_space_lock,
+                                     guard,
+                                     src_page,
+                                     AccessMode::Read,
+                                     0,
+-                                )
+-                                .map_err(|_| Error::new(EIO))?;
++                                ) {
++                                    Ok(found) => found,
++                                    Err(_) => break 'pages Err(Error::new(EIO)),
++                                };
+                                 // FIXME correct_inner should read the page flags instead
+                                 let page_flags = new_guard
+                                     .table
+@@ -1678,8 +1687,10 @@ impl Grant {
+                             let CowResult {
+                                 new_frame: new_cow_frame,
+                                 old_frame,
+-                            } = cow(frame, page_info, RefKind::Shared)
+-                                .map_err(|_| Error::new(ENOMEM))?;
++                            } = match cow(frame, page_info, RefKind::Shared) {
++                                Ok(result) => result,
++                                Err(_) => break 'pages Err(Error::new(ENOMEM)),
++                            };
+ 
+                             let (old_flags, _, _flush) = src_addrspace
+                                 .table
+@@ -1715,14 +1726,14 @@ impl Grant {
+                             new_cow_frame
+                         },
+                         Err(AddRefError::SharedToCow) => unreachable!(),
+-                        Err(AddRefError::RcOverflow) => return Err(Error::new(ENOMEM)),
++                        Err(AddRefError::RcOverflow) => break 'pages Err(Error::new(ENOMEM)),
+                     }
+                 } else {
+                     frame
+                 };
+ 
+                 unsafe {
+-                    let flush = mapper
++                    let Some(flush) = mapper
+                         .map_phys(
+                             dst_page.start_address(),
+                             frame.base(),
+@@ -1736,11 +1747,30 @@ impl Grant {
+                                 ),
+                             0,
+                         )
+-                        .unwrap();
++                    else {
++                        // No frame for a page table: drop the ref taken for
++                        // this page.
++                        flusher.queue(frame, None, TlbShootdownActions::FREE);
++                        break 'pages Err(Error::new(ENOMEM));
++                    };
+                     flush.ignore();
+ 
+                     flusher.queue(frame, None, TlbShootdownActions::NEW_MAPPING);
+                 }
++                mapped += 1;
++            }
++            Ok(())
++            };
++            if let Err(err) = result {
++                for page in span.pages().take(mapped) {
++                    unsafe {
++                        if let Some((phys, _, _, flush)) = mapper.unmap_phys(page.start_address()) {
++                            flush.ignore();
++                            flusher.queue(Frame::containing(phys), None, TlbShootdownActions::FREE);
++                        }
++                    }
++                }
++                return Err(err);
+             }
+             // The scheme wrote these pages as data (redox-rpi #3).
+             #[cfg(target_arch = "aarch64")]
+-- 
+2.53.0
+
