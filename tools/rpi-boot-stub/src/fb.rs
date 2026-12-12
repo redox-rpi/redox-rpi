@@ -124,6 +124,29 @@ impl Message {
     }
 }
 
+/// Tag 0x000f0002 of our open firmware (rpi-open-firmware #43): one step on
+/// its boot screen, the same tag rpi-firmwared sends later (quiet-boot).
+const TAG_BOOT_STEP: u32 = 0x000f_0002;
+
+/// Sends the boot step `text` with progress `pct` (0 to 100 of Redox's own
+/// boot). True only when the firmware drew it: bit 31 of the tag's length
+/// word set, a length of at least 4 and word 0 = 1, as rpi-firmwared checks.
+/// start.elf and QEMU don't answer it that way, and nothing is shown.
+pub fn boot_step(pct: u32, text: &str) -> bool {
+    let mut v = [0u32; 22];
+    v[0] = pct;
+    for (k, &c) in text.as_bytes().iter().take(79).enumerate() {
+        v[2 + k / 4] |= (c as u32) << (8 * (k % 4));
+    }
+    let mut msg = Message::new();
+    let i = msg.tag(TAG_BOOT_STEP, &v, 1);
+    if !msg.call() {
+        return false;
+    }
+    let len = word(i - 1);
+    len & (1 << 31) != 0 && len & 0x7fff_ffff >= 4 && word(i) == 1
+}
+
 fn word(i: usize) -> u32 {
     unsafe { (*addr_of!(BUF)).0[i] }
 }

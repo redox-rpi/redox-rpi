@@ -514,9 +514,11 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     // The one exception is "quiet", as in Linux: it becomes QUIET=1, and Redox
     // keeps its boot messages off the screen (issue #518). The serial console
     // still gets everything, and the stub itself prints only there.
+    let mut quiet = false;
     if let Some(bootargs) = bootargs {
         for word in bootargs.split_ascii_whitespace() {
             if word == "quiet" {
+                quiet = true;
                 println!("rpi-boot-stub: from the command line: quiet, QUIET=1");
                 let _ = writeln!(env, "QUIET=1");
                 continue;
@@ -564,6 +566,13 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     }
 
     let ttbr = unsafe { build_page_tables(ram, kernel_base, kernel_size) };
+    // Quiet boot: the first of Redox's steps on our firmware's boot screen
+    // (rpi-open-firmware #43, redox-rpi #518). rpi-firmwared sends the
+    // later ones; between the kernel start and its first step the screen
+    // had nothing new for up to 3.5 s on the Zero 2 W.
+    if quiet && fb::boot_step(5, "kernel") {
+        println!("rpi-boot-stub: boot step \"kernel\" on the firmware's boot screen");
+    }
     println!("rpi-boot-stub: starting the kernel at {:#x}", entry);
 
     unsafe {
