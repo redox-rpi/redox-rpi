@@ -1,0 +1,171 @@
+From ee03e57d84e868f1f5d3a47c4e5284ce2368cce8 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.net>
+Date: Fri, 11 Dec 2026 21:13:16 +0000
+Subject: [PATCH] ifconfig: show every address of addr/list, IPv4 and IPv6
+
+addr/list has one address per line. After DHCP it holds the IPv4 address
+and the IPv6 link-local address (and an IPv6 address from a router
+advertisement). ifconfig split the whole text on / and wanted exactly two
+parts, so it skipped the interface with Invalid IP address (#1048).
+Parse each line; print the IPv4 address and netmask as before, first,
+then each IPv6 address with its prefix. An empty list prints none.
+
+ifconfig <name> printed "Interface not found" for any error; it now
+prints the error itself.
+---
+ src/ifconfig/interface.rs | 84 +++++++++++++++++++++++++++++++--------
+ src/ifconfig/main.rs      |  4 +-
+ 2 files changed, 70 insertions(+), 18 deletions(-)
+
+diff --git a/src/ifconfig/interface.rs b/src/ifconfig/interface.rs
+index 8b90240..9025783 100644
+--- a/src/ifconfig/interface.rs
++++ b/src/ifconfig/interface.rs
+@@ -36,8 +36,8 @@ impl Error for InterfaceError {}
+ pub struct NetworkInterface {
+     pub name: String,
+     pub mac_address: String,
+-    pub ip_address: String,
+-    pub netmask: String,
++    /// One entry per line of addr/list: IPv4 first, then IPv6
++    pub addresses: Vec<Address>,
+     // Additional fields can be added here
+ }
+ 
+@@ -53,7 +53,7 @@ impl NetworkInterface {
+ 
+         // Get IP address and netmask from addr/list
+         let addr_data = get_iface_cfg_value(iface, "addr/list")?;
+-        let (ip_address, netmask) = parse_ip_and_netmask(&addr_data)?;
++        let addresses = parse_addresses(&addr_data)?;
+ 
+         // netstack gives the MAC address as "52-54-00-12-34-57"
+         let mac_address = match get_iface_cfg_value(iface, "mac") {
+@@ -65,8 +65,7 @@ impl NetworkInterface {
+         Ok(NetworkInterface {
+             name: iface.to_string(),
+             mac_address,
+-            ip_address,
+-            netmask,
++            addresses,
+         })
+     }
+ }
+@@ -76,21 +75,44 @@ impl fmt::Display for NetworkInterface {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         writeln!(f, "{}:", self.name)?;
+         writeln!(f, "    MAC Address: {}", self.mac_address)?;
+-        writeln!(f, "    IP Address: {}", self.ip_address)?;
+-        writeln!(f, "    Netmask: {}", self.netmask)
++        if self.addresses.is_empty() {
++            writeln!(f, "    IP Address: none")?;
++        }
++        for addr in &self.addresses {
++            match addr.ip {
++                IpAddr::V4(ip) => {
++                    writeln!(f, "    IP Address: {ip}")?;
++                    writeln!(f, "    Netmask: {}", prefix_to_netmask(&addr.prefix.to_string()).unwrap_or_default())?;
++                }
++                IpAddr::V6(ip) => writeln!(f, "    IPv6 Address: {ip}/{}", addr.prefix)?,
++            }
++        }
++        Ok(())
+     }
+ }
+ 
+-/// Parses IP address and netmask from a string
+-fn parse_ip_and_netmask(addr_data: &str) -> Result<(String, String), InterfaceError> {
+-    // Split the address and netmask (e.g., "10.0.2.15/24")
+-    let parts: Vec<&str> = addr_data.split('/').collect();
+-    if parts.len() != 2 {
+-        return Err(InterfaceError::InvalidIpAddress(addr_data.to_string()));
++/// One address of an interface, as in addr/list ("10.0.2.15/24")
++#[derive(Debug, PartialEq)]
++pub struct Address {
++    pub ip: IpAddr,
++    pub prefix: u8,
++}
++
++/// Parses addr/list: one "address/prefix" per line, IPv4 and IPv6 (#1048:
++/// netstack lists the DHCP address and the IPv6 link-local address together)
++fn parse_addresses(addr_data: &str) -> Result<Vec<Address>, InterfaceError> {
++    let mut addresses = Vec::new();
++    for line in addr_data.lines().map(str::trim).filter(|l| !l.is_empty()) {
++        let bad = || InterfaceError::InvalidIpAddress(line.to_string());
++        let (ip, prefix) = line.split_once('/').ok_or_else(bad)?;
++        let ip: IpAddr = ip.parse().map_err(|_| bad())?;
++        let max = if ip.is_ipv4() { 32 } else { 128 };
++        let prefix: u8 = prefix.parse().ok().filter(|&p| p <= max).ok_or_else(bad)?;
++        addresses.push(Address { ip, prefix });
+     }
+-    let ip_address = parts[0].to_string();
+-    let netmask = prefix_to_netmask(parts[1]).unwrap_or_else(|| parts[1].to_string());
+-    Ok((ip_address, netmask))
++    // IPv4 first, so the first "IP Address" line stays the IPv4 address
++    addresses.sort_by_key(|a| a.ip.is_ipv6());
++    Ok(addresses)
+ }
+ 
+ /// Turns an IPv4 prefix length such as "24" into "255.255.255.0"
+@@ -225,6 +247,36 @@ mod tests {
+         assert_eq!(prefix_to_netmask("33"), None);
+     }
+ 
++    #[test]
++    fn test_parse_addresses() {
++        let list = "10.0.2.15/24\nfe80::5054:ff:fe12:3457/64\nfec0::5054:ff:fe12:3457/64\n";
++        let a = parse_addresses(list).unwrap();
++        assert_eq!(a.len(), 3);
++        assert_eq!(a[0], Address { ip: "10.0.2.15".parse().unwrap(), prefix: 24 });
++        assert_eq!(a[1].ip, "fe80::5054:ff:fe12:3457".parse::<IpAddr>().unwrap());
++        assert_eq!(a[2].prefix, 64);
++        // IPv6 listed first still shows IPv4 first
++        let a = parse_addresses("fe80::1/64\n192.0.2.10/24").unwrap();
++        assert!(a[0].ip.is_ipv4());
++        assert_eq!(parse_addresses("").unwrap(), vec![]);
++        assert!(parse_addresses("10.0.2.15").is_err());
++        assert!(parse_addresses("10.0.2.15/33").is_err());
++        assert!(parse_addresses("nonsense/24").is_err());
++    }
++
++    #[test]
++    fn test_display_several_addresses() {
++        let iface = NetworkInterface {
++            name: "eth0".into(),
++            mac_address: "52:54:00:12:34:57".into(),
++            addresses: parse_addresses("10.0.2.15/24\nfe80::5054:ff:fe12:3457/64").unwrap(),
++        };
++        assert_eq!(
++            iface.to_string(),
++            "eth0:\n    MAC Address: 52:54:00:12:34:57\n    IP Address: 10.0.2.15\n    Netmask: 255.255.255.0\n    IPv6 Address: fe80::5054:ff:fe12:3457/64\n"
++        );
++    }
++
+     #[test]
+     fn test_parse_iface_names() {
+         assert_eq!(parse_iface_names("eth0\nlo\n"), vec!["eth0", "lo"]);
+diff --git a/src/ifconfig/main.rs b/src/ifconfig/main.rs
+index d3edc7e..292b8a9 100644
+--- a/src/ifconfig/main.rs
++++ b/src/ifconfig/main.rs
+@@ -109,7 +109,7 @@ fn main() {
+             // Display details for the specific interface if it exists
+             match NetworkInterface::new(&name) {
+                 Ok(interface) => println!("{interface}"),
+-                Err(_) => eprintln!("Error: Interface '{name}' not found."),
++                Err(e) => eprintln!("Error: interface '{name}': {e}"),
+             }
+         } else {
+             // Display all interfaces if no specific name is provided
+@@ -131,7 +131,7 @@ fn main() {
+         // Show details for a specific interface without `-a`
+         match NetworkInterface::new(&name) {
+             Ok(interface) => println!("{interface}"),
+-            Err(_) => eprintln!("Error: Interface '{name}' not found."),
++            Err(e) => eprintln!("Error: interface '{name}': {e}"),
+         }
+     } else {
+         // Default behavior: Show all interfaces if no arguments are provided
+-- 
+2.53.0
+

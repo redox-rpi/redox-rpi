@@ -81,7 +81,8 @@ Checks, in this order:
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
-                length (no netutils 0002 and no experiment ifconfig-mac)
+                length (no netutils 0002 and no experiment ifconfig-mac);
+                fails when ifconfig skips eth0 (#1048)
   gamepad-console  #320: `gamepad-test --console` prints every event that
                 `gamepad-test --send` sends through inputd, and the last
                 line holds A with X, Y and RZ set (skip without
@@ -594,6 +595,11 @@ def check_ifconfig_mac(sh, check, args):
     shown = [m.lower() for m in MAC.findall(text)]
     if want and want in shown:
         check("ifconfig-mac", True, f"ifconfig shows {want}, as netstack has it")
+        return
+    # #1048: with an IPv6 address next to the IPv4 one, ifconfig before
+    # netutils 0004 skipped eth0; that looked like the skip below.
+    if "Invalid IP address" in text or "not found" in text:
+        check("ifconfig-mac", False, "ifconfig skips eth0 (#1048): " + "; ".join(l.strip() for l in out[:2])[:120])
         return
     # netutils 0002 (and the experiment ifconfig-mac) print the netmask
     # dotted; without either, ifconfig still has upstream's placeholder.
