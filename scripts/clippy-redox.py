@@ -50,7 +50,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = "aarch64-unknown-redox"
 WARNING = re.compile(r"^(?P<path>[^\s:]+):\d+:\d+: warning: (?P<msg>.*)$")
-UNDOCUMENTED = "unsafe block missing a safety comment"
+# Both messages of clippy::undocumented_unsafe_blocks.
+UNDOCUMENTED = ("unsafe block missing a safety comment", "unsafe impl missing a safety comment")
 BASE_URL = "https://gitlab.redox-os.org/redox-os/base.git"
 
 
@@ -116,7 +117,7 @@ def count(output, directory):
             continue
         seen.add(line)
         warnings += 1
-        if UNDOCUMENTED in m["msg"]:
+        if m["msg"].startswith(UNDOCUMENTED):
             undocumented += 1
     return warnings, undocumented
 

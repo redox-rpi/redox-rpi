@@ -1,6 +1,6 @@
 {
  "bcm2835-audiohwd": {
-  "undocumented_unsafe": 26,
+  "undocumented_unsafe": 29,
   "warnings": 33
  },
  "bcm2835-gpiod": {
@@ -16,7 +16,7 @@
   "warnings": 66
  },
  "bcm2835-sdhostd": {
-  "undocumented_unsafe": 7,
+  "undocumented_unsafe": 8,
   "warnings": 9
  },
  "bcm2835-sdiod": {
@@ -36,7 +36,7 @@
   "warnings": 2
  },
  "rpi-firmwared": {
-  "undocumented_unsafe": 3,
+  "undocumented_unsafe": 4,
   "warnings": 5
  }
 }

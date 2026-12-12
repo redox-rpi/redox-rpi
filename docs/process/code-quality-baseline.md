@@ -50,7 +50,8 @@ relibc: `relibc.yml` already runs clippy report-only on the mirror.
 `scripts/clippy-redox.py` (#272) on the driver crates in
 `config/clippy-redox.txt`: base at `config/upstream.lock` with
 `patches/base`, `cargo clippy --target aarch64-unknown-redox -Zbuild-std`
-with `clippy::undocumented_unsafe_blocks`, deny lints counted as warnings.
+with `clippy::undocumented_unsafe_blocks` (unsafe blocks and unsafe impls),
+deny lints counted as warnings.
 It only type-checks (about 20 s on the build host) and counts each crate's
 own warnings. The nightly runs it before the KPIs: the totals are the
 `clippy_redox` row of the KPI page, the table per crate is in the day's
@@ -62,14 +63,14 @@ Baseline, main `d9e60fe1`, 2026-12-12:
 | Crate | Warnings | of them undocumented `unsafe` |
 |---|---|---|
 | bcm2835-sdhcid (upstream driver, patched) | 66 | 14 |
-| bcm2835-audiohwd (was pwmaudiod) | 33 | 26 |
+| bcm2835-audiohwd (was pwmaudiod) | 33 | 29 |
 | dwc2d | 18 | 3 |
 | bcm2835-sdiod | 16 | 9 |
-| bcm2835-sdhostd | 9 | 7 |
-| rpi-firmwared | 5 | 3 |
+| bcm2835-sdhostd | 9 | 8 |
+| rpi-firmwared | 5 | 4 |
 | bcm2835-gpiod, -i2cd, -spid | 3 each | 3 each |
 | growfs | 2 | 0 |
-| **total** | **158** | **71** |
+| **total** | **158** | **76** |
 
 The first count (2026-11-11, PR #355, not merged) was 122 and 54 on eight
 crates; sdiod, growfs and audiohwd came later.
