@@ -42,9 +42,10 @@ Checks, in this order:
                 end a process within 1 s, whether it sleeps, loops, is
                 blocked in read() or in a write to /scheme/audio, or has a
                 worker thread with SIGTERM blocked as SDL's threads have
-                (skip without the experiments kill-time and tcc). A case in
-                KILL_TIME_FLAKY (now "TERM audio", #660) is reported but
-                does not fail the check
+                (skip without the experiments kill-time and tcc; without
+                the experiment sound the audio cases find no /scheme/audio
+                and only sleep). A case in KILL_TIME_FLAKY (none now) is
+                reported but does not fail the check
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -292,8 +293,9 @@ def check_unix_socket(sh, check, tcc):
 
 # Cases of the kill-time check known to fail now and then, with the issue
 # that fixes them: still printed in the details, but they do not fail the
-# set. Remove an entry with its fix.
-KILL_TIME_FLAKY = {"TERM audio": "#660"}
+# set. Remove an entry with its fix. "TERM audio" (#660) was fixed by
+# relibc 0022 (#695).
+KILL_TIME_FLAKY = {}
 
 
 def kill_time_passed(out):
