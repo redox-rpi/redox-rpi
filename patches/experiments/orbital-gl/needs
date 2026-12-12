@@ -4,4 +4,5 @@ vc4d
 v3dd
 v3d-ioctl
 mesa-v3d
+drm-prime
 v3d-prime

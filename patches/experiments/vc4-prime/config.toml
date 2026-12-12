@@ -1,0 +1,22 @@
+# Experiment vc4-prime (#1113, test only): on the Pi 3 family, vc4d as the
+# display driver next to v3d21d, from the one vc4d commit that experiment
+# v3d-vc4 pins, and prime-probe. Steps 1 to 3 of #1113: Mesa's vc4 driver
+# renders into vc4d's buffers, which the HDMI output shows.
+
+[packages]
+prime-probe = "source"
+
+# As experiment vc4d's start file; v3d-vc4's vc4d package has the display
+# driver too. Before Orbital (20_orbital), so Orbital opens vc4d's display.
+[[files]]
+path = "/usr/lib/init.d/15_vc4d.service"
+data = """
+[unit]
+description = "VideoCore display: HVS planes and flips (vc4d)"
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "vc4d"
+inherit_envs = ["VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
+type = "notify"
+"""

@@ -12,7 +12,7 @@ How a frame travels:
 2. The client gives the fd to Mesa (`eglCreateImageKHR` with
    `EGL_LINUX_DMA_BUF_EXT`, linear modifier). Mesa's v3d driver calls
    `PRIME_FD_TO_HANDLE` on the render node.
-3. relibc (`0027`) sees the kernel refuse the two-fd call across schemes
+3. relibc (experiment `drm-prime`) sees the kernel refuse the two-fd call across schemes
    (`EXDEV`) and sends the fd to v3dd instead (`call` with
    `CallFlags::FD`). v3dd checks that the fd is a vc4d buffer (below),
    maps the buffer, looks up its physical pages and
@@ -26,7 +26,7 @@ Parts:
   to upstream base `59a2abbe` (driver-graphics with PRIME export); v3dd
   takes fds (`on_sendfd`) and reports `DRM_CAP_PRIME` with the import
   bit.
-- `relibc/0027`: `PRIME_FD_TO_HANDLE` of another driver's buffer sends the
+- experiment `drm-prime` (needed): `PRIME_FD_TO_HANDLE` of another driver's buffer sends the
   fd to the device.
 - `prime-probe` (tools/prime-probe): opens a VT of its own, renders a
   rotating cube into two vc4d buffers in turn and shows them. It checks
@@ -58,4 +58,4 @@ Design choices (also in v3dd's header comment):
   the pages stay when the client destroys the buffer or vc4d restarts.
 
 Build with `--experiment vc4d --experiment v3dd --experiment v3d-ioctl
---experiment mesa-v3d ... --experiment v3d-prime`.
+--experiment mesa-v3d --experiment drm-prime ... --experiment v3d-prime`.
