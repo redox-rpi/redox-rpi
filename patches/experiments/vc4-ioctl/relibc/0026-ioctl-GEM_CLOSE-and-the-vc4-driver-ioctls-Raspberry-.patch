@@ -1,0 +1,434 @@
+From 7c0227e38cc6ad29d9758926e465e510e7b89139 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 12 Dec 2026 13:17:08 +0000
+Subject: [PATCH] ioctl: GEM_CLOSE and the vc4 driver ioctls (Raspberry Pi 0 to
+ 3)
+
+DRM_IOCTL_GEM_CLOSE and Linux's vc4 ioctls (SUBMIT_CL, WAIT_SEQNO,
+WAIT_BO, CREATE_BO, MMAP_BO, CREATE_SHADER_BO, GET_PARAM;
+DRM_COMMAND_BASE 0x40 + nr) become scheme calls with the function number
+as metadata, like the other DRM ioctls. The structs follow
+include/uapi/drm/vc4_drm.h. SUBMIT_CL and CREATE_SHADER_BO send their
+arrays (control lists, shader records, uniforms, handles, shader code)
+inline after the fixed part without their pointers; only the fixed part
+comes back, so read-only lists of the caller are never written.
+
+A V3D 2.1 daemon (v3d21d) serves them, so Mesa's vc4 driver can talk to
+it through libdrm.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-ioctl/src/drm.rs            |  25 ++-
+ redox-ioctl/src/lib.rs            |   1 +
+ redox-ioctl/src/vc4.rs            | 312 ++++++++++++++++++++++++++++++
+ src/header/sys_ioctl/redox/drm.rs |  13 +-
+ 4 files changed, 342 insertions(+), 9 deletions(-)
+ create mode 100644 redox-ioctl/src/vc4.rs
+
+diff --git a/redox-ioctl/src/drm.rs b/redox-ioctl/src/drm.rs
+index b86eb0d..a536010 100644
+--- a/redox-ioctl/src/drm.rs
++++ b/redox-ioctl/src/drm.rs
+@@ -6,14 +6,15 @@ use core::{
+ };
+ 
+ pub use drm_sys::{
+-    __kernel_size_t, DRM_PROP_NAME_LEN, drm_clip_rect, drm_get_cap, drm_mode_card_res,
+-    drm_mode_closefb, drm_mode_connector_set_property, drm_mode_create_dumb, drm_mode_crtc,
+-    drm_mode_crtc_lut, drm_mode_crtc_page_flip_target, drm_mode_cursor, drm_mode_cursor2,
+-    drm_mode_destroy_dumb, drm_mode_fb_cmd, drm_mode_fb_cmd2, drm_mode_fb_dirty_cmd,
+-    drm_mode_get_blob, drm_mode_get_connector, drm_mode_get_encoder, drm_mode_get_plane,
+-    drm_mode_get_plane_res, drm_mode_get_property, drm_mode_map_dumb, drm_mode_modeinfo,
+-    drm_mode_obj_get_properties, drm_mode_property_enum, drm_mode_set_plane, drm_prime_handle,
+-    drm_set_client_cap, drm_set_client_name, drm_set_version, drm_unique, drm_version,
++    __kernel_size_t, DRM_PROP_NAME_LEN, drm_clip_rect, drm_gem_close, drm_get_cap,
++    drm_mode_card_res, drm_mode_closefb, drm_mode_connector_set_property, drm_mode_create_dumb,
++    drm_mode_crtc, drm_mode_crtc_lut, drm_mode_crtc_page_flip_target, drm_mode_cursor,
++    drm_mode_cursor2, drm_mode_destroy_dumb, drm_mode_fb_cmd, drm_mode_fb_cmd2,
++    drm_mode_fb_dirty_cmd, drm_mode_get_blob, drm_mode_get_connector, drm_mode_get_encoder,
++    drm_mode_get_plane, drm_mode_get_plane_res, drm_mode_get_property, drm_mode_map_dumb,
++    drm_mode_modeinfo, drm_mode_obj_get_properties, drm_mode_property_enum, drm_mode_set_plane,
++    drm_prime_handle, drm_set_client_cap, drm_set_client_name, drm_set_version, drm_unique,
++    drm_version,
+ };
+ 
+ pub const VERSION: u64 = 0;
+@@ -67,6 +68,14 @@ define_ioctl_data! {
+     }
+ }
+ 
++pub const GEM_CLOSE: u64 = 0x09;
++define_ioctl_data! {
++    struct drm_gem_close, DrmGemClose {
++        handle: u32,
++        pad: u32,
++    }
++}
++
+ pub const PRIME_HANDLE_TO_FD: u64 = 0x2D;
+ pub const PRIME_FD_TO_HANDLE: u64 = 0x2E;
+ define_ioctl_data! {
+diff --git a/redox-ioctl/src/lib.rs b/redox-ioctl/src/lib.rs
+index 0746aba..964f266 100644
+--- a/redox-ioctl/src/lib.rs
++++ b/redox-ioctl/src/lib.rs
+@@ -9,3 +9,4 @@ mod ioctl_data;
+ pub use ioctl_data::IoctlData;
+ 
+ pub mod drm;
++pub mod vc4;
+diff --git a/redox-ioctl/src/vc4.rs b/redox-ioctl/src/vc4.rs
+new file mode 100644
+index 0000000..963d3ea
+--- /dev/null
++++ b/redox-ioctl/src/vc4.rs
+@@ -0,0 +1,312 @@
++//! The vc4 (Broadcom VideoCore IV, V3D 2.1: Raspberry Pi 0 to 3) driver
++//! ioctls of Linux's `include/uapi/drm/vc4_drm.h`, as far as a Redox vc4
++//! daemon implements them. The function numbers are DRM_COMMAND_BASE
++//! (0x40) plus the driver's number, as in the ioctl request.
++
++use alloc::vec::Vec;
++use core::{cmp, iter, mem, slice};
++
++pub const SUBMIT_CL: u64 = 0x40;
++pub const WAIT_SEQNO: u64 = 0x41;
++pub const WAIT_BO: u64 = 0x42;
++pub const CREATE_BO: u64 = 0x43;
++pub const MMAP_BO: u64 = 0x44;
++pub const CREATE_SHADER_BO: u64 = 0x45;
++pub const GET_PARAM: u64 = 0x47;
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_submit_rcl_surface {
++    pub hindex: u32,
++    pub offset: u32,
++    pub bits: u16,
++    pub flags: u16,
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_submit_cl {
++    pub bin_cl: u64,
++    pub shader_rec: u64,
++    pub uniforms: u64,
++    pub bo_handles: u64,
++    pub bin_cl_size: u32,
++    pub shader_rec_size: u32,
++    pub shader_rec_count: u32,
++    pub uniforms_size: u32,
++    pub bo_handle_count: u32,
++    pub width: u16,
++    pub height: u16,
++    pub min_x_tile: u8,
++    pub min_y_tile: u8,
++    pub max_x_tile: u8,
++    pub max_y_tile: u8,
++    pub color_read: drm_vc4_submit_rcl_surface,
++    pub color_write: drm_vc4_submit_rcl_surface,
++    pub zs_read: drm_vc4_submit_rcl_surface,
++    pub zs_write: drm_vc4_submit_rcl_surface,
++    pub msaa_color_write: drm_vc4_submit_rcl_surface,
++    pub msaa_zs_write: drm_vc4_submit_rcl_surface,
++    pub clear_color: [u32; 2],
++    pub clear_z: u32,
++    pub clear_s: u8,
++    pub pad: [u8; 3],
++    pub flags: u32,
++    pub seqno: u64,
++    pub perfmonid: u32,
++    pub in_sync: u32,
++    pub out_sync: u32,
++    pub pad2: u32,
++}
++
++/// The fixed part of SUBMIT_CL on the wire: the struct without its four
++/// pointers. The arrays follow inline: `bin_cl`, `shader_rec`, `uniforms`,
++/// `bo_handles`.
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct SubmitClWire {
++    pub bin_cl_size: u32,
++    pub shader_rec_size: u32,
++    pub shader_rec_count: u32,
++    pub uniforms_size: u32,
++    pub bo_handle_count: u32,
++    pub width: u16,
++    pub height: u16,
++    pub min_x_tile: u8,
++    pub min_y_tile: u8,
++    pub max_x_tile: u8,
++    pub max_y_tile: u8,
++    pub color_read: drm_vc4_submit_rcl_surface,
++    pub color_write: drm_vc4_submit_rcl_surface,
++    pub zs_read: drm_vc4_submit_rcl_surface,
++    pub zs_write: drm_vc4_submit_rcl_surface,
++    pub msaa_color_write: drm_vc4_submit_rcl_surface,
++    pub msaa_zs_write: drm_vc4_submit_rcl_surface,
++    pub clear_color: [u32; 2],
++    pub clear_z: u32,
++    pub clear_s: u8,
++    pub pad: [u8; 3],
++    pub flags: u32,
++    pub seqno: u64,
++    pub perfmonid: u32,
++    pub in_sync: u32,
++    pub out_sync: u32,
++    pub pad2: u32,
++}
++
++/// `len` bytes at the caller's `ptr` (zeros for a null pointer, as
++/// `define_ioctl_data!` does).
++unsafe fn inline(data: &mut Vec<u8>, ptr: u64, len: usize) {
++    if ptr != 0 {
++        data.extend_from_slice(unsafe { slice::from_raw_parts(ptr as usize as *const u8, len) });
++    } else {
++        data.extend(iter::repeat(0u8).take(len));
++    }
++}
++
++/// The fixed part `T` at the start of an answer (zeros past its end).
++fn fixed<T: Default + Copy>(buf: &[u8]) -> T {
++    let mut t = T::default();
++    let n = cmp::min(buf.len(), size_of::<T>());
++    unsafe {
++        slice::from_raw_parts_mut(core::ptr::from_mut(&mut t).cast::<u8>(), n)
++            .copy_from_slice(&buf[..n]);
++    }
++    t
++}
++
++/// The arrays are sent, not copied back: only the fixed part answers
++/// (`seqno`), so a caller's read-only lists stay untouched.
++impl crate::ioctl_data::IoctlData for drm_vc4_submit_cl {
++    unsafe fn write(&self) -> Vec<u8> {
++        let wire = SubmitClWire {
++            bin_cl_size: self.bin_cl_size,
++            shader_rec_size: self.shader_rec_size,
++            shader_rec_count: self.shader_rec_count,
++            uniforms_size: self.uniforms_size,
++            bo_handle_count: self.bo_handle_count,
++            width: self.width,
++            height: self.height,
++            min_x_tile: self.min_x_tile,
++            min_y_tile: self.min_y_tile,
++            max_x_tile: self.max_x_tile,
++            max_y_tile: self.max_y_tile,
++            color_read: self.color_read,
++            color_write: self.color_write,
++            zs_read: self.zs_read,
++            zs_write: self.zs_write,
++            msaa_color_write: self.msaa_color_write,
++            msaa_zs_write: self.msaa_zs_write,
++            clear_color: self.clear_color,
++            clear_z: self.clear_z,
++            clear_s: self.clear_s,
++            pad: self.pad,
++            flags: self.flags,
++            seqno: self.seqno,
++            perfmonid: self.perfmonid,
++            in_sync: self.in_sync,
++            out_sync: self.out_sync,
++            pad2: self.pad2,
++        };
++        let handles = self.bo_handle_count as usize * size_of::<u32>();
++        let sizes = [
++            self.bin_cl_size as usize,
++            self.shader_rec_size as usize,
++            self.uniforms_size as usize,
++            handles,
++        ];
++        let mut data = Vec::with_capacity(size_of::<SubmitClWire>() + sizes.iter().sum::<usize>());
++        // No implicit padding: every byte belongs to a field.
++        data.extend_from_slice(&unsafe {
++            mem::transmute::<SubmitClWire, [u8; size_of::<SubmitClWire>()]>(wire)
++        });
++        for (ptr, len) in [self.bin_cl, self.shader_rec, self.uniforms, self.bo_handles]
++            .into_iter()
++            .zip(sizes)
++        {
++            unsafe { inline(&mut data, ptr, len) };
++        }
++        data
++    }
++
++    unsafe fn read_from(&mut self, buf: &[u8]) {
++        self.seqno = fixed::<SubmitClWire>(buf).seqno;
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_create_shader_bo {
++    pub size: u32,
++    pub flags: u32,
++    pub data: u64,
++    pub handle: u32,
++    pub pad: u32,
++}
++
++/// The fixed part of CREATE_SHADER_BO on the wire, without `data`; the
++/// code follows inline.
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct CreateShaderBoWire {
++    pub size: u32,
++    pub flags: u32,
++    pub handle: u32,
++    pub pad: u32,
++}
++
++/// The code is sent, not copied back; only `handle` answers.
++impl crate::ioctl_data::IoctlData for drm_vc4_create_shader_bo {
++    unsafe fn write(&self) -> Vec<u8> {
++        let wire = CreateShaderBoWire {
++            size: self.size,
++            flags: self.flags,
++            handle: self.handle,
++            pad: self.pad,
++        };
++        let mut data = Vec::with_capacity(size_of::<CreateShaderBoWire>() + self.size as usize);
++        data.extend_from_slice(&unsafe {
++            mem::transmute::<CreateShaderBoWire, [u8; size_of::<CreateShaderBoWire>()]>(wire)
++        });
++        unsafe { inline(&mut data, self.data, self.size as usize) };
++        data
++    }
++
++    unsafe fn read_from(&mut self, buf: &[u8]) {
++        self.handle = fixed::<CreateShaderBoWire>(buf).handle;
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_wait_seqno {
++    pub seqno: u64,
++    pub timeout_ns: u64,
++}
++
++define_ioctl_data! {
++    struct drm_vc4_wait_seqno, DrmVc4WaitSeqno {
++        seqno: u64,
++        timeout_ns: u64,
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_wait_bo {
++    pub handle: u32,
++    pub pad: u32,
++    pub timeout_ns: u64,
++}
++
++define_ioctl_data! {
++    struct drm_vc4_wait_bo, DrmVc4WaitBo {
++        handle: u32,
++        pad: u32,
++        timeout_ns: u64,
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_create_bo {
++    pub size: u32,
++    pub flags: u32,
++    pub handle: u32,
++    pub pad: u32,
++}
++
++define_ioctl_data! {
++    struct drm_vc4_create_bo, DrmVc4CreateBo {
++        size: u32,
++        flags: u32,
++        handle: u32,
++        pad: u32,
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_mmap_bo {
++    pub handle: u32,
++    pub flags: u32,
++    pub offset: u64,
++}
++
++define_ioctl_data! {
++    struct drm_vc4_mmap_bo, DrmVc4MmapBo {
++        handle: u32,
++        flags: u32,
++        offset: u64,
++    }
++}
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone)]
++pub struct drm_vc4_get_param {
++    pub param: u32,
++    pub pad: u32,
++    pub value: u64,
++}
++
++define_ioctl_data! {
++    struct drm_vc4_get_param, DrmVc4GetParam {
++        param: u32,
++        pad: u32,
++        value: u64,
++    }
++}
++
++// The sizes of Linux's structs, which are part of the ioctl requests, and
++// the wire forms v3d21d reads (seqno at byte 120).
++const _: () = assert!(size_of::<drm_vc4_submit_rcl_surface>() == 12);
++const _: () = assert!(size_of::<drm_vc4_submit_cl>() == 176);
++const _: () = assert!(size_of::<SubmitClWire>() == 144);
++const _: () = assert!(mem::offset_of!(SubmitClWire, seqno) == 120);
++const _: () = assert!(size_of::<drm_vc4_create_shader_bo>() == 24);
++const _: () = assert!(size_of::<CreateShaderBoWire>() == 16);
++const _: () = assert!(size_of::<drm_vc4_wait_seqno>() == 16);
++const _: () = assert!(size_of::<drm_vc4_wait_bo>() == 16);
++const _: () = assert!(size_of::<drm_vc4_create_bo>() == 16);
++const _: () = assert!(size_of::<drm_vc4_mmap_bo>() == 16);
++const _: () = assert!(size_of::<drm_vc4_get_param>() == 16);
+diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
+index 7d22e69..64fa170 100644
+--- a/src/header/sys_ioctl/redox/drm.rs
++++ b/src/header/sys_ioctl/redox/drm.rs
+@@ -1,6 +1,6 @@
+ use core::slice;
+ 
+-use redox_ioctl::{IoctlData, drm::*};
++use redox_ioctl::{IoctlData, drm::*, vc4};
+ use syscall::flag::{F_SETFD, O_RDWR};
+ 
+ use crate::{
+@@ -124,10 +124,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+         0x00 => unsafe { dev.read_write_ioctl::<drm_version>(buf, VERSION) },
+         0x01 => unsafe { dev.read_write_ioctl::<drm_unique>(buf, GET_UNIQUE) },
+         0x07 => unsafe { dev.read_write_ioctl::<drm_set_version>(buf, SET_VERSION) },
++        0x09 => unsafe { dev.write_ioctl::<drm_gem_close>(buf, GEM_CLOSE) },
+         0x0C => unsafe { dev.read_write_ioctl::<drm_get_cap>(buf, GET_CAP) },
+         0x0D => unsafe { dev.write_ioctl::<drm_set_client_cap>(buf, SET_CLIENT_CAP) },
+         0x2D => unsafe { dev.prime_handle_to_fd(buf) },
+         0x2E => unsafe { dev.prime_fd_to_handle(buf) },
++        // Driver ioctls (DRM_COMMAND_BASE and up): vc4, served by v3d21d.
++        0x40 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_submit_cl>(buf, vc4::SUBMIT_CL) },
++        0x41 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_wait_seqno>(buf, vc4::WAIT_SEQNO) },
++        0x42 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_wait_bo>(buf, vc4::WAIT_BO) },
++        0x43 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_create_bo>(buf, vc4::CREATE_BO) },
++        0x44 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_mmap_bo>(buf, vc4::MMAP_BO) },
++        0x45 => unsafe {
++            dev.read_write_ioctl::<vc4::drm_vc4_create_shader_bo>(buf, vc4::CREATE_SHADER_BO)
++        },
++        0x47 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_get_param>(buf, vc4::GET_PARAM) },
+         0xA0 => unsafe { dev.read_write_ioctl::<drm_mode_card_res>(buf, MODE_CARD_RES) },
+         0xA1 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_GET_CRTC) },
+         0xA2 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_SET_CRTC) },
+-- 
+2.53.0
+
