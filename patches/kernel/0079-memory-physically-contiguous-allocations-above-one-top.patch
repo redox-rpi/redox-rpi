@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:09:33 +0000
+Subject: [PATCH] memory: physically contiguous allocations above one top-order
+ block (redox-rpi #1091)
+
+The buddy allocator hands out at most one top-order block (4 MiB with
+4 KiB pages), so a phys_contiguous request above that failed with ENOMEM
+however much memory was free: a 1920x1080 RGBA buffer needs 8 MiB.
+
+For such requests, take the lowest run of adjacent free top-order blocks
+from one free list under that list lock, unlink them, mark them used and
+give the unused tail back, as allocate_frames does for its rounding.
+Freeing needs nothing new: deallocate_contiguous already splits any count
+into blocks of at most MAX_ORDER. Requests of up to one block take the
+unchanged path.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/memory/mod.rs | 114 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 114 insertions(+)
+
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index 7f88aad3..94f4aafc 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -1707,12 +1707,126 @@ pub fn init_frame_unreserved(init_rc: RefCount, must_be_zero: bool) -> Result<Fr
+ 
+     Ok(new_frame)
+ }
++/// Allocate `count` physically contiguous frames, for `count` above one
++/// top-order block (`1 << MAX_ORDER` frames, 4 MiB with 4 KiB pages).
++///
++/// The buddy allocator hands out at most one top-order block. Above that,
++/// take the lowest run of `count.div_ceil(1 << MAX_ORDER)` free top-order
++/// blocks that follow each other in physical memory, all from one free
++/// list, and give the unused tail back. Freeing needs nothing new:
++/// `deallocate_contiguous` already splits any count into blocks of at most
++/// `MAX_ORDER`. Requests of up to one block never get here.
++fn allocate_run(
++    count: usize,
++    mask: Option<(numa::FreeListMask, bool)>,
++    must_be_zero: bool,
++) -> Option<Frame> {
++    let lists = FREE_LISTS.get().unwrap();
++    let blocks = count.div_ceil(1 << MAX_ORDER);
++    let base = if lists.len() == 1 {
++        take_run(0, blocks)
++    } else {
++        match mask {
++            Some((mask, fallback)) => (0..lists.len())
++                .filter(|&i| mask.is_enabled(i))
++                .chain((0..lists.len()).filter(|&i| fallback && !mask.is_enabled(i)))
++                .find_map(|i| take_run(i, blocks)),
++            None => (0..lists.len()).find_map(|i| take_run(i, blocks)),
++        }
++    }?;
++
++    for i in 0..count {
++        let info = get_page_info(base.next_by(i)).expect("allocated frame missing PageInfo");
++        info.refcount.store(RC_USED_NOT_FREE, Ordering::Relaxed);
++        info.next.store(0, Ordering::Relaxed);
++    }
++    if must_be_zero {
++        unsafe {
++            (RmmA::phys_to_virt(base.base()).data() as *mut u8)
++                .write_bytes(0, count * PAGE_SIZE);
++        }
++    }
++    let taken = blocks << MAX_ORDER;
++    if count < taken {
++        unsafe { deallocate_contiguous(base.next_by(count), taken - count) };
++    }
++    Some(base)
++}
++
++/// Find the lowest run of `blocks` adjacent free top-order blocks in free
++/// list `index`, take them off the list and mark them used.
++///
++/// A top-order-aligned frame is the head of a free top-order block exactly
++/// when its PageInfo is free with order `MAX_ORDER`: it cannot lie inside a
++/// larger free block, merges keep the lower head, and allocated heads are
++/// marked used. The scan and the unlinking run under the list's lock, so no
++/// block can be split or merged in between.
++fn take_run(index: usize, blocks: usize) -> Option<Frame> {
++    let list = &FREE_LISTS.get().unwrap()[index];
++    let block_pages = 1usize << MAX_ORDER;
++    let block_bytes = PAGE_SIZE << MAX_ORDER;
++    let mut freelist = list.free_list_inner.lock();
++
++    let mut run: Option<(Frame, usize)> = None;
++    'sections: for section in sections() {
++        let end = section.base.next_by(section.frames.len());
++        let mut frame = Frame::containing(PhysicalAddress::new(
++            section.base.base().data().next_multiple_of(block_bytes),
++        ));
++        while frame.next_by(block_pages) <= end {
++            let addr = frame.base().data();
++            let free_block = addr >= list.lower_limit
++                && addr < list.upper_limit
++                && list.upper_limit - addr >= block_bytes
++                && get_page_info(frame)
++                    .and_then(|info| info.as_free())
++                    .is_some_and(|info| info.next().order() == MAX_ORDER);
++            if free_block {
++                run = match run {
++                    Some((start, n)) if start.next_by(n * block_pages) == frame => {
++                        Some((start, n + 1))
++                    }
++                    _ => Some((frame, 1)),
++                };
++                if run.is_some_and(|(_, n)| n == blocks) {
++                    break 'sections;
++                }
++            } else {
++                run = None;
++            }
++            frame = frame.next_by(block_pages);
++        }
++    }
++    let (start, _) = run.filter(|&(_, n)| n == blocks)?;
++
++    for b in 0..blocks {
++        let frame = start.next_by(b * block_pages);
++        let info = get_free_alloc_page_info(frame);
++        debug_assert_eq!(info.next().order(), MAX_ORDER);
++        if let Some(prev) = info.prev().frame() {
++            get_free_alloc_page_info(prev).set_next(info.next());
++        } else {
++            debug_assert_eq!(freelist.for_orders[MAX_ORDER as usize], Some(frame));
++            freelist.for_orders[MAX_ORDER as usize] = info.next().frame();
++        }
++        if let Some(next) = info.next().frame() {
++            get_free_alloc_page_info(next).set_prev(info.prev());
++        }
++        info.mark_used();
++    }
++    freelist.used_frames += blocks * block_pages;
++    Some(start)
++}
++
+ #[derive(Debug)]
+ pub struct TheFrameAllocator(pub NumaMemoryPolicy);
+ 
+ unsafe impl FrameAllocator for TheFrameAllocator {
+     fn allocate(&mut self, count: FrameCount) -> Option<PhysicalAddress> {
+         let count = count.data();
++        if count > 1 << MAX_ORDER {
++            return allocate_run(count, numa::free_list_mask(self.0), true).map(|f| f.base());
++        }
+         let frame = if let Some((mask, fallback)) = numa::free_list_mask(self.0) {
+             allocate_frames(count, |order| {
+                 allocate_p2frame_with_mask(mask, order, fallback, true)
+-- 
+2.53.0
+
