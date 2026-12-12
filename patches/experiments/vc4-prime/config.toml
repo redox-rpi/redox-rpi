@@ -1,6 +1,6 @@
 # Experiment vc4-prime (#1113, test only): on the Pi 3 family, vc4d as the
-# display driver next to v3d21d, from the one vc4d commit that experiment
-# v3d-vc4 pins, and prime-probe. Steps 1 to 3 of #1113: Mesa's vc4 driver
+# display driver next to v3d21d, from one vc4d commit (this experiment's
+# recipe replaces v3d-vc4's), and prime-probe. Steps 1 to 3 of #1113: Mesa's vc4 driver
 # renders into vc4d's buffers, which the HDMI output shows.
 
 [packages]

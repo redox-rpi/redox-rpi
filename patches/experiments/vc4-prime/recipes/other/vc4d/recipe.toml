@@ -1,0 +1,11 @@
+# vc4d is GPL-2.0-only and lives in its own repository; this recipe only
+# builds a pinned commit of it. No vc4d source in redox-rpi. This pin
+# (redox-rpi/vc4d branch v3d21-prime, on v3d21-tex) adds v3d21d's PRIME
+# import of vc4d's buffers (#1113 step 2) and replaces v3d-vc4's recipe,
+# so list vc4-prime after v3d-vc4.
+[source]
+git = "https://github.com/redox-rpi/vc4d.git"
+rev = "d4a4ae818b7b69b23047c2cc88262af66e8cc10e"
+
+[build]
+template = "cargo"

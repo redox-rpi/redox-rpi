@@ -7,10 +7,12 @@ CPU. The Pi 3 counterpart of the Pi 400's `v3d-prime` (#670). Test only.
 Parts:
 
 - `vc4d` as the display driver (`/usr/lib/init.d/15_vc4d.service`, as
-  experiment `vc4d`), from the vc4d commit that `v3d-vc4` pins, so the
-  display driver and `v3d21d` come from one commit. That is why this
-  experiment conflicts with `rpi-fb` and `vc4d`, which pin older vc4d
-  commits; once #664's steps are merged into vc4d main, the pins meet.
+  experiment `vc4d`), from one vc4d commit with `v3d21d`. Its recipe pins
+  vc4d's branch `v3d21-prime` (on `v3d21-tex`, which `v3d-vc4` pins), where
+  `v3d21d` imports vc4d's buffers, and replaces `v3d-vc4`'s recipe: list
+  this experiment after `v3d-vc4`. That is why it conflicts with `rpi-fb`
+  and `vc4d`, which pin older vc4d commits; once #664's steps are merged
+  into vc4d main, the pins meet.
 - `base/0001`: `rpi-firmwared`'s raw property file, as experiment `vc4d`
   has it; vc4d reads the firmware's HDMI settings through it.
 - `kernel/0049`: memory blocks of up to 16 MiB for contiguous buffers (a
