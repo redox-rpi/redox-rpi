@@ -1,11 +1,11 @@
 # vc4tri: vc4d's C test program c/vc4tri.c (#1104). vc4d is GPL-2.0-only
 # and lives in its own repository; this recipe only builds a pinned commit
-# of it, the vc4d commit that experiment v3d-vc4 pins or a later one with
-# the C program (redox-rpi/vc4d branch vc4-ioctl-test). No vc4d source in
+# of it, the same vc4d commit that experiment v3d-vc4 pins
+# (redox-rpi/vc4d branch vc4-ioctl-test). No vc4d source in
 # redox-rpi.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "d29c15bc34adf71e545013b9ab728bfaf983a95f"
+rev = "bbd6cff97c9257fea9999211d12fde2fbc76a8a8"
 
 [build]
 template = "custom"
