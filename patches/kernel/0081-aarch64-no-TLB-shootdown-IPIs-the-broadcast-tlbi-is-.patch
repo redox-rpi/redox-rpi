@@ -1,0 +1,57 @@
+From f9383c272d3c0fb0de6d26beabb4e9e1502f60a7 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 18:28:20 +0000
+Subject: [PATCH] aarch64: no TLB shootdown IPIs, the broadcast tlbi is enough
+
+Flusher::flush sent an IPI to every other core of the address space for
+every 32 queued pages and waited, with interrupts masked, until each one
+acknowledged. On aarch64 the flush itself is a broadcast tlbi vmalle1is:
+once its dsb ish returns no core holds a stale entry or walks the old
+tables, so the IPIs only add waiting, and more when another core is in a
+long kernel section itself. Unmapping 5 MiB at exec held a Raspberry Pi 3
+CPU for about 7.5 ms (redox-rpi #1116). Linux on arm64 does not use IPIs
+for this either.
+
+On aarch64 flush now does the broadcast flush and frees the queued
+frames. Other architectures are unchanged.
+---
+ src/context/memory.rs | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 9d93eef..58fe16c 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -3258,6 +3258,29 @@ impl<'a, 'addrsp> Flusher<'a, 'addrsp> {
+             return;
+         }
+ 
++        // On aarch64 `tlbi vmalle1is` is broadcast in hardware: once its
++        // `dsb ish` returns, no core holds a stale entry or walks the old
++        // tables, so no other core needs an IPI. The IPIs and the wait for
++        // their acknowledgements cost about 180 us for every 32 pages on a
++        // Raspberry Pi 3, with interrupts masked, longer when another core is
++        // in a long kernel section itself: unmapping 5 MiB at exec held a CPU
++        // for 7.5 ms (redox-rpi #1116). Linux does not use IPIs here either.
++        #[cfg(target_arch = "aarch64")]
++        {
++            rmm::PageFlushAll::<RmmA>::new().flush();
++            for entry in pages {
++                if let PageQueueEntry::Free {
++                    base,
++                    phys_contiguous_count,
++                } = entry
++                {
++                    handle_free_action(base, phys_contiguous_count);
++                }
++            }
++            return;
++        }
++
++        #[cfg_attr(target_arch = "aarch64", allow(unreachable_code))]
+         self.state.ackword.store(0, Ordering::SeqCst);
+ 
+         let mut affected_cpu_count = 0;
+-- 
+2.53.0
+
