@@ -69,8 +69,12 @@ Then power-cycle the Pi.
 
 ```sh
 scripts/build-uboot.sh
-scripts/make-sdcard.sh --tftp-dir /srv/tftp
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --keymap de
 ```
+
+`--keymap de` writes `KEYMAP=de` into `cmdline.txt`, so the card starts
+with the German layout; lab and other internal cards use it. Without it
+the layout is US, as on release cards (#36).
 
 Run this once, after the first `scripts/netboot.sh`: it takes `boot.scr`,
 which holds `<server-ip>`, from the TFTP directory. Writes
@@ -145,7 +149,7 @@ image, 128 MiB instead of 256, and its own directory:
 ```sh
 scripts/build-image.sh --zero2w
 scripts/netboot.sh --server <server-ip> --board zero2w --tftp-dir /srv/tftp
-scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w \
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w --keymap de \
     --boot-size 32 --data-size 0 --out build/sdcard-netboot-zero2w.img
 ```
 
@@ -194,7 +198,7 @@ on the server needs no new card, and the data partition is kept.
   because cards of the same nominal size differ. For a 32 GB card:
 
   ```sh
-  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w \
+  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w --keymap de \
       --boot-size 32 --data-size 28900 --out build/homenode-zero2w.img
   ```
 
