@@ -1,42 +1,15 @@
-From 33809066493614eaec117c894b0bf22408e7c0ac Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 7 Dec 2026 19:36:44 +0000
-Subject: [PATCH 204/204] dhcpd: send Discover and Request again after 1 s, not
- one 5 s wait (redox-rpi #973)
+Subject: [PATCH] dhcpd: send Discover and Request again after 1 s, not one 5 s
+ wait (redox-rpi #973)
 
 ---
- Cargo.lock        |  5 ++++
  dhcpd/src/main.rs | 67 ++++++++++++++++++++++++++++++++---------------
- 2 files changed, 51 insertions(+), 21 deletions(-)
+ 1 file changed, 46 insertions(+), 21 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 44201f9..7352bfd 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -326,8 +326,10 @@ dependencies = [
-  "daemon",
-  "driver-network",
-  "fdt 0.2.0-alpha1",
-+ "redox-scheme",
-  "redox_event",
-  "redox_syscall 0.9.5",
-+ "scheme-utils",
-  "toml",
- ]
- 
-@@ -694,7 +696,10 @@ name = "dhcpd"
- version = "0.0.0"
- dependencies = [
-  "fdt 0.2.0-alpha1",
-+ "redox-scheme",
-  "redox_event",
-+ "redox_syscall 0.9.5",
-+ "scheme-utils",
-  "serde",
-  "toml",
- ]
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 928aec2..ae1f8eb 100644
+index 928aec21..ae1f8eb6 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -250,6 +250,9 @@ fn send(socket: &UdpSocket, dhcp: &Dhcp) -> Result<(), String> {
@@ -147,5 +120,5 @@ index 928aec2..ae1f8eb 100644
          Err(e) => {
              // No lease after all (NAK or no answer): the address set for
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

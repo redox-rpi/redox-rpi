@@ -9,10 +9,10 @@ Subject: [PATCH] netstack: no adapter at the start is an info line, not a
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index e7f02c0..50750e6 100644
+index 6926f104..4dedcb2c 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
-@@ -26,7 +26,9 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -25,7 +25,9 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      let mut adapters = Adapters::new();
      let first = adapters.scan();
      if first.is_empty() {
@@ -24,5 +24,5 @@ index e7f02c0..50750e6 100644
  
      trace!("opening ip scheme socket");
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -161,7 +161,7 @@ index 45528dc1..123ba0e9 100644
          let Handle::Node(node) = handle else {
              return Err(Error::new(EBADF));
 diff --git a/init/src/main.rs b/init/src/main.rs
-index ac961b94..c857bf81 100644
+index 3df707bc..a61a7546 100644
 --- a/init/src/main.rs
 +++ b/init/src/main.rs
 @@ -190,6 +190,14 @@ fn main() {
@@ -180,5 +180,5 @@ index ac961b94..c857bf81 100644
  
      loop {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

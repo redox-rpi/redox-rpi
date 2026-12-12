@@ -1,4 +1,4 @@
-From fb943d58b98f328c84426358fcebbd59153f2548 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 12:09:24 +0000
 Subject: [PATCH] dwc2d: keyboard and mouse poll on a fixed 10 ms grid
@@ -9,6 +9,7 @@ was polled about every 20 ms (50 Hz): on a 60 Hz display every sixth
 frame had no movement, and dragged windows stuttered. Now the next
 poll is the previous due time + 10 ms; only when a poll is more than
 a whole interval late does the grid start again from now.
+
 ---
  drivers/usb/dwc2d/src/hid.rs   | 27 ++++++++++++++++++++++++++-
  drivers/usb/dwc2d/src/mouse.rs |  2 +-
@@ -77,5 +78,5 @@ index 4704ac59..b2c60179 100644
          }
          self.next_poll.saturating_duration_since(Instant::now())
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

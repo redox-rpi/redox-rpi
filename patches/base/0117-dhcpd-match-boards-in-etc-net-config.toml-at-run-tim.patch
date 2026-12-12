@@ -1,4 +1,4 @@
-From b9b270c581d5ba1cc7b6097c724b2c8d8acf22e5 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 08:16:26 +0000
 Subject: [PATCH] dhcpd: match boards in /etc/net/config.toml at run time
@@ -8,6 +8,7 @@ never matched and ["raspi3bp"] matched everywhere. dhcpd now reads the
 devicetree root compatible: a section applies when one of its boards is a
 short name for this board (raspi3bp, raspi3b, zero2w, raspi4b, pi400) or
 one of its compatible strings (redox-rpi #653).
+
 ---
  Cargo.lock        |  1 +
  dhcpd/Cargo.toml  |  2 ++
@@ -15,10 +16,10 @@ one of its compatible strings (redox-rpi #653).
  3 files changed, 55 insertions(+), 9 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index c91c910..adc557f 100644
+index e717009f..ec6355e4 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -680,6 +680,7 @@ dependencies = [
+@@ -595,6 +595,7 @@ dependencies = [
  name = "dhcpd"
  version = "0.0.0"
  dependencies = [
@@ -27,7 +28,7 @@ index c91c910..adc557f 100644
   "toml",
  ]
 diff --git a/dhcpd/Cargo.toml b/dhcpd/Cargo.toml
-index 05b9a8c..a7b1b23 100644
+index 05b9a8cc..a7b1b23a 100644
 --- a/dhcpd/Cargo.toml
 +++ b/dhcpd/Cargo.toml
 @@ -7,6 +7,8 @@ authors = ["Jeremy Soller <jackpot51@gmail.com>"]
@@ -40,7 +41,7 @@ index 05b9a8c..a7b1b23 100644
  [lints]
  workspace = true
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index b66022f..fcf23e1 100644
+index b66022f6..fcf23e10 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -444,7 +444,7 @@ struct NetConfig {
@@ -135,5 +136,5 @@ index b66022f..fcf23e1 100644
  
      use super::*;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

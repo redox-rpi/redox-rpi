@@ -1,4 +1,4 @@
-From d14c567840eb4c01ef5b864945bf2c67a357623c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 14:30:47 +0000
 Subject: [PATCH] dwc2d: the boot does not wait for USB; an empty socket is no
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 76 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
-index cf214d4b..93cd85ab 100644
+index 32bb1ea4..5b6e9c11 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
 @@ -65,6 +65,14 @@ impl<T: NetworkAdapter> NetworkScheme<T> {
@@ -224,5 +224,5 @@ index f2e24d76..83b6897a 100644
      }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

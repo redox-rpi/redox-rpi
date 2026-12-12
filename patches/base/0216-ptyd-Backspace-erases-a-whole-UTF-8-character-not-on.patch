@@ -1,4 +1,4 @@
-From ada70625148f49883e38fb7c7514c36e9c0a0ac0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 10 Dec 2026 20:11:29 +0000
 Subject: [PATCH] ptyd: Backspace erases a whole UTF-8 character, not one byte
@@ -9,12 +9,13 @@ two-byte character such as the German o-umlaut left its lead byte in
 the line. erase_char drops the continuation bytes and the lead byte
 of the last character. The echo stays one backspace, space, backspace,
 since the console shows one cell per character.
+
 ---
  ptyd/src/pty.rs | 64 ++++++++++++++++++++++++++++++++++++++++++++++++-
  1 file changed, 63 insertions(+), 1 deletion(-)
 
 diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
-index 638419d..b99c08a 100644
+index 638419dd..b99c08a3 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
 @@ -130,7 +130,7 @@ impl Pty {
@@ -92,3 +93,6 @@ index 638419d..b99c08a 100644
 +        assert_eq!(cooked, b"a");
 +    }
 +}
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,8 +1,8 @@
-From 569ef5937f6f694dded1356642259baceee3163c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 12:33:19 +0000
-Subject: [PATCH 195/204] bcm2835-sdiod: wait for /etc/net/wifi instead of
- exiting without it
+Subject: [PATCH] bcm2835-sdiod: wait for /etc/net/wifi instead of exiting
+ without it
 
 Test 825: the driver joined and registered network.wlan0, but netstack
 never saw it. The test started a second copy from a devsh shell, and
@@ -12,13 +12,14 @@ radio up without the file, checks for it every 2 s and joins once it is
 there, so the settings can be written after boot (wifi-config.py,
 wifi-set) and network.wlan0 comes up in the namespace of init. "once"
 keeps the old probe-and-exit behaviour.
+
 ---
  drivers/net/bcm2835-sdiod/src/main.rs | 53 +++++++++++++++++++++++++--
  drivers/net/bcm2835-sdiod/src/wifi.rs |  6 +++
  2 files changed, 56 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 9716925..4ba2878 100644
+index 9716925b..4ba2878e 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -16,8 +16,14 @@
@@ -94,7 +95,7 @@ index 9716925..4ba2878 100644
      println!(
          "bcm2835-sdiod: {how} chipid 0x{chipid:08x}: chip 0x{:04x} rev {} cores {}",
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 680f73d..d783084 100644
+index 680f73d6..d783084b 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -298,6 +298,12 @@ impl Control {
@@ -111,5 +112,5 @@ index 680f73d..d783084 100644
      pub fn take_events(&mut self) -> Vec<Event> {
          self.events.drain(..).collect()
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From 46ffb6abc5705c509beb8168fbabef4c63821047 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 07:29:52 +0100
 Subject: [PATCH] netstack: SLAAC with every prefix of a router advertisement
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 184 insertions(+), 37 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index c69baab8..f8a8ac4a 100644
+index 1dcd1cb5..62f171ca 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -11,7 +11,7 @@ use smoltcp::time::{Duration, Instant};
@@ -138,7 +138,7 @@ index c69baab8..f8a8ac4a 100644
      }
  
      fn process_arp(&mut self, packet: &[u8], now: Instant) {
-@@ -399,7 +471,6 @@ impl EthernetLink {
+@@ -400,7 +472,6 @@ impl EthernetLink {
              NdiscRepr::RouterAdvert {
                  router_lifetime,
                  lladdr,
@@ -146,7 +146,7 @@ index c69baab8..f8a8ac4a 100644
                  ..
              } => {
                  if src.segments()[0] & 0xffc0 != 0xfe80 {
-@@ -408,23 +479,15 @@ impl EthernetLink {
+@@ -409,23 +480,15 @@ impl EthernetLink {
                  if let Some(mac) = mac_of(lladdr) {
                      self.learn_neighbor(IpAddress::Ipv6(src), mac, now);
                  }
@@ -175,7 +175,7 @@ index c69baab8..f8a8ac4a 100644
                  );
              }
              _ => {}
-@@ -609,8 +672,9 @@ impl EthernetLink {
+@@ -610,8 +673,9 @@ impl EthernetLink {
                      IpAddress::Ipv6(target) => {
                          let on_link_global = self
                              .ipv6
@@ -187,7 +187,7 @@ index c69baab8..f8a8ac4a 100644
                              .map(|cidr| cidr.address());
                          let Some(src) = on_link_global.or(self.ipv6.link_local) else {
                              return;
-@@ -818,7 +882,7 @@ impl LinkDevice for EthernetLink {
+@@ -817,7 +881,7 @@ impl LinkDevice for EthernetLink {
      fn ipv6_config(&self) -> Option<Ipv6Config> {
          Some(Ipv6Config {
              link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
@@ -196,7 +196,7 @@ index c69baab8..f8a8ac4a 100644
              router: self.ipv6.router,
              dns: self.ipv6.dns,
          })
-@@ -828,3 +892,81 @@ impl LinkDevice for EthernetLink {
+@@ -827,3 +891,81 @@ impl LinkDevice for EthernetLink {
          self.ip_address = None;
      }
  }
@@ -298,10 +298,10 @@ index 49a62098..3edd0981 100644
      /// Name server from the router advertisement (RDNSS)
      pub dns: Option<Ipv6Address>,
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 050d132b..d12b6507 100644
+index 89c76e24..d9e2d8ad 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -272,7 +272,7 @@ impl Smolnetd {
+@@ -273,7 +273,7 @@ impl Smolnetd {
          if current == self.ipv6_applied {
              return;
          }
@@ -310,7 +310,7 @@ index 050d132b..d12b6507 100644
          let mut iface = self.iface.borrow_mut();
          let mut route_table = self.route_table.borrow_mut();
  
-@@ -285,9 +285,9 @@ impl Smolnetd {
+@@ -286,9 +286,9 @@ impl Smolnetd {
              IpCidr::Ipv6(Ipv6Cidr::new(Ipv6Address::from(octets), cidr.prefix_len()))
          };
  
@@ -322,7 +322,7 @@ index 050d132b..d12b6507 100644
              iface.update_ip_addrs(|addrs| addrs.retain(|addr| !cidrs.contains(addr)));
              iface
                  .routes_mut()
-@@ -295,27 +295,30 @@ impl Smolnetd {
+@@ -296,27 +296,30 @@ impl Smolnetd {
              route_table.remove_rule(link_local_net);
              route_table.remove_rule(multicast_net);
              route_table.remove_rule(default_net);
@@ -363,7 +363,7 @@ index 050d132b..d12b6507 100644
              if let Some(router) = new.router {
                  route_table.insert_rule(Rule::new(
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 96a6f10f..6bfd2e27 100644
+index a9918a95..9308b7af 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -275,8 +275,8 @@ fn mk_iface_node(
@@ -377,3 +377,6 @@ index 96a6f10f..6bfd2e27 100644
                                          }
                                      }
                                      res
+-- 
+2.54.0 (Apple Git-157)
+

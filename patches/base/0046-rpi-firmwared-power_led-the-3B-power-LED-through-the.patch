@@ -1,7 +1,7 @@
-From c7ca44f3d55f6e37461413c0acf9c2bf3e42c22d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 11:11:20 +0100
-Subject: [PATCH 46/48] rpi-firmwared: power_led, the 3B+ power LED through the
+Subject: [PATCH] rpi-firmwared: power_led, the 3B+ power LED through the
  firmware GPIO expander
 
 Refs redox-rpi/redox-rpi#38
@@ -145,5 +145,5 @@ index 737398ef..39ad30e7 100644
          }
          let len = (buf[4] & !TAG_RESPONSE) as usize / 4;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

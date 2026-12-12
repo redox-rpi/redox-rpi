@@ -1,4 +1,4 @@
-From 69fd38490882cc486b76115f5bc4178ae5a8f280 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 15:02:26 +0000
 Subject: [PATCH] lived: write into the live disk itself instead of an overlay
@@ -14,12 +14,13 @@ longer grows with use.
 The only other reader of the original image is the installer's fast
 install (installer_tui), which clones the pristine live disk; it is not
 part of the Raspberry Pi images.
+
 ---
  drivers/storage/lived/src/main.rs | 55 +++++++++++--------------------
  1 file changed, 19 insertions(+), 36 deletions(-)
 
 diff --git a/drivers/storage/lived/src/main.rs b/drivers/storage/lived/src/main.rs
-index 7297674..6cf29eb 100644
+index 72976749..6cf29eba 100644
 --- a/drivers/storage/lived/src/main.rs
 +++ b/drivers/storage/lived/src/main.rs
 @@ -2,7 +2,7 @@
@@ -123,5 +124,5 @@ index 7297674..6cf29eb 100644
      }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

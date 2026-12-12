@@ -1,4 +1,4 @@
-From e733c622c7ac68d9ce7387e2dd0ee2531da6b1cf Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 9 Dec 2026 16:45:37 +0000
 Subject: [PATCH] dhcpd, bcm2835-sdiod: reload on the first read, not on open
@@ -9,13 +9,14 @@ check it (cat does a check before the real open) started a second
 reload, so one cat logged "DHCP: reload, no change" twice
 (redox-rpi #1004). The reload now starts on the first read at offset 0
 of a handle. net-setup reads the file, so it still reloads once.
+
 ---
  dhcpd/src/ctl.rs                         | 32 +++++++++++++++++-------
  drivers/net/bcm2835-sdiod/src/wifictl.rs | 31 +++++++++++++++++------
  2 files changed, 46 insertions(+), 17 deletions(-)
 
 diff --git a/dhcpd/src/ctl.rs b/dhcpd/src/ctl.rs
-index 17fca3b..9fdefbc 100644
+index 17fca3b0..9fdefbcb 100644
 --- a/dhcpd/src/ctl.rs
 +++ b/dhcpd/src/ctl.rs
 @@ -1,10 +1,11 @@
@@ -94,7 +95,7 @@ index 17fca3b..9fdefbc 100644
          }
      }
 diff --git a/drivers/net/bcm2835-sdiod/src/wifictl.rs b/drivers/net/bcm2835-sdiod/src/wifictl.rs
-index e851606..7d1b16b 100644
+index e8516069..7d1b16b2 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifictl.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifictl.rs
 @@ -6,9 +6,11 @@
@@ -173,5 +174,5 @@ index e851606..7d1b16b 100644
          }
      }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

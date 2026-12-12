@@ -1,4 +1,4 @@
-From 0ff149c47a28882049b28334c97d70cdad2ca041 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 28 Oct 2026 20:59:15 +0100
 Subject: [PATCH] rpi-firmwared: governor, the ARM clock follows the load
@@ -407,5 +407,5 @@ index 4a7a018a..2961555b 100644
  
      let socket = Socket::create().expect("rpi-firmwared: failed to create the rpi-firmware scheme");
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

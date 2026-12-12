@@ -1,8 +1,7 @@
-From 7fc30daf9b488fcf7670140d51a3fd4189408d71 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 28 Oct 2026 20:03:52 +0100
-Subject: [PATCH 25/25] bcm2835-sdhostd: divide for the firmware's highest core
- clock
+Subject: [PATCH] bcm2835-sdhostd: divide for the firmware's highest core clock
 
 The clock divider assumed a 400 MHz core clock. Read the core clock's
 current and highest rate from rpi-firmwared (/scheme/rpi-firmware/clocks)
@@ -19,7 +18,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 58 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/storage/bcm2835-sdhostd/src/host.rs b/drivers/storage/bcm2835-sdhostd/src/host.rs
-index 98b26e0..1b5b27d 100644
+index 98b26e08..1b5b27d8 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/host.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/host.rs
 @@ -85,9 +85,10 @@ const FIFO_BURST: usize = 8;
@@ -73,7 +72,7 @@ index 98b26e0..1b5b27d 100644
          self.set_reg(SDTOUT, clock / 2);
          self.clock = clock;
 diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
-index e112026..7725b89 100644
+index e1120269..7725b894 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/main.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
 @@ -10,7 +10,7 @@
@@ -144,7 +143,7 @@ index e112026..7725b89 100644
          sdhost.enable_stats();
      }
 diff --git a/init.initfs.d/40_bcm2835-sdhostd.service b/init.initfs.d/40_bcm2835-sdhostd.service
-index c494796..7353f9c 100644
+index c4947969..7353f9cc 100644
 --- a/init.initfs.d/40_bcm2835-sdhostd.service
 +++ b/init.initfs.d/40_bcm2835-sdhostd.service
 @@ -1,6 +1,7 @@

@@ -1,4 +1,4 @@
-From 8002aba897727cb0fbec941048a97847cd28c15d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 7 Dec 2026 21:07:43 +0000
 Subject: [PATCH] netstack: "No route found" once a minute per destination
@@ -9,7 +9,7 @@ Subject: [PATCH] netstack: "No route found" once a minute per destination
  1 file changed, 72 insertions(+), 2 deletions(-)
 
 diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
-index abd7f5c..5500f63 100644
+index abd7f5c2..5500f630 100644
 --- a/netstack/src/router/mod.rs
 +++ b/netstack/src/router/mod.rs
 @@ -3,7 +3,7 @@ use std::rc::Rc;
@@ -119,5 +119,5 @@ index abd7f5c..5500f63 100644
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,7 +1,7 @@
-From c38fe3681a5549a27122158c4a1bca41e5452eab Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 09:45:32 +0100
-Subject: [PATCH 05/16] dwc2d: CDC Ethernet network adapter
+Subject: [PATCH] dwc2d: CDC Ethernet network adapter
 
 Adds bulk transfers on separate channels (one kept pending for receive)
 and a CDC Ethernet (ECM) adapter on top of driver-network, so the
@@ -22,10 +22,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/usb/dwc2d/src/ecm.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index c10be2e..3823eb2 100644
+index b698cc5d..cab0439b 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -727,6 +727,7 @@ version = "0.1.0"
+@@ -717,6 +717,7 @@ version = "0.1.0"
  dependencies = [
   "common",
   "daemon",
@@ -34,7 +34,7 @@ index c10be2e..3823eb2 100644
   "libredox",
   "redox_syscall 0.9.5",
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
-index bdc5f86..be31e92 100644
+index bdc5f866..be31e929 100644
 --- a/drivers/usb/dwc2d/Cargo.toml
 +++ b/drivers/usb/dwc2d/Cargo.toml
 @@ -8,6 +8,7 @@ edition = "2021"
@@ -46,7 +46,7 @@ index bdc5f86..be31e92 100644
  libredox.workspace = true
  redox_syscall = { workspace = true, features = ["std"] }
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index dc009ea..27bfa52 100644
+index dc009ead..27bfa52e 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -161,9 +161,9 @@ impl Dwc2 {
@@ -126,7 +126,7 @@ index dc009ea..27bfa52 100644
      /// A control transfer: SETUP, optional data stage, status stage.
 diff --git a/drivers/usb/dwc2d/src/ecm.rs b/drivers/usb/dwc2d/src/ecm.rs
 new file mode 100644
-index 0000000..e93a5f8
+index 00000000..e93a5f8b
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/ecm.rs
 @@ -0,0 +1,269 @@
@@ -400,7 +400,7 @@ index 0000000..e93a5f8
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index e6da8d3..3d1762e 100644
+index e6da8d35..3d1762e0 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -35,6 +35,7 @@ const PORT_STAT_HIGH_SPEED: u16 = 1 << 10;
@@ -437,7 +437,7 @@ index e6da8d3..3d1762e 100644
          };
          println!(
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 8eb575f..53a518b 100644
+index 8eb575f2..53a518b8 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -1,19 +1,22 @@
@@ -533,7 +533,7 @@ index 8eb575f..53a518b 100644
              Err(err) if attempt < ATTEMPTS => {
                  println!("dwc2d: enumeration attempt {attempt} failed: {err:?}, retrying");
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index cfe08ae..1df22c0 100644
+index cfe08ae9..1df22c05 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -83,6 +83,7 @@ pub const HCCHAR_CHDIS: u32 = 1 << 30;

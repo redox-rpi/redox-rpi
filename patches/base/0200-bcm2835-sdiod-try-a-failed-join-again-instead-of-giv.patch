@@ -1,8 +1,8 @@
-From 45d501b07570ddccbf74ed4e2c47253c622b187d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 5 Dec 2026 17:32:14 +0000
-Subject: [PATCH 200/204] bcm2835-sdiod: try a failed join again instead of
- giving up (redox-rpi #953)
+Subject: [PATCH] bcm2835-sdiod: try a failed join again instead of giving up
+ (redox-rpi #953)
 
 An access point that did not answer the first AUTH in time (status 2),
 or dropped the link during the handshake, left the board without network
@@ -10,6 +10,7 @@ until the next boot (pi-tests Test 850). The driver now disassociates and
 joins again after 5 s, doubling up to 60 s, without end. It keeps taking
 what the firmware sends meanwhile. Setup errors (bad settings, no
 supplicant, bus errors) still end the driver.
+
 ---
  drivers/net/bcm2835-sdiod/src/main.rs    |  4 +-
  drivers/net/bcm2835-sdiod/src/sdpcm.rs   |  1 +
@@ -17,7 +18,7 @@ supplicant, bus errors) still end the driver.
  3 files changed, 71 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index cec8f0f..ce0e8cd 100644
+index cec8f0f6..ce0e8cd2 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -380,7 +380,7 @@ fn probe() -> Result<(), String> {
@@ -39,7 +40,7 @@ index cec8f0f..ce0e8cd 100644
              println!("bcm2835-sdiod: OK");
              netif::serve(bus, control, mac);
 diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
-index 2796bef..64a9887 100644
+index 2796bef1..64a98875 100644
 --- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 +++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 @@ -28,6 +28,7 @@ pub const WLC_UP: u32 = 2;
@@ -51,7 +52,7 @@ index 2796bef..64a9887 100644
  pub const WLC_SET_WPA_AUTH: u32 = 165;
  pub const WLC_GET_VAR: u32 = 262;
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index 1b3c1b5..da60e0e 100644
+index 1b3c1b51..da60e0e0 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -2,7 +2,8 @@
@@ -158,5 +159,5 @@ index 1b3c1b5..da60e0e 100644
  }
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

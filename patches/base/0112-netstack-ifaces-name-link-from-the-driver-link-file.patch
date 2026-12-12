@@ -1,11 +1,11 @@
-From ad6df2d31a028c575cef9370d69e5413904fe5a7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 22 Nov 2026 14:27:32 +0000
-Subject: [PATCH 112/113] netstack: ifaces/<name>/link from the driver link
- file
+Subject: [PATCH] netstack: ifaces/<name>/link from the driver link file
 
 1 with a link, 0 without. Drivers without the file read as 1. dhcpd
 waits for it (redox-rpi #560).
+
 ---
  netstack/src/adapters.rs          | 13 +++++++++----
  netstack/src/link/ethernet.rs     | 17 +++++++++++++++++
@@ -15,7 +15,7 @@ waits for it (redox-rpi #560).
  5 files changed, 44 insertions(+), 4 deletions(-)
 
 diff --git a/netstack/src/adapters.rs b/netstack/src/adapters.rs
-index e12fc2f..507c14b 100644
+index e12fc2f0..507c14be 100644
 --- a/netstack/src/adapters.rs
 +++ b/netstack/src/adapters.rs
 @@ -22,6 +22,8 @@ pub struct Adapter {
@@ -67,7 +67,7 @@ index e12fc2f..507c14b 100644
  }
  
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index d72322c..8e075ad 100644
+index 101fd90b..338e27d1 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -2,6 +2,7 @@ use std::collections::btree_map::Entry;
@@ -86,7 +86,7 @@ index d72322c..8e075ad 100644
      hardware_address: Option<EthernetAddress>,
      ip_address: Option<Ipv4Cidr>,
  }
-@@ -65,6 +67,7 @@ impl EthernetLink {
+@@ -70,6 +72,7 @@ impl EthernetLink {
              name: name.into(),
              network_file,
              multicast_file: None,
@@ -94,7 +94,7 @@ index d72322c..8e075ad 100644
              waiting_packets,
              hardware_address: None,
              ip_address: None,
-@@ -80,6 +83,11 @@ impl EthernetLink {
+@@ -85,6 +88,11 @@ impl EthernetLink {
          self.multicast_file = Some(file);
      }
  
@@ -106,7 +106,7 @@ index d72322c..8e075ad 100644
      fn send_to<F>(&mut self, dst: EthernetAddress, size: usize, f: F, proto: EthernetProtocol)
      where
          F: FnOnce(&mut [u8]),
-@@ -411,6 +419,15 @@ impl LinkDevice for EthernetLink {
+@@ -432,6 +440,15 @@ impl LinkDevice for EthernetLink {
          &self.name
      }
  
@@ -123,7 +123,7 @@ index d72322c..8e075ad 100644
          let Some(file) = &mut self.multicast_file else {
              return;
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index 409b375..6842517 100644
+index 409b3750..68425172 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -32,6 +32,11 @@ pub trait LinkDevice {
@@ -139,10 +139,10 @@ index 409b375..6842517 100644
  
  #[derive(Default)]
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 0306324..031f1e2 100644
+index d0512cf2..d492c756 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -317,6 +317,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
+@@ -318,6 +318,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
      if let Some(file) = adapter.multicast {
          link.set_multicast_file(unsafe { File::from_raw_fd(file.into_raw() as RawFd) });
      }
@@ -153,7 +153,7 @@ index 0306324..031f1e2 100644
  }
  
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index dae64a9..9b99670 100644
+index ae87afb9..e21202a9 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -243,6 +243,16 @@ fn mk_iface_node(
@@ -174,5 +174,5 @@ index dae64a9..9b99670 100644
                      "list" => {
                          ro [devices, name]
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

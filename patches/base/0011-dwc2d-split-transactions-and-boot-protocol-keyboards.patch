@@ -1,7 +1,7 @@
-From 2614629def84d87aacd55c327489cb6528104b71 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 12:11:13 +0100
-Subject: [PATCH 11/16] dwc2d: split transactions and boot protocol keyboards
+Subject: [PATCH] dwc2d: split transactions and boot protocol keyboards
 
 Full- and low-speed devices behind a high-speed hub (every USB port of
 the Pi 3B+) go through the hub's transaction translator. A boot protocol
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/usb/dwc2d/src/hid.rs
 
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
-index be31e92..32515bc 100644
+index be31e929..32515bcf 100644
 --- a/drivers/usb/dwc2d/Cargo.toml
 +++ b/drivers/usb/dwc2d/Cargo.toml
 @@ -9,8 +9,10 @@ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
@@ -34,7 +34,7 @@ index be31e92..32515bc 100644
  
  [lints]
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 27bfa52..16406d1 100644
+index 27bfa52e..16406d16 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -27,12 +27,14 @@ pub enum Error {
@@ -305,7 +305,7 @@ index 27bfa52..16406d1 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 55d0a25..2710053 100644
+index 55d0a255..2710053a 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -1,5 +1,6 @@
@@ -471,7 +471,7 @@ index 55d0a25..2710053 100644
          }
 diff --git a/drivers/usb/dwc2d/src/hid.rs b/drivers/usb/dwc2d/src/hid.rs
 new file mode 100644
-index 0000000..b765485
+index 00000000..b7654858
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/hid.rs
 @@ -0,0 +1,296 @@
@@ -772,7 +772,7 @@ index 0000000..b765485
 +    })
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 662fbae..4baf0c0 100644
+index 662fbae1..4baf0c02 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -2,8 +2,9 @@
@@ -906,7 +906,7 @@ index 662fbae..4baf0c0 100644
              Err(err) if attempt < ATTEMPTS => {
                  println!("dwc2d: enumeration attempt {attempt} failed: {err:?}, retrying");
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index 1df22c0..fc7eaa2 100644
+index 1df22c05..fc7eaa24 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -34,6 +34,7 @@ pub const GHWCFG2_NUM_HOST_CHAN_MASK: u32 = 0xF;

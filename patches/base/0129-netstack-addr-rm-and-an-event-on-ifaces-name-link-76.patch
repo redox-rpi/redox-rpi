@@ -1,8 +1,7 @@
-From 9d2559a0ea24aa7879c39a8f77fc71a909b3aeb7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 09:20:14 +0000
-Subject: [PATCH 129/131] netstack: addr/rm and an event on ifaces/<name>/link
- (#764)
+Subject: [PATCH] netstack: addr/rm and an event on ifaces/<name>/link (#764)
 
 netcfg gets ifaces/<name>/addr/rm: any write removes the interface's
 address and every route through it, also a default route. netstack reads
@@ -10,6 +9,7 @@ each device's link (the driver keeps it) at most every 500 ms from its
 poll and, when it changed, posts an event to readers of
 ifaces/<name>/link, so dhcpd can wait for a link instead of asking again.
 Step 1 of RFC 0004 in redox-rpi.
+
 ---
  netstack/src/link/ethernet.rs      |  4 ++++
  netstack/src/link/mod.rs           |  2 ++
@@ -19,10 +19,10 @@ Step 1 of RFC 0004 in redox-rpi.
  5 files changed, 80 insertions(+)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 78dcde0e..4dfd4beb 100644
+index 338e27d1..81faf001 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -486,4 +486,8 @@ impl LinkDevice for EthernetLink {
+@@ -485,4 +485,8 @@ impl LinkDevice for EthernetLink {
          let IpCidr::Ipv4(addr) = addr;
          self.ip_address = Some(addr);
      }
@@ -45,10 +45,10 @@ index 68425172..78abad8e 100644
      /// The joined IPv4 multicast groups, for devices that filter in hardware
      fn set_multicast(&mut self, _groups: &[Ipv4Address]) {}
 diff --git a/netstack/src/router/route_table.rs b/netstack/src/router/route_table.rs
-index 51943c93..83ee72fe 100644
+index 8c4cb2e6..aa691777 100644
 --- a/netstack/src/router/route_table.rs
 +++ b/netstack/src/router/route_table.rs
-@@ -81,6 +81,12 @@ impl RouteTable {
+@@ -73,6 +73,12 @@ impl RouteTable {
          self.rules.retain(|rule| rule.filter != filter);
      }
  
@@ -62,7 +62,7 @@ index 51943c93..83ee72fe 100644
          for rule in self.rules.iter_mut().filter(|rule| rule.src == old_src) {
              rule.src = new_src;
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 031f1e27..32d81874 100644
+index d492c756..62684679 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -1,4 +1,5 @@
@@ -71,7 +71,7 @@ index 031f1e27..32d81874 100644
  use std::fs::File;
  use std::io::{Read, Write};
  use std::os::fd::{FromRawFd, RawFd};
-@@ -71,6 +72,10 @@ pub struct Smolnetd {
+@@ -72,6 +73,10 @@ pub struct Smolnetd {
  
      /// The groups last given to the link devices
      multicast: Option<Vec<Ipv4Address>>,
@@ -82,7 +82,7 @@ index 031f1e27..32d81874 100644
  }
  
  impl Smolnetd {
-@@ -170,6 +175,8 @@ impl Smolnetd {
+@@ -171,6 +176,8 @@ impl Smolnetd {
                  Rc::clone(&devices),
              )?,
              multicast: None,
@@ -91,7 +91,7 @@ index 031f1e27..32d81874 100644
          })
      }
  
-@@ -272,6 +279,7 @@ impl Smolnetd {
+@@ -273,6 +280,7 @@ impl Smolnetd {
          };
  
          self.update_multicast();
@@ -99,7 +99,7 @@ index 031f1e27..32d81874 100644
          self.notify_sockets()?;
  
          Ok(::std::cmp::min(
-@@ -280,6 +288,30 @@ impl Smolnetd {
+@@ -281,6 +289,30 @@ impl Smolnetd {
          ))
      }
  
@@ -131,7 +131,7 @@ index 031f1e27..32d81874 100644
      fn update_multicast(&mut self) {
          let mut groups: Vec<Ipv4Address> = self
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 9b99670d..ddfbf219 100644
+index e21202a9..abee2ef4 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -323,6 +323,31 @@ fn mk_iface_node(
@@ -185,5 +185,5 @@ index 9b99670d..ddfbf219 100644
      pub fn interface_added(&mut self, name: &str) {
          debug!("netcfg: interface {name} added");
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
