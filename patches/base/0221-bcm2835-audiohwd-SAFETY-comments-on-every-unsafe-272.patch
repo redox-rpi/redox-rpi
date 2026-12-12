@@ -1,0 +1,367 @@
+From c4e1d331303047f62547cb0023e7b93f05123d47 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:05:43 +0000
+Subject: [PATCH] bcm2835-audiohwd: SAFETY comments on every unsafe (#272)
+
+Each unsafe block and Send impl says why it is sound: the physmap of the
+DMA controller, PWM, clock manager and HDMI blocks (device memory, kept
+for the process), the zeroed DMA buffers, the volatile register
+accesses (offset inside the mapping, aligned) and the dsb barrier.
+
+Pwm::new takes the register pointers its accessors rely on and becomes
+unsafe fn with a # Safety section. Hdmi::new's # Safety now names the
+lengths it needs (CORE_LEN, HD_LEN, RAM_LEN), and Hdmi's pub accessors
+check their offset against them (as #1086). DmaRing::new refuses a
+channel outside the mapped page (>= 15) instead of reaching past it.
+
+No change in behaviour for any valid offset or channel.
+---
+ Cargo.lock                                    |  1 +
+ drivers/audio/bcm2835-audiohwd/src/dma.rs     | 31 ++++++++++++++++++-
+ drivers/audio/bcm2835-audiohwd/src/hdmi.rs    | 27 +++++++++++++++-
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 24 ++++++++++++++
+ drivers/audio/bcm2835-audiohwd/src/jack.rs    |  4 ++-
+ drivers/audio/bcm2835-audiohwd/src/main.rs    |  3 ++
+ drivers/audio/bcm2835-audiohwd/src/pwm.rs     | 23 ++++++++++++--
+ 7 files changed, 108 insertions(+), 5 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7352bfd..9e5d03b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1361,6 +1361,7 @@ dependencies = [
+  "anyhow",
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox",
+  "log",
+  "orbclient",
+diff --git a/drivers/audio/bcm2835-audiohwd/src/dma.rs b/drivers/audio/bcm2835-audiohwd/src/dma.rs
+index a235f62..554da15 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/dma.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/dma.rs
+@@ -83,7 +83,8 @@ pub struct DmaRing {
+     cbs_bus: u32,
+ }
+ 
+-// The channel and the buffers belong to this driver alone.
++// SAFETY: the register page is a mapping of this process, valid in every
++// thread; the channel and the DMA buffers belong to this driver alone.
+ unsafe impl Send for DmaRing {}
+ 
+ impl DmaRing {
+@@ -91,6 +92,12 @@ impl DmaRing {
+     /// bus address of the FIFO, `dreq` its DREQ line. Fails if the
+     /// devicetree does not leave the channel free.
+     pub fn new(fdt: &Fdt, channel: usize, fifo_bus: u32, dreq: u32) -> Result<Self, String> {
++        // Channels 0-14 are in the controller's first page, which is what
++        // this maps (channel 15 is in another block); `reg` and `set_reg`
++        // rely on it.
++        if channel >= 15 {
++            return Err(format!("DMA channel {channel} is not in the first page"));
++        }
+         let node = fdt.find_compatible(&["brcm,bcm2835-dma"]);
+         let mask = node
+             .and_then(|node| node.property("brcm,dma-channel-mask"))
+@@ -105,15 +112,21 @@ impl DmaRing {
+             .map(|reg| reg.starting_address as usize)
+             .unwrap_or(DMA_BUS_ADDR);
+         let phys = crate::dt::soc_phys(fdt, bus_addr);
++        // SAFETY: `phys` is the DMA controller from the devicetree. physmap
++        // maps its page as device memory, never RAM the kernel hands out;
++        // the ring keeps the mapping for the life of the process. Other
++        // drivers use other channels of the same page (the channel mask).
+         let page = unsafe {
+             common::physmap(phys, 0x1000, common::Prot::RW, common::MemoryType::DeviceMemory)
+                 .map_err(|err| format!("failed to map the DMA controller: {err:?}"))? as *mut u32
+         };
++        // SAFETY: all zeros is a valid ControlBlock (plain u32 fields).
+         let mut cbs = unsafe {
+             Dma::<[ControlBlock; SLOTS]>::zeroed()
+                 .map_err(|err| format!("failed to allocate the control blocks: {err}"))?
+                 .assume_init()
+         };
++        // SAFETY: all zeros is a valid array of u32.
+         let buf = unsafe {
+             Dma::<[[u32; SLOT_WORDS]; SLOTS]>::zeroed()
+                 .map_err(|err| format!("failed to allocate the ring: {err}"))?
+@@ -146,6 +159,8 @@ impl DmaRing {
+         let ring = DmaRing {
+             channel,
+             phys,
++            // SAFETY: channel < 15 (checked above), so the channel's 0x100
++            // bytes lie inside the mapped page.
+             regs: unsafe { page.add(channel * CHANNEL_SIZE / 4) },
+             page,
+             _cbs: cbs,
+@@ -201,18 +216,30 @@ impl DmaRing {
+     }
+ 
+     fn reg(&self, offset: usize) -> u32 {
++        // SAFETY: `regs` is the channel's block in the page `new` mapped
++        // for the ring's life; `offset` is a channel register above (the
++        // last, DEBUG, at 0x20 of 0x100), so the access is aligned and
++        // inside the mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn set_reg(&self, offset: usize, value: u32) {
++        // SAFETY: `regs` is the channel's block in the page `new` mapped
++        // for the ring's life; `offset` is a channel register above (the
++        // last, DEBUG, at 0x20 of 0x100), so the access is aligned and
++        // inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+     fn page_reg(&self, offset: usize) -> u32 {
++        // SAFETY: the page `new` mapped for the ring's life; `offset` is
++        // ENABLE (0xff0), aligned and inside the page.
+         unsafe { self.page.add(offset / 4).read_volatile() }
+     }
+ 
+     fn set_page_reg(&self, offset: usize, value: u32) {
++        // SAFETY: the page `new` mapped for the ring's life; `offset` is
++        // ENABLE (0xff0), aligned and inside the page.
+         unsafe { self.page.add(offset / 4).write_volatile(value) }
+     }
+ }
+@@ -221,6 +248,8 @@ impl DmaRing {
+ /// starts the controller.
+ pub fn barrier() {
+     #[cfg(target_arch = "aarch64")]
++    // SAFETY: `dsb sy` only orders memory accesses; it touches no
++    // register or memory the compiler knows about.
+     unsafe {
+         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+     }
+diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
+index fdec8dd..acd2c87 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
+@@ -428,17 +428,30 @@ pub struct Hdmi {
+     ram: *mut u32,
+ }
+ 
++// SAFETY: the three blocks are mappings of this process, valid in every
++// thread; Hdmi holds no other raw pointer.
+ unsafe impl Send for Hdmi {}
+ 
++/// Bytes of each block `Hdmi::new` needs mapped, and that its accessors
++/// check offsets against (#1086). The last register in use: core 0x1a8
++/// (vc5 hotplug), packet RAM 0x4b4 (VC4: in the core block), HD 0x48.
++pub const CORE_LEN: usize = 0x500;
++pub const HD_LEN: usize = 0x100;
++pub const RAM_LEN: usize = 0x500;
++
+ impl Hdmi {
+     /// # Safety
+     /// `core`, `hd` and `ram` map the register blocks of a port that is out
+-    /// of reset and clocked.
++    /// of reset and clocked, as device memory for at least CORE_LEN,
++    /// HD_LEN and RAM_LEN bytes, for as long as this value lives.
+     pub unsafe fn new(regs: &'static Regs, core: *mut u32, hd: *mut u32, ram: *mut u32) -> Self {
+         Hdmi { regs, core, hd, ram }
+     }
+ 
+     fn set_ram(&self, offset: usize, value: u32) {
++        assert!(offset < RAM_LEN && offset.is_multiple_of(4), "bcm2835-audiohwd: packet RAM offset {offset:#x}");
++        // SAFETY: `new`'s contract maps RAM_LEN bytes of the block;
++        // the check above keeps `offset` aligned and inside them.
+         unsafe { self.ram.add(offset / 4).write_volatile(value) }
+     }
+ 
+@@ -448,18 +461,30 @@ impl Hdmi {
+     }
+ 
+     pub fn core(&self, offset: usize) -> u32 {
++        assert!(offset < CORE_LEN && offset.is_multiple_of(4), "bcm2835-audiohwd: core offset {offset:#x}");
++        // SAFETY: `new`'s contract maps CORE_LEN bytes of the block;
++        // the check above keeps `offset` aligned and inside them.
+         unsafe { self.core.add(offset / 4).read_volatile() }
+     }
+ 
+     pub fn set_core(&self, offset: usize, value: u32) {
++        assert!(offset < CORE_LEN && offset.is_multiple_of(4), "bcm2835-audiohwd: core offset {offset:#x}");
++        // SAFETY: `new`'s contract maps CORE_LEN bytes of the block;
++        // the check above keeps `offset` aligned and inside them.
+         unsafe { self.core.add(offset / 4).write_volatile(value) }
+     }
+ 
+     pub fn hd(&self, offset: usize) -> u32 {
++        assert!(offset < HD_LEN && offset.is_multiple_of(4), "bcm2835-audiohwd: HD offset {offset:#x}");
++        // SAFETY: `new`'s contract maps HD_LEN bytes of the block;
++        // the check above keeps `offset` aligned and inside them.
+         unsafe { self.hd.add(offset / 4).read_volatile() }
+     }
+ 
+     pub fn set_hd(&self, offset: usize, value: u32) {
++        assert!(offset < HD_LEN && offset.is_multiple_of(4), "bcm2835-audiohwd: HD offset {offset:#x}");
++        // SAFETY: `new`'s contract maps HD_LEN bytes of the block;
++        // the check above keeps `offset` aligned and inside them.
+         unsafe { self.hd.add(offset / 4).write_volatile(value) }
+     }
+ 
+diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+index a9c7d80..7a81a12 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+@@ -141,6 +141,11 @@ enum PixelProbe {
+ 
+ impl PixelProbe {
+     fn read(&self) -> Option<u64> {
++        // SAFETY: the pointers come from `open_vc4` / `open_vc5`, mappings
++        // kept for the process: the clock manager for 0x2000 bytes (PLLH
++        // registers up to 0x1560), and the vc5 PHY and RM blocks at 0xf00
++        // and 0xf80 of their page (offsets up to 0x28 and 0x18). Every
++        // offset passed here is one of those constants.
+         let reg = |base: *mut u32, offset: usize| unsafe { base.add(offset / 4).read_volatile() };
+         match *self {
+             PixelProbe::Pllh(cm) => hdmi::pixel_from_pllh(
+@@ -633,6 +638,10 @@ fn open_vc4(fdt: &Fdt) -> (Out, Option<Setup>) {
+     let core_phys = soc_phys(fdt, core_bus);
+     let core = map(core_phys);
+     // The VC4 packet RAM is part of the core block.
++    // SAFETY: `map` maps a whole page from each address, kept for the
++    // process; the VC4 core and HD blocks are page aligned, so each has
++    // 0x1000 bytes, more than CORE_LEN, HD_LEN and RAM_LEN. On a Pi whose
++    // port is off and in QEMU the reads give 0 and nothing is written.
+     let hdmi = unsafe { Hdmi::new(&hdmi::VC4, core, map(soc_phys(fdt, hd_bus)), core) };
+     let state = hdmi.state();
+ 
+@@ -646,6 +655,9 @@ fn open_vc4(fdt: &Fdt) -> (Out, Option<Setup>) {
+         soc_phys(fdt, bus_addr(fdt, &["brcm,bcm2835-cprman"], 0, CPRMAN_BUS_ADDR)),
+         0x2000,
+     );
++    // SAFETY: `cm` maps 0x2000 bytes of the clock manager for the process;
++    // the offsets below (CM_HSM* and the PLLH registers, up to 0x1560) are
++    // aligned and inside.
+     let cm_reg = |offset: usize| unsafe { cm.add(offset / 4).read_volatile() };
+     let hsm_regs = (cm_reg(CM_HSMCTL), cm_reg(CM_HSMDIV));
+     let pllh_regs = [
+@@ -717,6 +729,11 @@ fn open_vc5(fdt: &Fdt) -> (Out, Option<Setup>) {
+         let [core_bus, phy_bus, rm_bus, packet_bus, hd_bus] =
+             [(0, "hdmi"), (1, "phy"), (2, "rm"), (3, "packet"), (4, "hd")].map(|(i, reg)| addr(i, reg));
+         let core_phys = soc_phys(fdt, core_bus);
++        // SAFETY: `map` maps from each address to the end of its page, for
++        // the process. The vc5 blocks start at 0x700 (core), 0xb00 (packet)
++        // and 0x000 (HD) of their pages, which leaves 0x900, 0x500 and 0x1000
++        // bytes: at least CORE_LEN, RAM_LEN and HD_LEN. The port is clocked
++        // and out of reset (checked above).
+         let hdmi = unsafe {
+             Hdmi::new(port.regs, map(core_phys), map(soc_phys(fdt, hd_bus)), map(soc_phys(fdt, packet_bus)))
+         };
+@@ -726,10 +743,14 @@ fn open_vc5(fdt: &Fdt) -> (Out, Option<Setup>) {
+         }
+         let phy = map(soc_phys(fdt, phy_bus));
+         let rm = map(soc_phys(fdt, rm_bus));
++        // SAFETY: `phy` and `rm` map from 0xf00 and 0xf80 of their page to
++        // its end; the offsets used (PHY_* up to 0x28, RM_OFFSET 0x18) stay
++        // inside and are aligned.
+         let read = |base: *mut u32, offset: usize| unsafe { base.add(offset / 4).read_volatile() };
+         let (rm_offset, clk_div) = (read(rm, hdmi::RM_OFFSET), read(phy, hdmi::PHY_CLK_DIV));
+         // Linux powers up the PHY's random generator before audio.
+         let powerdown = read(phy, hdmi::PHY_POWERDOWN_CTL);
++        // SAFETY: as for `read`; only the RNDGEN bit changes, as Linux does.
+         unsafe {
+             phy.add(hdmi::PHY_POWERDOWN_CTL / 4).write_volatile(powerdown & !hdmi::PHY_POWERDOWN_RNDGEN);
+         }
+@@ -756,6 +777,9 @@ fn open_vc5(fdt: &Fdt) -> (Out, Option<Setup>) {
+ /// `SW_INIT` and `MISC_CONFIG` of the BCM2711 DVP block.
+ fn read_dvp(fdt: &Fdt) -> (u32, u32) {
+     let dvp = map(soc_phys(fdt, bus_addr(fdt, &["brcm,brcm2711-dvp"], 0, DVP_BUS_ADDR)));
++    // SAFETY: `dvp` maps the DVP block's page for the process; SW_INIT and
++    // MISC_CONFIG (0x04, 0x08) are aligned and inside. `dvp_answers` has
++    // made sure reading it does not abort.
+     let dvp_reg = |offset: usize| unsafe { dvp.add(offset / 4).read_volatile() };
+     (dvp_reg(hdmi::DVP_SW_INIT), dvp_reg(hdmi::DVP_MISC_CONFIG))
+ }
+diff --git a/drivers/audio/bcm2835-audiohwd/src/jack.rs b/drivers/audio/bcm2835-audiohwd/src/jack.rs
+index 08da57b..c30eaf1 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/jack.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/jack.rs
+@@ -105,7 +105,9 @@ impl Jack {
+         let pwm_bus = bus_addr(fdt, &["brcm,bcm2835-pwm"], PWM_BUS_ADDR);
+         let pwm_phys = soc_phys(fdt, pwm_bus);
+         let cm_phys = soc_phys(fdt, bus_addr(fdt, &["brcm,bcm2835-cprman"], CPRMAN_BUS_ADDR));
+-        let pwm = Pwm::new(map(pwm_phys), map(cm_phys), CLOCK_DIVISOR);
++        // SAFETY: `map` maps a whole page from each block for the process;
++        // both blocks are page aligned, so more than `new` needs.
++        let pwm = unsafe { Pwm::new(map(pwm_phys), map(cm_phys), CLOCK_DIVISOR) };
+         let (range, clock_hz) = (pwm.range, pwm.clock_hz);
+         let out = Self::open_pwm(fdt, pwm, pwm_bus, pwm_phys).unwrap_or_else(|why| {
+             println!("bcm2835-audiohwd: jack: {why}, playing to the clock");
+diff --git a/drivers/audio/bcm2835-audiohwd/src/main.rs b/drivers/audio/bcm2835-audiohwd/src/main.rs
+index 0af9c49..2203bc9 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/main.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/main.rs
+@@ -361,6 +361,9 @@ pub(crate) fn map(phys: usize) -> *mut u32 {
+ pub(crate) fn map_len(phys: usize, len: usize) -> *mut u32 {
+     let page = phys & !(PAGE_SIZE - 1);
+     let size = (phys - page + len).div_ceil(PAGE_SIZE) * PAGE_SIZE;
++    // SAFETY: the callers pass blocks of the BCM283x/2711 peripherals.
++    // physmap maps them as device memory, never RAM the kernel hands out,
++    // and nothing unmaps them; `phys - page` is below the mapped `size`.
+     unsafe {
+         let base = common::physmap(page, size, common::Prot::RW, common::MemoryType::DeviceMemory)
+             .expect("bcm2835-audiohwd: failed to map registers") as *mut u8;
+diff --git a/drivers/audio/bcm2835-audiohwd/src/pwm.rs b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
+index 49e9868..457729f 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/pwm.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
+@@ -66,12 +66,19 @@ pub struct Pwm {
+     pub clock_hz: u32,
+ }
+ 
+-// The registers belong to this driver alone.
++// SAFETY: the registers are mappings of this process, valid in every
++// thread, and belong to this driver alone.
+ unsafe impl Send for Pwm {}
+ 
+ impl Pwm {
+     /// `regs` points at the PWM block, `cm` at the clock manager.
+-    pub fn new(regs: *mut u32, cm: *mut u32, divisor: u32) -> Self {
++    ///
++    /// # Safety
++    ///
++    /// Both must be mapped as device memory, `regs` for at least 0x24
++    /// bytes (up to RNG2) and `cm` for at least 0xa8 (up to CM_PWMDIV),
++    /// for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32, cm: *mut u32, divisor: u32) -> Self {
+         let clock_hz = PLLD_HZ / divisor;
+         Pwm {
+             regs,
+@@ -193,18 +200,30 @@ impl Pwm {
+     pub const FIFO_OFFSET: usize = FIF1;
+ 
+     fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
++        // one of the registers above (the last, RNG2, at 0x20), so the
++        // access is aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
++        // one of the registers above (the last, RNG2, at 0x20), so the
++        // access is aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+ 
+     fn read_cm(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
++        // one of the registers above (the last, CM_PWMDIV, at 0xa4), so the
++        // access is aligned and inside the mapping.
+         unsafe { self.cm.add(offset / 4).read_volatile() }
+     }
+ 
+     fn write_cm(&self, offset: usize, value: u32) {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
++        // one of the registers above (the last, CM_PWMDIV, at 0xa4), so the
++        // access is aligned and inside the mapping.
+         unsafe { self.cm.add(offset / 4).write_volatile(value) }
+     }
+ }
+-- 
+2.53.0
+
