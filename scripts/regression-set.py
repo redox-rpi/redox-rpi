@@ -160,6 +160,23 @@ WAITPID_C = (
 )
 
 
+# One line of C (no #include): 20,000 opens and closes of a /tmp file, about
+# 40,000 requests to the root redoxfs, with the kernel heap in use read from
+# /scheme/sys/memory before and after. redoxfs 0039 left one kernel event per
+# request in a queue it never read (#1121): about 1 MB here.
+FS_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);int unlink(const char*);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "int main(void){const char*p=\"/tmp/regr-fs-heap\";void*f=fopen(p,\"w\");"
+    "if(!f){printf(\"FS-HEAP-FAIL create\\n\");return 1;}"
+    "fclose(f);long a=used();int n=0;for(int i=0;i<20000;i++){f=fopen(p,\"r\");if(!f)break;fclose(f);n++;}"
+    "long b=used();unlink(p);printf(\"FS-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+FS_HEAP_MAX_KB = 256  # kernel heap growth allowed (with the fix: under 20 KB)
+FS_HEAP_RE = re.compile(r"FS-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+
 def serial_text(path):
     with open(path, "rb") as f:
         return ANSI_TEXT.sub("", f.read().decode("utf-8", "replace").replace("\r", ""))
@@ -230,6 +247,24 @@ def check_waitpid(sh, check, args, tcc):
     res = next((l for l in out if l.startswith("WAITPID-")), "")
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
+
+def check_fs_heap(sh, check, tcc):
+    if not tcc:
+        check("fs-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_HEAP_C}' > /tmp/regr-fs-heap.c; "
+                 "tcc -o /tmp/regr-fs-heap /tmp/regr-fs-heap.c && /tmp/regr-fs-heap", 180)
+    m = next((FS_HEAP_RE.search(l) for l in out if FS_HEAP_RE.search(l)), None)
+    if not m:
+        check("fs-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("fs-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 20000 and grew <= FS_HEAP_MAX_KB
+    check("fs-heap", ok, f"{n} opens and closes on /tmp: kernel heap in use {before} -> {after} KB "
+                         f"(+{grew} KB, limit {FS_HEAP_MAX_KB}; #1121)", raw=out)
 
 # Cases of the kill-time check known to fail now and then, with the issue
 # that fixes them: still printed in the details, but they do not fail the
@@ -719,6 +754,7 @@ def main():
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
+            ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,

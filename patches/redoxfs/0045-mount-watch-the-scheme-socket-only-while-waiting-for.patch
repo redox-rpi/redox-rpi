@@ -1,0 +1,118 @@
+From 373734b4ba39e6c1c446576e13b7e09e42ab8ad7 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:35:06 +0000
+Subject: [PATCH] mount: watch the scheme socket only while waiting for the
+ flush timer
+
+The flush timer of collected writes (0039) watched the scheme socket in
+an event queue for the whole life of the mount. The kernel queues one
+event there for every request to the scheme, but the main loop takes
+requests straight from the socket and reads the event queue only while
+it waits for the timer, one event at a time. So the events piled up in
+kernel memory: about 24 bytes per request to the file system, never
+given back (redox-rpi #1121).
+
+Now the socket is watched only while wait() sleeps. Watching it reports a
+request that is already waiting at once, so none is missed between the
+last check and the sleep. wait() reads up to 16 events and then stops
+watching; what comes after the wakeup is at most one timer event and the
+requests that arrive before the watch ends, and the next wait reads them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/mount/redox/mod.rs | 48 +++++++++++++++++++++++++++++++++---------
+ 1 file changed, 38 insertions(+), 10 deletions(-)
+
+diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
+index f733e8e..34d0620 100644
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -25,9 +25,16 @@ pub mod scheme;
+ const FLUSH_AFTER: Duration = Duration::from_secs(2);
+ 
+ /// Sleeping until the next request or until collected writes are due.
++///
++/// The socket is watched only while `wait` sleeps. A watched socket queues
++/// one event in the kernel for every request, and the main loop takes
++/// requests straight from the socket, so a permanent watch let those events
++/// pile up in kernel memory, about 24 bytes per request (redox-rpi #1121).
+ struct Wakeup {
+     queue: File,
+     timer: File,
++    /// The scheme socket, watched only inside `wait`.
++    socket: Option<usize>,
+     /// When the timer was last set to fire.
+     armed: Option<Instant>,
+ }
+@@ -44,13 +51,14 @@ impl Wakeup {
+             .read(true)
+             .write(true)
+             .open(format!("/scheme/time/{}", syscall::CLOCK_MONOTONIC))?;
+-        let mut wakeup = Self { queue, timer, armed: None };
+-        wakeup.watch(wakeup.timer.as_raw_fd() as usize)?;
++        let mut wakeup = Self { queue, timer, socket: None, armed: None };
++        wakeup.watch(wakeup.timer.as_raw_fd() as usize, EventFlags::EVENT_READ)?;
+         Ok(wakeup)
+     }
+ 
+-    fn watch(&mut self, fd: usize) -> io::Result<()> {
+-        let event = Event { id: fd, flags: EventFlags::EVENT_READ, data: 0 };
++    /// Watch `fd` for `flags`; empty flags stop watching it.
++    fn watch(&mut self, fd: usize, flags: EventFlags) -> io::Result<()> {
++        let event = Event { id: fd, flags, data: 0 };
+         self.queue.write(&event)?;
+         Ok(())
+     }
+@@ -74,12 +82,35 @@ impl Wakeup {
+     }
+ 
+     /// Sleep until a request comes, the timer fires or a signal arrives.
++    ///
++    /// Watching the socket reports a request that is already waiting at
++    /// once, so none is missed between the caller's check and the sleep.
++    /// Events that come after the wakeup (one timer event, or requests
++    /// before the watch ends) stay queued and only end the next wait early.
+     fn wait(&mut self) -> io::Result<()> {
+-        let mut event = Event::default();
+-        match self.queue.read(&mut event) {
++        if let Some(socket) = self.socket {
++            self.watch(socket, EventFlags::EVENT_READ)?;
++        }
++        let mut events = [Event::default(); 16];
++        let res = match self.queue.read(as_bytes_mut(&mut events)) {
+             Err(err) if err.kind() != io::ErrorKind::Interrupted => Err(err),
+             _ => Ok(()),
++        };
++        if let Some(socket) = self.socket {
++            self.watch(socket, EventFlags::empty())?;
+         }
++        res
++    }
++}
++
++fn as_bytes_mut(events: &mut [Event]) -> &mut [u8] {
++    // SAFETY: Event is a plain repr(C) struct of integers; any bytes the
++    // kernel writes are a valid Event.
++    unsafe {
++        std::slice::from_raw_parts_mut(
++            events.as_mut_ptr().cast::<u8>(),
++            std::mem::size_of_val(events),
++        )
+     }
+ }
+ 
+@@ -133,10 +164,7 @@ where
+ 
+     // The timer also has to see when a request comes in.
+     if let Some(waker) = wakeup.as_mut() {
+-        if let Err(err) = waker.watch(socket.inner().raw()) {
+-            log::warn!("no timer for collected writes: {}", err);
+-            wakeup = None;
+-        }
++        waker.socket = Some(socket.inner().raw());
+     }
+ 
+     let res = callback(Path::new(&mounted_path));
+-- 
+2.53.0
+
