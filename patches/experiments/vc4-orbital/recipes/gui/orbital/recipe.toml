@@ -1,0 +1,26 @@
+# Experiment vc4-orbital (#1113 step 4, test only): Orbital composites
+# with OpenGL ES on the Pi 3 family's V3D 2.1 (Mesa's vc4 driver and
+# v3d21d), into vc4d's display buffers. The desktop's patches (0001, 0002,
+# experiment desktop) and orbital-gl's patch (experiment orbital-gl) on
+# the same Orbital commit; the patch files are links to theirs.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/orbital.git"
+rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
+patches = [
+    "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
+    "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
+    "orbital-gl.patch",
+]
+
+[build]
+template = "cargo"
+dependencies = [
+    "libdrm",
+    "mesa",
+]
+
+[package]
+dependencies = [
+    "mesa",
+    "orbdata",
+]

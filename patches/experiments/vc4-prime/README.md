@@ -17,9 +17,10 @@ Parts:
   has it; vc4d reads the firmware's HDMI settings through it.
 - `kernel/0049`: memory blocks of up to 16 MiB for contiguous buffers (a
   link to `rpi-fb`'s patch, as `vc4d` has it).
-- `/etc/vc4d-flip-off`: vc4d scans the clients' buffers out directly. With
-  flip on it puts screen-sized dumb buffers in normal memory and copies
-  from them, and V3D 2.1 cannot render into normal memory (Test 1000).
+- `/etc/vc4d-gpu-direct`: vc4d scans the clients' buffers out directly and
+  offers no shadow buffers. With flip on it puts screen-sized dumb buffers
+  in normal memory and copies from them, and V3D 2.1 cannot render into
+  normal memory (Test 1000). Without the file vc4d keeps the copy path.
 - `kernel/0072`: a copy of PR #1098's kernel patch (#1091), physically
   contiguous allocations above one top-order block, for vc4d's 1920x1080
   buffers (8 MiB each). Test images only; it goes from here once #1098 is

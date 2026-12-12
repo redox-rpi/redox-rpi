@@ -96,6 +96,7 @@ Wi-Fi or compiler.
 | [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver, `gles-probe` and `gles-tex` on the Pi 3 family (#664); test only |
 | [`drm-prime`](../patches/experiments/drm-prime/) | L | – | relibc: `PRIME_FD_TO_HANDLE` of another driver's buffer, for `v3d-prime` and `vc4-prime` (#1113); test only |
 | [`vc4-prime`](../patches/experiments/vc4-prime/) | K B P | `mesa-vc4` `drm-prime` | Pi 3 family: `vc4d` display next to `v3d21d`, Mesa vc4 renders into the display buffer (#1113); test only |
+| [`vc4-orbital`](../patches/experiments/vc4-orbital/) | P | `vc4-prime` `desktop` | Pi 3 family: Orbital composites with OpenGL ES on V3D 2.1 (#1113); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |

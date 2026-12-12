@@ -1,0 +1,9 @@
+# Experiment vc4-orbital (#1113 step 4, test only): Orbital composites on
+# the Pi 3 family's GPU (V3D 2.1, Mesa's vc4 driver, v3d21d) through EGL
+# into vc4d's display buffers, as orbital-gl does on the Pi 400. List it
+# after desktop: its orbital recipe has the desktop's patches as well.
+# gles-demo is a GL client in an Orbital window.
+
+[packages]
+orbital = "source"
+gles-demo = "source"
