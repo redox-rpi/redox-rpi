@@ -1,4 +1,4 @@
-From b9f64410867b69b46ce52dbf7a542e02a933e64b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 10:45:57 +0000
 Subject: [PATCH] aarch64: build with x18 reserved, the signal entry returns
@@ -28,5 +28,5 @@ index f67f7af2..dfdb3082 100644
  
  HEADERS_UNPARSED=$(shell find src/header -mindepth 1 -maxdepth 1 -type d -not -name "_*" $(EXCEPT_MATH) -printf "%f\n")
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From e89f032dddfda2b727681671488850090100e395 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 27 Oct 2026 11:47:28 +0100
 Subject: [PATCH] aarch64: clear only the delivered bit for signals sent to a
@@ -14,12 +14,13 @@ Realtime signal sent to the thread (label 5): compute the signal number
 from rt_idx, shift by rt_idx instead of the loaded word, and keep the
 sender info from being overwritten by the word. sender_infos has no
 entries for realtime signals, so their sender is stored as 0.
+
 ---
  redox-rt/src/arch/aarch64.rs | 52 ++++++++++++++++++------------------
  1 file changed, 26 insertions(+), 26 deletions(-)
 
 diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
-index a489b05..cd2e08b 100644
+index f8c1b42a..08c9bf1e 100644
 --- a/redox-rt/src/arch/aarch64.rs
 +++ b/redox-rt/src/arch/aarch64.rs
 @@ -276,49 +276,49 @@ asmfunction!(__relibc_internal_sigentry: ["
@@ -99,5 +100,5 @@ index a489b05..cd2e08b 100644
  2:
      ldr x3, [x0, #{tcb_sa_off} + {sa_pctl}]
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

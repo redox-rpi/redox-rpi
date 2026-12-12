@@ -1,7 +1,7 @@
-From b9b1335d4f2322e46d694863d28f536a73ff27b1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 16:52:20 +0100
-Subject: [PATCH 2/4] ld.so: read shared objects instead of mapping them
+Subject: [PATCH] ld.so: read shared objects instead of mapping them
 
 On aarch64, file mappings from redoxfs sometimes show corrupted contents:
 the loader then fails to link programs at random, or links them with
@@ -9,20 +9,20 @@ garbage. Read the file into anonymous memory instead.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/ld_so/linker.rs | 29 +++++++++++++++++------------
+ src/ld_so/file.rs | 29 +++++++++++++++++------------
  1 file changed, 17 insertions(+), 12 deletions(-)
 
-diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
-index 06cd439..1ef106f 100644
---- a/src/ld_so/linker.rs
-+++ b/src/ld_so/linker.rs
-@@ -101,18 +101,23 @@ impl MmapFile {
+diff --git a/src/ld_so/file.rs b/src/ld_so/file.rs
+index c30f34e9..dd14fb05 100644
+--- a/src/ld_so/file.rs
++++ b/src/ld_so/file.rs
+@@ -73,18 +73,23 @@ impl MmapFile {
      }
  
-     fn from_fd(fd: i32, size: usize) -> core::result::Result<Self, Errno> {
+     pub fn from_fd(fd: i32, size: usize) -> core::result::Result<Self, Errno> {
 -        let ptr = unsafe {
 -            Sys::mmap(
--                ptr::null_mut(),
+-                core::ptr::null_mut(),
 -                size,
 -                sys_mman::PROT_READ,
 -                sys_mman::MAP_PRIVATE,
@@ -51,7 +51,7 @@ index 06cd439..1ef106f 100644
 +        Ok(this)
      }
  
-     fn anonymous(size: usize) -> core::result::Result<Self, Errno> {
+     pub fn anonymous(size: usize) -> core::result::Result<Self, Errno> {
 -- 
 2.54.0 (Apple Git-157)
 

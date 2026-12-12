@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 21:22:37 +0000
-Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
- options (#828)
+Subject: [PATCH] Redox: terminal speeds, harmless madvise and TCP options
+ (#828)
 
-- ioctl TIOCSCTTY makes the caller process group the terminal foreground
-  group, which ptyd sends Ctrl-C to; it logged a TODO and did nothing.
+(The TIOCSCTTY part of this patch is upstream since 4de0dda0.)
+
 - cfsetispeed/cfsetospeed accept every valid speed: Redox terminals have
   no line speed. They failed with EINVAL, and sshd logged it per login.
 - madvise with NORMAL, RANDOM, SEQUENTIAL, WILLNEED or DONTDUMP succeeds
@@ -15,31 +15,11 @@ Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/header/sys_ioctl/redox/mod.rs |  7 ++++++-
- src/header/termios/mod.rs         | 20 ++++++++++++++------
- src/platform/redox/mod.rs         | 13 +++++++++++++
- src/platform/redox/socket.rs      | 23 ++++++++++++++++++++---
- 4 files changed, 53 insertions(+), 10 deletions(-)
+ src/header/termios/mod.rs    | 20 ++++++++++++++------
+ src/platform/redox/mod.rs    | 13 +++++++++++++
+ src/platform/redox/socket.rs | 23 ++++++++++++++++++++---
+ 3 files changed, 47 insertions(+), 9 deletions(-)
 
-diff --git a/src/header/sys_ioctl/redox/mod.rs b/src/header/sys_ioctl/redox/mod.rs
-index aedaf43b..5e6bfcce 100644
---- a/src/header/sys_ioctl/redox/mod.rs
-+++ b/src/header/sys_ioctl/redox/mod.rs
-@@ -137,8 +137,13 @@ pub unsafe fn ioctl_inner(fd: c_int, request: c_ulong, out: *mut c_void) -> Resu
-             let arg = out as c_int;
-             sys_call_write(fd, TtyCall::Flow, &arg)?;
-         }
-+        // Redox has no controlling terminal: ptyd sends Ctrl-C and the other
-+        // job control signals to the terminal's foreground process group.
-+        // Making the terminal ours makes our group that foreground group, as
-+        // a new controlling terminal does on Linux (sshd sessions, #828).
-         TIOCSCTTY => {
--            todo_skip!(0, "ioctl TIOCSCTTY");
-+            let pgrp = unistd::getpgrp();
-+            sys_call_write(fd, TtyCall::Pgrp, &pgrp)?;
-         }
-         // tcgetpgrp() and tcgetsid()
-         TIOCGPGRP | TIOCGSID => {
 diff --git a/src/header/termios/mod.rs b/src/header/termios/mod.rs
 index 5b2b324f..8172de8f 100644
 --- a/src/header/termios/mod.rs
@@ -91,10 +71,10 @@ index 5b2b324f..8172de8f 100644
              -1
          }
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index bfa5cf06..57f96b0d 100644
+index e959e685..ab065dc5 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -983,6 +983,19 @@ impl Pal for Sys {
+@@ -1032,6 +1032,19 @@ impl Pal for Sys {
      }
  
      unsafe fn madvise(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
@@ -115,10 +95,10 @@ index bfa5cf06..57f96b0d 100644
              0,
              "madvise({:p}, 0x{:x}, 0x{:x}): not implemented",
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index e56f77e5..cb1bf58b 100644
+index 2093f2cb..4cad01c6 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -23,7 +23,7 @@ use crate::{
+@@ -22,7 +22,7 @@ use crate::{
              EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
@@ -127,7 +107,7 @@ index e56f77e5..cb1bf58b 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -730,6 +730,23 @@ impl PalSocket for Sys {
+@@ -747,6 +747,23 @@ impl PalSocket for Sys {
              }
          }
  
@@ -151,7 +131,7 @@ index e56f77e5..cb1bf58b 100644
          todo_skip!(
              0,
              "getsockopt({}, {}, {}, {:#x?})",
-@@ -1015,11 +1032,11 @@ impl PalSocket for Sys {
+@@ -1065,11 +1082,11 @@ impl PalSocket for Sys {
          }
          // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
          // the level as third metadata word so they do not mix with SO_*.
@@ -166,5 +146,5 @@ index e56f77e5..cb1bf58b 100644
              redox_rt::sys::sys_call_wo(
                  socket as usize,
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

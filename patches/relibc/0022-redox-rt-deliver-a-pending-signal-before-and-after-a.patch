@@ -1,4 +1,4 @@
-From a30a7aacb71beea39046546340a1c96f644ae2a2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 21:06:42 +0000
 Subject: [PATCH] redox-rt: deliver a pending signal before and after a
@@ -29,10 +29,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 27 insertions(+)
 
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
-index 301be3b..fa47e9b 100644
+index ebda54b8..05f88ce9 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
-@@ -933,6 +933,20 @@ pub unsafe fn sigaltstack(
+@@ -1047,6 +1047,20 @@ pub unsafe fn sigaltstack(
  
  pub const MIN_SIGALTSTACK_SIZE: usize = 2048;
  
@@ -54,10 +54,10 @@ index 301be3b..fa47e9b 100644
      let control = &unsafe { Tcb::current().unwrap() }.os_specific.control;
      let w0 = control.word[0].load(Ordering::Relaxed);
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 8503b00..97510df 100644
+index af6bc7ac..7807bb5b 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
-@@ -31,6 +31,14 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
+@@ -33,6 +33,14 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
      loop {
          let _guard = tmp_disable_signals();
          let rt_sigarea = unsafe { &Tcb::current().unwrap().os_specific };
@@ -72,7 +72,7 @@ index 8503b00..97510df 100644
          let res = f();
          let code = if erestart { ERESTART } else { EINTR };
  
-@@ -49,6 +57,11 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
+@@ -51,6 +59,11 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
              }
          }
  
@@ -85,5 +85,5 @@ index 8503b00..97510df 100644
      }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

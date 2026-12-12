@@ -1,4 +1,4 @@
-From 4cad24aba3d4bf25abfb6d7c7e2e14ca8eba61d7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <noreply@anthropic.com>
 Date: Thu, 12 Nov 2026 08:19:20 +0000
 Subject: [PATCH] redox-rt: a forked child gets its signals again
@@ -14,13 +14,14 @@ loops in user code, getpid or pipe I/O got 0 signals (redox-rpi #205).
 
 fork_impl now notes the caller's depth before forking, and the child
 sets the depth and INHIBIT_DELIVERY back to it.
+
 ---
  redox-rt/src/proc.rs   |  4 ++++
  redox-rt/src/signal.rs | 32 ++++++++++++++++++++++++++++++++
  2 files changed, 36 insertions(+)
 
 diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
-index 804cf14..9119fc6 100644
+index 3fb375f3..31fe71bc 100644
 --- a/redox-rt/src/proc.rs
 +++ b/redox-rt/src/proc.rs
 @@ -958,6 +958,7 @@ pub fn create_set_addr_space_buf_for_fork(
@@ -42,10 +43,10 @@ index 804cf14..9119fc6 100644
      }
      Ok(pid)
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
-index 5d3a415..0de382e 100644
+index 18f835d3..b84c2d75 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
-@@ -698,6 +698,38 @@ pub unsafe extern "C" fn __redox_rt_debug_print_tmp_disable_signals_info() {
+@@ -780,6 +780,38 @@ pub unsafe extern "C" fn __redox_rt_debug_print_tmp_disable_signals_info() {
      let _ = crate::sys::posix_write(1, alloc::format!("Inhibited: {inhibited}, depth: {depth}. These should be false and 0 unless redox-rt is leaking tmp_disable_signals() guards.\n").as_bytes());
  }
  
@@ -85,5 +86,5 @@ index 5d3a415..0de382e 100644
  pub fn tmp_disable_signals() -> TmpDisableSignalsGuard {
      if !crate::TLS_ACTIVATED.load(Ordering::Relaxed) {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From e9f38600e5e15ab63f51cccf2b158594ba4ae5ed Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 11:09:55 +0000
 Subject: [PATCH] getsockname: unspecified address for a socket that is not
@@ -13,6 +13,7 @@ it connects, so every ssh connection died (redox-rpi #712). Return
 
 Test sys_socket/getsockname_unbound: TCP and UDP, the output is the one
 Linux gives.
+
 ---
  src/platform/redox/socket.rs                  |  6 +++-
  tests/Makefile.tests.mk                       |  1 +
@@ -23,10 +24,10 @@ Linux gives.
  create mode 100644 tests/sys_socket/getsockname_unbound.c
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index b3d0834..e56f77e 100644
+index f0b48a27..2093f2cb 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -129,7 +129,11 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
+@@ -135,7 +135,11 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
          // Skip the remote part
          parts.next();
      }
@@ -40,10 +41,10 @@ index b3d0834..e56f77e 100644
      let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
      let (raw_addr, rest) = unparsed_addr.split_at_mut(sep);
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index a3a45a0..439ea2a 100644
+index 2e54e70e..9655a160 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -148,6 +148,7 @@ EXPECT_NAMES=\
+@@ -145,6 +145,7 @@ EXPECT_NAMES=\
  	sys_select/pselect \
  	sys_shm/shm \
  	sys_socket/getsockopt \
@@ -53,7 +54,7 @@ index a3a45a0..439ea2a 100644
  	sys_socket/unixnonblock \
 diff --git a/tests/expected/sys_socket/getsockname_unbound.stdout b/tests/expected/sys_socket/getsockname_unbound.stdout
 new file mode 100644
-index 0000000..2c036ee
+index 00000000..2c036ee3
 --- /dev/null
 +++ b/tests/expected/sys_socket/getsockname_unbound.stdout
 @@ -0,0 +1,2 @@
@@ -61,7 +62,7 @@ index 0000000..2c036ee
 +udp: family 2, 0.0.0.0:0, len 16
 diff --git a/tests/sys_socket/getsockname_unbound.c b/tests/sys_socket/getsockname_unbound.c
 new file mode 100644
-index 0000000..d24b7d3
+index 00000000..d24b7d32
 --- /dev/null
 +++ b/tests/sys_socket/getsockname_unbound.c
 @@ -0,0 +1,35 @@
@@ -101,5 +102,5 @@ index 0000000..d24b7d3
 +    return EXIT_SUCCESS;
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
