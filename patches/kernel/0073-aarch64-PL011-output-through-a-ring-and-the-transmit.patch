@@ -1,0 +1,287 @@
+From 931a5539781bf814d128c3393c086ff59b1fd695 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 16:38:59 +0000
+Subject: [PATCH] aarch64: PL011 output through a ring and the transmit
+ interrupt
+
+A write to /scheme/debug, and every kernel log line, waited for each byte
+at the serial port with the CPU held: about 87 us per byte at 115200 baud,
+so a 90-byte line held one CPU for about 8 ms and a 4 KiB write for about
+0.36 s (redox-rpi #1116). Writes now go into a 16 KiB ring, and the PL011
+transmit interrupt moves them into its FIFO.
+
+Before the interrupt is on (early boot), after a panic, and on reset and
+stop, the port is written directly as before, after what the ring still
+holds. A full ring is emptied the old way, so output is never lost or
+reordered.
+---
+ src/arch/aarch64/device/serial.rs |   6 +-
+ src/arch/aarch64/stop.rs          |  11 ++++
+ src/devices/serial.rs             |  23 +++++++
+ src/devices/uart_pl011.rs         | 103 +++++++++++++++++++++++++++++-
+ src/panic.rs                      |   1 +
+ 5 files changed, 142 insertions(+), 2 deletions(-)
+
+diff --git a/src/arch/aarch64/device/serial.rs b/src/arch/aarch64/device/serial.rs
+index 122c541..9517553 100644
+--- a/src/arch/aarch64/device/serial.rs
++++ b/src/arch/aarch64/device/serial.rs
+@@ -16,7 +16,11 @@ pub struct Com1Irq {}
+ 
+ impl InterruptHandler for Com1Irq {
+     fn irq_handler(&mut self, irq: u32, token: &mut CleanLockToken) {
+-        COM1.lock().receive(token);
++        {
++            let mut com1 = COM1.lock();
++            com1.receive(token);
++            com1.transmit();
++        }
+         unsafe {
+             // FIXME add_irq accepts a u8 as irq number
+             // PercpuBlock::current().stats.add_irq(irq);
+diff --git a/src/arch/aarch64/stop.rs b/src/arch/aarch64/stop.rs
+index f3ada33..5961ade 100644
+--- a/src/arch/aarch64/stop.rs
++++ b/src/arch/aarch64/stop.rs
+@@ -13,6 +13,14 @@ fn halt_after_failed_psci(operation: &str, error: psci::CallError) -> ! {
+     }
+ }
+ 
++/// The serial port's last lines go out before the board resets or stops.
++fn sync_serial() {
++    crate::devices::serial::SYNC_OUTPUT.store(true, core::sync::atomic::Ordering::Relaxed);
++    if let Some(mut com1) = crate::arch::device::serial::COM1.try_lock() {
++        com1.flush();
++    }
++}
++
+ /// Boards without PSCI, like the Raspberry Pi 3, reset through their watchdog.
+ unsafe fn reset_without_psci() {
+     if !psci::available() {
+@@ -21,6 +29,7 @@ unsafe fn reset_without_psci() {
+ }
+ 
+ pub unsafe fn kreset() -> ! {
++    sync_serial();
+     println!("kreset");
+     unsafe { reset_without_psci() };
+     match psci::system_reset() {
+@@ -30,6 +39,7 @@ pub unsafe fn kreset() -> ! {
+ }
+ 
+ pub unsafe fn emergency_reset() -> ! {
++    sync_serial();
+     unsafe { reset_without_psci() };
+     match psci::system_reset() {
+         Ok(()) => unreachable!(),
+@@ -38,6 +48,7 @@ pub unsafe fn emergency_reset() -> ! {
+ }
+ 
+ pub unsafe fn kstop(_token: &mut CleanLockToken) -> ! {
++    sync_serial();
+     println!("kstop");
+     // Boards without PSCI, like the Raspberry Pi, halt through their
+     // watchdog instead of running on with one CPU parked (#418).
+diff --git a/src/devices/serial.rs b/src/devices/serial.rs
+index 1b3435d..dd10fe2 100644
+--- a/src/devices/serial.rs
++++ b/src/devices/serial.rs
+@@ -1,3 +1,5 @@
++use core::sync::atomic::AtomicBool;
++
+ use syscall::MmioPtr;
+ #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ use syscall::Pio;
+@@ -8,6 +10,11 @@ use crate::{
+     sync::CleanLockToken,
+ };
+ 
++/// Write to the serial port directly, waiting for it, instead of through the
++/// transmit ring: set on a panic, a reset and a stop, so their last lines
++/// come out (#1116).
++pub static SYNC_OUTPUT: AtomicBool = AtomicBool::new(false);
++
+ #[allow(dead_code)]
+ pub enum SerialKind {
+     NotPresent,
+@@ -84,5 +91,21 @@ impl SerialKind {
+     }
+ }
+ 
++impl SerialKind {
++    /// Refills the transmit FIFO from the ring (transmit interrupt).
++    pub fn transmit(&mut self) {
++        if let Self::Pl011(inner) = self {
++            inner.transmit();
++        }
++    }
++
++    /// Sends what the ring still holds, waiting for the port.
++    pub fn flush(&mut self) {
++        if let Self::Pl011(inner) = self {
++            inner.flush();
++        }
++    }
++}
++
+ // Required for use in static mutex
+ unsafe impl Send for SerialKind {}
+diff --git a/src/devices/uart_pl011.rs b/src/devices/uart_pl011.rs
+index 555df62..730ed2e 100644
+--- a/src/devices/uart_pl011.rs
++++ b/src/devices/uart_pl011.rs
+@@ -1,6 +1,6 @@
+ #![allow(unused)]
+ 
+-use core::ptr;
++use core::{ptr, sync::atomic::Ordering};
+ 
+ use crate::{
+     scheme::debug::{debug_input, debug_notify},
+@@ -98,6 +98,16 @@ bitflags! {
+ // longer writes, such as a shell redrawing its line after each key.
+ const RX_STASH_SIZE: usize = 1024;
+ 
++// Bytes written but not yet in the transmit FIFO (#1116). The transmit
++// interrupt moves them into the FIFO, so a write costs no more than the copy:
++// at 115200 baud the port takes about 87 us per byte, and the kernel used to
++// wait for each byte with the CPU held. A power of two.
++const TX_RING_SIZE: usize = 16384;
++
++// One ring for the one console port, outside `SerialPort`, which is built on
++// the early boot stack. Only touched with the port's lock held.
++static mut TX_RING: [u8; TX_RING_SIZE] = [0; TX_RING_SIZE];
++
+ pub struct SerialPort {
+     base: usize,
+     data_reg: u8,
+@@ -118,6 +128,11 @@ pub struct SerialPort {
+     cts_event_walkaround: bool,
+     rx_stash: [u8; RX_STASH_SIZE],
+     rx_stash_len: usize,
++    // Free-running positions: the next byte to store and to send.
++    tx_head: usize,
++    tx_tail: usize,
++    // Set when the interrupt is on; before that every write waits.
++    tx_irq: bool,
+ }
+ 
+ impl SerialPort {
+@@ -142,6 +157,9 @@ impl SerialPort {
+             cts_event_walkaround,
+             rx_stash: [0; RX_STASH_SIZE],
+             rx_stash_len: 0,
++            tx_head: 0,
++            tx_tail: 0,
++            tx_irq: false,
+         }
+     }
+ 
+@@ -263,9 +281,92 @@ impl SerialPort {
+ 
+         let flags = UartImscFlags::RXIM | UartImscFlags::RTIM;
+         self.write_reg(self.intr_mask_setclr_reg, flags.bits());
++        self.tx_irq = true;
++    }
++
++    fn tx_len(&self) -> usize {
++        self.tx_head.wrapping_sub(self.tx_tail)
++    }
++
++    // Move bytes from the ring into the transmit FIFO until it is full.
++    fn fill_tx_fifo(&mut self) {
++        while self.tx_len() > 0 && !self.line_sts().contains(UartFrFlags::TXFF) {
++            let b = unsafe { TX_RING[self.tx_tail % TX_RING_SIZE] };
++            self.write_reg(self.data_reg, b as u32);
++            self.tx_tail = self.tx_tail.wrapping_add(1);
++        }
++    }
++
++    fn set_tx_irq(&mut self, on: bool) {
++        let mut mask = UartImscFlags::from_bits_truncate(self.read_reg(self.intr_mask_setclr_reg));
++        mask.set(UartImscFlags::TXIM, on);
++        self.write_reg(self.intr_mask_setclr_reg, mask.bits());
++    }
++
++    fn push(&mut self, b: u8) {
++        // A full ring is emptied as before, byte by byte, so nothing is lost
++        // and the order stays.
++        while self.tx_len() == TX_RING_SIZE {
++            self.stash_rx();
++            self.fill_tx_fifo();
++        }
++        unsafe { TX_RING[self.tx_head % TX_RING_SIZE] = b };
++        self.tx_head = self.tx_head.wrapping_add(1);
++    }
++
++    /// Sends everything in the ring, waiting for the port.
++    pub fn flush(&mut self) {
++        while self.tx_len() > 0 {
++            self.stash_rx();
++            self.fill_tx_fifo();
++        }
++        if self.tx_irq {
++            self.set_tx_irq(false);
++        }
++    }
++
++    /// The interrupt handler's part: refill the FIFO, and switch the
++    /// transmit interrupt off once the ring is empty.
++    pub fn transmit(&mut self) {
++        if !self.tx_irq {
++            return;
++        }
++        self.fill_tx_fifo();
++        if self.tx_len() == 0 {
++            self.set_tx_irq(false);
++        }
++        self.write_reg(self.intr_clr_reg, UartIcrFlags::TXIC.bits());
+     }
+ 
+     pub fn write(&mut self, buf: &[u8]) {
++        if !self.tx_irq || crate::devices::serial::SYNC_OUTPUT.load(Ordering::Relaxed) {
++            self.flush();
++            self.write_sync(buf);
++            return;
++        }
++        for &b in buf {
++            match b {
++                8 | 0x7F => {
++                    self.push(8);
++                    self.push(b' ');
++                    self.push(8);
++                }
++                b'\n' => {
++                    self.push(b'\r');
++                    self.push(b'\n');
++                }
++                _ => self.push(b),
++            }
++        }
++        // The FIFO is full now, or the ring empty: the interrupt comes when
++        // the FIFO drains below its trigger level.
++        self.fill_tx_fifo();
++        if self.tx_len() > 0 {
++            self.set_tx_irq(true);
++        }
++    }
++
++    fn write_sync(&mut self, buf: &[u8]) {
+         for &b in buf {
+             match b {
+                 8 | 0x7F => {
+diff --git a/src/panic.rs b/src/panic.rs
+index ded62e6..d3161c9 100644
+--- a/src/panic.rs
++++ b/src/panic.rs
+@@ -34,6 +34,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
+ 
+ #[cfg_attr(test, expect(dead_code))]
+ fn panic_handler_inner(info: &PanicInfo) -> ! {
++    crate::devices::serial::SYNC_OUTPUT.store(true, core::sync::atomic::Ordering::Relaxed);
+     println!("KERNEL PANIC: {}", info);
+ 
+     unsafe {
+-- 
+2.53.0
+
