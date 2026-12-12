@@ -21,7 +21,7 @@ Parts:
   offers no shadow buffers. With flip on it puts screen-sized dumb buffers
   in normal memory and copies from them, and V3D 2.1 cannot render into
   normal memory (Test 1000). Without the file vc4d keeps the copy path.
-- `kernel/0072`: a copy of PR #1098's kernel patch (#1091), physically
+- `kernel/0079`: a copy of PR #1098's kernel patch (#1091), physically
   contiguous allocations above one top-order block, for vc4d's 1920x1080
   buffers (8 MiB each). Test images only; it goes from here once #1098 is
   merged.
