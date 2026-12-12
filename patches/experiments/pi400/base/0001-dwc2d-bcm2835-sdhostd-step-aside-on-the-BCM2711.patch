@@ -37,7 +37,7 @@ index 7725b894..eee71a2c 100644
      println!("bcm2835-sdhostd: controller at 0x{phys:08x}");
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 86c825a7..0f554ff5 100644
+index be340f57..c43a7a2b 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -536,6 +536,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {

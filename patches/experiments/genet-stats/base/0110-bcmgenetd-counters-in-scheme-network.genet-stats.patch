@@ -16,7 +16,7 @@ sent; receive buffer overflows and errors).
  3 files changed, 119 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
-index 54591c55..17681476 100644
+index 04b5a3b1..d178ae6d 100644
 --- a/drivers/net/bcmgenetd/src/main.rs
 +++ b/drivers/net/bcmgenetd/src/main.rs
 @@ -90,6 +90,11 @@ mod redox {

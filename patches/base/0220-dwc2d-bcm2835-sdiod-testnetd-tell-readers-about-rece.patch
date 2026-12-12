@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:19:35 +0100
+Subject: [PATCH] dwc2d, bcm2835-sdiod, testnetd: tell readers about received
+ frames (redox-rpi #790)
+
+Upstream split driver-network's tick(): it now only serves scheme
+requests, and notify_readers() posts the read event for received
+frames (and serves blocked reads). Our drivers called tick() after an
+interrupt or a receive poll, so netstack was not woken for new frames
+and read them only when something else woke it: TCP at 0.1 MiB/s on the
+3B+ and dwc2d busy at a whole core (pi-tests Test 1005). Each tick()
+outside the scheme event now has a notify_readers() after it, as the
+old tick() did.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/bcm2835-sdiod/src/netif.rs | 2 +-
+ drivers/net/testnetd/src/main.rs       | 8 +++++++-
+ drivers/usb/dwc2d/src/main.rs          | 6 ++++++
+ 3 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 656fd3de..0896cccc 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -403,7 +403,7 @@ impl Driver {
+         let mut armed = false;
+         loop {
+             if let Some(net) = self.iface.net.as_mut() {
+-                if let Err(e) = net.tick() {
++                if let Err(e) = net.tick().and_then(|()| net.notify_readers()) {
+                     println!("bcm2835-sdiod: scheme: {e}");
+                 }
+             }
+diff --git a/drivers/net/testnetd/src/main.rs b/drivers/net/testnetd/src/main.rs
+index 8d016df6..6db0559e 100644
+--- a/drivers/net/testnetd/src/main.rs
++++ b/drivers/net/testnetd/src/main.rs
+@@ -160,9 +160,15 @@ fn run(daemon: daemon::Daemon, scheme_name: String) -> ! {
+         .expect("testnetd: cannot listen to the scheme");
+ 
+     scheme.tick().expect("testnetd: tick");
++    scheme.notify_readers().expect("testnetd: notify");
+     for event in event_queue.map(|e| e.expect("testnetd: event error")) {
+         match event.user_data {
+-            Source::Scheme => scheme.tick().expect("testnetd: tick"),
++            Source::Scheme => {
++                scheme.tick().expect("testnetd: tick");
++                // A write can produce an answer frame (the fake DHCP
++                // server): tick() no longer tells readers (#790).
++                scheme.notify_readers().expect("testnetd: notify");
++            }
+         }
+     }
+     unreachable!()
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 86c825a7..be340f57 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -674,6 +674,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         .expect("dwc2d: failed to subscribe to the scheme");
+ 
+     scheme.tick().expect("dwc2d: network scheme failed");
++
++    scheme.notify_readers().expect("dwc2d: network scheme failed");
+     let mut wake = wakeups::Wakeups::new();
+     let mut last_links = Instant::now();
+     for event in events.map(|e| e.expect("dwc2d: failed to get event")) {
+@@ -687,11 +689,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     // tick() takes the received frame and clears the
+                     // channel's interrupt; only then unmask the line.
+                     scheme.tick().expect("dwc2d: network scheme failed");
++                    scheme.notify_readers().expect("dwc2d: network scheme failed");
+                     let _ = file.write(&irq);
+                 }
+             }
+             Source::Scheme => {
+                 scheme.tick().expect("dwc2d: network scheme failed");
++                scheme.notify_readers().expect("dwc2d: network scheme failed");
+                 scheme.adapter_mut().apply_multicast(&mut bus);
+             }
+             Source::Time => {
+@@ -699,6 +703,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let mut next = None;
+                 if irq_file.is_none() {
+                     scheme.tick().expect("dwc2d: network scheme failed");
++                    scheme.notify_readers().expect("dwc2d: network scheme failed");
+                     scheme.adapter_mut().apply_multicast(&mut bus);
+                     next = Some(POLL_FALLBACK);
+                 }
+@@ -777,6 +782,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let t = Instant::now();
+                 net.select(&mut bus);
+                 scheme.tick().expect("dwc2d: network scheme failed");
++                scheme.notify_readers().expect("dwc2d: network scheme failed");
+                 wake.part(3, t.elapsed());
+                 hotplug.arm(HOTPLUG_INTERVAL);
+             }
+-- 
+2.54.0 (Apple Git-157)
+

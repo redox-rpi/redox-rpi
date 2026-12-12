@@ -113,7 +113,7 @@ index 3968cdb8..da012526 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 86c825a7..ab5f2b8a 100644
+index be340f57..fd61b5fb 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -28,6 +28,7 @@ mod mouse;
@@ -156,8 +156,8 @@ index 86c825a7..ab5f2b8a 100644
 +    }
  
      scheme.tick().expect("dwc2d: network scheme failed");
-     let mut wake = wakeups::Wakeups::new();
-@@ -683,6 +696,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+ 
+@@ -685,6 +698,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Irq => {
                  let file = irq_file.as_mut().unwrap();
                  let mut irq = [0; 8];
@@ -165,12 +165,13 @@ index 86c825a7..ab5f2b8a 100644
                  if file.read(&mut irq).unwrap_or(0) == irq.len() {
                      // tick() takes the received frame and clears the
                      // channel's interrupt; only then unmask the line.
-@@ -691,9 +705,16 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -694,10 +708,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  }
              }
              Source::Scheme => {
 +                stats::TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                  scheme.tick().expect("dwc2d: network scheme failed");
+                 scheme.notify_readers().expect("dwc2d: network scheme failed");
                  scheme.adapter_mut().apply_multicast(&mut bus);
              }
 +            Source::Stats => {
