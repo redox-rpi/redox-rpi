@@ -23,7 +23,9 @@ grep -q "sys/ioctl.h" "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h" || \\
     sed -i '0,/^#include <stdint.h>/s//#include <stdint.h>\\n#include <sys\\/ioctl.h>/' "${COOKBOOK_SOURCE}/include/drm-uapi/drm.h"
 
 #TODO: Should be CPPFLAGS but cookbook_meson isn't reading it
-export CFLAGS+=" -DHAVE_PTHREAD=1 -I${COOKBOOK_SYSROOT}/include/libdrm"
+# vc4 prints __u64 values with %llx; on Redox __u64 is unsigned long, so
+# -Werror=format would stop the build on a warning (vc4_resource.c).
+export CFLAGS+=" -DHAVE_PTHREAD=1 -I${COOKBOOK_SYSROOT}/include/libdrm -Wno-error=format"
 export LDFLAGS+=" -lorbital"
 
 # No LLVM and no lavapipe, so Mesa fits a netboot image (as mesa-v3d).
