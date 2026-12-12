@@ -1,4 +1,4 @@
-From a8b0b53bcc4f92efd4bc3d846ed46313456bdf9a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 15:57:54 +0000
 Subject: [PATCH] dwc2d, bcm2835-sdhostd: step aside on the BCM2711
@@ -37,10 +37,10 @@ index 7725b894..eee71a2c 100644
      println!("bcm2835-sdhostd: controller at 0x{phys:08x}");
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index a9b077e2..b947ffba 100644
+index 86c825a7..0f554ff5 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -432,6 +432,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -536,6 +536,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      common::init();
  
      let dtb = get_dtb();
@@ -55,5 +55,5 @@ index a9b077e2..b947ffba 100644
      let led_modes = Fdt::new(&dtb).map(|fdt| find_led_modes(&fdt)).unwrap_or_default();
      let Some((phys, size)) = Fdt::new(&dtb).ok().and_then(|fdt| find_controller(&fdt)) else {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

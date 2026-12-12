@@ -1,4 +1,4 @@
-From 9cfa3400a33621744fe1c2172cfb839a790a61ae Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 21:30:10 +0100
 Subject: [PATCH] dwc2d: counters of the network adapter in
@@ -8,6 +8,7 @@ RX/TX frames and errors with the last error code, the time of the last
 frame each way, interrupts and scheme events, written every 5 s. They
 tell whether frames still come from the adapter when the network stops
 (#92).
+
 ---
  drivers/usb/dwc2d/src/ecm.rs     |  17 +++++-
  drivers/usb/dwc2d/src/lan78xx.rs |  18 +++++-
@@ -17,7 +18,7 @@ tell whether frames still come from the adapter when the network stops
  create mode 100644 drivers/usb/dwc2d/src/stats.rs
 
 diff --git a/drivers/usb/dwc2d/src/ecm.rs b/drivers/usb/dwc2d/src/ecm.rs
-index 77cfeee..b43413b 100644
+index 77cfeeed..b43413bd 100644
 --- a/drivers/usb/dwc2d/src/ecm.rs
 +++ b/drivers/usb/dwc2d/src/ecm.rs
 @@ -210,12 +210,16 @@ impl Ecm {
@@ -66,7 +67,7 @@ index 77cfeee..b43413b 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index 3968cdb..da01252 100644
+index 3968cdb8..da012526 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -565,9 +565,14 @@ impl Lan78xx {
@@ -112,7 +113,7 @@ index 3968cdb..da01252 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 86c825a..ab5f2b8 100644
+index 86c825a7..ab5f2b8a 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -28,6 +28,7 @@ mod mouse;
@@ -183,7 +184,7 @@ index 86c825a..ab5f2b8 100644
                  let mut next = None;
 diff --git a/drivers/usb/dwc2d/src/stats.rs b/drivers/usb/dwc2d/src/stats.rs
 new file mode 100644
-index 0000000..9508ff8
+index 00000000..9508ff80
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/stats.rs
 @@ -0,0 +1,100 @@
@@ -287,3 +288,6 @@ index 0000000..9508ff8
 +    }
 +    let _ = std::fs::write("/tmp/dwc2d-netstats", s);
 +}
+-- 
+2.54.0 (Apple Git-157)
+

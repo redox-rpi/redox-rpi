@@ -1,4 +1,4 @@
-From 8df37c6a2c4c8872bad8ea2bc1a954fc9109f3bb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 17 Nov 2026 21:13:03 +0000
 Subject: [PATCH] bcmgenetd: coalesce receive interrupts, no transmit
@@ -14,13 +14,14 @@ first frame not yet signalled (as Linux bcmgenet_set_rx_coalesce, ring 16
 registers DMA_MBUF_DONE_THRESH and DMA_RING16_TIMEOUT). The transmit done
 interrupt stays masked: transmit() reads the consumer index itself and
 the driver never waits for it.
+
 ---
  drivers/net/bcmgenetd/src/regs.rs | 10 ++++++++++
  drivers/net/bcmgenetd/src/ring.rs | 27 ++++++++++++++++++++++++++-
  2 files changed, 36 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/bcmgenetd/src/regs.rs b/drivers/net/bcmgenetd/src/regs.rs
-index 1f2d61b..d11d140 100644
+index 1f2d61b5..d11d1403 100644
 --- a/drivers/net/bcmgenetd/src/regs.rs
 +++ b/drivers/net/bcmgenetd/src/regs.rs
 @@ -95,10 +95,20 @@ pub const fn rx_start_addr_lo(q: usize) -> usize { ring(RX_BASE, q) + 0x14 }
@@ -45,7 +46,7 @@ index 1f2d61b..d11d140 100644
  pub const RX_DMA_STATUS: usize = RX_BASE + 0x1048;
  pub const RX_SCB_BURST_SIZE: usize = RX_BASE + 0x104c;
 diff --git a/drivers/net/bcmgenetd/src/ring.rs b/drivers/net/bcmgenetd/src/ring.rs
-index 2a3e84c..2746dfa 100644
+index 2a3e84c3..2746dfa8 100644
 --- a/drivers/net/bcmgenetd/src/ring.rs
 +++ b/drivers/net/bcmgenetd/src/ring.rs
 @@ -196,6 +196,13 @@ impl<M: Mmio, B: AsRef<[u8]> + AsMut<[u8]>> Genet<M, B> {
@@ -97,5 +98,5 @@ index 2a3e84c..2746dfa 100644
          let start = idx * BUF_SIZE;
          g.rx[start] = 0xaa; // padding
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

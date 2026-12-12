@@ -1,4 +1,4 @@
-From e0000246447f48623f239866ac229376ed0ac623 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 16:45:20 +0000
 Subject: [PATCH] pcid: BCM2711 PCIe host bridge; rpi-firmwared: VL805 firmware
@@ -15,6 +15,7 @@ starts xhcid as on other machines.
 
 The register arithmetic and devicetree cell parsing are in
 brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
+
 ---
  drivers/hwd/src/main.rs                       |  15 +-
  drivers/pcid-spawner/src/main.rs              |   6 +
@@ -35,7 +36,7 @@ brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_layout.rs
 
 diff --git a/drivers/hwd/src/main.rs b/drivers/hwd/src/main.rs
-index 0654fd0..ee707f0 100644
+index 0654fd01..ee707f05 100644
 --- a/drivers/hwd/src/main.rs
 +++ b/drivers/hwd/src/main.rs
 @@ -37,8 +37,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -68,7 +69,7 @@ index 0654fd0..ee707f0 100644
      daemon::Daemon::new(daemon);
  }
 diff --git a/drivers/pcid-spawner/src/main.rs b/drivers/pcid-spawner/src/main.rs
-index daf8568..eb742d7 100644
+index daf85684..eb742d73 100644
 --- a/drivers/pcid-spawner/src/main.rs
 +++ b/drivers/pcid-spawner/src/main.rs
 @@ -30,6 +30,12 @@ fn main() -> Result<()> {
@@ -86,7 +87,7 @@ index daf8568..eb742d7 100644
          let device_path = entry.path();
 diff --git a/drivers/pcid/src/cfg_access/brcmstb.rs b/drivers/pcid/src/cfg_access/brcmstb.rs
 new file mode 100644
-index 0000000..95bbd62
+index 00000000..95bbd627
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb.rs
 @@ -0,0 +1,405 @@
@@ -497,7 +498,7 @@ index 0000000..95bbd62
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_dt.rs b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 new file mode 100644
-index 0000000..6588be8
+index 00000000..6588be8b
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 @@ -0,0 +1,89 @@
@@ -592,7 +593,7 @@ index 0000000..6588be8
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_layout.rs b/drivers/pcid/src/cfg_access/brcmstb_layout.rs
 new file mode 100644
-index 0000000..e26fe48
+index 00000000..e26fe48a
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_layout.rs
 @@ -0,0 +1,417 @@
@@ -1014,11 +1015,11 @@ index 0000000..e26fe48
 +    }
 +}
 diff --git a/drivers/pcid/src/cfg_access/mod.rs b/drivers/pcid/src/cfg_access/mod.rs
-index 67875e8..355ada1 100644
+index 0041f0c7..697f0212 100644
 --- a/drivers/pcid/src/cfg_access/mod.rs
 +++ b/drivers/pcid/src/cfg_access/mod.rs
-@@ -5,8 +5,12 @@ use common::{MemoryType, PhysBorrowed, Prot};
- use fdt::Fdt;
+@@ -7,8 +7,12 @@ use fdt::properties::interrupts::InterruptCells;
+ use fdt::properties::PHandle;
  use pci_types::{ConfigRegionAccess, PciAddress};
  
 +use self::brcmstb::Brcmstb;
@@ -1029,8 +1030,8 @@ index 67875e8..355ada1 100644
 +mod brcmstb_layout;
  mod fallback;
  
- pub struct InterruptMap {
-@@ -217,6 +221,8 @@ pub struct Pcie {
+ type FdtParser<'a> = (
+@@ -228,6 +232,8 @@ pub struct Pcie {
      pub interrupt_map: Vec<InterruptMap>,
      pub interrupt_map_mask: [u32; 4],
      fallback: Pci,
@@ -1039,7 +1040,7 @@ index 67875e8..355ada1 100644
  }
  struct Alloc {
      seg: u16,
-@@ -232,6 +238,31 @@ const BYTES_PER_BUS: usize = 1 << 20;
+@@ -243,6 +249,31 @@ const BYTES_PER_BUS: usize = 1 << 20;
  
  impl Pcie {
      pub fn new() -> Self {
@@ -1071,7 +1072,7 @@ index 67875e8..355ada1 100644
          match Mcfg::with(Self::from_allocs) {
              Ok(pcie) => pcie,
              Err(acpi_error) => match locate_ecam_dtb(Self::from_allocs) {
-@@ -250,6 +281,7 @@ impl Pcie {
+@@ -261,6 +292,7 @@ impl Pcie {
                          fallback: Pci::new(),
                          interrupt_map: Vec::new(),
                          interrupt_map_mask: [u32::MAX, u32::MAX, u32::MAX, u32::MAX],
@@ -1079,7 +1080,7 @@ index 67875e8..355ada1 100644
                      }
                  }
              },
-@@ -298,9 +330,16 @@ impl Pcie {
+@@ -309,9 +341,16 @@ impl Pcie {
              interrupt_map,
              interrupt_map_mask,
              fallback: Pci::new(),
@@ -1096,7 +1097,7 @@ index 67875e8..355ada1 100644
      fn bus_addr(&self, seg: u16, bus: u8) -> Option<*mut u32> {
          let alloc = match self
              .allocs
-@@ -354,6 +393,9 @@ impl ConfigRegionAccess for Pcie {
+@@ -365,6 +404,9 @@ impl ConfigRegionAccess for Pcie {
      unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
          let _guard = self.lock.lock().unwrap();
  
@@ -1106,7 +1107,7 @@ index 67875e8..355ada1 100644
          match self.mmio_addr(address, offset) {
              Some(addr) => addr.read_volatile(),
              None => self.fallback.read(address, offset),
-@@ -363,6 +405,9 @@ impl ConfigRegionAccess for Pcie {
+@@ -374,6 +416,9 @@ impl ConfigRegionAccess for Pcie {
      unsafe fn write(&self, address: PciAddress, offset: u16, value: u32) {
          let _guard = self.lock.lock().unwrap();
  
@@ -1117,7 +1118,7 @@ index 67875e8..355ada1 100644
              Some(addr) => addr.write_volatile(value),
              None => self.fallback.write(address, offset, value),
 diff --git a/drivers/pcid/src/main.rs b/drivers/pcid/src/main.rs
-index 7a27cda..e0200a9 100644
+index ea00e350..c694000e 100644
 --- a/drivers/pcid/src/main.rs
 +++ b/drivers/pcid/src/main.rs
 @@ -42,14 +42,17 @@ fn handle_parsed_header(
@@ -1151,7 +1152,7 @@ index 7a27cda..e0200a9 100644
                  };
                  skip = true; // Each 64bit memory BAR occupies two slots
 diff --git a/drivers/pcid/src/scheme.rs b/drivers/pcid/src/scheme.rs
-index ce26b51..90c515b 100644
+index 0e8a28c2..9c48428e 100644
 --- a/drivers/pcid/src/scheme.rs
 +++ b/drivers/pcid/src/scheme.rs
 @@ -332,7 +332,7 @@ impl SchemeSync for PciScheme {
@@ -1164,7 +1165,7 @@ index ce26b51..90c515b 100644
          };
  
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 3b16b71..bdbd6ac 100644
+index 3b16b717..bdbd6acb 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -27,6 +27,11 @@
@@ -1208,7 +1209,7 @@ index 3b16b71..bdbd6ac 100644
          }
      }
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 366e5bf..70340fc 100644
+index 366e5bfe..70340fc1 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -47,6 +47,8 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
@@ -1221,7 +1222,7 @@ index 366e5bf..70340fc 100644
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
 diff --git a/drivers/usb/xhcid/src/main.rs b/drivers/usb/xhcid/src/main.rs
-index fb9635f..a4e1168 100644
+index fb9635fd..a4e11686 100644
 --- a/drivers/usb/xhcid/src/main.rs
 +++ b/drivers/usb/xhcid/src/main.rs
 @@ -89,7 +89,7 @@ fn daemon_with_context_size<const N: usize>(
@@ -1268,7 +1269,7 @@ index fb9635f..a4e1168 100644
      } else {
          daemon_with_context_size::<{ xhci::CONTEXT_32 }>(daemon, pcid_handle)
 diff --git a/init.d/00_pcid-spawner.service b/init.d/00_pcid-spawner.service
-index ad7a78e..9418ebe 100644
+index ad7a78e5..9418ebe2 100644
 --- a/init.d/00_pcid-spawner.service
 +++ b/init.d/00_pcid-spawner.service
 @@ -1,7 +1,9 @@
@@ -1284,7 +1285,7 @@ index ad7a78e..9418ebe 100644
  [service]
  cmd = "pcid-spawner"
 diff --git a/init.initfs.d/40_pcid-spawner-initfs.service b/init.initfs.d/40_pcid-spawner-initfs.service
-index 080b8e0..38303eb 100644
+index 080b8e02..38303eb7 100644
 --- a/init.initfs.d/40_pcid-spawner-initfs.service
 +++ b/init.initfs.d/40_pcid-spawner-initfs.service
 @@ -1,8 +1,10 @@
@@ -1300,3 +1301,6 @@ index 080b8e0..38303eb 100644
  
  [service]
  cmd = "pcid-spawner"
+-- 
+2.54.0 (Apple Git-157)
+

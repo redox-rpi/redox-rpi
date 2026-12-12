@@ -1,8 +1,8 @@
-From f8baced454a8c2264f74c74f37d0aba6dad91d6b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 16:36:49 +0000
-Subject: [PATCH 25/26] usbhidd: a failed report read is tried again, not the
- end of the driver (#749)
+Subject: [PATCH] usbhidd: a failed report read is tried again, not the end of
+ the driver (#749)
 
 usbhidd ended its report loop on the first failed interrupt read. A
 split transaction error while another device on the same hub is
@@ -13,42 +13,84 @@ resets the halted endpoint. Only EIO is tried again; any other error
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/input/usbhidd/src/main.rs | 22 +++++++++++++++++++---
- 1 file changed, 19 insertions(+), 3 deletions(-)
+ .../input/usbhidd/src/device/report_reader.rs | 26 +++++++++++++++----
+ drivers/input/usbhidd/src/main.rs             |  7 +++--
+ 2 files changed, 26 insertions(+), 7 deletions(-)
 
+diff --git a/drivers/input/usbhidd/src/device/report_reader.rs b/drivers/input/usbhidd/src/device/report_reader.rs
+index 1a38bc1b..b9de2022 100644
+--- a/drivers/input/usbhidd/src/device/report_reader.rs
++++ b/drivers/input/usbhidd/src/device/report_reader.rs
+@@ -26,7 +26,7 @@ pub(crate) fn read(
+     interface_num: u8,
+     report_buffer: &mut [u8],
+     pad_interval: Option<time::Duration>,
+-) -> Result<()> {
++) -> Result<bool> {
+     if let Some(interval) = pad_interval {
+         // A pad sleeps its endpoint's poll interval (#947).
+         thread::sleep(interval);
+@@ -40,9 +40,25 @@ pub(crate) fn read(
+ 
+     if let Some(endpoint) = endpoint_opt {
+         // interrupt transfer
+-        endpoint
+-            .transfer_read(report_buffer)
+-            .context("failed to get report")?;
++        if let Err(err) = endpoint.transfer_read(report_buffer) {
++            // One failed read (a split transaction error while another
++            // device on the same hub is replugged; xhcid resets the
++            // endpoint) must not end the driver: it would leave the
++            // device without a reader until the next replug (#749).
++            // Only EIO is tried again: any other error (EBADF once the
++            // device is detached) ends the driver as before.
++            let transient = matches!(
++                &err,
++                xhcid_interface::XhciClientHandleError::IoError(io)
++                    if io.raw_os_error() == Some(syscall::EIO)
++            );
++            if !transient {
++                return Err(err).context("failed to get report");
++            }
++            log::warn!("failed to get report: {}, trying again", err);
++            thread::sleep(time::Duration::from_millis(100));
++            return Ok(false);
++        }
+     } else {
+         // control transfer
+         requests::get_report(
+@@ -56,5 +72,5 @@ pub(crate) fn read(
+         .context("failed to get report")?;
+     }
+ 
+-    Ok(())
++    Ok(true)
+ }
 diff --git a/drivers/input/usbhidd/src/main.rs b/drivers/input/usbhidd/src/main.rs
-index 86b8f63f..e7b60442 100644
+index d03199d4..4982ba5e 100644
 --- a/drivers/input/usbhidd/src/main.rs
 +++ b/drivers/input/usbhidd/src/main.rs
-@@ -441,9 +441,25 @@ fn main() -> Result<()> {
+@@ -147,7 +147,8 @@ fn main() -> Result<()> {
+     let mut gamepad_state = HashMap::new();
+     loop {
+         let timer = time::Instant::now();
+-        report_reader::read(
++        // false: a failed read that is tried again (#749).
++        if !report_reader::read(
+             &timer,
+             &mut endpoint_opt,
+             &handle,
+@@ -156,7 +157,9 @@ fn main() -> Result<()> {
+             interface_num,
+             &mut report_buffer,
+             pad_interval,
+-        )?;
++        )? {
++            continue;
++        }
  
-         if let Some(endpoint) = &mut endpoint_opt {
-             // interrupt transfer
--            endpoint
--                .transfer_read(&mut report_buffer)
--                .context("failed to get report")?;
-+            if let Err(err) = endpoint.transfer_read(&mut report_buffer) {
-+                // One failed read (a split transaction error while another
-+                // device on the same hub is replugged; xhcid resets the
-+                // endpoint) must not end the driver: it would leave the
-+                // device without a reader until the next replug (#749).
-+                // Only EIO is tried again: any other error (EBADF once the
-+                // device is detached) ends the driver as before.
-+                let transient = matches!(
-+                    &err,
-+                    xhcid_interface::XhciClientHandleError::IoError(io)
-+                        if io.raw_os_error() == Some(syscall::EIO)
-+                );
-+                if !transient {
-+                    return Err(err).context("failed to get report");
-+                }
-+                log::warn!("failed to get report: {}, trying again", err);
-+                thread::sleep(time::Duration::from_millis(100));
-+                continue;
-+            }
-         } else {
-             // control transfer
-             reqs::get_report(
+         if let Some(pad) = &mut pad {
+             if !pad_first_report && report_buffer == last_pad_report {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
