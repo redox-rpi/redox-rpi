@@ -1,4 +1,4 @@
-From c4e1d331303047f62547cb0023e7b93f05123d47 Mon Sep 17 00:00:00 2001
+From f84dea799c4d0eb36c2eff9511e96613b6454a6c Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 11:05:43 +0000
 Subject: [PATCH] bcm2835-audiohwd: SAFETY comments on every unsafe (#272)
@@ -16,29 +16,16 @@ channel outside the mapped page (>= 15) instead of reaching past it.
 
 No change in behaviour for any valid offset or channel.
 ---
- Cargo.lock                                    |  1 +
  drivers/audio/bcm2835-audiohwd/src/dma.rs     | 31 ++++++++++++++++++-
  drivers/audio/bcm2835-audiohwd/src/hdmi.rs    | 27 +++++++++++++++-
  .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 24 ++++++++++++++
  drivers/audio/bcm2835-audiohwd/src/jack.rs    |  4 ++-
  drivers/audio/bcm2835-audiohwd/src/main.rs    |  3 ++
  drivers/audio/bcm2835-audiohwd/src/pwm.rs     | 23 ++++++++++++--
- 7 files changed, 108 insertions(+), 5 deletions(-)
+ 6 files changed, 107 insertions(+), 5 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 7352bfd..9e5d03b 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -1361,6 +1361,7 @@ dependencies = [
-  "anyhow",
-  "common",
-  "daemon",
-+ "fdt 0.2.0-alpha1",
-  "libredox",
-  "log",
-  "orbclient",
 diff --git a/drivers/audio/bcm2835-audiohwd/src/dma.rs b/drivers/audio/bcm2835-audiohwd/src/dma.rs
-index a235f62..554da15 100644
+index a235f622..554da151 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/dma.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/dma.rs
 @@ -83,7 +83,8 @@ pub struct DmaRing {
@@ -136,7 +123,7 @@ index a235f62..554da15 100644
          core::arch::asm!("dsb sy", options(nostack, preserves_flags));
      }
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
-index fdec8dd..acd2c87 100644
+index fdec8dda..acd2c871 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/hdmi.rs
 @@ -428,17 +428,30 @@ pub struct Hdmi {
@@ -203,7 +190,7 @@ index fdec8dd..acd2c87 100644
      }
  
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
-index a9c7d80..7a81a12 100644
+index a9c7d805..7a81a123 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 @@ -141,6 +141,11 @@ enum PixelProbe {
@@ -277,7 +264,7 @@ index a9c7d80..7a81a12 100644
      (dvp_reg(hdmi::DVP_SW_INIT), dvp_reg(hdmi::DVP_MISC_CONFIG))
  }
 diff --git a/drivers/audio/bcm2835-audiohwd/src/jack.rs b/drivers/audio/bcm2835-audiohwd/src/jack.rs
-index 08da57b..c30eaf1 100644
+index 08da57b3..c30eaf13 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/jack.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/jack.rs
 @@ -105,7 +105,9 @@ impl Jack {
@@ -292,7 +279,7 @@ index 08da57b..c30eaf1 100644
          let out = Self::open_pwm(fdt, pwm, pwm_bus, pwm_phys).unwrap_or_else(|why| {
              println!("bcm2835-audiohwd: jack: {why}, playing to the clock");
 diff --git a/drivers/audio/bcm2835-audiohwd/src/main.rs b/drivers/audio/bcm2835-audiohwd/src/main.rs
-index 0af9c49..2203bc9 100644
+index 0af9c497..2203bc99 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/main.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/main.rs
 @@ -361,6 +361,9 @@ pub(crate) fn map(phys: usize) -> *mut u32 {
@@ -306,7 +293,7 @@ index 0af9c49..2203bc9 100644
          let base = common::physmap(page, size, common::Prot::RW, common::MemoryType::DeviceMemory)
              .expect("bcm2835-audiohwd: failed to map registers") as *mut u8;
 diff --git a/drivers/audio/bcm2835-audiohwd/src/pwm.rs b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
-index 49e9868..457729f 100644
+index 49e98682..457729f7 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/pwm.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
 @@ -66,12 +66,19 @@ pub struct Pwm {
