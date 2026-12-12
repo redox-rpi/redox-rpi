@@ -28,7 +28,9 @@ With our firmware ([rpi-open-firmware](https://github.com/redox-rpi/rpi-open-fir
 
 | Step | Bar | When |
 |---|---|---|
-| drivers | 25 % | initfs drivers up (`45_bootstep-drivers`) |
+| kernel | 5 % | `rpi-boot-stub`, just before it starts the kernel (with `quiet`; the stub is default code) |
+| initfs | 15 % | as soon as `rpi-firmwared` runs in the initfs (`41_bootstep-initfs`, [`base/0005`](base/0005-quiet-boot-boot-step-initfs-as-soon-as-rpi-firmwared-runs.patch)) |
+| drivers | 25 % | initfs drivers up (`45_bootstep-drivers`), after `initfs` |
 | file system | 50 % | root file system mounted (`55_bootstep-rootfs`) |
 | services | 75 % | `00_base.target` (`01_bootstep-base`) |
 | login (last) | 100 % | before the first console; `fbcond@` waits for it (`29_bootstep-login`) |

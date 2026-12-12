@@ -1,0 +1,34 @@
+From: zehrer-xyz <stephan@zehrer.xyz>
+Subject: [PATCH] quiet-boot: boot step "initfs" as soon as rpi-firmwared runs
+
+rpi-open-firmware #43, redox-rpi #518: the first step from userspace, before
+the drivers. rpi-boot-stub sends "kernel" before it; "drivers" now waits for
+this one, so the steps come in order.
+---
+diff --git a/init.initfs.d/41_bootstep-initfs.service b/init.initfs.d/41_bootstep-initfs.service
+new file mode 100644
+--- /dev/null
++++ b/init.initfs.d/41_bootstep-initfs.service
+@@ -0,0 +1,10 @@
++[unit]
++description = "Boot screen step: initfs"
++condition_architecture = ["aarch64"]
++condition_board = ["raspi3bp"]
++requires_weak = ["40_rpi-firmwared.service"]
++
++[service]
++cmd = "rpi-firmwared"
++args = ["step", "15", "initfs"]
++type = "oneshot"
+diff --git a/init.initfs.d/45_bootstep-drivers.service b/init.initfs.d/45_bootstep-drivers.service
+--- a/init.initfs.d/45_bootstep-drivers.service
++++ b/init.initfs.d/45_bootstep-drivers.service
+@@ -2,7 +2,7 @@
+ description = "Boot screen step: drivers"
+ condition_architecture = ["aarch64"]
+ condition_board = ["raspi3bp"]
+-requires_weak = ["40_drivers.target"]
++requires_weak = ["40_drivers.target", "41_bootstep-initfs.service"]
+
+ [service]
+ cmd = "rpi-firmwared"
