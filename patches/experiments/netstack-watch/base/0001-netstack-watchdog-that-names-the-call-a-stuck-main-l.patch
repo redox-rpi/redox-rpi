@@ -19,8 +19,8 @@ received frames, so a watchdog that does not run shows too.
 ---
  netstack/src/link/ethernet.rs |  13 +-
  netstack/src/main.rs          |  23 +++-
- netstack/src/watch.rs         | 218 ++++++++++++++++++++++++++++++++++
- 3 files changed, 251 insertions(+), 3 deletions(-)
+ netstack/src/watch.rs         | 244 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 277 insertions(+), 3 deletions(-)
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
@@ -121,7 +121,7 @@ new file mode 100644
 index 00000000..e2abd7a6
 --- /dev/null
 +++ b/netstack/src/watch.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,244 @@
 +//! Watchdog for a main loop that stops (redox-rpi #92).
 +//!
 +//! netstack runs on one thread, so one call that never returns stops the
@@ -135,6 +135,9 @@ index 00000000..e2abd7a6
 +//! that do not come (Pi test 213 showed nothing, because the first version
 +//! did not report this). Every 10 min it also writes a heartbeat with the
 +//! event counts; if those stop, the watchdog thread itself is not running.
++//!
++//! It writes in pieces of at most 8 bytes and yields after each (see
++//! `Console`), so a line does not hold one CPU for 8 ms (redox-rpi #1116).
 +
 +use std::fs::File;
 +use std::io::Write;
@@ -250,11 +253,34 @@ index 00000000..e2abd7a6
 +    }
 +}
 +
++/// The longest piece `Console` writes at once.
++const PIECE: usize = 8;
++
++/// The serial console, written in pieces with a yield after each. The kernel
++/// writes to the UART byte by byte and waits for each one (about 87 us at
++/// 115200 baud) without giving the CPU up: a heartbeat of about 90 bytes held
++/// one CPU for about 8 ms, and threads whose sleep ended on that CPU woke that
++/// late (redox-rpi #1116). A yield lets them run between the pieces.
++struct Console(File);
++
++impl Write for Console {
++    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++        let n = self.0.write(&buf[..buf.len().min(PIECE)])?;
++        thread::yield_now();
++        Ok(n)
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        self.0.flush()
++    }
++}
++
 +/// Starts the watchdog thread. `debug` is the serial console, opened before
 +/// netstack leaves its namespace.
-+pub fn spawn(mut debug: File) {
++pub fn spawn(debug: File) {
 +    now_ms();
 +    thread::spawn(move || {
++        let mut debug = Console(debug);
 +        // Start of the stall that was last reported, and when.
 +        let mut reported: Option<(u64, u64)> = None;
 +        let mut heartbeat = 0u64;

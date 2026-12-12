@@ -1,0 +1,7 @@
+#!/usr/bin/ion
+export LAUNCHER_EXIT_LABEL=Exit
+launcher &
+sleep 1
+orbterm /usr/bin/desktop-welcome &!
+wait
+/usr/bin/desktop-quit

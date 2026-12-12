@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 18:19:35 +0100
-Subject: [PATCH] dwc2d, bcm2835-sdiod, testnetd: tell readers about received
- frames (redox-rpi #790)
+Subject: [PATCH] dwc2d, bcm2835-sdiod, testnetd: tell readers about
+ received frames (redox-rpi #790)
 
 Upstream split driver-network's tick(): it now only serves scheme
 requests, and notify_readers() posts the read event for received
@@ -55,10 +55,10 @@ index 8d016df6..6db0559e 100644
      }
      unreachable!()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 86c825a7..be340f57 100644
+index 53e30576..6c7ce34c 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -674,6 +674,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -694,6 +694,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
          .expect("dwc2d: failed to subscribe to the scheme");
  
      scheme.tick().expect("dwc2d: network scheme failed");
@@ -67,7 +67,7 @@ index 86c825a7..be340f57 100644
      let mut wake = wakeups::Wakeups::new();
      let mut last_links = Instant::now();
      for event in events.map(|e| e.expect("dwc2d: failed to get event")) {
-@@ -687,11 +689,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -707,11 +709,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      // tick() takes the received frame and clears the
                      // channel's interrupt; only then unmask the line.
                      scheme.tick().expect("dwc2d: network scheme failed");
@@ -81,7 +81,7 @@ index 86c825a7..be340f57 100644
                  scheme.adapter_mut().apply_multicast(&mut bus);
              }
              Source::Time => {
-@@ -699,6 +703,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -719,6 +723,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  let mut next = None;
                  if irq_file.is_none() {
                      scheme.tick().expect("dwc2d: network scheme failed");
@@ -89,7 +89,7 @@ index 86c825a7..be340f57 100644
                      scheme.adapter_mut().apply_multicast(&mut bus);
                      next = Some(POLL_FALLBACK);
                  }
-@@ -777,6 +782,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -797,6 +802,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  let t = Instant::now();
                  net.select(&mut bus);
                  scheme.tick().expect("dwc2d: network scheme failed");

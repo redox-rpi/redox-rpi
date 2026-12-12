@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 15:54:21 +0100
-Subject: [PATCH] usbhidd: ISO keys # and < > as dwc2d sends them, log the HID
- country code (#36)
+Subject: [PATCH] usbhidd: ISO keys # and < > as dwc2d sends them, log
+ the HID country code (#36)
 
 Port of our two #36 patches to upstream's input/keyboard and main.
 

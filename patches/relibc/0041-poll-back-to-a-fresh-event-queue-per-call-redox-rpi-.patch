@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 21:10:36 +0100
-Subject: [PATCH] poll: back to a fresh event queue per call (redox-rpi #790)
+Subject: [PATCH] poll: back to a fresh event queue per call (redox-rpi
+ #790)
 
 Upstream's rewrite (8034c691, "Use event SYS_CALL for posix poll")
 keeps one event queue per thread across calls. With it, sshd did not
