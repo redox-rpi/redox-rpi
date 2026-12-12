@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 18:00:00 +0000
+Subject: [PATCH] sys: switchlog, the last context switches and interrupts
+ per CPU (test only, #1116)
+
+---
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index d16049c..826caa7 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -37,6 +37,8 @@ mod memory;
+ #[cfg(all(feature = "numa", target_arch = "x86_64"))]
+ mod numa;
+ mod stat;
++#[cfg(target_arch = "aarch64")]
++pub mod switchlog;
+ mod syscall;
+ mod uname;
+ 
+@@ -88,6 +90,8 @@ const FILES: &[(&str, Kind)] = &[
+     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+     ("spurious_irq", Rd(interrupt::irq::spurious_irq_resource)),
+     ("stat", Rd(stat::resource)),
++    #[cfg(target_arch = "aarch64")]
++    ("switchlog", Rd(switchlog::resource)),
+     // Disabled because the debugger is inherently unsafe and probably will break the system.
+     /*
+     ("trigger_debugger", Rd(|token| unsafe {
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 48fadc7..bc73556 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -1223,6 +1223,13 @@ unsafe fn switch_to(
+         prev_context.active_cpu_time += switch_time.saturating_sub(prev_context.switch_time);
+     }
+     next_context.switch_time = switch_time;
++    #[cfg(target_arch = "aarch64")]
++    crate::scheme::sys::switchlog::record(
++        percpu.cpu_id.get(),
++        b'S',
++        next_context.debug_id,
++        next_context.name.as_str(),
++    );
+     if next_context.userspace {
+         percpu.stats.set_state(cpu_stats::CpuState::User);
+     } else {
+diff --git a/src/arch/aarch64/interrupt/irq.rs b/src/arch/aarch64/interrupt/irq.rs
+index 1331ab4..f6d9376 100644
+--- a/src/arch/aarch64/interrupt/irq.rs
++++ b/src/arch/aarch64/interrupt/irq.rs
+@@ -11,6 +11,7 @@ use crate::{
+ 
+ unsafe fn dispatch() {
+     let (raw_iar, hwirq, virq) = irqchip::acknowledge_root();
++    crate::scheme::sys::switchlog::record(crate::cpu_id().get(), b'I', hwirq, "");
+     if ipi::handle(hwirq, raw_iar) {
+         return;
+     }
+diff --git a/src/scheme/sys/switchlog.rs b/src/scheme/sys/switchlog.rs
+new file mode 100644
+index 0000000..c7607f8
+--- /dev/null
++++ b/src/scheme/sys/switchlog.rs
+@@ -0,0 +1,78 @@
++//! Test-only trace (redox-rpi #1116): the last context switches and
++//! interrupts of each CPU with their time, as `/scheme/sys/switchlog`.
++//! One line per event: `CPU TIME_US S DEBUG_ID NAME` for a switch to that
++//! context, `CPU TIME_US I HWIRQ` for an interrupt.
++
++use alloc::{string::String, vec::Vec};
++use core::{
++    fmt::Write,
++    ptr::addr_of_mut,
++    sync::atomic::{AtomicUsize, Ordering},
++};
++
++use crate::sync::CleanLockToken;
++use syscall::error::Result;
++
++const CPUS: usize = 8;
++const LEN: usize = 4096;
++
++#[derive(Clone, Copy)]
++struct Entry {
++    time_us: u64,
++    id: u32,
++    kind: u8,
++    name: [u8; 19],
++}
++
++const EMPTY: Entry = Entry {
++    time_us: 0,
++    id: 0,
++    kind: 0,
++    name: [0; 19],
++};
++
++static mut RING: [[Entry; LEN]; CPUS] = [[EMPTY; LEN]; CPUS];
++static NEXT: [AtomicUsize; CPUS] = [const { AtomicUsize::new(0) }; CPUS];
++
++fn now_us() -> u64 {
++    let ticks: u64;
++    let freq: u64;
++    unsafe {
++        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) ticks);
++        core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq);
++    }
++    ((ticks as u128) * 1_000_000 / (freq as u128)) as u64
++}
++
++/// Called with interrupts off on the CPU itself (switch_to, IRQ entry).
++pub fn record(cpu: u32, kind: u8, id: u32, name: &str) {
++    let cpu = cpu as usize;
++    if cpu >= CPUS {
++        return;
++    }
++    let mut e = Entry {
++        time_us: now_us(),
++        id,
++        kind,
++        name: [0; 19],
++    };
++    for (d, s) in e.name.iter_mut().zip(name.bytes()) {
++        *d = s;
++    }
++    let i = NEXT[cpu].fetch_add(1, Ordering::Relaxed) % LEN;
++    unsafe { (*addr_of_mut!(RING))[cpu][i] = e };
++}
++
++pub fn resource(_token: &mut CleanLockToken) -> Result<Vec<u8>> {
++    let mut s = String::new();
++    for cpu in 0..CPUS {
++        let n = NEXT[cpu].load(Ordering::Relaxed);
++        for k in n.saturating_sub(LEN)..n {
++            let e = unsafe { (*addr_of_mut!(RING))[cpu][k % LEN] };
++            let len = e.name.iter().position(|&b| b == 0).unwrap_or(e.name.len());
++            let name = core::str::from_utf8(&e.name[..len]).unwrap_or("?");
++            let _ = writeln!(s, "{} {} {} {} {}", cpu, e.time_us, e.kind as char, e.id, name);
++        }
++    }
++    Ok(s.into_bytes())
++}
