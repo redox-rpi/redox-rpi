@@ -41,7 +41,8 @@
 #      update the issue "Nightly: main fails on the Pi".
 #   After 1 (nothing new) or 5: start redox-visit.service, the images in
 #   config/visit-images.conf (scripts/build-visit-images.sh).
-#   Every night (1, 5 and 6): scripts/quality-kpis.py at the checked-out
+#   Every night (1, 5 and 6): scripts/clippy-redox.py --fetch (our base
+#   drivers, report-only, #272), then scripts/quality-kpis.py at the checked-out
 #   commit writes kpis.md and kpis.json into redox-rpi/pi-tests; on a pass
 #   its --summary goes into the day's report too. Skipped while the script
 #   does not exist; never fails this script.
@@ -164,6 +165,24 @@ git_push() {
 github() {
     curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$TOKEN_FILE")") \
         -H "Accept: application/vnd.github+json" "$@"
+}
+
+# clippy for our Redox drivers (#272, scripts/clippy-redox.py): report-only
+# counts per crate in build/clippy-redox.json, which run_kpis passes to
+# quality-kpis.py --clippy, and a table in build/clippy-redox/summary.md for
+# the day's report. --fetch: base at this commit's config/upstream.lock with
+# patches/base, so it matches HEAD whether or not tonight builds. Never
+# fails the night.
+run_clippy_redox() {
+    rm -rf build/clippy-redox.json build/clippy-redox/summary.md
+    [ -x scripts/clippy-redox.py ] || return 0
+    if timeout 1800 scripts/clippy-redox.py --fetch > /dev/null 2> build/clippy-redox.log; then
+        log "clippy-redox: $(head -n 1 build/clippy-redox/summary.md | sed 's/.*: //')"
+    else
+        log "clippy-redox.py failed: $(tail -n 1 build/clippy-redox.log)"
+        rm -f build/clippy-redox.json
+    fi
+    return 0
 }
 
 # Quality KPIs (Quality's scripts/quality-kpis.py, PR #262; interface agreed
@@ -318,6 +337,7 @@ push_kpis_only() {
     return 0
 }
 
+run_clippy_redox
 run_kpis
 run_experiments
 
@@ -541,6 +561,9 @@ EOF
     fi
     if [ -s "$exprep" ]; then
         { echo; echo "## Experiments"; echo; cat "$exprep"; } >> "$out"
+    fi
+    if [ -s build/clippy-redox/summary.md ]; then
+        { echo; echo "## clippy for the Redox drivers"; echo; cat build/clippy-redox/summary.md; } >> "$out"
     fi
     stage_kpis
     git -C "$TESTS" add lab.md "reports/stable-$date.md"

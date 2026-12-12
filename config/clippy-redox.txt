@@ -1,0 +1,15 @@
+# Crates of base that scripts/clippy-redox.py checks for aarch64-unknown-redox
+# (#272): the drivers our default patches add or change. One crate per line:
+#   <cargo package> <directory in base> [upstream]
+# "upstream" marks a crate from upstream that our patches change; its count
+# includes upstream's code.
+dwc2d               drivers/usb/dwc2d
+bcm2835-sdhostd     drivers/storage/bcm2835-sdhostd
+bcm2835-sdhcid      drivers/storage/bcm2835-sdhcid      upstream
+rpi-firmwared       drivers/rpi-firmwared
+bcm2835-audiohwd    drivers/audio/bcm2835-audiohwd
+bcm2835-gpiod       drivers/bcm2835-gpiod
+bcm2835-i2cd        drivers/bcm2835-i2cd
+bcm2835-spid        drivers/bcm2835-spid
+bcm2835-sdiod       drivers/net/bcm2835-sdiod
+growfs              drivers/storage/growfs
