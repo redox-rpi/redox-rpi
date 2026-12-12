@@ -18,16 +18,39 @@ Subject: [PATCH] Redox: TIOCSCTTY, terminal speeds, harmless madvise and TCP
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/header/sys_ioctl/redox/mod.rs | 71 ++++---------------------------
- src/header/termios/mod.rs         | 20 ++++++---
+ src/header/sys_ioctl/redox/mod.rs | 77 +++++--------------------------
+ src/header/termios/mod.rs         | 20 +++++---
  src/platform/redox/mod.rs         | 13 ++++++
- src/platform/redox/socket.rs      | 23 ++++++++--
- 4 files changed, 55 insertions(+), 72 deletions(-)
+ src/platform/redox/socket.rs      | 23 +++++++--
+ 4 files changed, 58 insertions(+), 75 deletions(-)
 
 diff --git a/src/header/sys_ioctl/redox/mod.rs b/src/header/sys_ioctl/redox/mod.rs
-index 7cd6b3d6..f6ec5b38 100644
+index 7cd6b3d6..a87edf4f 100644
 --- a/src/header/sys_ioctl/redox/mod.rs
 +++ b/src/header/sys_ioctl/redox/mod.rs
+@@ -1,19 +1,19 @@
+ use core::{mem, ptr, slice};
+-use redox_protocols::protocol::{ProcCall, TtyCall};
++use redox_protocols::protocol::TtyCall;
+ use syscall::{self, flag::CallFlags};
+ 
+ use crate::{
+     error::{Errno, Result},
+     header::{
+         bits_winsize::winsize,
+-        errno::{EINVAL, ENOTTY, EPERM},
++        errno::EINVAL,
+         fcntl,
+         sys_ioctl::constants::{
+             FIONBIO, SIOCATMARK, TCFLSH, TCGETS, TCSBRK, TCSETS, TCSETSF, TCSETSW, TCXONC,
+             TIOCGPGRP, TIOCGPTLCK, TIOCGPTN, TIOCGSID, TIOCGWINSZ, TIOCSCTTY, TIOCSPGRP,
+             TIOCSPTLCK, TIOCSWINSZ,
+         },
+-        sys_wait, termios, unistd,
++        termios, unistd,
+     },
+     platform::{
+         Pal, Sys,
 @@ -137,70 +137,15 @@ pub unsafe fn ioctl_inner(fd: c_int, request: c_ulong, out: *mut c_void) -> Resu
              let arg = out as c_int;
              sys_call_write(fd, TtyCall::Flow, &arg)?;
