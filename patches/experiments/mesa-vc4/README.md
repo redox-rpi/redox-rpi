@@ -2,22 +2,33 @@
 
 Pi 3 family graphics (#664, Mesa stage a): the upstream `mesa` recipe with
 the `vc4` Gallium driver (VideoCore IV, V3D 2.1) next to `swrast`, built
-as shared libraries with EGL, plus `gles-probe` (`tools/gles-probe`).
+as shared libraries with EGL, plus `gles-probe` (`tools/gles-probe`) and,
+from stage b, `gles-tex` (`tools/gles-tex`): a texture, the depth test,
+and colour and depth kept from one job to the next.
 
 Mesa's vc4 driver talks DRM: it finds the render node
 `/dev/dri/renderD128`, asks its driver name (`vc4`, from `v3d21d`) and
 sends Linux's vc4 ioctls. They reach `v3d21d` (vc4d) through relibc
 (experiment `vc4-ioctl`).
 
-Stage a builds Mesa and finds out what `v3d21d` still refuses: today it
-accepts only the jobs of its own test programs (flat colour,
-pass-through shaders, a linear RGBA8888 target). The plan is on #664.
-For the first rows, turn on `v3d21d`'s debug mode before the test; it
-logs each refused call, and the refused payloads as hex:
+Stage a (pi-tests 991, 992) made `gles-probe` run on V3D: `v3d21d`
+accepts Mesa's T-format render targets and state packets. Stage b adds
+texture sampling (checked as Linux's `reloc_tex()`), threaded fragment
+shaders, and colour and Z/S loads and stores in the render list.
+`gles-tex` checks every pixel and prints a hash that must match the
+software renderer:
+
+```bash
+LIBGL_ALWAYS_SOFTWARE=1 gles-tex 2
+gles-tex 10
+```
+
+When a program fails, turn on `v3d21d`'s debug mode; it logs each refused
+call, and the refused payloads as hex:
 
 ```bash
 touch /etc/v3d21d.debug
-gles-probe 1
+gles-tex 1
 ```
 
 `relibc/0027` is mesa-v3d's `relibc/0026`: `dlclose` keeps the object
