@@ -132,7 +132,11 @@ takes 256 MiB, so less memory is left for programs.
 
 Type the user name at `redox login:` and press Enter, then the password.
 The keyboard layout is **US**: on a German keyboard, `y` and `z` are
-swapped and `-` is on the `ß` key.
+swapped and `-` is on the `ß` key. To switch to German as `root`,
+`inputd -K de` changes it at once and `echo de > /etc/keymap` keeps it
+after a reboot (`inputd --keymaps` lists the layouts). `KEYMAP=de` in
+`cmdline.txt` on the card's boot partition wins over `/etc/keymap`, for
+example when the keyboard does not let you log in.
 
 Change the root password right away if the Pi is in a shared network:
 `passwd`.
