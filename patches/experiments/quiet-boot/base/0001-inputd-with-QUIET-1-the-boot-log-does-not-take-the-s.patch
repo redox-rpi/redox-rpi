@@ -29,6 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index 58e0dbdd..a966f863 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
@@ -139,6 +140,7 @@ diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
      daemon(redox_daemon).unwrap();
      unreachable!();
 diff --git a/init.initfs.d/10_inputd.service b/init.initfs.d/10_inputd.service
+index ba291046..39a9b44c 100644
 --- a/init.initfs.d/10_inputd.service
 +++ b/init.initfs.d/10_inputd.service
 @@ -3,4 +3,5 @@ description = "VT input and graphics multiplexer"
@@ -147,3 +149,6 @@ diff --git a/init.initfs.d/10_inputd.service b/init.initfs.d/10_inputd.service
  cmd = "inputd"
 +inherit_envs = ["QUIET", "QUIET_TIMEOUT"]
  type = { scheme = "input" }
+-- 
+2.54.0 (Apple Git-157)
+
