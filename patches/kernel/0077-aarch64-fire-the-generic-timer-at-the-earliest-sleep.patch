@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 16:00:00 +0000
+Subject: [PATCH] aarch64: fire the generic timer at the earliest sleeper, not
+ only on the 10 ms tick
+
+A short nanosleep lasted until the next 10 ms tick: sleepers are only
+woken when the CPU schedules. The scheduler now hands its earliest timer
+to the architecture (set_next_wakeup, a no-op on x86 and riscv64), and
+the generic timer fires at that time when it comes before the tick. Such
+an early interrupt only ends the CPU's idle wait; the periodic tick, its
+slice accounting and the timeouts stay as they were.
+---
+diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
+index 4eeec257..47fef926 100644
+--- a/src/arch/aarch64/device/generic_timer.rs
++++ b/src/arch/aarch64/device/generic_timer.rs
+@@ -1,12 +1,15 @@
+ use spin::Once;
+ 
++use core::sync::atomic::Ordering;
++
+ use super::{cpu::registers::control_regs, ic_for_chip, irqchip};
+ use crate::{
+     context::{self, timeout},
+     dtb::{get_interrupt, irqchip::IRQ_CHIP, Fdt},
++    percpu::PercpuBlock,
+     scheme::irq::irq_trigger,
+     sync::CleanLockToken,
+-    time,
++    time::{self, NANOS_PER_SEC},
+ };
+ use syscall::{Error, Result, EINVAL, ENODEV};
+ 
+@@ -181,11 +184,20 @@ fn write_ctrl(config: &TimerConfig, ctrl: TimerCtrlFlags) {
+     }
+ }
+ 
+-fn program_current(config: &TimerConfig) {
++fn counter(config: &TimerConfig) -> u64 {
+     if config.use_virtual {
+-        unsafe { control_regs::vtmr_tval_write(config.reload_count) };
++        unsafe { control_regs::cntvct_el0() }
+     } else {
+-        unsafe { control_regs::ptmr_tval_write(config.reload_count) };
++        unsafe { control_regs::cntpct_el0() }
++    }
++}
++
++/// Fire this CPU's timer when the counter reaches `cval`.
++fn arm(config: &TimerConfig, cval: u64) {
++    if config.use_virtual {
++        unsafe { control_regs::vtmr_cval_write(cval) };
++    } else {
++        unsafe { control_regs::ptmr_cval_write(cval) };
+     }
+     let mut ctrl = read_ctrl(config);
+     ctrl.insert(TimerCtrlFlags::ENABLE);
+@@ -193,6 +205,44 @@ fn program_current(config: &TimerConfig) {
+     write_ctrl(config, ctrl);
+ }
+ 
++/// The next periodic tick, one period after the last one (or from now if
++/// that has passed).
++fn program_current(config: &TimerConfig) {
++    let now = counter(config);
++    let next_tick = &PercpuBlock::current().misc_arch_info.timer_next_tick;
++    let mut next = next_tick.load(Ordering::Relaxed) + u64::from(config.reload_count);
++    if next <= now {
++        next = now + u64::from(config.reload_count);
++    }
++    next_tick.store(next, Ordering::Relaxed);
++    arm(config, next);
++}
++
++/// Fire this CPU's timer at `wake` (monotonic ns) instead of the next tick
++/// when it comes first. The interrupt then only ends the CPU's wait; the
++/// scheduler wakes the sleeper and the tick stays where it was.
++pub fn set_next_wakeup(wake: Option<u128>) {
++    let Some(config) = TIMER.get() else {
++        return;
++    };
++    let next_tick = PercpuBlock::current()
++        .misc_arch_info
++        .timer_next_tick
++        .load(Ordering::Relaxed);
++    let mut cval = next_tick;
++    if let Some(wake) = wake {
++        let freq = u128::from(config.clk_freq);
++        // the same clock as time::monotonic()
++        let now_ns = u128::from(unsafe { control_regs::cntpct_el0() }) * NANOS_PER_SEC / freq;
++        let delta = (wake.saturating_sub(now_ns) * freq).div_ceil(NANOS_PER_SEC);
++        // at least 20 us ahead, so an expired timer cannot keep the CPU in
++        // the interrupt
++        let delta = delta.max(freq / 50_000) as u64;
++        cval = cval.min(counter(config).saturating_add(delta));
++    }
++    arm(config, cval);
++}
++
+ pub(crate) fn handle(hwirq: u32, raw_iar: u32, token: &mut CleanLockToken) -> bool {
+     let Some(config) = TIMER.get().filter(|config| config.hwirq == hwirq) else {
+         return false;
+@@ -204,6 +254,18 @@ pub(crate) fn handle(hwirq: u32, raw_iar: u32, token: &mut CleanLockToken) -> bo
+         write_ctrl(config, ctrl);
+     }
+ 
++    // Before the tick: set_next_wakeup armed it for a sleeper. Re-arm the
++    // tick; the CPU leaves its idle wait and the scheduler wakes the sleeper.
++    let next_tick = PercpuBlock::current()
++        .misc_arch_info
++        .timer_next_tick
++        .load(Ordering::Relaxed);
++    if counter(config) < next_tick {
++        irqchip::end_root(raw_iar);
++        arm(config, next_tick);
++        return true;
++    }
++
+     let cpu_id = crate::cpu_id();
+ 
+     if cpu_id == crate::cpu_set::LogicalCpuId::BSP {
+diff --git a/src/arch/aarch64/device/cpu/registers/control_regs.rs b/src/arch/aarch64/device/cpu/registers/control_regs.rs
+index e6e00b5a..1a7956e4 100644
+--- a/src/arch/aarch64/device/cpu/registers/control_regs.rs
++++ b/src/arch/aarch64/device/cpu/registers/control_regs.rs
+@@ -150,6 +150,26 @@ pub unsafe fn cntvct_el0() -> u64 {
+     }
+ }
+ 
++pub unsafe fn cntpct_el0() -> u64 {
++    unsafe {
++        let ret: u64;
++        asm!("isb", "mrs {}, cntpct_el0", out(reg) ret, options(nomem, nostack));
++        ret
++    }
++}
++
++pub unsafe fn ptmr_cval_write(val: u64) {
++    unsafe {
++        asm!("msr cntp_cval_el0, {}", in(reg) val);
++    }
++}
++
++pub unsafe fn vtmr_cval_write(val: u64) {
++    unsafe {
++        asm!("msr cntv_cval_el0, {}", in(reg) val);
++    }
++}
++
+ pub unsafe fn ptmr_ctrl() -> u32 {
+     unsafe {
+         let ret: usize;
+diff --git a/src/arch/aarch64/device/mod.rs b/src/arch/aarch64/device/mod.rs
+index 4b6fd415..066123af 100644
+--- a/src/arch/aarch64/device/mod.rs
++++ b/src/arch/aarch64/device/mod.rs
+@@ -1,4 +1,4 @@
+-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
++use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+ 
+ pub mod bcm2835_wdt;
+ pub mod cpu;
+@@ -61,12 +61,15 @@ pub unsafe fn init_devicetree(fdt: &Fdt) {
+ 
+ pub struct ArchPercpuMisc {
+     pub gic_target_mask: AtomicU8,
++    /// Counter value of this CPU's next periodic timer tick.
++    pub timer_next_tick: AtomicU64,
+ }
+ 
+ impl ArchPercpuMisc {
+     pub const fn default() -> Self {
+         Self {
+             gic_target_mask: AtomicU8::new(0),
++            timer_next_tick: AtomicU64::new(0),
+         }
+     }
+ }
+diff --git a/src/arch/aarch64/time.rs b/src/arch/aarch64/time.rs
+index 53e62bb0..ce2a8cfe 100644
+--- a/src/arch/aarch64/time.rs
++++ b/src/arch/aarch64/time.rs
+@@ -10,6 +10,12 @@ pub fn monotonic_absolute(_token: &mut CleanLockToken) -> u128 {
+     ticks as u128 * NANOS_PER_SEC / freq as u128
+ }
+ 
++/// Arm this CPU's timer for the earliest sleeping context on it, if that
++/// comes before the next periodic tick.
++pub fn set_next_wakeup(wake: Option<u128>) {
++    super::device::generic_timer::set_next_wakeup(wake);
++}
++
+ pub fn monotonic_resolution() -> u128 {
+     let freq: usize;
+     unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq) };
+diff --git a/src/arch/x86_shared/time.rs b/src/arch/x86_shared/time.rs
+index 79c3f13c..9ca61e88 100644
+--- a/src/arch/x86_shared/time.rs
++++ b/src/arch/x86_shared/time.rs
+@@ -49,6 +49,9 @@ fn hpet_or_pit() -> u128 {
+     (elapsed as u128 * pit::PERIOD_FS) / 1_000_000
+ }
+ 
++/// Sleeping contexts wake on the periodic tick here.
++pub fn set_next_wakeup(_wake: Option<u128>) {}
++
+ pub fn monotonic_resolution() -> u128 {
+     #[cfg(feature = "x86_kvm_pv")]
+     if super::device::tsc::monotonic_absolute().is_some() {
+diff --git a/src/arch/riscv64/time.rs b/src/arch/riscv64/time.rs
+index f0891121..0bd36951 100644
+--- a/src/arch/riscv64/time.rs
++++ b/src/arch/riscv64/time.rs
+@@ -27,6 +27,9 @@ pub fn monotonic_absolute(_token: &mut CleanLockToken) -> u128 {
+     }
+ }
+ 
++/// Sleeping contexts wake on the periodic tick here.
++pub fn set_next_wakeup(_wake: Option<u128>) {}
++
+ pub fn monotonic_resolution() -> u128 {
+     let freq_hz = MTIME_FREQ_HZ.load(Ordering::Relaxed);
+ 
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 5f99123a..48fadc70 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -562,6 +562,10 @@ fn select_next_context(
+         }
+     }
+ 
++    // A sleeper's wake time may come before the next periodic tick: let the
++    // architecture fire its timer then, so the CPU schedules it on time.
++    crate::arch::time::set_next_wakeup(contexts_data.timers.first().map(|(wake, _)| *wake));
++
+     let mut eligible_best = None;
+     let mut prev_is_eligible = false;
+ 
