@@ -10,11 +10,11 @@ Print the interrupt register when a command or transfer fails.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 78 ++++++++++++++++++++
- 1 file changed, 78 insertions(+)
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 68 ++++++++++++++++++++
+ 1 file changed, 68 insertions(+)
 
 diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
-index 372144e2..c8e859e1 100644
+index 372144e2..b0eb2c98 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 @@ -45,6 +45,40 @@ pub(crate) unsafe fn wait_msec(mut n: usize) {
@@ -165,7 +165,7 @@ index 372144e2..c8e859e1 100644
  
          if code == CMD_SEND_OP_COND {
              wait_msec(1000);
-@@ -621,11 +677,24 @@ impl SdHostCtrl {
+@@ -621,10 +677,13 @@ impl SdHostCtrl {
          let err = reg_val & (INT_CMD_TIMEOUT | INT_DATA_TIMEOUT | INT_ERROR_MASK);
  
          if cnt <= 0 || err != 0 {
@@ -176,21 +176,10 @@ index 372144e2..c8e859e1 100644
          } else {
              regs.interrupt.write(mask);
 +            settle(self.sd_clock);
-+            Ok(())
-+        } else {
-+            regs.interrupt.write(mask);
-+<<<<<<< ours
              Ok(())
-+||||||| base
-+            return Ok(());
-+=======
-+            settle(self.sd_clock);
-+            return Ok(());
-+>>>>>>> theirs
          }
      }
- 
-@@ -649,6 +718,7 @@ impl SdHostCtrl {
+@@ -649,6 +708,7 @@ impl SdHostCtrl {
              }
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write((num) << 16 | 512);
@@ -198,7 +187,7 @@ index 372144e2..c8e859e1 100644
              if num == 1 {
                  self.sd_cmd(CMD_READ_SINGLE, lba)?;
              } else {
-@@ -657,6 +727,7 @@ impl SdHostCtrl {
+@@ -657,6 +717,7 @@ impl SdHostCtrl {
          } else {
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);
@@ -206,7 +195,7 @@ index 372144e2..c8e859e1 100644
          }
  
          let mut cnt = 0;
-@@ -672,6 +743,7 @@ impl SdHostCtrl {
+@@ -672,6 +733,7 @@ impl SdHostCtrl {
  
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);
@@ -214,7 +203,7 @@ index 372144e2..c8e859e1 100644
              for d in 0..128 {
                  buf[(128 * cnt + d) as usize] = regs.data.read();
              }
-@@ -705,6 +777,7 @@ impl SdHostCtrl {
+@@ -705,6 +767,7 @@ impl SdHostCtrl {
              }
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write((num) << 16 | 512);
@@ -222,7 +211,7 @@ index 372144e2..c8e859e1 100644
              if num == 1 {
                  self.sd_cmd(CMD_WRITE_SINGLE, lba)?;
              } else {
-@@ -713,6 +786,7 @@ impl SdHostCtrl {
+@@ -713,6 +776,7 @@ impl SdHostCtrl {
          } else {
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);
@@ -230,7 +219,7 @@ index 372144e2..c8e859e1 100644
          }
  
          let mut cnt = 0;
-@@ -728,6 +802,7 @@ impl SdHostCtrl {
+@@ -728,6 +792,7 @@ impl SdHostCtrl {
  
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write(1 << 16 | 512);
@@ -238,7 +227,7 @@ index 372144e2..c8e859e1 100644
              for d in 0..128 {
                  regs.data.write(buf[(128 * cnt + d) as usize]);
              }
-@@ -753,17 +828,20 @@ impl SdHostCtrl {
+@@ -753,17 +818,20 @@ impl SdHostCtrl {
      pub unsafe fn recover(&mut self) {
          let regs = self.regs.get_mut().unwrap();
          regs.interrupt.write(0xffff_ffff);

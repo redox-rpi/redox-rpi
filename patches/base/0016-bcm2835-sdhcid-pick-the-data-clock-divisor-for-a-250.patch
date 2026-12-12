@@ -11,11 +11,11 @@ raise EMMC's clock to 250 MHz, which turns the 25 MHz data clock into
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 19 ++++++++++---------
- 1 file changed, 10 insertions(+), 9 deletions(-)
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
-index c8e859e1..4769b13c 100644
+index b0eb2c98..44b31e66 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 @@ -162,6 +162,8 @@ const SCR_SUPP_CCS: u32 = 0x0000_0001;
@@ -42,22 +42,6 @@ index c8e859e1..4769b13c 100644
 +            println!("failed to set clock {freq} Hz");
              return;
          }
- 
-@@ -687,14 +694,8 @@ impl SdHostCtrl {
-             Ok(())
-         } else {
-             regs.interrupt.write(mask);
--<<<<<<< ours
--            Ok(())
--||||||| base
--            return Ok(());
--=======
-             settle(self.sd_clock);
--            return Ok(());
-->>>>>>> theirs
-+            Ok(())
-         }
-     }
  
 -- 
 2.54.0 (Apple Git-157)
