@@ -1,0 +1,148 @@
+From 208b58ba5bdce7015288a84e06765ddf2838aff4 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:33:43 +0000
+Subject: [PATCH 39/40] tests: setuid-drop, a process that dropped root cannot
+ get it back
+
+As root, setgid(1000) and setuid(1000) must set the real, effective and
+saved IDs (POSIX), and setuid(0)/setgid(0) afterwards must fail with
+EPERM. Without privileges, setuid()/setgid() to the saved ID change only
+the effective ID. Skipped when not run as root (redox-rpi #811).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/Makefile.tests.mk    |   1 +
+ tests/unistd/setuid-drop.c | 109 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+)
+ create mode 100644 tests/unistd/setuid-drop.c
+
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 9d13f34..219c59e 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -321,6 +321,7 @@ VARIED_NAMES=\
+ 	unistd/getpagesize \
+ 	unistd/pathconf \
+ 	unistd/setid \
++	unistd/setuid-drop \
+ 	unistd/sysconf \
+ 	pthread/main \
+ 	pthread/cleanup \
+diff --git a/tests/unistd/setuid-drop.c b/tests/unistd/setuid-drop.c
+new file mode 100644
+index 0000000..c856470
+--- /dev/null
++++ b/tests/unistd/setuid-drop.c
+@@ -0,0 +1,109 @@
++/*
++ * setuid() and setgid() with appropriate privileges set the real, effective
++ * and saved IDs (POSIX), so a process that dropped root cannot get it back.
++ * Without privileges they set only the effective ID. Needs root; skipped
++ * otherwise.
++ */
++#define _GNU_SOURCE /* getresuid(), setresuid() and friends */
++#include <errno.h>
++#include <stdio.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++static int ids(const char *when, uid_t ru, uid_t eu, uid_t su, gid_t rg, gid_t eg, gid_t sg) {
++    uid_t r, e, s;
++    gid_t gr, ge, gs;
++    if (getresuid(&r, &e, &s) != 0 || getresgid(&gr, &ge, &gs) != 0) {
++        perror("getresuid/getresgid");
++        return 1;
++    }
++    printf("%s: uid %d %d %d, gid %d %d %d\n", when, (int)r, (int)e, (int)s, (int)gr, (int)ge, (int)gs);
++    if (r != ru || e != eu || s != su || gr != rg || ge != eg || gs != sg) {
++        printf("%s: expected uid %d %d %d, gid %d %d %d\n", when, (int)ru, (int)eu, (int)su, (int)rg, (int)eg,
++               (int)sg);
++        return 1;
++    }
++    return 0;
++}
++
++/* Drop root the usual way, then try to get it back. */
++static int drop(void) {
++    if (setgid(1000) != 0) {
++        perror("setgid(1000)");
++        return 1;
++    }
++    if (setuid(1000) != 0) {
++        perror("setuid(1000)");
++        return 1;
++    }
++    if (ids("after setgid(1000), setuid(1000)", 1000, 1000, 1000, 1000, 1000, 1000)) {
++        return 1;
++    }
++    errno = 0;
++    if (setuid(0) == 0) {
++        puts("setuid(0) after the drop succeeded: root again");
++        return 1;
++    }
++    if (errno != EPERM) {
++        printf("setuid(0) after the drop: errno %d, expected EPERM\n", errno);
++        return 1;
++    }
++    errno = 0;
++    if (setgid(0) == 0) {
++        puts("setgid(0) after the drop succeeded");
++        return 1;
++    }
++    if (errno != EPERM) {
++        printf("setgid(0) after the drop: errno %d, expected EPERM\n", errno);
++        return 1;
++    }
++    /* Unprivileged: to one's own ID is allowed. */
++    if (setuid(1000) != 0 || setgid(1000) != 0) {
++        perror("setuid/setgid(1000) unprivileged");
++        return 1;
++    }
++    return ids("after the failed attempts", 1000, 1000, 1000, 1000, 1000, 1000);
++}
++
++/* Without privileges only the effective ID changes. */
++static int effective_only(void) {
++    if (setresgid(1000, 1000, 0) != 0 || setresuid(1000, 1000, 0) != 0) {
++        perror("setresgid/setresuid(1000, 1000, 0)");
++        return 1;
++    }
++    if (setgid(0) != 0) {
++        perror("setgid(0) to the saved gid");
++        return 1;
++    }
++    if (setuid(0) != 0) {
++        perror("setuid(0) to the saved uid");
++        return 1;
++    }
++    return ids("euid 1000 with saved 0, then setgid(0), setuid(0)", 1000, 0, 0, 1000, 0, 0);
++}
++
++static int in_child(int (*f)(void)) {
++    pid_t pid = fork();
++    ERROR_IF(fork, pid, == -1);
++    if (pid == 0) {
++        _exit(f());
++    }
++    int status;
++    pid_t w = waitpid(pid, &status, 0);
++    ERROR_IF(waitpid, w, == -1);
++    return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++}
++
++int main(void) {
++    if (geteuid() != 0) {
++        puts("not root, skipped");
++        return 0;
++    }
++    int failed = in_child(drop);
++    failed |= in_child(effective_only);
++    puts(failed ? "setuid-drop: FAIL" : "setuid-drop: ok");
++    return failed;
++}
+-- 
+2.53.0
+
