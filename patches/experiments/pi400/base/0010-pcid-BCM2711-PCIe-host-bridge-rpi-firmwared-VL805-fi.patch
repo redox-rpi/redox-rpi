@@ -19,6 +19,7 @@ brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
 ---
  drivers/hwd/src/main.rs                       |  15 +-
  drivers/pcid-spawner/src/main.rs              |   6 +
+ drivers/pcid/Cargo.toml                       |   3 +
  drivers/pcid/src/cfg_access/brcmstb.rs        | 405 +++++++++++++++++
  drivers/pcid/src/cfg_access/brcmstb_dt.rs     |  89 ++++
  drivers/pcid/src/cfg_access/brcmstb_layout.rs | 417 ++++++++++++++++++
@@ -30,7 +31,7 @@ brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
  drivers/usb/xhcid/src/main.rs                 |  20 +-
  init.d/00_pcid-spawner.service                |   6 +-
  init.initfs.d/40_pcid-spawner-initfs.service  |   6 +-
- 13 files changed, 1028 insertions(+), 15 deletions(-)
+ 14 files changed, 1031 insertions(+), 15 deletions(-)
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb.rs
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_dt.rs
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_layout.rs
@@ -85,9 +86,23 @@ index daf85684..eb742d73 100644
      for entry in fs::read_dir("/scheme/pci")? {
          let entry = entry.context("failed to get entry")?;
          let device_path = entry.path();
+diff --git a/drivers/pcid/Cargo.toml b/drivers/pcid/Cargo.toml
+index ceee2bee..f771f784 100644
+--- a/drivers/pcid/Cargo.toml
++++ b/drivers/pcid/Cargo.toml
+@@ -15,6 +15,9 @@ path = "src/lib.rs"
+ [dependencies]
+ postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+ fdt.workspace = true
++# The BCM2711 bridge code (brcmstb) is written for fdt 0.2.0-alpha1, as
++# our other Pi drivers; the workspace moved to alpha3.
++fdt01 = { package = "fdt", git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ libc.workspace = true
+ log.workspace = true
+ pci_types = "0.10.1"
 diff --git a/drivers/pcid/src/cfg_access/brcmstb.rs b/drivers/pcid/src/cfg_access/brcmstb.rs
 new file mode 100644
-index 00000000..95bbd627
+index 00000000..7eff4e03
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb.rs
 @@ -0,0 +1,405 @@
@@ -115,7 +130,7 @@ index 00000000..95bbd627
 +use std::time::{Duration, Instant};
 +
 +use common::{MemoryType, PhysBorrowed, Prot};
-+use fdt::Fdt;
++use fdt01::Fdt;
 +use pci_types::PciAddress;
 +
 +use super::brcmstb_dt::{self, DtBridge};
@@ -498,17 +513,17 @@ index 00000000..95bbd627
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_dt.rs b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 new file mode 100644
-index 00000000..6588be8b
+index 00000000..c6ddf027
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 @@ -0,0 +1,89 @@
 +//! What pcid needs to know about the BCM2711's PCIe bridge from the
 +//! devicetree: where its registers are, its outbound and inbound windows
-+//! and its interrupt map. Uses only the `fdt` crate and
++//! and its interrupt map. Uses only the `fdt` crate (0.2.0-alpha1 as `fdt01`) and
 +//! `brcmstb_layout.rs`, so it is tested on the build host against the
 +//! Raspberry Pi firmware's devicetrees.
 +
-+use fdt::Fdt;
++use fdt01::Fdt;
 +
 +use super::brcmstb_layout::*;
 +
