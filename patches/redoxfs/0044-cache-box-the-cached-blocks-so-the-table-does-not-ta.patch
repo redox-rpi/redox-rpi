@@ -1,0 +1,93 @@
+From 3bc8e565afe3bf005e010889c87d0006ac08fbc3 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:54:42 +0000
+Subject: [PATCH] cache: box the cached blocks so the table does not take 33 MB
+
+DiskCache kept its blocks as HashMap<u64, [u8; 4096]> values with
+with_capacity(4096). A HashMap stores its values inside its table and
+rounds the capacity up to 8192 buckets, so the table is one 33 MB
+allocation. Hashing scatters the cached blocks over all of it, and after
+a few thousand reads nearly every page is resident: redoxfs had 29.8 MB
+private memory after a boot from the SD card on a Raspberry Pi
+(redox-rpi #808).
+
+With the blocks boxed the table is 128 KiB, and memory follows the
+blocks that are actually cached, still at most 16 MB.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/disk/cache.rs | 23 ++++++++++++++---------
+ 1 file changed, 14 insertions(+), 9 deletions(-)
+
+diff --git a/src/disk/cache.rs b/src/disk/cache.rs
+index 90968da..8abc9ac 100644
+--- a/src/disk/cache.rs
++++ b/src/disk/cache.rs
+@@ -13,7 +13,12 @@ fn copy_memory(src: &[u8], dest: &mut [u8]) -> usize {
+ 
+ pub struct DiskCache<T> {
+     inner: T,
+-    cache: HashMap<u64, [u8; BLOCK_SIZE as usize]>,
++    // Boxed: a HashMap stores its values inside its table, and with_capacity
++    // for 4096 blocks rounds up to 8192 buckets of 4 KiB each, 33 MB that
++    // hashing scatters writes over, so nearly all of it becomes resident
++    // after a few thousand reads. Boxed, the table is 128 KiB and memory
++    // follows the blocks actually cached (redox-rpi #808).
++    cache: HashMap<u64, Box<[u8; BLOCK_SIZE as usize]>>,
+     order: VecDeque<u64>,
+     size: usize,
+ }
+@@ -30,7 +35,7 @@ impl<T: Disk> DiskCache<T> {
+         }
+     }
+ 
+-    fn insert(&mut self, i: u64, data: [u8; BLOCK_SIZE as usize]) {
++    fn insert(&mut self, i: u64, data: Box<[u8; BLOCK_SIZE as usize]>) {
+         while self.order.len() >= self.size {
+             let removed = self.order.pop_front().unwrap();
+             self.cache.remove(&removed);
+@@ -55,7 +60,7 @@ impl<T: Disk> Disk for DiskCache<T> {
+             let buffer_slice = &mut buffer[buffer_i..buffer_j];
+ 
+             if let Some(cache_buf) = self.cache.get_mut(&block_i) {
+-                read += copy_memory(cache_buf, buffer_slice);
++                read += copy_memory(&cache_buf[..], buffer_slice);
+             } else {
+                 failed = true;
+                 break;
+@@ -73,8 +78,8 @@ impl<T: Disk> Disk for DiskCache<T> {
+                 let buffer_j = cmp::min(buffer_i + BLOCK_SIZE as usize, buffer.len());
+                 let buffer_slice = &buffer[buffer_i..buffer_j];
+ 
+-                let mut cache_buf = [0; BLOCK_SIZE as usize];
+-                read += copy_memory(buffer_slice, &mut cache_buf);
++                let mut cache_buf = Box::new([0; BLOCK_SIZE as usize]);
++                read += copy_memory(buffer_slice, &mut cache_buf[..]);
+                 self.insert(block_i, cache_buf);
+             }
+         }
+@@ -96,8 +101,8 @@ impl<T: Disk> Disk for DiskCache<T> {
+             let buffer_j = cmp::min(buffer_i + BLOCK_SIZE as usize, buffer.len());
+             let buffer_slice = &buffer[buffer_i..buffer_j];
+ 
+-            let mut cache_buf = [0; BLOCK_SIZE as usize];
+-            written += copy_memory(buffer_slice, &mut cache_buf);
++            let mut cache_buf = Box::new([0; BLOCK_SIZE as usize]);
++            written += copy_memory(buffer_slice, &mut cache_buf[..]);
+             self.insert(block_i, cache_buf);
+         }
+ 
+@@ -121,8 +126,8 @@ impl<T: Disk> Disk for DiskCache<T> {
+                 let buffer_j = cmp::min(buffer_i + BLOCK_SIZE as usize, buffer.len());
+                 let buffer_slice = &buffer[buffer_i..buffer_j];
+ 
+-                let mut cache_buf = [0; BLOCK_SIZE as usize];
+-                written += copy_memory(buffer_slice, &mut cache_buf);
++                let mut cache_buf = Box::new([0; BLOCK_SIZE as usize]);
++                written += copy_memory(buffer_slice, &mut cache_buf[..]);
+                 self.insert(block_i, cache_buf);
+             }
+         }
+-- 
+2.53.0
+
