@@ -1,10 +1,79 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 60634337b5924dfe8ffa64ddb759d55f3c41c4ff Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sat, 12 Dec 2026 18:00:00 +0000
-Subject: [PATCH] sys: switchlog, the last context switches and interrupts
- per CPU (test only, #1116)
+Subject: [PATCH] sys: switchlog, context switches, interrupts and long
+ syscalls and page faults per CPU (test only, #1116)
 
 ---
+ src/arch/aarch64/interrupt/exception.rs |   9 +-
+ src/arch/aarch64/interrupt/irq.rs       |   1 +
+ src/context/switch.rs                   |   7 ++
+ src/scheme/sys/mod.rs                   |   4 +
+ src/scheme/sys/switchlog.rs             | 148 ++++++++++++++++++++++++
+ 5 files changed, 168 insertions(+), 1 deletion(-)
+ create mode 100644 src/scheme/sys/switchlog.rs
+
+diff --git a/src/arch/aarch64/interrupt/exception.rs b/src/arch/aarch64/interrupt/exception.rs
+index 931f1c7..ad95b89 100644
+--- a/src/arch/aarch64/interrupt/exception.rs
++++ b/src/arch/aarch64/interrupt/exception.rs
+@@ -75,7 +75,11 @@ unsafe fn instr_data_abort_inner(
+         let faulting_addr = VirtualAddress::new(far_el1());
+         //dbg!(faulting_addr, flags, from);
+ 
+-        crate::memory::page_fault_handler(stack, flags, faulting_addr).is_ok()
++        let pf_bits = flags.bits() as usize;
++        let span = crate::scheme::sys::switchlog::span_start();
++        let ok = crate::memory::page_fault_handler(stack, flags, faulting_addr).is_ok();
++        crate::scheme::sys::switchlog::span_end(span, b'P', pf_bits, faulting_addr.data());
++        ok
+     }
+ }
+ 
+@@ -210,10 +214,13 @@ exception_stack!(synchronous_exception_at_el0, |stack| {
+                 let scratch = &stack.scratch;
+                 let elr = stack.iret.elr_el1;
+                 let mut token = CleanLockToken::new();
++                let (nr, arg0) = (scratch.x8, scratch.x0);
++                let span = crate::scheme::sys::switchlog::span_start();
+                 let ret = syscall::syscall(
+                     scratch.x8, scratch.x0, scratch.x1, scratch.x2, scratch.x3, scratch.x4,
+                     scratch.x5, &mut token,
+                 );
++                crate::scheme::sys::switchlog::span_end(span, b'X', nr, arg0);
+                 stack.scratch.x0 = ret;
+                 // `signal_handler` changes ELR through `Context::regs_mut`, not
+                 // through `stack`, so read it volatile: a plain read may be
+diff --git a/src/arch/aarch64/interrupt/irq.rs b/src/arch/aarch64/interrupt/irq.rs
+index 1331ab4..f6d9376 100644
+--- a/src/arch/aarch64/interrupt/irq.rs
++++ b/src/arch/aarch64/interrupt/irq.rs
+@@ -11,6 +11,7 @@ use crate::{
+ 
+ unsafe fn dispatch() {
+     let (raw_iar, hwirq, virq) = irqchip::acknowledge_root();
++    crate::scheme::sys::switchlog::record(crate::cpu_id().get(), b'I', hwirq, "");
+     if ipi::handle(hwirq, raw_iar) {
+         return;
+     }
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 48fadc7..bc73556 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -1223,6 +1223,13 @@ unsafe fn switch_to(
+         prev_context.active_cpu_time += switch_time.saturating_sub(prev_context.switch_time);
+     }
+     next_context.switch_time = switch_time;
++    #[cfg(target_arch = "aarch64")]
++    crate::scheme::sys::switchlog::record(
++        percpu.cpu_id.get(),
++        b'S',
++        next_context.debug_id,
++        next_context.name.as_str(),
++    );
+     if next_context.userspace {
+         percpu.stats.set_state(cpu_stats::CpuState::User);
+     } else {
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
 index d16049c..826caa7 100644
 --- a/src/scheme/sys/mod.rs
@@ -27,46 +96,20 @@ index d16049c..826caa7 100644
      // Disabled because the debugger is inherently unsafe and probably will break the system.
      /*
      ("trigger_debugger", Rd(|token| unsafe {
-diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 48fadc7..bc73556 100644
---- a/src/context/switch.rs
-+++ b/src/context/switch.rs
-@@ -1223,6 +1223,13 @@ unsafe fn switch_to(
-         prev_context.active_cpu_time += switch_time.saturating_sub(prev_context.switch_time);
-     }
-     next_context.switch_time = switch_time;
-+    #[cfg(target_arch = "aarch64")]
-+    crate::scheme::sys::switchlog::record(
-+        percpu.cpu_id.get(),
-+        b'S',
-+        next_context.debug_id,
-+        next_context.name.as_str(),
-+    );
-     if next_context.userspace {
-         percpu.stats.set_state(cpu_stats::CpuState::User);
-     } else {
-diff --git a/src/arch/aarch64/interrupt/irq.rs b/src/arch/aarch64/interrupt/irq.rs
-index 1331ab4..f6d9376 100644
---- a/src/arch/aarch64/interrupt/irq.rs
-+++ b/src/arch/aarch64/interrupt/irq.rs
-@@ -11,6 +11,7 @@ use crate::{
- 
- unsafe fn dispatch() {
-     let (raw_iar, hwirq, virq) = irqchip::acknowledge_root();
-+    crate::scheme::sys::switchlog::record(crate::cpu_id().get(), b'I', hwirq, "");
-     if ipi::handle(hwirq, raw_iar) {
-         return;
-     }
 diff --git a/src/scheme/sys/switchlog.rs b/src/scheme/sys/switchlog.rs
 new file mode 100644
-index 0000000..c7607f8
+index 0000000..069d1bf
 --- /dev/null
 +++ b/src/scheme/sys/switchlog.rs
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,148 @@
 +//! Test-only trace (redox-rpi #1116): the last context switches and
 +//! interrupts of each CPU with their time, as `/scheme/sys/switchlog`.
 +//! One line per event: `CPU TIME_US S DEBUG_ID NAME` for a switch to that
 +//! context, `CPU TIME_US I HWIRQ` for an interrupt.
++//! Syscalls and page faults that ran at least SPAN_MIN_US on one CPU without
++//! a switch: `CPU START_US X DURATION_US NR ARG0` for a syscall,
++//! `CPU START_US P DURATION_US KIND ADDR` for a page fault. Lines of a CPU
++//! are in the order they were recorded, not by time.
 +
 +use alloc::{string::String, vec::Vec};
 +use core::{
@@ -98,6 +141,62 @@ index 0000000..c7607f8
 +
 +static mut RING: [[Entry; LEN]; CPUS] = [[EMPTY; LEN]; CPUS];
 +static NEXT: [AtomicUsize; CPUS] = [const { AtomicUsize::new(0) }; CPUS];
++// Spans have their own ring: they are rare, and kept for a whole run.
++const SPAN_LEN: usize = 1024;
++static mut SPAN_RING: [[Entry; SPAN_LEN]; CPUS] = [[EMPTY; SPAN_LEN]; CPUS];
++static SPAN_NEXT: [AtomicUsize; CPUS] = [const { AtomicUsize::new(0) }; CPUS];
++static SWITCHES: [AtomicUsize; CPUS] = [const { AtomicUsize::new(0) }; CPUS];
++
++const SPAN_MIN_US: u64 = 200;
++
++/// Where a syscall or page fault started: CPU, switches so far, time.
++pub struct Span(usize, usize, u64);
++
++pub fn span_start() -> Span {
++    let cpu = crate::cpu_id().get() as usize;
++    let seq = SWITCHES.get(cpu).map_or(0, |s| s.load(Ordering::Relaxed));
++    Span(cpu, seq, now_us())
++}
++
++struct Name([u8; 19], usize);
++
++impl Write for Name {
++    fn write_str(&mut self, s: &str) -> core::fmt::Result {
++        for b in s.bytes() {
++            if self.1 < self.0.len() {
++                self.0[self.1] = b;
++                self.1 += 1;
++            }
++        }
++        Ok(())
++    }
++}
++
++/// Records the span if it stayed on its CPU, without a switch, for at least
++/// SPAN_MIN_US.
++pub fn span_end(span: Span, kind: u8, a: usize, b: usize) {
++    let Span(cpu, seq, t0) = span;
++    if cpu >= CPUS || crate::cpu_id().get() as usize != cpu {
++        return;
++    }
++    if SWITCHES[cpu].load(Ordering::Relaxed) != seq {
++        return;
++    }
++    let dt = now_us().saturating_sub(t0);
++    if dt < SPAN_MIN_US {
++        return;
++    }
++    let mut name = Name([0; 19], 0);
++    let _ = write!(name, "{} {:x}", a, b);
++    let e = Entry {
++        time_us: t0,
++        id: dt.min(u32::MAX as u64) as u32,
++        kind,
++        name: name.0,
++    };
++    let i = SPAN_NEXT[cpu].fetch_add(1, Ordering::Relaxed) % SPAN_LEN;
++    unsafe { (*addr_of_mut!(SPAN_RING))[cpu][i] = e };
++}
 +
 +fn now_us() -> u64 {
 +    let ticks: u64;
@@ -124,6 +223,9 @@ index 0000000..c7607f8
 +    for (d, s) in e.name.iter_mut().zip(name.bytes()) {
 +        *d = s;
 +    }
++    if kind == b'S' {
++        SWITCHES[cpu].fetch_add(1, Ordering::Relaxed);
++    }
 +    let i = NEXT[cpu].fetch_add(1, Ordering::Relaxed) % LEN;
 +    unsafe { (*addr_of_mut!(RING))[cpu][i] = e };
 +}
@@ -138,6 +240,16 @@ index 0000000..c7607f8
 +            let name = core::str::from_utf8(&e.name[..len]).unwrap_or("?");
 +            let _ = writeln!(s, "{} {} {} {} {}", cpu, e.time_us, e.kind as char, e.id, name);
 +        }
++        let n = SPAN_NEXT[cpu].load(Ordering::Relaxed);
++        for k in n.saturating_sub(SPAN_LEN)..n {
++            let e = unsafe { (*addr_of_mut!(SPAN_RING))[cpu][k % SPAN_LEN] };
++            let len = e.name.iter().position(|&b| b == 0).unwrap_or(e.name.len());
++            let name = core::str::from_utf8(&e.name[..len]).unwrap_or("?");
++            let _ = writeln!(s, "{} {} {} {} {}", cpu, e.time_us, e.kind as char, e.id, name);
++        }
 +    }
 +    Ok(s.into_bytes())
 +}
+-- 
+2.53.0
+
