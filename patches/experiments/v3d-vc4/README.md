@@ -7,9 +7,11 @@ the later daemon with validated jobs is on #664.
 - `recipes/other/vc4d`: vc4d pinned to a commit with `v3d21probe`
   (redox-rpi/vc4d branch `v3d21-probe`). vc4d is GPL-2.0-only and lives in
   its own repository.
-- `base/0001`: rpi-firmwared's `/scheme/rpi-firmware/v3d_power` (experiment
-  v3d-power) also answers on the BCM2837, as Linux uses the firmware's
-  `RPI_POWER_DOMAIN_V3D` there too.
+
+V3D gets its power as in mainline Linux on the BCM2835 family
+(`bcm2835-power`: `PM_GRAFX`, the V3D reset, the async bridges), not
+through the firmware's V3D power domain. Pi test 966 showed that switching
+the firmware's domain on blocks the `PM_GRAFX` power-up on the BCM2837.
 
 Nothing starts at boot. As root:
 
@@ -21,16 +23,15 @@ v3d21probe --triangle      # step 2: bin + render job, one flat-shaded triangle,
 v3d21probe --check-only    # the job checker's cases only, no V3D access (QEMU)
 ```
 
-`v3d21probe` powers V3D through `v3d_power` if it is off, arms the SoC
+`v3d21probe` powers V3D if `V3D_IDENT0` does not answer, arms the SoC
 watchdog for 10 s around the V3D accesses (a hang resets the Pi), checks
 `V3D_IDENT0` against Linux's expected value and, with `--clear`, builds a
 render control list as Linux's `vc4_create_rcl()` does for a clear without
 a bin job, starts it on the render thread and checks every pixel of the BO.
 
-It needs experiments pi400 and v3d-power (which carry rpi-firmwared's
-`v3d_power`) and conflicts with vc4d, rpi-fb and v3dd, which pin an older
-vc4d:
+It needs no other experiment and conflicts with vc4d, rpi-fb and v3dd,
+which pin an older vc4d:
 
 ```
-scripts/build-image.sh --experiment pi400 --experiment v3d-power --experiment v3d-vc4 ...
+scripts/build-image.sh --experiment v3d-vc4 ...
 ```
