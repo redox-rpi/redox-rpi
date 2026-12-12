@@ -23,6 +23,16 @@ Checks, in this order:
                 parent only default-action signals (SIGWINCH, SIGURG)
                 returns the child with its exit status, never EINTR
                 (compiled with tcc; skip without the experiment tcc)
+  unix-socket   a stream socket bound to a file path (AF_UNIX): socket,
+                bind, listen, then a forked child connects and sends
+                "ping", the parent accepts, reads it and answers "pong"
+                (compiled with tcc; skip without the experiment tcc). The
+                relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
+                same way. Known failure on main (#1110): bind() gives
+                EINVAL, because relibc binds through dup(socket,
+                "entrypoint"), which the ipcd of our base pin lacks. That
+                result is reported but does not fail the set; any other
+                failure does
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -162,6 +172,29 @@ WAITPID_C = (
     "printf(\"WAITPID-OK status=%d\\n\",(st>>8)&255);return 0;}"
 )
 
+# One line of C as WAITPID_C. Prints UNIX-OK, or UNIX-FAIL with the step
+# and errno (the child's step as its exit status: 2 socket, 3 connect,
+# 4 send, 5 recv). alarm() ends a hung accept() or recv().
+UNIX_C = (
+    "int socket(int,int,int);int bind(int,const void*,unsigned);int listen(int,int);"
+    "int accept(int,void*,unsigned*);int connect(int,const void*,unsigned);"
+    "long send(int,const void*,unsigned long,int);long recv(int,void*,unsigned long,int);"
+    "int unlink(const char*);int fork(void);int waitpid(int,int*,int);unsigned alarm(unsigned);"
+    "void _exit(int);int printf(const char*,...);int*__errno_location(void);"
+    "int fail(const char*s){printf(\"UNIX-FAIL %s errno=%d\\n\",s,*__errno_location());return 1;}"
+    "int main(void){alarm(20);const char*p=\"/tmp/regr-unix.sock\";char a[110];"
+    "for(int i=0;i<110;i++)a[i]=0;a[0]=1;for(int i=0;p[i];i++)a[2+i]=p[i];unlink(p);"
+    "int s=socket(1,1,0);if(s<0)return fail(\"socket\");if(bind(s,a,110)<0)return fail(\"bind\");"
+    "if(listen(s,1)<0)return fail(\"listen\");"
+    "int c=fork();if(c==0){int k=socket(1,1,0);if(k<0)_exit(2);if(connect(k,a,110)<0)_exit(3);"
+    "if(send(k,\"ping\",4,0)!=4)_exit(4);char b[8];if(recv(k,b,8,0)!=4||b[1]!=111)_exit(5);_exit(0);}"
+    "int t=accept(s,0,0);if(t<0)return fail(\"accept\");char b[8];"
+    "if(recv(t,b,8,0)!=4||b[1]!=105)return fail(\"recv\");if(send(t,\"pong\",4,0)!=4)return fail(\"send\");"
+    "int st=0;waitpid(c,&st,0);unlink(p);"
+    "if(st!=0){printf(\"UNIX-FAIL client step %d\\n\",(st>>8)&255);return 1;}"
+    "printf(\"UNIX-OK\\n\");return 0;}"
+)
+
 
 def serial_text(path):
     with open(path, "rb") as f:
@@ -232,6 +265,29 @@ def check_waitpid(sh, check, args, tcc):
                  "tcc -o /tmp/regr-waitpid /tmp/regr-waitpid.c && /tmp/regr-waitpid", 120)
     res = next((l for l in out if l.startswith("WAITPID-")), "")
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
+
+
+# Known failure on main: relibc binds a path through dup(socket,
+# "entrypoint"), which the ipcd of our base pin does not know. Remove with
+# the base bump of #790 (step 3), where the check must pass.
+UNIX_KNOWN_FAIL = "UNIX-FAIL bind errno=22"
+UNIX_KNOWN_ISSUE = "#1110"
+
+
+def check_unix_socket(sh, check, tcc):
+    if not tcc:
+        check("unix-socket", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{UNIX_C}' > /tmp/regr-unix.c; "
+                 "tcc -o /tmp/regr-unix /tmp/regr-unix.c && /tmp/regr-unix", 120)
+    res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
+    if res == UNIX_KNOWN_FAIL:
+        check("unix-socket", True, f"{res}; known failure, not counted ({UNIX_KNOWN_ISSUE})", raw=out)
+        return
+    detail = res or "; ".join(out[-3:])
+    if res == "UNIX-OK":
+        detail += f"; passes now: drop the known-failure mark ({UNIX_KNOWN_ISSUE})"
+    check("unix-socket", res == "UNIX-OK", detail, raw=out)
 
 
 # Cases of the kill-time check known to fail now and then, with the issue
@@ -739,6 +795,7 @@ def main():
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
+            ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
