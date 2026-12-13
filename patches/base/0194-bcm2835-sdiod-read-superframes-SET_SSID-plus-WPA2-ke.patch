@@ -1,8 +1,8 @@
-From 83a31a31af4d326027d8f292d586d6db8b327112 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 12:13:25 +0000
-Subject: [PATCH 194/204] bcm2835-sdiod: read superframes; SET_SSID plus WPA2
- keys is link up
+Subject: [PATCH] bcm2835-sdiod: read superframes; SET_SSID plus WPA2 keys is
+ link up
 
 Test 806 part B: after the join the firmware sent the next events as a
 superframe on the glom channel (3), which the driver logged and dropped,
@@ -10,6 +10,7 @@ so the LINK event never arrived (no link within 20 s, keyed true).
 Superframes are now split into their event and data frames. As in
 brcmfmac (brcmf_is_linkup with the firmware supplicant), SET_SSID success
 plus PSK_SUP keyed also counts as link up.
+
 ---
  drivers/net/bcm2835-sdiod/src/sdpcm.rs   | 76 ++++++++++++++++++++++++
  drivers/net/bcm2835-sdiod/src/station.rs | 10 +++-
@@ -17,7 +18,7 @@ plus PSK_SUP keyed also counts as link up.
  3 files changed, 115 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
-index 94d3827..2796bef 100644
+index 94d3827b..2796bef1 100644
 --- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 +++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 @@ -14,6 +14,11 @@ pub const BCDC_LEN: usize = 16;
@@ -127,7 +128,7 @@ index 94d3827..2796bef 100644
 +    }
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index 09dcd1a..11d629c 100644
+index 09dcd1a3..11d629cb 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -209,11 +209,15 @@ pub fn join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]
@@ -164,7 +165,7 @@ index 09dcd1a..11d629c 100644
  }
  
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 349793c..680f73d 100644
+index 349793cc..680f73d6 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -321,12 +321,38 @@ impl Control {
@@ -219,5 +220,5 @@ index 349793c..680f73d 100644
  
      /// Reads one frame from function 2, or `None` when there is none.
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

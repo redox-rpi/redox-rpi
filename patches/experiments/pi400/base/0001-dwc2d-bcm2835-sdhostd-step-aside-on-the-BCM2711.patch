@@ -1,4 +1,4 @@
-From 40314c197cfaae8437d115150870b2126118f75b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 15:57:54 +0000
 Subject: [PATCH] dwc2d, bcm2835-sdhostd: step aside on the BCM2711
@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 16 insertions(+)
 
 diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
-index 7725b894..eee71a2c 100644
+index 1e0ad7e9..dd2aab11 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/main.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
 @@ -130,6 +130,15 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
@@ -37,7 +37,7 @@ index 7725b894..eee71a2c 100644
      println!("bcm2835-sdhostd: controller at 0x{phys:08x}");
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 53e30576..cbcace3f 100644
+index 6c7ce34c..74ad118b 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -537,6 +537,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -55,5 +55,5 @@ index 53e30576..cbcace3f 100644
      // The board's own address for an adapter without one (#1032): from the
      // serial number the firmware writes into the devicetree, else from
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

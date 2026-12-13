@@ -1,4 +1,4 @@
-From 99c1a24b29b975c1a8f8953ba135724df01d8109 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Mon, 23 Nov 2026 14:09:03 +0000
 Subject: [PATCH] quiet boot: no network step on the boot screen
@@ -8,6 +8,7 @@ link and dhcpd starts on link-up in the background (redox-rpi #536,
 #560). The network step (90 %) also showed on cards without network
 (rpi-open-firmware #56). Steps now: drivers, file system, services,
 login (redox-rpi #622).
+
 ---
  init.d/15_bootstep-net.service | 10 ----------
  1 file changed, 10 deletions(-)
@@ -15,7 +16,7 @@ login (redox-rpi #622).
 
 diff --git a/init.d/15_bootstep-net.service b/init.d/15_bootstep-net.service
 deleted file mode 100644
-index 02aa5ca..0000000
+index 02aa5ca9..00000000
 --- a/init.d/15_bootstep-net.service
 +++ /dev/null
 @@ -1,10 +0,0 @@
@@ -30,5 +31,5 @@ index 02aa5ca..0000000
 -args = ["step", "90", "network"]
 -type = "oneshot"
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

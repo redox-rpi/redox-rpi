@@ -28,11 +28,8 @@ Checks, in this order:
                 "ping", the parent accepts, reads it and answers "pong"
                 (compiled with tcc; skip without the experiment tcc). The
                 relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
-                same way. Known failure on main (#1110): bind() gives
-                EINVAL, because relibc binds through dup(socket,
-                "entrypoint"), which the ipcd of our base pin lacks. That
-                result is reported but does not fail the set; any other
-                failure does
+                same way when it fails (#1110, fixed with the base bump
+                of #790)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -273,13 +270,6 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
-# Known failure on main: relibc binds a path through dup(socket,
-# "entrypoint"), which the ipcd of our base pin does not know. Remove with
-# the base bump of #790 (step 3), where the check must pass.
-UNIX_KNOWN_FAIL = "UNIX-FAIL bind errno=22"
-UNIX_KNOWN_ISSUE = "#1110"
-
-
 def check_unix_socket(sh, check, tcc):
     if not tcc:
         check("unix-socket", None, "no tcc in the image (experiment tcc)")
@@ -287,12 +277,7 @@ def check_unix_socket(sh, check, tcc):
     out = sh.run(f"echo '{UNIX_C}' > /tmp/regr-unix.c; "
                  "tcc -o /tmp/regr-unix /tmp/regr-unix.c && /tmp/regr-unix", 120)
     res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
-    if res == UNIX_KNOWN_FAIL:
-        check("unix-socket", True, f"{res}; known failure, not counted ({UNIX_KNOWN_ISSUE})", raw=out)
-        return
     detail = res or "; ".join(out[-3:])
-    if res == "UNIX-OK":
-        detail += f"; passes now: drop the known-failure mark ({UNIX_KNOWN_ISSUE})"
     check("unix-socket", res == "UNIX-OK", detail, raw=out)
 
 

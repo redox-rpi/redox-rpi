@@ -1,4 +1,4 @@
-From 31c7bbeb8f8f2afcd53d1b9fb7c2d7b0abcdb366 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 00:02:56 +0000
 Subject: [PATCH] netstack, dhcpd: ipv6 = "slaac" in /etc/net/config.toml
@@ -14,6 +14,7 @@ dhcpd reads ipv6 from /etc/net/config.toml (redox-rpi #622) and writes
 "slaac" when the interface appears, again after it was gone. It keeps
 running for that alone, so ipv4 = "off", ipv6 = "slaac" gives an
 IPv6-only interface. Only eth0 so far, as before (redox-rpi #27).
+
 ---
  dhcpd/src/main.rs                 | 141 ++++++++++++++++++++++++++----
  netstack/src/link/ethernet.rs     |  41 ++++++++-
@@ -22,7 +23,7 @@ IPv6-only interface. Only eth0 so far, as before (redox-rpi #27).
  4 files changed, 203 insertions(+), 17 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index ae1f8eb..1e4351f 100644
+index ae1f8eb6..1e4351f0 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -555,10 +555,10 @@ struct NetConfig {
@@ -232,7 +233,7 @@ index ae1f8eb..1e4351f 100644
 +    }
  }
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 014b642..ad2fde9 100644
+index 918ddb67..2e64f2e8 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -42,6 +42,9 @@ const EMPTY_MAC: EthernetAddress = EthernetAddress([0; 6]);
@@ -271,7 +272,7 @@ index 014b642..ad2fde9 100644
          }
      }
  
-@@ -405,6 +413,9 @@ impl EthernetLink {
+@@ -406,6 +414,9 @@ impl EthernetLink {
          let Some(hardware_address) = self.hardware_address else {
              return false;
          };
@@ -281,7 +282,7 @@ index 014b642..ad2fde9 100644
          let Ok(ip) = Ipv6Packet::new_checked(packet) else {
              return false;
          };
-@@ -514,6 +525,9 @@ impl EthernetLink {
+@@ -515,6 +526,9 @@ impl EthernetLink {
          let (Some(mac), Some(link_local)) = (self.hardware_address, self.ipv6.link_local) else {
              return;
          };
@@ -291,7 +292,7 @@ index 014b642..ad2fde9 100644
          if self.ipv6.router.is_some()
              || self.ipv6.solicitations >= Self::MAX_ROUTER_SOLICITATIONS
              || now < self.ipv6.next_solicitation
-@@ -832,6 +846,8 @@ impl LinkDevice for EthernetLink {
+@@ -831,6 +845,8 @@ impl LinkDevice for EthernetLink {
      }
  
      fn set_multicast(&mut self, groups: &[IpAddress]) {
@@ -300,7 +301,7 @@ index 014b642..ad2fde9 100644
          let Some(file) = &mut self.multicast_file else {
              return;
          };
-@@ -844,14 +860,15 @@ impl LinkDevice for EthernetLink {
+@@ -843,14 +859,15 @@ impl LinkDevice for EthernetLink {
                      let [_, b1, b2, b3] = group.octets();
                      list.extend_from_slice(&[0x01, 0x00, 0x5e, b1 & 0x7f, b2, b3]);
                  }
@@ -318,7 +319,7 @@ index 014b642..ad2fde9 100644
              list.extend_from_slice(&ipv6_multicast_mac(Ipv6Address::new(0xff02, 0, 0, 0, 0, 0, 0, 1)).0);
              list.extend_from_slice(&ipv6_multicast_mac(solicited_node(link_local)).0);
          }
-@@ -888,6 +905,9 @@ impl LinkDevice for EthernetLink {
+@@ -887,6 +904,9 @@ impl LinkDevice for EthernetLink {
      }
  
      fn ipv6_config(&self) -> Option<Ipv6Config> {
@@ -328,7 +329,7 @@ index 014b642..ad2fde9 100644
          Some(Ipv6Config {
              link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
              addrs: self.ipv6.addrs.clone(),
-@@ -899,6 +919,23 @@ impl LinkDevice for EthernetLink {
+@@ -898,6 +918,23 @@ impl LinkDevice for EthernetLink {
      fn clear_ip_address(&mut self) {
          self.ip_address = None;
      }
@@ -353,7 +354,7 @@ index 014b642..ad2fde9 100644
  
  #[cfg(test)]
 diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
-index 3edd098..2da706a 100644
+index 3edd0981..2da706a5 100644
 --- a/netstack/src/link/mod.rs
 +++ b/netstack/src/link/mod.rs
 @@ -50,6 +50,14 @@ pub trait LinkDevice {
@@ -372,7 +373,7 @@ index 3edd098..2da706a 100644
      fn set_multicast(&mut self, _groups: &[IpAddress]) {}
  
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 6bfd2e2..a9dfdec 100644
+index 9308b7af..22ef534e 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -253,6 +253,36 @@ fn mk_iface_node(
@@ -413,5 +414,5 @@ index 6bfd2e2..a9dfdec 100644
                      ro [devices, name]
                      || {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
