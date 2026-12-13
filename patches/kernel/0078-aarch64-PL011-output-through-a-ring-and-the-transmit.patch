@@ -1,4 +1,4 @@
-From 931a5539781bf814d128c3393c086ff59b1fd695 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sat, 12 Dec 2026 16:38:59 +0000
 Subject: [PATCH] aarch64: PL011 output through a ring and the transmit
@@ -14,6 +14,7 @@ Before the interrupt is on (early boot), after a panic, and on reset and
 stop, the port is written directly as before, after what the ring still
 holds. A full ring is emptied the old way, so output is never lost or
 reordered.
+
 ---
  src/arch/aarch64/device/serial.rs |   6 +-
  src/arch/aarch64/stop.rs          |  11 ++++
@@ -23,7 +24,7 @@ reordered.
  5 files changed, 142 insertions(+), 2 deletions(-)
 
 diff --git a/src/arch/aarch64/device/serial.rs b/src/arch/aarch64/device/serial.rs
-index 122c541..9517553 100644
+index 122c5411..95175537 100644
 --- a/src/arch/aarch64/device/serial.rs
 +++ b/src/arch/aarch64/device/serial.rs
 @@ -16,7 +16,11 @@ pub struct Com1Irq {}
@@ -40,7 +41,7 @@ index 122c541..9517553 100644
              // FIXME add_irq accepts a u8 as irq number
              // PercpuBlock::current().stats.add_irq(irq);
 diff --git a/src/arch/aarch64/stop.rs b/src/arch/aarch64/stop.rs
-index f3ada33..5961ade 100644
+index f3ada339..5961ade1 100644
 --- a/src/arch/aarch64/stop.rs
 +++ b/src/arch/aarch64/stop.rs
 @@ -13,6 +13,14 @@ fn halt_after_failed_psci(operation: &str, error: psci::CallError) -> ! {
@@ -83,7 +84,7 @@ index f3ada33..5961ade 100644
      // Boards without PSCI, like the Raspberry Pi, halt through their
      // watchdog instead of running on with one CPU parked (#418).
 diff --git a/src/devices/serial.rs b/src/devices/serial.rs
-index 1b3435d..dd10fe2 100644
+index 1b3435dc..dd10fe2e 100644
 --- a/src/devices/serial.rs
 +++ b/src/devices/serial.rs
 @@ -1,3 +1,5 @@
@@ -127,7 +128,7 @@ index 1b3435d..dd10fe2 100644
  // Required for use in static mutex
  unsafe impl Send for SerialKind {}
 diff --git a/src/devices/uart_pl011.rs b/src/devices/uart_pl011.rs
-index 555df62..730ed2e 100644
+index 555df62d..730ed2e0 100644
 --- a/src/devices/uart_pl011.rs
 +++ b/src/devices/uart_pl011.rs
 @@ -1,6 +1,6 @@
@@ -271,7 +272,7 @@ index 555df62..730ed2e 100644
              match b {
                  8 | 0x7F => {
 diff --git a/src/panic.rs b/src/panic.rs
-index ded62e6..d3161c9 100644
+index ded62e62..d3161c9c 100644
 --- a/src/panic.rs
 +++ b/src/panic.rs
 @@ -34,6 +34,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
@@ -283,5 +284,5 @@ index ded62e6..d3161c9 100644
  
      unsafe {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

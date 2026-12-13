@@ -10,7 +10,48 @@ to the architecture (set_next_wakeup, a no-op on x86 and riscv64), and
 the generic timer fires at that time when it comes before the tick. Such
 an early interrupt only ends the CPU's idle wait; the periodic tick, its
 slice accounting and the timeouts stay as they were.
+
 ---
+ .../device/cpu/registers/control_regs.rs      | 20 ++++++
+ src/arch/aarch64/device/generic_timer.rs      | 70 +++++++++++++++++--
+ src/arch/aarch64/device/mod.rs                |  5 +-
+ src/arch/aarch64/time.rs                      |  6 ++
+ src/arch/riscv64/time.rs                      |  3 +
+ src/arch/x86_shared/time.rs                   |  3 +
+ src/context/switch.rs                         |  4 ++
+ 7 files changed, 106 insertions(+), 5 deletions(-)
+
+diff --git a/src/arch/aarch64/device/cpu/registers/control_regs.rs b/src/arch/aarch64/device/cpu/registers/control_regs.rs
+index e6e00b5a..1a7956e4 100644
+--- a/src/arch/aarch64/device/cpu/registers/control_regs.rs
++++ b/src/arch/aarch64/device/cpu/registers/control_regs.rs
+@@ -150,6 +150,26 @@ pub unsafe fn cntvct_el0() -> u64 {
+     }
+ }
+ 
++pub unsafe fn cntpct_el0() -> u64 {
++    unsafe {
++        let ret: u64;
++        asm!("isb", "mrs {}, cntpct_el0", out(reg) ret, options(nomem, nostack));
++        ret
++    }
++}
++
++pub unsafe fn ptmr_cval_write(val: u64) {
++    unsafe {
++        asm!("msr cntp_cval_el0, {}", in(reg) val);
++    }
++}
++
++pub unsafe fn vtmr_cval_write(val: u64) {
++    unsafe {
++        asm!("msr cntv_cval_el0, {}", in(reg) val);
++    }
++}
++
+ pub unsafe fn ptmr_ctrl() -> u32 {
+     unsafe {
+         let ret: usize;
 diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
 index 4eeec257..47fef926 100644
 --- a/src/arch/aarch64/device/generic_timer.rs
@@ -120,37 +161,6 @@ index 4eeec257..47fef926 100644
      let cpu_id = crate::cpu_id();
  
      if cpu_id == crate::cpu_set::LogicalCpuId::BSP {
-diff --git a/src/arch/aarch64/device/cpu/registers/control_regs.rs b/src/arch/aarch64/device/cpu/registers/control_regs.rs
-index e6e00b5a..1a7956e4 100644
---- a/src/arch/aarch64/device/cpu/registers/control_regs.rs
-+++ b/src/arch/aarch64/device/cpu/registers/control_regs.rs
-@@ -150,6 +150,26 @@ pub unsafe fn cntvct_el0() -> u64 {
-     }
- }
- 
-+pub unsafe fn cntpct_el0() -> u64 {
-+    unsafe {
-+        let ret: u64;
-+        asm!("isb", "mrs {}, cntpct_el0", out(reg) ret, options(nomem, nostack));
-+        ret
-+    }
-+}
-+
-+pub unsafe fn ptmr_cval_write(val: u64) {
-+    unsafe {
-+        asm!("msr cntp_cval_el0, {}", in(reg) val);
-+    }
-+}
-+
-+pub unsafe fn vtmr_cval_write(val: u64) {
-+    unsafe {
-+        asm!("msr cntv_cval_el0, {}", in(reg) val);
-+    }
-+}
-+
- pub unsafe fn ptmr_ctrl() -> u32 {
-     unsafe {
-         let ret: usize;
 diff --git a/src/arch/aarch64/device/mod.rs b/src/arch/aarch64/device/mod.rs
 index 4b6fd415..066123af 100644
 --- a/src/arch/aarch64/device/mod.rs
@@ -194,20 +204,6 @@ index 53e62bb0..ce2a8cfe 100644
  pub fn monotonic_resolution() -> u128 {
      let freq: usize;
      unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq) };
-diff --git a/src/arch/x86_shared/time.rs b/src/arch/x86_shared/time.rs
-index 79c3f13c..9ca61e88 100644
---- a/src/arch/x86_shared/time.rs
-+++ b/src/arch/x86_shared/time.rs
-@@ -49,6 +49,9 @@ fn hpet_or_pit() -> u128 {
-     (elapsed as u128 * pit::PERIOD_FS) / 1_000_000
- }
- 
-+/// Sleeping contexts wake on the periodic tick here.
-+pub fn set_next_wakeup(_wake: Option<u128>) {}
-+
- pub fn monotonic_resolution() -> u128 {
-     #[cfg(feature = "x86_kvm_pv")]
-     if super::device::tsc::monotonic_absolute().is_some() {
 diff --git a/src/arch/riscv64/time.rs b/src/arch/riscv64/time.rs
 index f0891121..0bd36951 100644
 --- a/src/arch/riscv64/time.rs
@@ -222,11 +218,25 @@ index f0891121..0bd36951 100644
  pub fn monotonic_resolution() -> u128 {
      let freq_hz = MTIME_FREQ_HZ.load(Ordering::Relaxed);
  
+diff --git a/src/arch/x86_shared/time.rs b/src/arch/x86_shared/time.rs
+index 79c3f13c..9ca61e88 100644
+--- a/src/arch/x86_shared/time.rs
++++ b/src/arch/x86_shared/time.rs
+@@ -49,6 +49,9 @@ fn hpet_or_pit() -> u128 {
+     (elapsed as u128 * pit::PERIOD_FS) / 1_000_000
+ }
+ 
++/// Sleeping contexts wake on the periodic tick here.
++pub fn set_next_wakeup(_wake: Option<u128>) {}
++
+ pub fn monotonic_resolution() -> u128 {
+     #[cfg(feature = "x86_kvm_pv")]
+     if super::device::tsc::monotonic_absolute().is_some() {
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 5f99123a..48fadc70 100644
+index f6823189..6b0b62d0 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -562,6 +562,10 @@ fn select_next_context(
+@@ -575,6 +575,10 @@ fn select_next_context(
          }
      }
  
@@ -234,6 +244,9 @@ index 5f99123a..48fadc70 100644
 +    // architecture fire its timer then, so the CPU schedules it on time.
 +    crate::arch::time::set_next_wakeup(contexts_data.timers.first().map(|(wake, _)| *wake));
 +
-     let mut eligible_best = None;
+     let mut eligible_best = NextContextResult::None;
      let mut prev_is_eligible = false;
  
+-- 
+2.54.0 (Apple Git-157)
+
