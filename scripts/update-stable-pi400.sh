@@ -230,7 +230,7 @@ log "built $build_id, files in $backup"
 # log only when this run wrote it, go into the issue on a fail.
 qemu_out="$(mktemp)"
 rm -f images/qemu-raspi4b.log
-if scripts/qemu-raspi4b.sh --image "$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img" --timeout 600 \
+if scripts/qemu-raspi4b.sh --test --image "$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img" --timeout 600 \
         --expect "redox-rpi v.*$build_id" --expect "redox login:" > "$qemu_out" 2>&1; then
     echo "PASS QEMU raspi4b: banner with $build_id and the login prompt ($(grep -o 'pass after [0-9]*s' "$qemu_out"))" > "$backup/qemu.txt"
     log "QEMU raspi4b: pass"
