@@ -1,0 +1,120 @@
+From e1c91a9d2307c053fcedadc82b6bd4841f803424 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 13 Dec 2026 14:59:11 +0000
+Subject: [PATCH] scheduler: wake an idle CPU to steal when contexts wait in a
+ busy run queue
+
+A context that becomes runnable stays in the run queue of the CPU it slept
+on. When that CPU is busy, the context waits until the CPU switches to it,
+up to a whole slice of another context, while other CPUs sit idle: they
+halt until their next interrupt and only try to steal on every second
+switch. On a Raspberry Pi 3B+ with eight 1 ms sleepers and a login
+starting, sleepers waited 19-31 ms with three CPUs idle.
+
+Mark a CPU as halted in its idle loop. After a switch that leaves contexts
+waiting in its queue, a CPU wakes one halted CPU with the wakeup IPI, and an
+idle CPU tries to steal on every switch.
+---
+ src/context/switch.rs | 38 +++++++++++++++++++++++++++++++++++++-
+ src/startup/mod.rs    |  6 ++++++
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 6b0b62d..1422b21 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -775,7 +775,9 @@ fn select_next_context(
+             .steal_counter
+             .fetch_add(1, Ordering::Relaxed)
+             % if is_idle && final_winner.is_none() {
+-                2
++                // An idle CPU runs the scheduler only when an interrupt
++                // wakes it, for example `wake_idle_cpu`: steal every time.
++                1
+             } else {
+                 STEAL_INTERVAL
+             };
+@@ -1029,6 +1031,13 @@ fn select_next_context(
+                 .stealable
+                 .store(contexts_data.is_stealable(), Ordering::Relaxed);
+ 
++            // Contexts are left waiting here while another CPU may be idle:
++            // wake one so it steals them, instead of letting them wait until
++            // the context chosen here blocks or uses up its slice.
++            if !contexts_data.queue.is_empty() && !final_winner.is_none() {
++                wake_idle_cpu(cpu_id);
++            }
++
+             final_winner
+         } else {
+             percpu
+@@ -1057,6 +1066,29 @@ fn select_next_context(
+     }
+ }
+ 
++/// Wake one other CPU that waits in its idle loop, so it runs the scheduler
++/// and steals from the busy run queues. Clearing its `halted` flag first
++/// makes sure each idle CPU is woken once per idle wait.
++fn wake_idle_cpu(cpu_id: LogicalCpuId) {
++    for i in 0..crate::cpu_count() {
++        if i == cpu_id.get() {
++            continue;
++        }
++        let Some(target) = get_percpu_block(LogicalCpuId::new(i)) else {
++            continue;
++        };
++        if target
++            .switch_internals
++            .halted
++            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Relaxed)
++            .is_ok()
++        {
++            crate::ipi::ipi_single(crate::ipi::IpiKind::Wakeup, target);
++            return;
++        }
++    }
++}
++
+ /// try to switch back from current_ctxt to sched_ctxt
+ fn try_direct_switch_back(
+     percpu: &PercpuBlock,
+@@ -1398,6 +1430,9 @@ pub struct ContextSwitchPercpu {
+     pub(crate) run_queue: SpinMutex<RunContextData>,
+ 
+     pub(crate) stealable: AtomicBool,
++    /// Set while this CPU waits for an interrupt with nothing to run, so a
++    /// busy CPU can wake it to steal (see `wake_idle_cpu`).
++    pub(crate) halted: AtomicBool,
+     pub(crate) queue_len: AtomicUsize,
+     pub(crate) total_weight: AtomicU64,
+     pub(crate) steal_counter: AtomicUsize,
+@@ -1420,6 +1455,7 @@ impl ContextSwitchPercpu {
+             tmp_steal: RefCell::new(Vec::new()),
+             run_queue: SpinMutex::new(RunContextData::new()),
+             stealable: AtomicBool::new(false),
++            halted: AtomicBool::new(false),
+             queue_len: AtomicUsize::new(0),
+             total_weight: AtomicU64::new(0),
+             steal_counter: AtomicUsize::new(0),
+diff --git a/src/startup/mod.rs b/src/startup/mod.rs
+index 2cbdd33..3e8b9af 100644
+--- a/src/startup/mod.rs
++++ b/src/startup/mod.rs
+@@ -255,8 +255,14 @@ fn run_userspace(token: &mut CleanLockToken) -> ! {
+                     interrupt::enable_and_nop();
+                 }
+                 SwitchResult::AllContextsIdle => {
++                    // Let a busy CPU wake this one when it has contexts to
++                    // spare. Interrupts are still masked, so a wakeup sent
++                    // from now on ends the halt at once.
++                    let halted = &crate::percpu::PercpuBlock::current().switch_internals.halted;
++                    halted.store(true, core::sync::atomic::Ordering::Release);
+                     // Enable interrupts, then halt CPU (to save power) until the next interrupt is actually fired.
+                     interrupt::enable_and_halt();
++                    halted.store(false, core::sync::atomic::Ordering::Relaxed);
+                 }
+             }
+         }
+-- 
+2.53.0
+
