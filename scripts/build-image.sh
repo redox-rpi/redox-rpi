@@ -749,6 +749,12 @@ manifest_head="$(mktemp)"
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
     echo ' ]'
+    if [ ${#pkg_only[@]} -gt 0 ]; then
+        # Of these, applied for their packages only, not on the image.
+        printf 'pkg_only = ['
+        for exp in "${pkg_only[@]}"; do printf ' "%s",' "$exp"; done
+        echo ' ]'
+    fi
     echo
     echo "[upstream]"
     awk '!/^#/ && NF == 2 { printf "%s = \"%s\"\n", $1, $2 }' "$LOCK"
