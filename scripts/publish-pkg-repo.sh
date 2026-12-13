@@ -27,9 +27,16 @@
 #
 # Usage:
 #   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] [<package>...]
-#   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] --closure <package>
+#   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>]
+#                               [--image <harddrive.img>] [--closure <package>]...
 #
-#   --closure publishes the package and everything it depends on, at any
+#   --image publishes every package installed in the image (the
+#   [installed] table of its /etc/pkg/packages.toml) and afterwards checks
+#   that each one's blake3 in repo.toml is the image's, so `pkg update` on a
+#   card of that image replaces nothing (#1135). Use it for a release with
+#   the image of the same build.
+#
+#   --closure (repeatable) publishes the package and everything it depends on, at any
 #   depth (`depends` in each package's .toml), so that a card gets the whole
 #   set from one build and not newer libraries from static.redox-os.org
 #   (#1019: rpi-desktop). Dependencies the build did not make itself (binary
@@ -52,7 +59,8 @@ out=/srv/tftp/pkg
 key_dir="$HOME/.config/redox-rpi/pkg-key"
 pkgar="$ROOT/build/tools/bin/pkgar"
 packages=()
-closure=
+closures=()
+image=
 upstream_pkg=https://static.redox-os.org/pkg
 flat=0
 while [ $# -gt 0 ]; do
@@ -60,13 +68,15 @@ while [ $# -gt 0 ]; do
         --out) out="$2"; shift 2 ;;
         --flat) flat=1; shift ;;
         --key-dir) key_dir="$2"; shift 2 ;;
-        --closure) closure="$2"; shift 2 ;;
+        --closure) closures+=("$2"); shift 2 ;;
+        --image) image="$2"; shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) packages+=("$1"); shift ;;
     esac
 done
-[ -z "$closure" ] || [ ${#packages[@]} -eq 0 ] || { echo "--closure takes one package and no list" >&2; exit 1; }
-[ -n "$closure" ] || [ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
+[ ${#closures[@]} -eq 0 ] && [ -z "$image" ] || [ ${#packages[@]} -eq 0 ] ||
+    { echo "--closure and --image take no package list" >&2; exit 1; }
+[ ${#closures[@]} -gt 0 ] || [ -n "$image" ] || [ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
     redoxfs pkg-persist redox-fatfs2 reboot timesync mdnsd)
 [ -x "$pkgar" ] || cargo install -q --locked --root "$ROOT/build/tools" pkgar --version 0.2.4 --features cli
 [ -f "$key_dir/id_ed25519.toml" ] || { echo "no key in $key_dir, see the header of this script" >&2; exit 1; }
@@ -88,6 +98,16 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# --image: the packages installed in the image, by name.
+if [ -n "$image" ]; then
+    redoxfs_file="$ROOT/tools/redoxfs-file/target/release/redoxfs-file"
+    [ -x "$redoxfs_file" ] || { echo "$redoxfs_file missing, build tools/redoxfs-file" >&2; exit 1; }
+    "$redoxfs_file" "$image" get /etc/pkg/packages.toml "$work/image-packages.toml" >/dev/null
+    mapfile -t image_packages < <(sed -n 's/^\[installed\."\{0,1\}\([^]"]*\)"\{0,1\}\]$/\1/p' "$work/image-packages.toml")
+    [ ${#image_packages[@]} -gt 0 ] || { echo "no installed packages in $image" >&2; exit 1; }
+    packages+=("${image_packages[@]}")
+fi
 # Where the packages and repo.toml go.
 if [ "$flat" = 1 ]; then pkgdir="$out"; else pkgdir="$out/$TARGET"; fi
 mkdir -p "$pkgdir"
@@ -103,9 +123,9 @@ header_blake3() {
 # $work/up (checked with upstream's key below).
 up="$work/up"
 mkdir -p "$up"
-if [ -n "$closure" ]; then
+if [ ${#closures[@]} -gt 0 ]; then
     curl -fsS -m 60 -o "$up/id_ed25519.pub.toml" "$upstream_pkg/id_ed25519.pub.toml"
-    queue=("$closure")
+    queue=("${closures[@]}")
     declare -A seen=()
     while [ ${#queue[@]} -gt 0 ]; do
         name="${queue[0]}"; queue=("${queue[@]:1}")
@@ -115,7 +135,9 @@ if [ -n "$closure" ]; then
         if [ -f "$src/$name.pkgar" ]; then
             toml="$src/$name.toml"
         else
-            [ "$name" = "$closure" ] && { echo "$closure is not in $src, build it first" >&2; exit 1; }
+            for c in "${closures[@]}"; do
+                [ "$name" = "$c" ] && { echo "$c is not in $src, build it first" >&2; exit 1; }
+            done
             curl -fsS -m 60 -o "$up/$name.toml" "$upstream_pkg/$TARGET/$name.toml" ||
                 { echo "$name: neither built nor in $upstream_pkg" >&2; exit 1; }
             curl -fsS -m 600 -o "$up/$name.pkgar" "$upstream_pkg/$TARGET/$name.pkgar"
@@ -129,7 +151,10 @@ if [ -n "$closure" ]; then
     done
 fi
 
+declare -A done_names=()
 for name in "${packages[@]}"; do
+    [ -n "${done_names[$name]:-}" ] && continue
+    done_names[$name]=1
     [ "$name" = devshd ] && { echo "skipping devshd" >&2; continue; }
     if [ -f "$src/$name.pkgar" ]; then
         from="$src"; from_pkey="$build_pkey"
@@ -172,3 +197,19 @@ cp "$key_dir/id_ed25519.pub.toml" "$out/id_ed25519.pub.toml"
 } > "$work/repo.toml"
 mv "$work/repo.toml" "$pkgdir/repo.toml"
 echo "repository: $out ($(sed '1,/^\[packages\]/d' "$pkgdir/repo.toml" | grep -c .) packages)"
+
+# --image: every installed package of the image must have the image's hash
+# in the index, or `pkg update` on its cards would replace it (#1135).
+if [ -n "$image" ]; then
+    bad=0
+    for name in "${image_packages[@]}"; do
+        want="$(sed -n "/^\[installed\.\"\{0,1\}$name\"\{0,1\}\]\$/,/^\[/s/^blake3 = \"\(.*\)\"/\1/p" "$work/image-packages.toml" | head -1)"
+        have="$(sed -n "s/^$name = \"\(.*\)\"/\1/p" "$pkgdir/repo.toml")"
+        if [ "$want" != "$have" ]; then
+            echo "hash differs from the image: $name (image ${want:0:12}, repo ${have:0:12})" >&2
+            bad=1
+        fi
+    done
+    [ "$bad" = 0 ] || exit 1
+    echo "image check: ${#image_packages[@]} installed packages, every hash as in repo.toml"
+fi
