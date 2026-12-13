@@ -28,11 +28,8 @@ Checks, in this order:
                 "ping", the parent accepts, reads it and answers "pong"
                 (compiled with tcc; skip without the experiment tcc). The
                 relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
-                same way. Known failure on main (#1110): bind() gives
-                EINVAL, because relibc binds through dup(socket,
-                "entrypoint"), which the ipcd of our base pin lacks. That
-                result is reported but does not fail the set; any other
-                failure does
+                same way when it fails (#1110, fixed with the base bump
+                of #790)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -78,6 +75,10 @@ Checks, in this order:
                 /usr/share/ui/apps/70_sopwith names /usr/bin/sopwith and
                 an icon, and both files exist (skip without the experiment
                 orbital-apps)
+  detach-heap   #1131: 1000 threads that have ended before
+                pthread_detach() leave at most 24 KB more kernel heap in
+                use (/scheme/sys/memory); each once kept its thread handle
+                (compiled with tcc; skip without the experiment tcc)
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -269,13 +270,6 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
-# Known failure on main: relibc binds a path through dup(socket,
-# "entrypoint"), which the ipcd of our base pin does not know. Remove with
-# the base bump of #790 (step 3), where the check must pass.
-UNIX_KNOWN_FAIL = "UNIX-FAIL bind errno=22"
-UNIX_KNOWN_ISSUE = "#1110"
-
-
 def check_unix_socket(sh, check, tcc):
     if not tcc:
         check("unix-socket", None, "no tcc in the image (experiment tcc)")
@@ -283,12 +277,7 @@ def check_unix_socket(sh, check, tcc):
     out = sh.run(f"echo '{UNIX_C}' > /tmp/regr-unix.c; "
                  "tcc -o /tmp/regr-unix /tmp/regr-unix.c && /tmp/regr-unix", 120)
     res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
-    if res == UNIX_KNOWN_FAIL:
-        check("unix-socket", True, f"{res}; known failure, not counted ({UNIX_KNOWN_ISSUE})", raw=out)
-        return
     detail = res or "; ".join(out[-3:])
-    if res == "UNIX-OK":
-        detail += f"; passes now: drop the known-failure mark ({UNIX_KNOWN_ISSUE})"
     check("unix-socket", res == "UNIX-OK", detail, raw=out)
 
 
@@ -588,6 +577,41 @@ def check_sopwith(sh, check, args):
 MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
 
 
+DETACH_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);int usleep(unsigned);"
+    "int pthread_create(void**,const void*,void*(*)(void*),void*);int pthread_detach(void*);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "void*f(void*a){return a;}"
+    "int run(int k){int n=0;for(int i=0;i<k;i++){void*t;if(pthread_create(&t,0,f,0))continue;usleep(2000);"
+    "if(pthread_detach(t)==0)n++;}return n;}"
+    "int main(void){run(50);usleep(500000);long a=used();int n=run(1000);usleep(500000);long b=used();"
+    "printf(\"DETACH-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+DETACH_HEAP_MAX_KB = 24  # kernel heap growth allowed for 1000 threads (without the fix: about 70 KB)
+DETACH_HEAP_RE = re.compile(r"DETACH-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+
+
+def check_detach_heap(sh, check, tcc):
+    if not tcc:
+        check("detach-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{DETACH_HEAP_C}' > /tmp/regr-detach-heap.c; "
+                 "tcc -o /tmp/regr-detach-heap /tmp/regr-detach-heap.c -lpthread && /tmp/regr-detach-heap", 180)
+    m = next((DETACH_HEAP_RE.search(l) for l in out if DETACH_HEAP_RE.search(l)), None)
+    if not m:
+        check("detach-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("detach-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 1000 and grew <= DETACH_HEAP_MAX_KB
+    check("detach-heap", ok, f"{n} threads detached after they ended: kernel heap in use {before} -> {after} KB "
+                             f"(+{grew} KB, limit {DETACH_HEAP_MAX_KB}; #1131)", raw=out)
+
+
 def check_ifconfig_mac(sh, check, args):
     want = "".join(sh.run("cat /scheme/netcfg/ifaces/eth0/mac")).strip().replace("-", ":").lower()
     out = sh.run("ifconfig eth0")
@@ -815,6 +839,7 @@ def main():
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
+            ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),

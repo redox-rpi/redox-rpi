@@ -1,4 +1,4 @@
-From 737a02d5a55f615aadda0edb7bd9819028e8a8ff Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:26:01 +0100
 Subject: [PATCH] netstack: IPv6 endpoints in socket paths, DNS server from
@@ -8,6 +8,7 @@ Socket paths take and show IPv6 endpoints in brackets ([fe80::1]:5353),
 so programs can open IPv6 UDP and TCP sockets. The RDNSS option of a
 router advertisement (RFC 8106) gives an IPv6 name server, shown in
 /scheme/netcfg/resolv/nameserver6.
+
 ---
  netstack/src/link/ethernet.rs     | 31 ++++++++++++++++--
  netstack/src/link/mod.rs          |  2 ++
@@ -18,7 +19,7 @@ router advertisement (RFC 8106) gives an IPv6 name server, shown in
  6 files changed, 91 insertions(+), 43 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 47b52c5f..fd84f9f6 100644
+index 940abf7e..bc2959bd 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -45,6 +45,7 @@ struct Ipv6State {
@@ -65,7 +66,7 @@ index 47b52c5f..fd84f9f6 100644
  fn solicited_node(addr: Ipv6Address) -> Ipv6Address {
      let a = addr.octets();
      Ipv6Address::from([
-@@ -396,9 +419,12 @@ impl EthernetLink {
+@@ -397,9 +420,12 @@ impl EthernetLink {
                          });
                      }
                  }
@@ -80,7 +81,7 @@ index 47b52c5f..fd84f9f6 100644
                  );
              }
              _ => {}
-@@ -788,6 +814,7 @@ impl LinkDevice for EthernetLink {
+@@ -787,6 +813,7 @@ impl LinkDevice for EthernetLink {
              link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
              global: self.ipv6.global,
              router: self.ipv6.router,
@@ -102,10 +103,10 @@ index b250e238..812e36dc 100644
  
  /// Represent a link layer device (eth0, loopback...)
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index f9c6170e..104bef1e 100644
+index 6f236585..fe8cb00b 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -15,7 +15,8 @@ use smoltcp::phy::Tracer;
+@@ -16,7 +16,8 @@ use smoltcp::phy::Tracer;
  use smoltcp::socket::AnySocket;
  use smoltcp::time::{Duration, Instant};
  use smoltcp::wire::{
@@ -115,7 +116,7 @@ index f9c6170e..104bef1e 100644
  };
  use syscall::data::TimeSpec;
  use syscall::{self, Error as SyscallError};
-@@ -447,20 +448,48 @@ fn post_fevent(socket: &Socket, id: usize, flags: usize) -> syscall::error::Resu
+@@ -448,20 +449,48 @@ fn post_fevent(socket: &Socket, id: usize, flags: usize) -> syscall::error::Resu
  }
  
  fn parse_endpoint(socket: &str) -> IpListenEndpoint {
@@ -176,7 +177,7 @@ index f9c6170e..104bef1e 100644
      until: Option<TimeSpec>,
      cancelling: bool,
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 4e41cb90..96a6f10f 100644
+index 2efc3af0..a9918a95 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -78,6 +78,16 @@ fn mk_root_node(
@@ -197,7 +198,7 @@ index 4e41cb90..96a6f10f 100644
                  rw [dns_config, notifier] (Option<Ipv4Address>, None)
                  || {
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index bc490db5..c80fd795 100644
+index 9e7556f0..2f3791c9 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -8,7 +8,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
@@ -248,7 +249,7 @@ index bc490db5..c80fd795 100644
              };
  
 diff --git a/netstack/src/scheme/udp.rs b/netstack/src/scheme/udp.rs
-index 3a35d5cd..5912e83a 100644
+index d8a550d1..386e38dc 100644
 --- a/netstack/src/scheme/udp.rs
 +++ b/netstack/src/scheme/udp.rs
 @@ -10,7 +10,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
@@ -260,7 +261,7 @@ index 3a35d5cd..5912e83a 100644
  use crate::port_set::PortSet;
  use crate::router::Router;
  
-@@ -277,22 +277,13 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
+@@ -283,22 +283,13 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
              // remote
              match file {
                  SchemeFile::Socket(SocketFile { data: endpoint, .. }) => {
@@ -285,7 +286,7 @@ index 3a35d5cd..5912e83a 100644
  
              Ok(())
          })
-@@ -348,12 +339,7 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
+@@ -354,12 +345,7 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
  
              //Address Handling
              let address_formatted = if prepared_name_len > 0 {
@@ -299,3 +300,6 @@ index 3a35d5cd..5912e83a 100644
              } else {
                  String::from("")
              };
+-- 
+2.54.0 (Apple Git-157)
+
