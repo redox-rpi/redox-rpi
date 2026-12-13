@@ -226,19 +226,25 @@ log "built $build_id, files in $backup"
 
 # QEMU's raspi4b before the real Pi 400 (#939).
 [ -f build/u-boot/u-boot.bin ] && [ -f build/u-boot/dtb/bcm2711-rpi-4-b.dtb ] || scripts/build-uboot.sh > /dev/null
-if scripts/qemu-raspi4b.sh --image upstream/redox/build/aarch64/minimal/harddrive.img --timeout 600 \
-        --expect "redox-rpi v.*$build_id" --expect "redox login:"; then
-    echo "PASS QEMU raspi4b: banner with $build_id and the login prompt" > "$backup/qemu.txt"
+# An absolute path: qemu-raspi4b.sh works in images/. Its own output, and the
+# log only when this run wrote it, go into the issue on a fail.
+qemu_out="$(mktemp)"
+rm -f images/qemu-raspi4b.log
+if scripts/qemu-raspi4b.sh --image "$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img" --timeout 600 \
+        --expect "redox-rpi v.*$build_id" --expect "redox login:" > "$qemu_out" 2>&1; then
+    echo "PASS QEMU raspi4b: banner with $build_id and the login prompt ($(grep -o 'pass after [0-9]*s' "$qemu_out"))" > "$backup/qemu.txt"
     log "QEMU raspi4b: pass"
 else
     log "QEMU raspi4b: fail, the Pi 400 keeps its image"
     report_fail "Build \`$build_id\` (options \`${options[*]}\`) did not boot to the login prompt in QEMU's raspi4b on $(date -u +%Y-%m-%d); the lab Pi 400 was not touched.
 
 \`\`\`text
-$(tail -n 15 images/qemu-raspi4b.log 2>/dev/null | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | tr -d '\r' | cut -c1-200)
+$(cat "$qemu_out"; tail -n 15 images/qemu-raspi4b.log 2>/dev/null | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | tr -d '\r' | cut -c1-200)
 \`\`\`"
+    rm -f "$qemu_out"
     exit 1
 fi
+rm -f "$qemu_out"
 if [ "$pi" = 0 ]; then
     log "--no-pi: boot it on the Pi 400 through a pi-tests row (files in $backup), then"
     log "  scripts/update-stable-pi400.sh --promote $build_id --row <N>"
