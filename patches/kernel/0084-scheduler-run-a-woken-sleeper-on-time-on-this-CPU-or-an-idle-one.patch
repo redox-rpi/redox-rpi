@@ -1,25 +1,43 @@
-From 05e1ecece3ef9e04f35ae37faa74a5003ddabeb2 Mon Sep 17 00:00:00 2001
+From 1fe950e5a8852e22095791628e239556551491b0 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 13 Dec 2026 14:59:11 +0000
-Subject: [PATCH] scheduler: wake an idle CPU to steal when contexts wait in a
- busy run queue
+Subject: [PATCH] scheduler: run a woken sleeper on time, on this CPU or an
+ idle one
 
-A context that becomes runnable stays in the run queue of the CPU it slept
-on. When that CPU is busy, the context waits until the CPU switches to it,
-up to a whole slice of another context, while other CPUs sit idle: they
-halt until their next interrupt and only try to steal on every second
-switch. On a Raspberry Pi 3B+ with eight 1 ms sleepers and a login
-starting, sleepers waited 19-31 ms with three CPUs idle.
+A sleeper that becomes runnable stays in the run queue of the CPU it slept
+on. On aarch64 the timer interrupt at its wake time only re-armed the tick,
+so on a busy CPU the sleeper waited until the third 10 ms tick, up to 30
+ms, while other CPUs sat idle: they halt until their next interrupt and
+only try to steal on every second switch. On a Raspberry Pi 3B+ with eight
+1 ms sleepers and a login starting, sleepers waited 11-31 ms with three
+CPUs idle.
 
-Mark a CPU as halted in its idle loop. After a switch that leaves contexts
-waiting in its queue, a CPU wakes one halted CPU with the wakeup IPI, once
-its run queue is unlocked (a CPU woken while it is locked steals nothing),
-and an idle CPU tries to steal on every switch.
+- At a sleeper's wake-up interrupt, schedule at once.
+- Mark a CPU as halted in its idle loop. After a switch that leaves
+  contexts waiting in its queue, a CPU wakes one halted CPU with the wakeup
+  IPI, once its run queue is unlocked (a CPU woken while it is locked
+  steals nothing), and an idle CPU tries to steal on every switch.
 ---
- src/context/switch.rs | 49 ++++++++++++++++++++++++++++++++++++++++++-
- src/startup/mod.rs    |  6 ++++++
- 2 files changed, 54 insertions(+), 1 deletion(-)
+ src/arch/aarch64/device/generic_timer.rs |  4 ++
+ src/context/switch.rs                    | 49 +++++++++++++++++++++++-
+ src/startup/mod.rs                       |  6 +++
+ 3 files changed, 58 insertions(+), 1 deletion(-)
 
+diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
+index 47fef92..4baa5f5 100644
+--- a/src/arch/aarch64/device/generic_timer.rs
++++ b/src/arch/aarch64/device/generic_timer.rs
+@@ -263,6 +263,10 @@ pub(crate) fn handle(hwirq: u32, raw_iar: u32, token: &mut CleanLockToken) -> bo
+     if counter(config) < next_tick {
+         irqchip::end_root(raw_iar);
+         arm(config, next_tick);
++        // Schedule now: on a busy CPU the woken sleeper would otherwise wait
++        // for the third tick, 30 ms at this 10 ms tick, while the current
++        // context runs on.
++        context::switch::switch(token);
+         return true;
+     }
+ 
 diff --git a/src/context/switch.rs b/src/context/switch.rs
 index 6b0b62d..ff0896d 100644
 --- a/src/context/switch.rs
