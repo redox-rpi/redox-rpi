@@ -20,6 +20,8 @@
 #
 # The image: scripts/build-image.sh --experiment hotkeys-test (network boot),
 # with the desktop experiments for step 5. Exit status 0 pass, 1 fail.
+# DEVSH_PORT and SSH_PORT pick other host ports (qemu-raspi3b.sh --usb-net)
+# when another QEMU uses 12323 and 12222.
 
 set -uo pipefail
 
@@ -27,6 +29,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 image="${1:-$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img}"
 socket="$ROOT/images/qemu-monitor.sock"
 log="$ROOT/images/qemu-hotkeys.log"
+mkdir -p "$ROOT/images"
 rm -f "$socket" "$log"
 
 timeout 900 "$ROOT/scripts/qemu-raspi3b.sh" --usb-net --monitor "$socket" --image "$image" \
@@ -39,7 +42,7 @@ pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 
 devsh() {
-    python3 "$ROOT/scripts/devsh.py" 127.0.0.1 12323 "$@" 2>/dev/null
+    python3 "$ROOT/scripts/devsh.py" 127.0.0.1 "${DEVSH_PORT:-12323}" "$@" 2>/dev/null
 }
 
 # Sends QEMU monitor commands, one per argument, 0.15 s apart.
@@ -77,10 +80,17 @@ type_text() {
 wait_for() {
     local cmd="$1" seconds="$2" pattern="$3"
     for _ in $(seq $((seconds / 2))); do
-        devsh "$cmd" | grep -q -- "$pattern" && return 0
+        devsh "$cmd" | grep -aq -- "$pattern" && return 0
         sleep 2
     done
     return 1
+}
+
+# Waits up to $2 seconds until the file $1 exists in the guest. devsh gives
+# back the whole terminal session, the typed command included, so the marker
+# is written split in the command ("HAVE""_") and joined in the output.
+wait_file() {
+    wait_for "test -e $1 && echo HAVE\"\"_FILE" "$2" HAVE_FILE
 }
 
 for _ in $(seq 60); do
@@ -94,9 +104,9 @@ if grep -aq "hotkeys: 5 key combinations" "$log"; then
 else
     fail "no 'hotkeys: 5 key combinations' in $log"
 fi
-check="$(devsh "hotkeys --check")"
-echo "$check" | sed 's/^/  /'
-echo "$check" | grep -q "runs as user (uid 1000" && pass "hotkeys --check: runs as user" ||
+check="$(devsh "hotkeys --check" | tr -d '\0')"
+echo "$check" | grep -a -E "^(Super|Ctrl|Alt|Shift)|^runs as|^problem" | sed 's/^/  /'
+echo "$check" | grep -aq "runs as user (uid 1000" && pass "hotkeys --check: runs as user" ||
     fail "hotkeys --check does not say it runs as user"
 
 # Log in on the screen console. It reads keys only some time after devshd
@@ -107,7 +117,7 @@ for attempt in $(seq 8); do
     type_text $'root\n'; sleep 2
     type_text $'password\n'; sleep 4
     type_text $'touch /home/root/login\n'; sleep 3
-    if wait_for "ls /home/root" 6 login; then logged_in=yes; break; fi
+    if wait_file /home/root/login 6; then logged_in=yes; break; fi
     echo "attempt $attempt: the console login did not arrive yet"
     sleep 5
 done
@@ -116,48 +126,50 @@ done
 # 2. Bound combinations at the console.
 devsh "rm -f /home/user/hotkeys-9 /home/user/hotkeys-8" > /dev/null
 mon "sendkey meta_l-9"
-if wait_for "ls -l /home/user" 10 hotkeys-9; then
-    line="$(devsh "ls -l /home/user" | grep hotkeys-9)"
+if wait_file /home/user/hotkeys-9 10; then
+    # The owner and group columns of ls -l; the session text has no clean
+    # line ends, so look for the two columns anywhere in it.
+    line="$(devsh "ls -l /home/user/hotkeys-9" | tr -d '\0\r' | grep -aoE "[-rwx]{10}.* user +user .*hotkeys-9" | tail -1)"
     echo "  $line"
-    echo "$line" | grep -q " user " && pass "console: Super+9 ran its command as user" ||
+    [ -n "$line" ] && pass "console: Super+9 ran its command as user" ||
         fail "console: hotkeys-9 is not owned by user"
 else
     fail "console: Super+9 did not create /home/user/hotkeys-9"
 fi
 mon "sendkey ctrl-alt-8"
-wait_for "ls /home/user" 10 hotkeys-8 && pass "console: Ctrl+Alt+8 ran its command" ||
+wait_file /home/user/hotkeys-8 10 && pass "console: Ctrl+Alt+8 ran its command" ||
     fail "console: Ctrl+Alt+8 did not create /home/user/hotkeys-8"
 
 # 3. The bound key types nothing.
 type_text "touch /home/root/a"; mon "sendkey meta_l-9"; type_text $'b\n'
-if wait_for "ls /home/root" 10 '^ab$'; then
+if wait_file /home/root/ab 10; then
     pass "console: Super+9 typed nothing (/home/root/ab)"
 else
-    fail "console: no /home/root/ab after a, Super+9, b ($(devsh "ls /home/root" | tr '\n' ' '))"
+    fail "console: no /home/root/ab after a, Super+9, b"
 fi
 
 # 4. An unbound Super combination passes.
 type_text "touch /home/root/c"; mon "sendkey meta_l-5"; type_text $'d\n'
-if wait_for "ls /home/root" 10 '^c5d$'; then
+if wait_file /home/root/c5d 10; then
     pass "console: the unbound Super+5 typed 5 (/home/root/c5d)"
 else
-    fail "console: no /home/root/c5d after c, Super+5, d ($(devsh "ls /home/root" | tr '\n' ' '))"
+    fail "console: no /home/root/c5d after c, Super+5, d"
 fi
 
 # 5. The desktop.
-if devsh "ls /usr/bin" | grep -qx desktop; then
+if wait_file /usr/bin/desktop 4; then
     devsh "rm -f /home/user/hotkeys-9" > /dev/null
     type_text $'desktop\n'
     if wait_for "ps" 90 orbital; then
         sleep 20
         mon "screendump $ROOT/images/qemu-hotkeys-desktop.ppm"
         mon "sendkey meta_l-9"
-        if wait_for "ls /home/user" 10 hotkeys-9; then
+        if wait_file /home/user/hotkeys-9 10; then
             pass "desktop: Super+9 ran its command with Orbital in front"
         else
             fail "desktop: Super+9 did not create /home/user/hotkeys-9"
         fi
-        devsh "ps" | grep -q orbital && pass "desktop: Orbital still runs" || fail "desktop: Orbital ended"
+        devsh "ps" | grep -aq orbital && pass "desktop: Orbital still runs" || fail "desktop: Orbital ended"
     else
         fail "desktop: Orbital did not start"
     fi
