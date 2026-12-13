@@ -177,6 +177,15 @@ devshd leave no growing `sockets_tcp` in `/scheme/netcfg/stats` (needs the
 experiment `netdiag`). QEMU: `scripts/tcp-churn-check.py 127.0.0.1
 --devsh-port <DEVSH_PORT> --host-ip 10.0.2.2`; Pi: `scripts/tcp-churn-check.py <pi>`.
 
+[`scripts/test-pkg-remote.py`](../scripts/test-pkg-remote.py) checks #1141: a
+package that `pkg` takes from another repository records that repository, so
+the next update checks its header with the right key (pkgutils 0002). Without
+`/etc/pkg.d/40_redox-rpi` it updates `zlib` from static.redox-os.org, then with
+the file back it must take our build again; before the fix that update failed
+with `authentication failed`. Needs the experiments `pkg-hold` and `pkg-repo`
+and both repositories reachable: `scripts/test-pkg-remote.py 127.0.0.1 --port
+<DEVSH_PORT>` in QEMU, `scripts/test-pkg-remote.py <pi>` on a Pi.
+
 ### Building on the build host
 
 `scripts/build-image.sh` waits for any other build in the same clone to
