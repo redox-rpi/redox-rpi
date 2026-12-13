@@ -140,7 +140,11 @@ for name in "${packages[@]}"; do
     fi
     rm -rf "$work/stage"
     mkdir -p "$work/stage"
-    "$pkgar" extract --pkey "$from_pkey" --archive "$from/$name.pkgar" "$work/stage"
+    # umask 000: extract applies the umask to the file modes, and the modes
+    # are part of the entries the blake3 in repo.toml covers. With 022 or
+    # 002 a 0666 file (sopwith's hiscores.txt) changed, and the card's
+    # installed hash no longer matched the repository's (#1135).
+    (umask 000 && "$pkgar" extract --pkey "$from_pkey" --archive "$from/$name.pkgar" "$work/stage")
     "$pkgar" create --skey "$key_dir/id_ed25519.toml" --archive "$work/$name.pkgar" "$work/stage"
     hash="$(header_blake3 "$work/$name.pkgar")"
     size="$(stat -c %s "$work/$name.pkgar")"
