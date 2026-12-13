@@ -11,17 +11,18 @@ time.
 
 ## What is where
 
-Not everything here is in the stable image yet. Features stay on their own
-branch until they passed a test on a real Pi.
+Rows marked "every image" are on the release card. The others are
+experiments or branches; their state is in the linked issue or pull
+request, not here.
 
 | Feature | Where | State |
 |---|---|---|
 | Time from the network at boot (`timesync`) | every image (`config/raspi3bp-sdcard.toml`) | in use since v0.2.0, default since v0.8.0 ([#780](https://github.com/redox-rpi/redox-rpi/issues/780)) |
-| `timesync` waits for the network, retries | branch `timerd` | Pi tests #27, #41 passed; pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59), planned for v0.4.0 |
-| Timers (`timerd`) | branch `timerd`, experiment `timerd` | Pi test #27 passed; pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59), planned for v0.4.0 ([#22](https://github.com/redox-rpi/redox-rpi/issues/22)) |
+| `timesync` waits for the network, retries | on main (pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59)) | [#22](https://github.com/redox-rpi/redox-rpi/issues/22) |
+| Timers (`timerd`) | experiment `timerd`, not on the release card | [#22](https://github.com/redox-rpi/redox-rpi/issues/22) |
 | Time zones | every image (`config/raspi3bp-sdcard.toml`) | default since v0.7.0 ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
-| Setting the clock by hand (`timesync -s`) | branch `clock-settime` | Pi test #66 passed; planned for v0.9.0 ([#51](https://github.com/redox-rpi/redox-rpi/issues/51)) |
-| DS3231 clock module | branch `ds3231` | QEMU only; planned for v0.8.0 ([#39](https://github.com/redox-rpi/redox-rpi/issues/39)) |
+| Setting the clock by hand (`timesync -s`) | branch `clock-settime` | [#51](https://github.com/redox-rpi/redox-rpi/issues/51) |
+| DS3231 clock module | branch `ds3231` | [#39](https://github.com/redox-rpi/redox-rpi/issues/39) |
 
 ## Checking the time
 

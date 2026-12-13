@@ -1,4 +1,4 @@
-From bd0f874118422c471e536b993276b13c72acb2f7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 5 Nov 2026 11:00:43 +0100
 Subject: [PATCH] dwc2d: LAN7800 multicast hash filter with the network stack's
@@ -17,6 +17,7 @@ all multicast passes as before ("all" from netstack turns the filter off again).
 
 With only the joined groups, the LAN's other multicast (mDNS for
 others, SSDP, all IPv6) no longer wakes dwc2d and netstack (#126, #216).
+
 ---
  drivers/usb/dwc2d/src/lan78xx.rs | 97 ++++++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/main.rs    | 50 +++++++++++++++-
@@ -24,7 +25,7 @@ others, SSDP, all IPv6) no longer wakes dwc2d and netstack (#126, #216).
  3 files changed, 146 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index aedc682..8860b23 100644
+index b6f6aaad..1ca16940 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -30,6 +30,11 @@ const ID_REV: u16 = 0x000;
@@ -160,7 +161,7 @@ index aedc682..8860b23 100644
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index d8fe534..21ab343 100644
+index 795edc97..402a7a35 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -102,6 +102,12 @@ struct UsbNet {
@@ -254,7 +255,7 @@ index d8fe534..21ab343 100644
                  }
                  if let Some(k) = keyboard.as_mut() {
 diff --git a/netstack/src/adapters.rs b/netstack/src/adapters.rs
-index 5df6d11..e12fc2f 100644
+index 5df6d117..e12fc2f0 100644
 --- a/netstack/src/adapters.rs
 +++ b/netstack/src/adapters.rs
 @@ -20,7 +20,7 @@ pub struct Adapter {
@@ -267,5 +268,5 @@ index 5df6d11..e12fc2f 100644
  }
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
