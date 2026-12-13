@@ -68,7 +68,14 @@ several keyboards, mice and gamepads at once, and relibc on upstream
 `9668eaf0`. Before it, v0.7.0 and v0.7.1 (2026-11-28) brought local time,
 one network config, out of memory ending only the program, and the root
 filesystem on the card for the Zero 2 W.
-The next sprint's plan is set at planning.
+
+## Next: v0.10.0
+
+A smaller release card: the desktop and the games are installed with
+`pkg` instead of being on the card
+([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). Everything
+planned for it is in the milestone
+[v0.10.0](https://github.com/redox-rpi/redox-rpi/milestone/13).
 
 ## Themes
 
@@ -82,8 +89,8 @@ parts land in whichever weekly release they are ready for.
 
 | Theme | Contents |
 |---|---|
-| Done in v0.3.0 to v0.8.0 | stable starts, sdhost, clean boot, USB hotplug, clock follows the load, RedoxFS small writes, sound from the headphone jack (beta), optional desktop (beta), every network adapter at once, multicast, a game on the desktop, TinyCC (beta), startup sound and volume, DNS from DHCP, SD card without U-Boot, sound over HDMI, `poweroff`, local time, one network config, out of memory ends only the program, root filesystem on the card, Wi-Fi |
-| Devices | `poweroff` and reboot ([#7](https://github.com/redox-rpi/redox-rpi/issues/7)), USB sticks with `redox-fatfs2` ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)), `pkg install` for Pi packages, keyboard layouts (German first) |
+| Done in v0.3.0 to v0.9.0 | stable starts, sdhost, clean boot, USB hotplug, clock follows the load, RedoxFS small writes, sound from the headphone jack (beta), optional desktop (beta), every network adapter at once, multicast, a game on the desktop, TinyCC (beta), startup sound and volume, DNS from DHCP, SD card without U-Boot, sound over HDMI, `poweroff`, local time, one network config, out of memory ends only the program, root filesystem on the card, Wi-Fi, IPv6, keyboard layout from `cmdline.txt`, Ethernet on the Pi 3 Model B (beta) |
+| Devices | USB sticks with `redox-fatfs2` ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)), `pkg install` for Pi packages ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)) |
 | More boards | Raspberry Pi 400 and Pi 4 (BCM2711), wanted for v1.0 ([pi400.md](docs/topics/pi400.md), [boards.md](docs/topics/boards.md)); Pi 5 later |
 | [Network](https://github.com/redox-rpi/redox-rpi/milestone/4) | Wi-Fi ([#26](https://github.com/redox-rpi/redox-rpi/issues/26)), IPv6 ([#27](https://github.com/redox-rpi/redox-rpi/issues/27)), first steps of [RFC 0001](docs/rfcs/0001-identity-and-secure-channels.md): key store `keys:` and encrypted connections `secure:` |
 | [Remote access](https://github.com/redox-rpi/redox-rpi/milestone/5) | SSH instead of `devshd`, prebuilt programs (bash, nano; the dynamic loader), `lsusb` and hardware info, registering a phone app with a QR code and logging in with keys (`accounts:`, [RFC 0001](docs/rfcs/0001-identity-and-secure-channels.md)) |
