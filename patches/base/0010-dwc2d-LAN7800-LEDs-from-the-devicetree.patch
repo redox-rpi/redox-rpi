@@ -1,7 +1,7 @@
-From fffb6eb97264060f80ba256040f11f389d1e1701 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 10:40:39 +0100
-Subject: [PATCH 10/16] dwc2d: LAN7800 LEDs from the devicetree
+Subject: [PATCH] dwc2d: LAN7800 LEDs from the devicetree
 
 The lite reset switches the LED outputs off. Program the PHY LED modes
 from microchip,led-modes and enable that many LEDs, like Linux and
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 49 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index b301c72..7d54d63 100644
+index b301c722..7d54d63a 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -52,6 +52,8 @@ const MAF_HI0: u16 = 0x400;
@@ -69,7 +69,7 @@ index b301c72..7d54d63 100644
      r.set(FCT_RX_CTL, FCT_CTL_EN)?;
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index b5e8933..662fbae 100644
+index b5e89339..662fbae1 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -78,6 +78,26 @@ fn find_mac(fdt: &Fdt) -> Option<[u8; 6]> {

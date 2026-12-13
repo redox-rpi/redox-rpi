@@ -1,4 +1,4 @@
-From 6aae4b277d485b87ec32f61b8c86bbb1e69bc45e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 28 Oct 2026 20:29:06 +0000
 Subject: [PATCH] aarch64: clean and invalidate caches when user memory becomes
@@ -16,10 +16,10 @@ and may alias, so invalidate all of it (ic ialluis).
  2 files changed, 63 insertions(+)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 74ef9e74..6ffa19bf 100644
+index baf18ee8..a00aabbc 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -256,6 +256,8 @@ impl AddrSpaceWrapper {
+@@ -298,6 +298,8 @@ impl AddrSpaceWrapper {
  
          let mapper = &mut guard.table.utable;
          let mut flusher = Flusher::with_cpu_set(&self.used_by, &self.tlb_ack);
@@ -28,7 +28,7 @@ index 74ef9e74..6ffa19bf 100644
  
          // TODO: Remove allocation (might require BTreeMap::set_key or interior mutability).
          let regions = guard
-@@ -310,9 +312,18 @@ impl AddrSpaceWrapper {
+@@ -352,9 +354,18 @@ impl AddrSpaceWrapper {
              // think), execute-only memory is also supported.
  
              grant.remap(mapper, &mut flusher, new_flags);
@@ -47,7 +47,7 @@ index 74ef9e74..6ffa19bf 100644
          Ok(())
      }
      #[must_use = "needs to notify files"]
-@@ -821,6 +832,52 @@ pub struct UserGrants {
+@@ -900,6 +911,52 @@ pub struct UserGrants {
      holes_by_size: BTreeSet<(usize, VirtualAddress)>,
  }
  
@@ -101,10 +101,10 @@ index 74ef9e74..6ffa19bf 100644
  pub struct PageSpan {
      pub base: Page,
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 4d974bf4..aaf5629d 100644
+index 344ff4f8..705895b6 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -450,6 +450,12 @@ impl KernelScheme for ProcScheme {
+@@ -468,6 +468,12 @@ impl KernelScheme for ProcScheme {
                          arg1,
                      },
              } => {
@@ -118,5 +118,5 @@ index 4d974bf4..aaf5629d 100644
                      let regs = context.regs_mut().ok_or(Error::new(EBADFD))?;
                      regs.set_instr_pointer(new_ip);
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
