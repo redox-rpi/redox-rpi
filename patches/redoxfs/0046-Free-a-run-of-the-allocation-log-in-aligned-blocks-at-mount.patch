@@ -1,4 +1,4 @@
-From c890a4d86d623c81cdc618505736c7ff1ab67f96 Mon Sep 17 00:00:00 2001
+From 77c0c36710f7acb3fc5883c101298c696d8b1589 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sat, 12 Dec 2026 22:13:04 +0000
 Subject: [PATCH] Free a run of the allocation log in aligned blocks at mount,
@@ -11,19 +11,20 @@ Raspberry Pi 3B+ for a data partition grown to the end of the card
 blocks it holds instead. The allocator ends up the same; the mount costs
 time per run.
 ---
- src/filesystem.rs | 18 ++++++++++++++++--
- 1 file changed, 16 insertions(+), 2 deletions(-)
+ src/filesystem.rs | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
 
 diff --git a/src/filesystem.rs b/src/filesystem.rs
-index 20dcd2a..55993f2 100644
+index 1b44b41..e8c16e4 100644
 --- a/src/filesystem.rs
 +++ b/src/filesystem.rs
-@@ -287,9 +287,23 @@ impl<D: Disk> FileSystem<D> {
+@@ -296,10 +296,24 @@ impl<D: Disk> FileSystem<D> {
                          assert_eq!(self.allocator.allocate_exact(addr), Some(addr));
                      }
                  } else {
 -                    for i in 0..count {
--                        let addr = BlockAddr::new(index + i as u64, BlockMeta::default());
+-                        let addr =
+-                            unsafe { BlockAddr::new(index + i as u64, BlockMeta::default()) };
 +                    // Free the run in the largest aligned blocks it holds.
 +                    // The allocator ends up the same as when it is freed
 +                    // block by block, but the mount costs time per run, not
@@ -36,8 +37,9 @@ index 20dcd2a..55993f2 100644
 +                            .trailing_zeros()
 +                            .min(63 - left.leading_zeros())
 +                            .min(15);
-+                        let addr =
-+                            BlockAddr::new(index, BlockMeta::new(BlockLevel(level as usize)));
++                        let addr = unsafe {
++                            BlockAddr::new(index, BlockMeta::new(BlockLevel(level as usize)))
++                        };
                          self.allocator.deallocate(addr);
 +                        index += 1 << level;
 +                        left -= 1 << level;
