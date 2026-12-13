@@ -1,4 +1,4 @@
-From 2dcdbb6a5d3f8045ad2c4580fa4ef439646dfba1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 25 Nov 2026 13:57:51 +0000
 Subject: [PATCH] netstack: IPv6 all-nodes and solicited-node MACs in the
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index f8a8ac4a..014b6427 100644
+index 62f171ca..918ddb67 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -847,6 +847,14 @@ impl LinkDevice for EthernetLink {
+@@ -846,6 +846,14 @@ impl LinkDevice for EthernetLink {
                  IpAddress::Ipv6(group) => list.extend_from_slice(&ipv6_multicast_mac(*group).0),
              }
          }
@@ -35,3 +35,6 @@ index f8a8ac4a..014b6427 100644
          if let Err(err) = file.write(&list) {
              warn!("Failed to set the multicast list on link {}: {}", self.name, err);
          }
+-- 
+2.54.0 (Apple Git-157)
+

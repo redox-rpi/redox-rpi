@@ -1,4 +1,4 @@
-From f84dea799c4d0eb36c2eff9511e96613b6454a6c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 11:05:43 +0000
 Subject: [PATCH] bcm2835-audiohwd: SAFETY comments on every unsafe (#272)
@@ -15,6 +15,7 @@ check their offset against them (as #1086). DmaRing::new refuses a
 channel outside the mapped page (>= 15) instead of reaching past it.
 
 No change in behaviour for any valid offset or channel.
+
 ---
  drivers/audio/bcm2835-audiohwd/src/dma.rs     | 31 ++++++++++++++++++-
  drivers/audio/bcm2835-audiohwd/src/hdmi.rs    | 27 +++++++++++++++-
@@ -350,5 +351,5 @@ index 49e98682..457729f7 100644
      }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

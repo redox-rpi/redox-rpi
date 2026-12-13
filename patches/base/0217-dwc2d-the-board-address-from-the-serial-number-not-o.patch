@@ -1,4 +1,4 @@
-From 3ed2143f530a26930dd4c679a4852f4286a02db9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.net>
 Date: Sat, 12 Dec 2026 01:21:33 +0000
 Subject: [PATCH] dwc2d: the board address from the serial number, not one
@@ -13,6 +13,7 @@ and four bytes from the board serial number: from the devicetree
 across boots. The devicetree address and an address the chip already
 has still come first; the fixed address is the last fallback (serial
 number 0, as in QEMU).
+
 ---
  drivers/usb/dwc2d/src/boardmac.rs | 92 +++++++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/lan78xx.rs  |  4 +-
@@ -227,5 +228,5 @@ index e9e0ecf0..0ca017b7 100644
  condition_board = ["raspi3bp"]
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

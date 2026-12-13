@@ -1,4 +1,4 @@
-From 75c28be6e41dcc2c6bb9807d37b73d84d31e1e32 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 09:45:08 +0000
 Subject: [PATCH] bcm2835-sdhostd, bcm2835-sdiod: SAFETY comments on every
@@ -16,28 +16,16 @@ it against the mapped length (as #1086 for gpiod). sdhostd's
 route_sd_pins had no precondition and becomes a safe fn.
 
 No change in behaviour for any valid offset.
+
 ---
- Cargo.lock                                  |  1 +
  drivers/net/bcm2835-sdiod/src/host.rs       | 14 +++++++-
  drivers/net/bcm2835-sdiod/src/main.rs       | 39 ++++++++++++++++++---
  drivers/storage/bcm2835-sdhostd/src/host.rs | 20 +++++++++--
  drivers/storage/bcm2835-sdhostd/src/main.rs | 19 ++++++++--
- 5 files changed, 83 insertions(+), 10 deletions(-)
+ 4 files changed, 82 insertions(+), 10 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 7352bfd..9e5d03b 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -1361,6 +1361,7 @@ dependencies = [
-  "anyhow",
-  "common",
-  "daemon",
-+ "fdt 0.2.0-alpha1",
-  "libredox",
-  "log",
-  "orbclient",
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
-index 70ce25a..0777aba 100644
+index 70ce25ad..0777aba4 100644
 --- a/drivers/net/bcm2835-sdiod/src/host.rs
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
 @@ -90,7 +90,13 @@ pub struct Host {
@@ -76,7 +64,7 @@ index 70ce25a..0777aba 100644
          spin(Duration::from_nanos(4_000_000_000 / self.sd_clock.max(1) as u64 + 1000));
      }
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 7dd4041..e0e2f0c 100644
+index 7dd4041c..e0e2f0c9 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -292,7 +292,7 @@ impl Hw {
@@ -184,7 +172,7 @@ index 7dd4041..e0e2f0c 100644
      }
  
 diff --git a/drivers/storage/bcm2835-sdhostd/src/host.rs b/drivers/storage/bcm2835-sdhostd/src/host.rs
-index 1b5b27d..2ec5fe9 100644
+index 1b5b27d8..2ec5fe98 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/host.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/host.rs
 @@ -215,12 +215,20 @@ impl Stats {
@@ -230,7 +218,7 @@ index 1b5b27d..2ec5fe9 100644
      }
  
 diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
-index 7725b89..1e0ad7e 100644
+index 7725b894..1e0ad7e9 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/main.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
 @@ -133,6 +133,9 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
@@ -283,5 +271,5 @@ index 7725b89..1e0ad7e 100644
      // GPFSELn holds the function of GPIO 10n..10n+9, three bits each.
      let function = |pin: usize| read(pin / 10 * 4) >> (pin % 10 * 3) & 7;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
