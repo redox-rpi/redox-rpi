@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: main after v0.8.0 (2026-12-09), 119 experiments.
+State: v0.9.0 (2026-12-13), 124 experiments.
 
 ## Legend
 
@@ -48,11 +48,11 @@ block of its own instead, as `quiet-boot` and `wifi` (#937) do.
 [`config/test-experiments.conf`](../config/test-experiments.conf);
 `--release` leaves it out or refuses it.
 
-## In the release v0.8.0
+## In the release v0.9.0
 
-The ten release options (`--release v0.8.0 --experiment ...`, see
-[releases/v0.8.0-checklist.md](releases/v0.8.0-checklist.md)), in build
-order:
+The twelve release options (`--release v0.9.0 --experiment ...`, see
+[releases/v0.9.0-checklist.md](releases/v0.9.0-checklist.md)), in build
+order; v0.8.0 had the first ten:
 
 | Experiment | Type | Needs | What it adds |
 |---|---|---|---|
@@ -66,6 +66,8 @@ order:
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | – | nothing any more: part of `sound`, kept as option |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
+| [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
+| [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg |
 
 A card built with `--release-netboot` and none of these has the text
 console, Ethernet, `ssh` and `pkg`, but no display driver, desktop, sound,
