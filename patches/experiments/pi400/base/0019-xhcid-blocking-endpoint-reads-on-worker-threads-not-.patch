@@ -1,4 +1,4 @@
-From 9d679828aacd3d34208bc4124e4298b5a6b0b4d3 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 16:18:39 +0000
 Subject: [PATCH] xhcid: blocking endpoint reads on worker threads, not in the
@@ -182,10 +182,10 @@ index a4e11686..ef3bce08 100644
  
  /// How the registers behind BAR0 are mapped: as device memory on aarch64,
 diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
-index 9bbe847d..77e03036 100644
+index 67ed0ab3..f2f96430 100644
 --- a/drivers/usb/xhcid/src/xhci/scheme.rs
 +++ b/drivers/usb/xhcid/src/xhci/scheme.rs
-@@ -2197,6 +2197,21 @@ impl<const N: usize> Xhci<N> {
+@@ -422,6 +422,21 @@ impl<const N: usize> Xhci<N> {
      }
  }
  
@@ -207,7 +207,7 @@ index 9bbe847d..77e03036 100644
  impl<const N: usize> SchemeSync for &Xhci<N> {
      fn scheme_root(&mut self) -> Result<usize> {
          let fd = self.next_handle.fetch_add(1, atomic::Ordering::Relaxed);
-@@ -2327,6 +2342,13 @@ impl<const N: usize> SchemeSync for &Xhci<N> {
+@@ -552,6 +567,13 @@ impl<const N: usize> SchemeSync for &Xhci<N> {
              buf.as_ptr(),
              buf.len()
          );
@@ -222,5 +222,5 @@ index 9bbe847d..77e03036 100644
              Handle::TopLevel(ref src_buf)
              | Handle::Port(_, ref src_buf)
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

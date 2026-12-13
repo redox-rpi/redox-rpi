@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 63 insertions(+)
 
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 9c8e226b..a6cf87fc 100644
+index 6125094e..5940fce0 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
 @@ -33,6 +33,7 @@ const SO_RCVBUF: usize = 8;
@@ -24,11 +24,10 @@ index 9c8e226b..a6cf87fc 100644
  const IP_ADD_MEMBERSHIP: usize = 35;
  const IP_DROP_MEMBERSHIP: usize = 36;
  
-@@ -281,6 +282,16 @@ where
-         // Return Err for default implementation
+@@ -282,6 +283,16 @@ where
          Err(SyscallError::new(syscall::ENOPROTOOPT))
      }
-+
+ 
 +    /// Reads an option of level IPPROTO_TCP; only TCP sockets have them.
 +    fn get_tcp_opt(&self, _name: usize, _buf: &mut [u8]) -> SyscallResult<usize> {
 +        Err(SyscallError::new(syscall::ENOPROTOOPT))
@@ -38,10 +37,11 @@ index 9c8e226b..a6cf87fc 100644
 +    fn set_tcp_opt(&mut self, _name: usize, _buf: &[u8]) -> SyscallResult<usize> {
 +        Err(SyscallError::new(syscall::ENOPROTOOPT))
 +    }
- }
- 
- pub enum Handle<SocketT>
-@@ -550,6 +561,28 @@ where
++
+     #[expect(
+         unused_variables,
+         reason = "Only UDP needs to verify the path before duplicating in case of accept on a null socket"
+@@ -558,6 +569,28 @@ where
              SocketCall::SetSockOpt if metadata.get(2) == Some(&IPPROTO_IP) => {
                  self.set_ip_option(metadata[1] as usize, payload)
              }
@@ -71,7 +71,7 @@ index 9c8e226b..a6cf87fc 100644
                  // currently not used
                  // self.handle_setsockopt(id, metadata[1] as i32, &payload)
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index 6e51975a..bc490db5 100644
+index 479cb97f..9e7556f0 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -16,6 +16,9 @@ const SO_RCVBUF: usize = 8;
@@ -117,5 +117,5 @@ index 6e51975a..bc490db5 100644
 +    }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -25,6 +25,10 @@ On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
 composite its screen on the GPU into vc4d's buffers.
 
+On the Pi 3 family the V3D 2.1 renders too: `v3d21d`, Mesa's `vc4`
+driver (OpenGL ES 2.0) and Orbital compositing on the GPU, described in
+[graphics-pi3-gpu.md](graphics-pi3-gpu.md).
+
 ### Modes and monitors
 
 - **The firmware chooses the mode at power-on** from the monitor's EDID and
@@ -124,7 +128,7 @@ From the firmware's framebuffer to the GPU. "Before" is the estimate of
 | 2a | DMA blits: the copy to the screen by the DMA controller | 2–4 weeks | experiment `rpi-fb` |
 | – | Desktop: Orbital, keyboard, mouse, terminal, apps | – | experiments `orbital`, `orbital-apps`, `desktop` |
 | 2b | Own display driver `vc4d`: HVS planes and cursor, flips on the vertical blank, EDID over DDC, mode registers ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)) | 2–3 months | experiment `vc4d`, on HVS4 and HVS5 |
-| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: no code |
+| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: [graphics-pi3-gpu.md](graphics-pi3-gpu.md) |
 
 Steps 1 and 2a went fast because Redox had a template for every part and
 the firmware does the HDMI work (see Effort below).

@@ -1,7 +1,7 @@
-From 570a6cfe97ab1e0ea6827ba4ce841a79681c0543 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 24 Oct 2026 19:14:41 +0200
-Subject: [PATCH 1/2] aarch64: start secondary CPUs on the Raspberry Pi 3
+Subject: [PATCH] aarch64: start secondary CPUs on the Raspberry Pi 3
 
 The Raspberry Pi firmware parks secondary cores in a spin-table loop and
 the BCM2836 local interrupt controller has no GIC, so SMP needs:
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 261 insertions(+), 79 deletions(-)
 
 diff --git a/src/arch/aarch64/device/cpu/boot.rs b/src/arch/aarch64/device/cpu/boot.rs
-index edaebb5..d8c25b2 100644
+index becbb31c..05b22f45 100644
 --- a/src/arch/aarch64/device/cpu/boot.rs
 +++ b/src/arch/aarch64/device/cpu/boot.rs
 @@ -65,7 +65,10 @@ struct BootArgs {
@@ -222,7 +222,7 @@ index edaebb5..d8c25b2 100644
      let Some(args) = (unsafe { args_ptr.as_ref() }) else {
          park();
 diff --git a/src/arch/aarch64/device/cpu/mod.rs b/src/arch/aarch64/device/cpu/mod.rs
-index d8a5f0c..aed7462 100644
+index d8a5f0c1..aed74626 100644
 --- a/src/arch/aarch64/device/cpu/mod.rs
 +++ b/src/arch/aarch64/device/cpu/mod.rs
 @@ -174,13 +174,13 @@ impl CpuInfo {
@@ -243,7 +243,7 @@ index d8a5f0c..aed7462 100644
      }
      writeln!(w, "MIDR_EL1: 0x{:08x}", cpuinfo.midr)?;
 diff --git a/src/arch/aarch64/device/cpu/topology.rs b/src/arch/aarch64/device/cpu/topology.rs
-index 92e230e..977e163 100644
+index 92e230ed..977e163a 100644
 --- a/src/arch/aarch64/device/cpu/topology.rs
 +++ b/src/arch/aarch64/device/cpu/topology.rs
 @@ -48,6 +48,9 @@ struct CpuTopology {
@@ -327,7 +327,7 @@ index 92e230e..977e163 100644
  
  #[cfg(test)]
 diff --git a/src/arch/aarch64/device/irqchip/irq_bcm2836.rs b/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
-index 7fa8c9b..0a10357 100644
+index 7fa8c9bf..0a10357b 100644
 --- a/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
 +++ b/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
 @@ -11,10 +11,10 @@ use crate::{
@@ -546,7 +546,7 @@ index 7fa8c9b..0a10357 100644
      }
      fn irq_xlate(&self, irq_data: IrqCell) -> Result<usize> {
 diff --git a/src/arch/aarch64/device/irqchip/mod.rs b/src/arch/aarch64/device/irqchip/mod.rs
-index 0148906..b628252 100644
+index 01489060..b6282520 100644
 --- a/src/arch/aarch64/device/irqchip/mod.rs
 +++ b/src/arch/aarch64/device/irqchip/mod.rs
 @@ -45,28 +45,45 @@ pub(crate) fn ic_for_chip(fdt: &Fdt, node: &FdtNode) -> Option<usize> {

@@ -1,10 +1,11 @@
-From 4f2744567c6717936bb04c207508f034847e501c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 6 Dec 2026 14:20:46 +0000
-Subject: [PATCH 202/204] dhcpd: reload /etc/net/config.toml through the scheme
- dhcpd (redox-rpi #956)
+Subject: [PATCH] dhcpd: reload /etc/net/config.toml through the scheme dhcpd
+ (redox-rpi #956)
 
 net-setup opens /scheme/dhcpd/reload after it changed the file: dhcpd reads it again, drops address and routes of every interface whose setting changed and starts the new setting as at boot. /scheme/dhcpd/status gives the status lines. With a file dhcpd now stays even when it starts nothing, so a reload can start something later; without a file it still exits.
+
 ---
  dhcpd/Cargo.toml  |   4 ++
  dhcpd/src/ctl.rs  | 164 ++++++++++++++++++++++++++++++++++++++++++++++
@@ -13,7 +14,7 @@ net-setup opens /scheme/dhcpd/reload after it changed the file: dhcpd reads it a
  create mode 100644 dhcpd/src/ctl.rs
 
 diff --git a/dhcpd/Cargo.toml b/dhcpd/Cargo.toml
-index fac0fe3..37aa503 100644
+index fac0fe30..37aa503d 100644
 --- a/dhcpd/Cargo.toml
 +++ b/dhcpd/Cargo.toml
 @@ -13,6 +13,10 @@ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
@@ -29,7 +30,7 @@ index fac0fe3..37aa503 100644
  workspace = true
 diff --git a/dhcpd/src/ctl.rs b/dhcpd/src/ctl.rs
 new file mode 100644
-index 0000000..17fca3b
+index 00000000..17fca3b0
 --- /dev/null
 +++ b/dhcpd/src/ctl.rs
 @@ -0,0 +1,164 @@
@@ -198,7 +199,7 @@ index 0000000..17fca3b
 +    }
 +}
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 08ef7df..928aec2 100644
+index 08ef7df8..928aec21 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -8,6 +8,8 @@ use std::{env, process, thread, time};
@@ -461,5 +462,5 @@ index 08ef7df..928aec2 100644
      fn static_test() {
          use super::{parse_start, Lease, Start};
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
