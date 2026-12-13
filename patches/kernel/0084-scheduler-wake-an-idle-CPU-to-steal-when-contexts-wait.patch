@@ -1,4 +1,4 @@
-From e1c91a9d2307c053fcedadc82b6bd4841f803424 Mon Sep 17 00:00:00 2001
+From 05e1ecece3ef9e04f35ae37faa74a5003ddabeb2 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 13 Dec 2026 14:59:11 +0000
 Subject: [PATCH] scheduler: wake an idle CPU to steal when contexts wait in a
@@ -12,18 +12,31 @@ switch. On a Raspberry Pi 3B+ with eight 1 ms sleepers and a login
 starting, sleepers waited 19-31 ms with three CPUs idle.
 
 Mark a CPU as halted in its idle loop. After a switch that leaves contexts
-waiting in its queue, a CPU wakes one halted CPU with the wakeup IPI, and an
-idle CPU tries to steal on every switch.
+waiting in its queue, a CPU wakes one halted CPU with the wakeup IPI, once
+its run queue is unlocked (a CPU woken while it is locked steals nothing),
+and an idle CPU tries to steal on every switch.
 ---
- src/context/switch.rs | 38 +++++++++++++++++++++++++++++++++++++-
+ src/context/switch.rs | 49 ++++++++++++++++++++++++++++++++++++++++++-
  src/startup/mod.rs    |  6 ++++++
- 2 files changed, 43 insertions(+), 1 deletion(-)
+ 2 files changed, 54 insertions(+), 1 deletion(-)
 
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 6b0b62d..1422b21 100644
+index 6b0b62d..ff0896d 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -775,7 +775,9 @@ fn select_next_context(
+@@ -474,6 +474,11 @@ fn schedule(
+         NextContextResult::None => return ScheduleResult::AllContextsIdle,
+     };
+ 
++    // select_next_context has unlocked the run queue: an idle CPU can steal now.
++    if percpu.switch_internals.wake_idle_pending.replace(false) {
++        wake_idle_cpu(percpu.cpu_id);
++    }
++
+     *percpu.switch_internals.sched_ctxt.borrow_mut() = Some(Arc::clone(
+         ArcContextLockWriteGuard::rwlock(&next_sched_context),
+     ));
+@@ -775,7 +780,9 @@ fn select_next_context(
              .steal_counter
              .fetch_add(1, Ordering::Relaxed)
              % if is_idle && final_winner.is_none() {
@@ -34,21 +47,23 @@ index 6b0b62d..1422b21 100644
              } else {
                  STEAL_INTERVAL
              };
-@@ -1029,6 +1031,13 @@ fn select_next_context(
+@@ -1029,6 +1036,15 @@ fn select_next_context(
                  .stealable
                  .store(contexts_data.is_stealable(), Ordering::Relaxed);
  
 +            // Contexts are left waiting here while another CPU may be idle:
 +            // wake one so it steals them, instead of letting them wait until
-+            // the context chosen here blocks or uses up its slice.
++            // the context chosen here blocks or uses up its slice. The wakeup
++            // is sent once this run queue is unlocked, or the woken CPU finds
++            // it locked and steals nothing.
 +            if !contexts_data.queue.is_empty() && !final_winner.is_none() {
-+                wake_idle_cpu(cpu_id);
++                percpu.switch_internals.wake_idle_pending.set(true);
 +            }
 +
              final_winner
          } else {
              percpu
-@@ -1057,6 +1066,29 @@ fn select_next_context(
+@@ -1057,6 +1073,29 @@ fn select_next_context(
      }
  }
  
@@ -78,21 +93,25 @@ index 6b0b62d..1422b21 100644
  /// try to switch back from current_ctxt to sched_ctxt
  fn try_direct_switch_back(
      percpu: &PercpuBlock,
-@@ -1398,6 +1430,9 @@ pub struct ContextSwitchPercpu {
+@@ -1398,6 +1437,12 @@ pub struct ContextSwitchPercpu {
      pub(crate) run_queue: SpinMutex<RunContextData>,
  
      pub(crate) stealable: AtomicBool,
 +    /// Set while this CPU waits for an interrupt with nothing to run, so a
 +    /// busy CPU can wake it to steal (see `wake_idle_cpu`).
 +    pub(crate) halted: AtomicBool,
++    /// Contexts were left waiting in this CPU's run queue: wake an idle CPU
++    /// once the queue is unlocked.
++    wake_idle_pending: Cell<bool>,
      pub(crate) queue_len: AtomicUsize,
      pub(crate) total_weight: AtomicU64,
      pub(crate) steal_counter: AtomicUsize,
-@@ -1420,6 +1455,7 @@ impl ContextSwitchPercpu {
+@@ -1420,6 +1465,8 @@ impl ContextSwitchPercpu {
              tmp_steal: RefCell::new(Vec::new()),
              run_queue: SpinMutex::new(RunContextData::new()),
              stealable: AtomicBool::new(false),
 +            halted: AtomicBool::new(false),
++            wake_idle_pending: Cell::new(false),
              queue_len: AtomicUsize::new(0),
              total_weight: AtomicU64::new(0),
              steal_counter: AtomicUsize::new(0),
