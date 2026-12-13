@@ -1,7 +1,7 @@
-From b9972381bf48282c892acc8b7b19ae666c56a61f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 25 Oct 2026 20:21:44 +0100
-Subject: [PATCH 02/16] dwc2d: enumerate devices behind hubs
+Subject: [PATCH] dwc2d: enumerate devices behind hubs
 
 Powers and resets hub ports and enumerates the devices behind them,
 recursively. Full and low speed devices behind a high-speed hub still
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
 new file mode 100644
-index 0000000..21db27f
+index 00000000..21db27fe
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -0,0 +1,220 @@
@@ -241,7 +241,7 @@ index 0000000..21db27f
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6fe954b..eb48507 100644
+index 6fe954b0..eb485071 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -2,18 +2,19 @@

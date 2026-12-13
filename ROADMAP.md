@@ -1,6 +1,6 @@
 # Roadmap: Redox OS (server) on the Raspberry Pi Zero 2 W
 
-> **Current state (2026-12-05):** [v0.8.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0)
+> **Current state (2026-12-13):** [v0.9.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.9.0)
 > runs on a real Pi 3B+ and a Zero 2 W, from an SD card that starts
 > without U-Boot, or over the network, with an optional desktop (beta)
 > with a game, a C compiler on the Pi (TinyCC, beta), sound over HDMI,
@@ -48,7 +48,15 @@ The main hurdles:
 
 ---
 
-## Last release: v0.8.0
+## Last release: v0.9.0
+
+v0.9.0 was released Sunday 2026-12-13
+([release](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.9.0),
+[notes](docs/releases/v0.9.0.md)): Wi-Fi and addresses change without a
+reboot, `net-setup` picks the network from a scan, IPv6, the keyboard
+layout from `cmdline.txt` (US by default), Ethernet on the Pi 3 Model B
+(beta), no more silent failures after many logins, and our own packages
+from a GitHub release. A quick v0.9.1 follows for `pkg update` (#1135).
 
 v0.8.0 was released Saturday 2026-12-05
 ([release](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0),
