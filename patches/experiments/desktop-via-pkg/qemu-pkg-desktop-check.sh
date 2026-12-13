@@ -60,6 +60,7 @@ m = socket.socket(socket.AF_UNIX); m.connect(sys.argv[1])
 m.sendall(f"screendump {sys.argv[2]}\n".encode()); time.sleep(3)
 PY
 ) &
+helper=$!
 
 "$ROOT/scripts/qemu-raspi3b.sh" --direct "$ROOT/build/fw-direct" --image "$copy" --usb-net \
     --timeout 3000 --monitor "$mon" \
@@ -82,7 +83,9 @@ PY
     --run "grep -E '^(chunks|loud_chunks)' $H/stats" \
     --run "sleep 10" > "$work/qemu.out" 2>&1
 echo "qemu status $?"
-wait
+# The helper may still wait for a line that never came: stop it.
+pkill -P "$helper" 2>/dev/null
+kill "$helper" 2>/dev/null
 
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g')"
 fail=0
