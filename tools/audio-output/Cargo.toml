@@ -1,0 +1,8 @@
+[package]
+name = "audio-output"
+description = "Show and switch the sound output of the Raspberry Pi: headphone jack or HDMI"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]

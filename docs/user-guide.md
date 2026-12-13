@@ -232,8 +232,8 @@ examples and what to watch out for: [time.md](time.md#timers-running-commands-at
 
 `mqtt-pub` and `mqtt-sub` send and receive MQTT messages, and
 `ha-bridge` shows the Pi's temperature, clock, memory and uptime in Home
-Assistant ([#49](https://github.com/redox-rpi/redox-rpi/issues/49), planned
-for v0.8.0, not in the stable image yet). How to set them up:
+Assistant (branch `mqtt`, not on the release card; its state is in
+[#49](https://github.com/redox-rpi/redox-rpi/issues/49)). How to set them up:
 [smarthome.md](smarthome.md).
 
 ## Installing programs (`pkg`)
@@ -287,6 +287,7 @@ echo off > /scheme/data/startup-sound      # network or direct boot
 volume                                     # the volume, 0 to 100 (default 50)
 volume 70                                  # set it; also +10, -10, mute
 tone -s 2 > /scheme/audio                  # a test tone
+sound-test                                 # a few test tones, then the driver's counters
 ```
 
 Images built without sound (headless lab cards) have no audio services,

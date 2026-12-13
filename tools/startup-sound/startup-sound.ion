@@ -12,6 +12,8 @@ if test -f /usr/lib/init.d/60_data.service
     end
 end
 volume restore
+# The kept jack/HDMI choice (#617), before the chime asks which output plays.
+audio-output restore
 let state = on
 if test -f $file
     let state = $(cat $file)

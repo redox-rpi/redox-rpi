@@ -9,7 +9,7 @@ as without it. Logged in on the console, as any user:
 
 prints what the desktop is, how to get back and its main limits
 (`/usr/share/desktop/info.txt`, see Beta limits below) and starts
-Orbital on VT 3 for that user, with no second login
+Orbital on a new VT for that user, with no second login
 ([#805](https://github.com/redox-rpi/redox-rpi/issues/805)):
 
 - Orbital needs root, so a user's `desktop` runs itself again through
@@ -21,17 +21,31 @@ Orbital on VT 3 for that user, with no second login
   `desktop-session` as the user;
 - `desktop-session` starts the launcher, then the same text in a window
   (`desktop-welcome` in orbterm), since the console cannot be seen from the
-  desktop.
+  desktop;
+- inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
+  never reuses one. Orbital (`recipes/gui/orbital/0002`) asks inputd for
+  the VT it got, switches there and writes the number to `/tmp/desktop.vt`
+  (`ORBITAL_VT_FILE`); `desktop` prints it and switches there when Orbital
+  already runs (Test 855: a second `desktop`
+  after Exit opened on VT 4 while the display stayed on the console).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
 
 - **Super+F2**: back to the text console (Orbital keeps running);
-- **Super+F3**: to the desktop again (or run `desktop` again);
-- **Quit desktop** in the launcher: ends the desktop's programs and the
-  launcher (`desktop-quit`). The session ends, Orbital ends with it
-  (`ORBITAL_EXIT_WITH_SESSION`), and inputd gives the display back to the
-  console, where the shell that ran `desktop` is still open.
+- **`desktop`** on the console, or Super+F*n* with the VT number it
+  printed: to the desktop again;
+- **Exit** in the launcher's menu (upstream calls it Logout; the session
+  sets `LAUNCHER_EXIT_LABEL=Exit`, orbutils patch 0004 in experiment
+  `orbital`, #943): the launcher ends, and `desktop-session` runs
+  `desktop-quit`: it ends the desktop's other programs. The session
+  ends, and Orbital ends with it (`ORBITAL_EXIT_WITH_SESSION`); inputd
+  then switches back to the VT that was active before the desktop (base
+  patch 0179, #974), the console where the shell that ran `desktop` is
+  still open. `desktop-quit` runs as the user, who may not switch VTs
+  with `inputd -A`. There is no separate
+  "Quit desktop" entry any more; `desktop-quit` typed in a terminal does
+  the same.
 
 Orbital's log goes to `/tmp/desktop.log`. After each login on the console
 `/etc/motd` points to it: "Type `desktop` to start the graphical desktop
@@ -66,6 +80,40 @@ Build it after the experiments it configures:
 
 `app-log` (app stderr and exit status on serial) stays a test experiment.
 
+## As a package: rpi-desktop (#1019)
+
+The desktop is one package, `rpi-desktop` (`tools/rpi-desktop/`). It
+holds the `desktop` command and its scripts (`desktop-quit`,
+`desktop-session`, `desktop-welcome`), `/usr/share/desktop/info.txt`
+and the `cosmic-term` link to orbterm. `/etc/motd` stays with the experiment: userutils ships that
+file, and a second package owning it would be a pkg file conflict. It depends on Orbital, orbdata, orbterm,
+orbutils and desktop-runas: a minimal desktop. Apps are optional
+packages that each user adds:
+- `rpi-games` (`tools/rpi-games/`): Sopwith, Ri-li, their SDL libraries and
+  their launcher entries. Ri-li alone is about 135 MB.
+- COSMIC Files: `cosmic-files cosmic-icons hicolor-icon-theme`.
+
+Experiment `orbital-apps` still puts these apps into the image. This experiment puts the package into the image. On
+a card built with `rpi-fb` and `pkg-repo` but without the desktop
+experiments, the same comes later with
+
+    pkg install rpi-desktop
+    desktop
+
+and apps, if wanted, with for example `pkg install rpi-games`.
+
+The light desktop's `orbital.toml` and the no-op `background` are part of
+orbdata and orbutils (experiment `orbital`), so no two packages own the
+same file. Only the image files stay in `config.toml` here: no Orbital at
+boot (`20_orbital` empty) and the switch to the console
+(`30_console_switch`).
+
+The packages are published together, from one build, so that the
+dependencies match the card's relibc:
+`scripts/publish-pkg-repo.sh --closure rpi-desktop`, then the same with
+`--closure` for each optional package (`rpi-games`, `cosmic-files`, and
+`cosmic-icons` and `hicolor-icon-theme` by name).
+
 ## Size
 
 The SD card image stays 1054 MiB (the partition size is fixed), but it
@@ -87,7 +135,7 @@ Most of it is the COSMIC editor and files apps and their icons and fonts.
   software.
 - No browser and no cosmic-term (orbterm is the terminal, Super+T).
 - One resolution: the firmware's mode at power-on. No HDMI hotplug.
-- Quit desktop in the launcher ends Orbital and frees its memory (#805).
+- Exit in the launcher's menu ends Orbital and frees its memory (#805).
 
 ## Results
 

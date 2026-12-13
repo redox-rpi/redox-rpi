@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # QEMU check for sound in SDL games (#335): Sopwith on the desktop plays its
 # title tune through SDL2's Redox audio driver, audiod and
-# bcm2835-pwmaudiod (which plays to the clock in QEMU). Needs an image with
+# bcm2835-audiohwd (which plays to the clock in QEMU). Needs an image with
 # the desktop experiments:
 #   scripts/build-image.sh --experiment timesync --experiment rpi-fb \
 #     --experiment orbital --experiment orbital-apps \

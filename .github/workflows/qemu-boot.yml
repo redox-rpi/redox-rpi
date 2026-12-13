@@ -100,7 +100,7 @@ jobs:
           scripts/build-image.sh --recipes-only
           for exp in patches/experiments/*/; do
             # With the experiments it needs first (its needs file), as an
-            # image would be built (hdmi-audio needs sound, #841).
+            # image would be built (#841).
             args=()
             for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
             scripts/build-image.sh --recipes-only --no-test-experiments \

@@ -1,4 +1,4 @@
-From 9460da217953f086cf53322a35794866d10b6b63 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 00:25:09 +0000
 Subject: [PATCH] ioctl: PRIME_FD_TO_HANDLE of another driver's buffer sends
@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 30 insertions(+), 7 deletions(-)
 
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 237c4a32..8512c5c4 100644
+index 0b22a3de..dab2a57f 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
-@@ -185,7 +185,7 @@ pub fn sys_call_ro<T: Call>(
+@@ -206,7 +206,7 @@ pub fn sys_call_ro<T: Call>(
              fd.raw_call(
                  payload.as_mut_ptr(),
                  payload.len(),
@@ -36,7 +36,7 @@ index 237c4a32..8512c5c4 100644
                  metadata,
              )
          };
-@@ -236,7 +236,7 @@ pub fn sys_call_ro<T: Call>(
+@@ -260,7 +260,7 @@ pub fn sys_call_ro<T: Call>(
          fd.raw_call(
              payload.as_mut_ptr(),
              payload.len(),
@@ -45,7 +45,7 @@ index 237c4a32..8512c5c4 100644
              metadata,
          )
      };
-@@ -263,7 +263,7 @@ pub fn sys_call_wo<T: Call>(
+@@ -289,7 +289,7 @@ pub fn sys_call_wo<T: Call>(
              fd.raw_call(
                  payload.as_ptr(),
                  payload.len(),
@@ -54,7 +54,7 @@ index 237c4a32..8512c5c4 100644
                  metadata,
              )
          };
-@@ -284,7 +284,7 @@ pub fn sys_call_wo<T: Call>(
+@@ -310,7 +310,7 @@ pub fn sys_call_wo<T: Call>(
          fd.raw_call(
              payload.as_ptr(),
              payload.len(),
@@ -63,7 +63,7 @@ index 237c4a32..8512c5c4 100644
              metadata,
          )
      };
-@@ -308,7 +308,7 @@ pub fn sys_call_rw<T: Call>(
+@@ -336,7 +336,7 @@ pub fn sys_call_rw<T: Call>(
          fd.raw_call(
              payload.as_mut_ptr(),
              payload.len(),
@@ -73,10 +73,10 @@ index 237c4a32..8512c5c4 100644
          )
      }
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 39765b52..d9f305a1 100644
+index aa351b16..e5be7fcf 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
-@@ -106,12 +106,35 @@ impl Dev {
+@@ -107,12 +107,35 @@ impl Dev {
      unsafe fn prime_fd_to_handle(&self, mut buf: IoctlBuffer) -> Result<c_int> {
          let mut data = unsafe { buf.read::<drm_prime_handle>() }?;
          let metadata = [PRIME_FD_TO_HANDLE];
@@ -115,5 +115,5 @@ index 39765b52..d9f305a1 100644
          unsafe { buf.write(data) }?;
          Ok(0)
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
