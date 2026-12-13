@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # Nightly stable image for the lab Pi 400 (#939): build the stable image's
-# commit with config/stable-image-pi400.conf, boot it twice on the Pi 400 and
-# make it the Pi 400's stable image if both boots pass.
+# commit with config/stable-image-pi400.conf, boot it in QEMU's raspi4b, then
+# twice on the Pi 400, and make it the Pi 400's stable image if all pass.
 #
 # scripts/update-stable.sh runs it after the 3B+ image passed, in the same
 # clone and on the same commit; by hand:
 #
-#   scripts/update-stable-pi400.sh [--no-push]
+#   scripts/update-stable-pi400.sh [--no-push] [--no-pi]
+#   scripts/update-stable-pi400.sh [--no-push] --promote <build ID> --row <N>
 #
 #   --no-push   do not commit, push or open an issue; print what would be done
+#   --no-pi     build and check in QEMU only, keep the files in the backup
+#               directory and leave the Pi 400 alone: for a run by hand whose
+#               Pi boot is a row in the test queue (pi-tests queue.md)
+#   --promote   make an earlier --no-pi build the Pi 400's stable image after
+#               row <N> passed with it (steps 4 only)
 #
-# The Pi 400 has no network under Redox yet (no GENET driver) and no power
-# plug, so everything goes over its serial console: the log
+# The Pi 400 has no power plug, and the checks need no network (GENET works
+# since Test 1016, but the image is checked as the rows use it: over serial),
+# so everything goes over its serial console: the log
 # REDOX_PI400_SERIAL_LOG (default ~/redox-rpi/logs/serial-pi400.log, written
 # by the host's serial logger, the only reader of the port) and printf to
 # REDOX_PI400_SERIAL. If the Pi 400 hangs, only a person brings it back.
@@ -20,7 +27,10 @@
 #   1. Skip if REDOX_PI400_SERIAL is not set, or a row in the test queue is
 #      "on the Pi 400".
 #   2. Build; the image goes to /srv/tftp/backup-pi400-<build ID>/
-#      (harddrive.img.gz, manifest.toml).
+#      (harddrive.img.gz, manifest.toml). Boot it in QEMU's raspi4b
+#      (scripts/qemu-raspi4b.sh: kernel, interrupts, SMP, serial console up to
+#      the login, no PCIe or GENET there); a fail there leaves the Pi 400
+#      alone and opens or updates the issue below.
 #   3. Stage it in /srv/tftp/pi400/ (the files the Pi test agent stages; its
 #      *.325 files stay), reboot over the serial console (U-Boot prompt after
 #      a failed load: "boot", up to 3 times), and check two boots: login
@@ -52,12 +62,21 @@ SERIAL_LOG="${REDOX_PI400_SERIAL_LOG:-$HOME/redox-rpi/logs/serial-pi400.log}"
 BOOT_TIMEOUT=600
 
 push=1
+pi=1
+promote=
+row=
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-push) push=0; shift ;;
+        --no-pi) pi=0; shift ;;
+        --promote) promote="$2"; shift 2 ;;
+        --row) row="$2"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
+if [ -n "$promote" ] && [ -z "$row" ]; then
+    echo "--promote needs --row <N>, the pi-tests row that booted it" >&2; exit 1
+fi
 
 log() { echo "$(date -u +%H:%M:%S) pi400: $*"; }
 
@@ -72,28 +91,125 @@ github() {
         -H "Accept: application/vnd.github+json" "$@"
 }
 
-# 1. Is there a Pi 400, and is it free?
-if [ -z "${REDOX_PI400_SERIAL:-}" ]; then
-    log "REDOX_PI400_SERIAL not set in $lab_env_file, no Pi 400 image"
-    exit 0
-fi
-SERIAL_DEV="$REDOX_PI400_SERIAL"
-if [ ! -c "$SERIAL_DEV" ] || [ ! -r "$SERIAL_LOG" ]; then
-    log "no serial console ($SERIAL_DEV) or no serial log ($SERIAL_LOG), no Pi 400 image"
-    exit 0
-fi
-[ -d "$TESTS/.git" ] || git clone -q "https://github.com/redox-rpi/pi-tests" "$TESTS"
-if ! queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)"; then
-    log "cannot read the test queue, not touching the Pi 400"
-    exit 0
-fi
-if grep -q '^| .*\*\*on the Pi 400\*\*' <<< "$queue"; then
-    log "a test is on the Pi 400 (queue.md), not touching it"
+# Open the issue, or comment on it if it is open; with --no-push only print it.
+report_fail() {
+    local body=$1 number payload
+    if [ "$push" = 0 ]; then
+        log "--no-push: would open or update the issue \"$ISSUE_TITLE\":"
+        echo "$body"
+        return
+    fi
+    number="$(github "https://api.github.com/repos/$REPO/issues?state=open&per_page=100" |
+        python3 -c 'import json, sys; t = sys.argv[1]
+print(next((str(i["number"]) for i in json.load(sys.stdin) if i["title"] == t and "pull_request" not in i), ""))' "$ISSUE_TITLE")" || true
+    if [ -n "$number" ]; then
+        payload="$(python3 -c 'import json, sys; print(json.dumps({"body": sys.argv[1]}))' "$body")"
+        github -X POST "https://api.github.com/repos/$REPO/issues/$number/comments" -d "$payload" > /dev/null &&
+            log "commented on issue #$number" || true
+    else
+        payload="$(python3 -c 'import json, sys; print(json.dumps({"title": sys.argv[1], "body": sys.argv[2], "labels": ["topic:ci", "needs:pi"]}))' "$ISSUE_TITLE" "$body")"
+        github -X POST "https://api.github.com/repos/$REPO/issues" -d "$payload" > /dev/null &&
+            log "opened an issue: $ISSUE_TITLE" || true
+    fi
+}
+
+# 4. Make <backup dir> the stable image; lab.md block and report from the
+# file <output> (PASS/FAIL lines). Commits to pi-tests, pushes unless --no-push.
+promote_image() {
+    local backup=$1 output=$2 tested=$3 build_id date out
+    build_id="$(sed -n 's/^build_id = "\(.*\)"$/\1/p' "$backup/manifest.toml")"
+    ln -sfn "$(basename "$backup")" "$STABLE_LINK"
+    log "$build_id is the Pi 400's stable image"
+    date="$(date -u +%Y-%m-%d)"
+    [ -d "$TESTS/.git" ] || git clone -q "https://github.com/redox-rpi/pi-tests" "$TESTS"
+    git -C "$TESTS" fetch -q origin
+    git -C "$TESTS" checkout -q --detach origin/main
+    python3 - "$build_id" "$date" "$TESTS/lab.md" "$tested" <<'EOF'
+import re, sys
+build_id, date, path, tested = sys.argv[1:]
+text = open(path).read()
+block = (f"<!-- stable-image-pi400: written by scripts/update-stable-pi400.sh -->\n"
+         f"**Pi 400:** `{build_id}`, tested {date} {tested}\n"
+         f"([report](reports/stable-pi400-{date}.md)). The files are in\n"
+         f"`/srv/tftp/backup-pi400-{build_id}/`, and `/srv/tftp/stable-pi400` points\n"
+         f"to them. To restore: copy `harddrive.img.gz` and `manifest.toml` from\n"
+         f"there into `/srv/tftp/pi400/`, then reboot the Pi 400.\n"
+         f"<!-- /stable-image-pi400 -->")
+pat = r"<!-- stable-image-pi400.*?<!-- /stable-image-pi400 -->"
+if re.search(pat, text, flags=re.S):
+    text = re.sub(pat, lambda m: block, text, flags=re.S)
+else:
+    end = "<!-- /stable-image -->"
+    if end not in text:
+        sys.exit(f"no stable-image block in {path}")
+    text = text.replace(end, end + "\n\n" + block, 1)
+open(path, "w").write(text)
+EOF
+    out="$TESTS/reports/stable-pi400-$date.md"
+    {
+        [ -s "$out" ] && echo
+        echo "# Nightly Pi 400 stable image, $date"
+        echo
+        echo "\`$build_id\` (\`scripts/update-stable-pi400.sh\`, options \`${options[*]}\`), $tested:"
+        echo
+        sed 's/^/- /' "$output"
+    } >> "$out"
+    git -C "$TESTS" add lab.md "reports/stable-pi400-$date.md"
+    git -C "$TESTS" -c user.name="redox-rpi nightly" -c user.email="zehrer-xyz@users.noreply.github.com" \
+        commit -q -m "Nightly: $build_id is the Pi 400's stable image"
+    if [ "$push" = 1 ]; then
+        if git_push "$TESTS" ||
+            { git -C "$TESTS" fetch -q origin && git -C "$TESTS" rebase -q origin/main && git_push "$TESTS"; }; then
+            log "pushed the report to redox-rpi/pi-tests"
+        else
+            log "could not push the report; commit kept in $TESTS"
+        fi
+    else
+        log "--no-push: commit $(git -C "$TESTS" rev-parse --short HEAD) in $TESTS not pushed"
+        git -C "$TESTS" show --stat HEAD | cat
+    fi
+}
+
+mapfile -t options < <(grep -v '^#' config/stable-image-pi400.conf | tr -s ' \t' '\n' | grep -v '^$')
+
+# --promote: an earlier --no-pi build, after its pi-tests row passed.
+if [ -n "$promote" ]; then
+    backup="$TFTP/backup-pi400-$promote"
+    [ -f "$backup/manifest.toml" ] && [ -f "$backup/harddrive.img.gz" ] ||
+        { echo "no files in $backup (build with --no-pi first)" >&2; exit 1; }
+    (cd "$backup" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS in $backup do not match" >&2; exit 1; }
+    output="$(mktemp)"
+    trap 'rm -f "$output"' EXIT
+    [ -f "$backup/qemu.txt" ] && cat "$backup/qemu.txt" > "$output"
+    echo "PASS Pi 400 boots: pi-tests Test $row (reports/$row.md)" >> "$output"
+    promote_image "$backup" "$output" "in QEMU and on the Pi 400 by Test $row"
     exit 0
 fi
 
+# 1. Is there a Pi 400, and is it free?
+if [ "$pi" = 0 ]; then
+    log "--no-pi: build and QEMU only, the Pi 400 is not touched"
+elif [ -z "${REDOX_PI400_SERIAL:-}" ]; then
+    log "REDOX_PI400_SERIAL not set in $lab_env_file, no Pi 400 image"
+    exit 0
+else
+    SERIAL_DEV="$REDOX_PI400_SERIAL"
+    if [ ! -c "$SERIAL_DEV" ] || [ ! -r "$SERIAL_LOG" ]; then
+        log "no serial console ($SERIAL_DEV) or no serial log ($SERIAL_LOG), no Pi 400 image"
+        exit 0
+    fi
+    [ -d "$TESTS/.git" ] || git clone -q "https://github.com/redox-rpi/pi-tests" "$TESTS"
+    if ! queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)"; then
+        log "cannot read the test queue, not touching the Pi 400"
+        exit 0
+    fi
+    if grep -q '^| .*\*\*on the Pi 400\*\*' <<< "$queue"; then
+        log "a test is on the Pi 400 (queue.md), not touching it"
+        exit 0
+    fi
+fi
+
 # 2. Build.
-mapfile -t options < <(grep -v '^#' config/stable-image-pi400.conf | tr -s ' \t' '\n' | grep -v '^$')
 log "building with: ${options[*]}"
 if ! scripts/build-image.sh "${options[@]}"; then
     log "the build failed, the Pi 400 keeps its image"
@@ -107,6 +223,27 @@ gzip -c upstream/redox/build/aarch64/minimal/harddrive.img > "$backup/harddrive.
 cp "$manifest" "$backup/manifest.toml"
 (cd "$backup" && sha256sum harddrive.img.gz manifest.toml > SHA256SUMS)
 log "built $build_id, files in $backup"
+
+# QEMU's raspi4b before the real Pi 400 (#939).
+[ -f build/u-boot/u-boot.bin ] && [ -f build/u-boot/dtb/bcm2711-rpi-4-b.dtb ] || scripts/build-uboot.sh > /dev/null
+if scripts/qemu-raspi4b.sh --image upstream/redox/build/aarch64/minimal/harddrive.img --timeout 600 \
+        --expect "redox-rpi v.*$build_id" --expect "redox login:"; then
+    echo "PASS QEMU raspi4b: banner with $build_id and the login prompt" > "$backup/qemu.txt"
+    log "QEMU raspi4b: pass"
+else
+    log "QEMU raspi4b: fail, the Pi 400 keeps its image"
+    report_fail "Build \`$build_id\` (options \`${options[*]}\`) did not boot to the login prompt in QEMU's raspi4b on $(date -u +%Y-%m-%d); the lab Pi 400 was not touched.
+
+\`\`\`text
+$(tail -n 15 images/qemu-raspi4b.log 2>/dev/null | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | tr -d '\r' | cut -c1-200)
+\`\`\`"
+    exit 1
+fi
+if [ "$pi" = 0 ]; then
+    log "--no-pi: boot it on the Pi 400 through a pi-tests row (files in $backup), then"
+    log "  scripts/update-stable-pi400.sh --promote $build_id --row <N>"
+    exit 0
+fi
 
 # The files to go back to on a fail: the stable image, or what was staged.
 if [ -d "$STABLE_LINK" ]; then
@@ -237,54 +374,8 @@ sed 's/^/  /' "$output"
 
 # 4. Pass.
 if [ "$passed" = 1 ]; then
-    ln -sfn "$(basename "$backup")" "$STABLE_LINK"
-    log "$build_id is the Pi 400's stable image"
-    date="$(date -u +%Y-%m-%d)"
-    git -C "$TESTS" fetch -q origin
-    git -C "$TESTS" checkout -q --detach origin/main
-    python3 - "$build_id" "$date" "$TESTS/lab.md" <<'EOF'
-import re, sys
-build_id, date, path = sys.argv[1:]
-text = open(path).read()
-block = (f"<!-- stable-image-pi400: written by scripts/update-stable-pi400.sh -->\n"
-         f"**Pi 400:** `{build_id}`, tested {date} over the serial console, two boots\n"
-         f"([report](reports/stable-pi400-{date}.md)). The files are in\n"
-         f"`/srv/tftp/backup-pi400-{build_id}/`, and `/srv/tftp/stable-pi400` points\n"
-         f"to them. To restore: copy `harddrive.img.gz` and `manifest.toml` from\n"
-         f"there into `/srv/tftp/pi400/`, then reboot the Pi 400.\n"
-         f"<!-- /stable-image-pi400 -->")
-pat = r"<!-- stable-image-pi400.*?<!-- /stable-image-pi400 -->"
-if re.search(pat, text, flags=re.S):
-    text = re.sub(pat, lambda m: block, text, flags=re.S)
-else:
-    end = "<!-- /stable-image -->"
-    if end not in text:
-        sys.exit(f"no stable-image block in {path}")
-    text = text.replace(end, end + "\n\n" + block, 1)
-open(path, "w").write(text)
-EOF
-    out="$TESTS/reports/stable-pi400-$date.md"
-    {
-        [ -s "$out" ] && echo
-        echo "# Nightly Pi 400 stable image, $date"
-        echo
-        echo "\`$build_id\` (\`scripts/update-stable-pi400.sh\`, options \`${options[*]}\`), two boots over the serial console:"
-        echo
-        sed 's/^/- /' "$output"
-    } >> "$out"
-    git -C "$TESTS" add lab.md "reports/stable-pi400-$date.md"
-    git -C "$TESTS" -c user.name="redox-rpi nightly" -c user.email="zehrer-xyz@users.noreply.github.com" \
-        commit -q -m "Nightly: $build_id is the Pi 400's stable image"
-    if [ "$push" = 1 ]; then
-        if git_push "$TESTS" ||
-            { git -C "$TESTS" fetch -q origin && git -C "$TESTS" rebase -q origin/main && git_push "$TESTS"; }; then
-            log "pushed the report to redox-rpi/pi-tests"
-        else
-            log "could not push the report; commit kept in $TESTS"
-        fi
-    else
-        log "--no-push: commit $(git -C "$TESTS" rev-parse --short HEAD) in $TESTS not pushed"
-    fi
+    cat "$backup/qemu.txt" "$output" > "$output.all" && mv "$output.all" "$output"
+    promote_image "$backup" "$output" "in QEMU and with two boots over the Pi 400's serial console"
     exit 0
 fi
 
@@ -300,21 +391,5 @@ $(grep -E '^(FAIL|PASS) ' "$output")
 \`\`\`
 
 Serial log: \`$SERIAL_LOG\` on the build host."
-if [ "$push" = 0 ]; then
-    log "--no-push: would open or update the issue \"$ISSUE_TITLE\":"
-    echo "$body"
-    exit 1
-fi
-number="$(github "https://api.github.com/repos/$REPO/issues?state=open&per_page=100" |
-    python3 -c 'import json, sys; t = sys.argv[1]
-print(next((str(i["number"]) for i in json.load(sys.stdin) if i["title"] == t and "pull_request" not in i), ""))' "$ISSUE_TITLE")" || true
-if [ -n "$number" ]; then
-    payload="$(python3 -c 'import json, sys; print(json.dumps({"body": sys.argv[1]}))' "$body")"
-    github -X POST "https://api.github.com/repos/$REPO/issues/$number/comments" -d "$payload" > /dev/null &&
-        log "commented on issue #$number" || true
-else
-    payload="$(python3 -c 'import json, sys; print(json.dumps({"title": sys.argv[1], "body": sys.argv[2], "labels": ["topic:ci", "needs:pi"]}))' "$ISSUE_TITLE" "$body")"
-    github -X POST "https://api.github.com/repos/$REPO/issues" -d "$payload" > /dev/null &&
-        log "opened an issue: $ISSUE_TITLE" || true
-fi
+report_fail "$body"
 exit 1

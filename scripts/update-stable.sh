@@ -40,7 +40,8 @@
 #   6. Fail: stage the previous stable image again, reset the Pi, and open or
 #      update the issue "Nightly: main fails on the Pi".
 #   After 5: scripts/update-stable-pi400.sh builds the same commit for the
-#   lab Pi 400, boots it twice over its serial console and makes it the
+#   lab Pi 400, boots it in QEMU's raspi4b, then twice over its serial
+#   console, and makes it the
 #   Pi 400's stable image (/srv/tftp/stable-pi400) if it passes (#939).
 #   After 1 (nothing new) or 5: start redox-visit.service, the images in
 #   config/visit-images.conf (scripts/build-visit-images.sh).
