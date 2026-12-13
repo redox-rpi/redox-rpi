@@ -106,6 +106,15 @@ if [ -n "$image" ]; then
     "$redoxfs_file" "$image" get /etc/pkg/packages.toml "$work/image-packages.toml" >/dev/null
     mapfile -t image_packages < <(sed -n 's/^\[installed\."\{0,1\}\([^]"]*\)"\{0,1\}\]$/\1/p' "$work/image-packages.toml")
     [ ${#image_packages[@]} -gt 0 ] || { echo "no installed packages in $image" >&2; exit 1; }
+    # devshd is never published (see above): a lab image that has it gets
+    # its other packages published and checked, with a note.
+    for i in "${!image_packages[@]}"; do
+        if [ "${image_packages[$i]}" = devshd ]; then
+            echo "devshd is on the image, but never published: left out of the image check" >&2
+            unset 'image_packages[i]'
+        fi
+    done
+    image_packages=("${image_packages[@]}")
     packages+=("${image_packages[@]}")
 fi
 # Where the packages and repo.toml go.

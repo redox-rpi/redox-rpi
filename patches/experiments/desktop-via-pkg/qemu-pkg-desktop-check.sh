@@ -93,8 +93,9 @@ check() { if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi;
 update="$(sed -n '/^UPDATE-START/,/^UPDATE-END/p' <<< "$out")"
 ! grep -aq "Packages to update\|error:" <<< "$update"
 check "pkg update on the new card replaces nothing" $?
-grep -aq "No such file" <<< "$(sed -n '/BEFORE-END/q;p' <<< "$out" | tail -5)"
-check "the card has no desktop before the install" $?
+before="$(sed -n '/^UPDATE-END/,/^BEFORE-END/p' <<< "$out")"
+grep -aq "/usr/bin/orbital.*No such file" <<< "$before" && grep -aq "/usr/bin/desktop.*No such file" <<< "$before"
+check "the card has neither orbital nor desktop before the install" $?
 grep -aq "^INSTALL-STATUS 0" <<< "$out"
 check "pkg install rpi-desktop rpi-games" $?
 after="$(sed -n '/^INSTALL-STATUS/,/^AFTER-END/p' <<< "$out")"
