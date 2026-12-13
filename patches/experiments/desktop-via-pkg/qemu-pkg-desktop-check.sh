@@ -35,7 +35,7 @@ sleep 1
     # The desktop starts for the user logged in on the console (#814): log
     # in as root there, then close the desktop's welcome terminal.
     for _ in $(seq 1500); do
-        tr -d "\r" < "$log" 2>/dev/null | grep -aq "^LOGIN-NOW" && break
+        cat "$log" 2>/dev/null | tr -d "\r" | grep -aq "^LOGIN-NOW" && break
         sleep 1
     done
     python3 - "$mon" <<'PY'
@@ -48,12 +48,12 @@ keys(["r", "o", "o", "t", "ret"]); time.sleep(2)
 keys(list("password") + ["ret"]); time.sleep(4)
 PY
     for _ in $(seq 400); do
-        tr -d "\r" < "$log" 2>/dev/null | grep -aq "^CLOSE-WELCOME" && break
+        cat "$log" 2>/dev/null | tr -d "\r" | grep -aq "^CLOSE-WELCOME" && break
         sleep 1
     done
     sleep 5
     python3 -c 'import socket,sys; m=socket.socket(socket.AF_UNIX); m.connect(sys.argv[1]); m.sendall(b"sendkey ret\n")' "$mon"
-    for _ in $(seq 400); do [ "$(tr -d '\r' < "$log" 2>/dev/null | grep -ac "^loud_chunks")" -ge 2 ] && break; sleep 1; done
+    for _ in $(seq 400); do [ "$(cat "$log" 2>/dev/null | tr -d '\r' | grep -ac "^loud_chunks")" -ge 2 ] && break; sleep 1; done
     python3 - "$mon" "$ROOT/images/pkg-desktop.ppm" <<'PY'
 import socket, sys, time
 m = socket.socket(socket.AF_UNIX); m.connect(sys.argv[1])
@@ -101,7 +101,8 @@ check "pkg install rpi-desktop rpi-games" $?
 after="$(sed -n '/^INSTALL-STATUS/,/^AFTER-END/p' <<< "$out")"
 ! grep -aq "No such file" <<< "$after"
 check "orbital, desktop, sopwith and Ri_li installed" $?
-grep -ai "ri_li" <<< "$out" | grep -av "grep\|rili.log\|/usr/bin/Ri_li" | grep -aq .
+# A process row of ps: pid, ppid, ruid, ..., then the path.
+grep -aqE '^ *[0-9]+ +[0-9]+ +[0-9]+ .*/usr/bin/Ri_li *$' <<< "$out"
 check "Ri-li runs in the desktop" $?
 loud="$(grep -a "^loud_chunks" <<< "$out" | awk '{print $NF}')"
 first="$(sed -n 1p <<< "$loud")"; last="$(tail -1 <<< "$loud")"
