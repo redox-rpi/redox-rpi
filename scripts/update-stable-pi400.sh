@@ -231,7 +231,7 @@ log "built $build_id, files in $backup"
 qemu_out="$(mktemp)"
 rm -f images/qemu-raspi4b.log
 if scripts/qemu-raspi4b.sh --test --image "$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img" --timeout 600 \
-        --expect "redox-rpi v.*$build_id" --expect "redox login:" > "$qemu_out" 2>&1; then
+        --expect "redox-rpi $(sed 's/[.+]/\\&/g' <<< "$build_id")" --expect "redox login:" > "$qemu_out" 2>&1; then
     echo "PASS QEMU raspi4b: banner with $build_id and the login prompt ($(grep -o 'pass after [0-9]*s' "$qemu_out"))" > "$backup/qemu.txt"
     log "QEMU raspi4b: pass"
 else
@@ -334,7 +334,7 @@ reboot_pi400() {
 check_boot() {
     local n=$1 start text ok=1
     text="$(since "$boot_start")"
-    if grep -aq "redox-rpi v.*$build_id" <<< "$text"; then
+    if grep -a "redox-rpi " <<< "$text" | grep -aqF "$build_id"; then
         echo "PASS boot $n banner: $(grep -a 'redox-rpi v' <<< "$text" | tail -1 | cut -c1-120)"
     else
         echo "FAIL boot $n banner: $build_id not in the banner"; ok=0
