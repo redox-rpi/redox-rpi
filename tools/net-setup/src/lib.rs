@@ -171,6 +171,52 @@ pub fn check_wifi(ssid: &[u8], psk: &[u8]) -> Result<(), String> {
 /// The Wi-Fi driver's control scheme (bcm2835-sdiod, #942).
 pub const WIFI_SCAN: &str = "/scheme/wifi.wlan0/scan";
 pub const WIFI_STATUS: &str = "/scheme/wifi.wlan0/status";
+/// Opening it makes the driver read `[interface.wlan0]` again (#956).
+pub const WIFI_RELOAD: &str = "/scheme/wifi.wlan0/reload";
+/// dhcpd's control scheme (#956): `reload` reads the file again, `status`
+/// gives one line per interface.
+pub const DHCPD_RELOAD: &str = "/scheme/dhcpd/reload";
+pub const DHCPD_STATUS: &str = "/scheme/dhcpd/status";
+
+/// One `key=value` of the Wi-Fi driver's `status` file.
+pub fn status_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// dhcpd's status line for one interface, without the name: `bound …`,
+/// `fixed …`, `asking`, `no answer`, `no link`.
+pub fn dhcp_line<'a>(status: &'a str, iface: &str) -> Option<&'a str> {
+    status.lines().find_map(|l| l.strip_prefix(iface)?.strip_prefix(": "))
+}
+
+/// Whether a change has taken effect. `ipv4`: the interface's setting, or
+/// None when dhcpd is not there to ask. `wifi`: Some when the change
+/// switched Wi-Fi (wlan0) and the driver took the reload. `dhcp`: dhcpd's
+/// line for the interface; `driver`: the Wi-Fi driver's `status` file.
+pub fn settled(ipv4: Option<&str>, wifi: Option<bool>, dhcp: Option<&str>, driver: Option<&str>) -> bool {
+    let state = driver.and_then(|d| status_value(d, "state"));
+    match (wifi, state) {
+        (None, _) => {}
+        (Some(false), Some("off") | None) => {}
+        (Some(false), _) => return false,
+        // Joined: now the address. Waiting: no network name, nothing more
+        // happens. Off: the power-up failed (the error is in the file).
+        (Some(true), Some("joined")) => {}
+        (Some(true), Some("waiting" | "off") | None) => return true,
+        (Some(true), _) => return false,
+    }
+    match ipv4 {
+        None => true,
+        // Wi-Fi off: the lease is gone once dhcpd saw the link go down.
+        Some(_) if wifi == Some(false) => dhcp.is_none_or(|l| !l.starts_with("bound")),
+        Some("off") => dhcp.is_none(),
+        Some("static") => dhcp.is_some_and(|l| l.starts_with("fixed")),
+        // No link counts on a cable that is out, not while Wi-Fi comes up.
+        Some(_) => dhcp.is_some_and(|l| {
+            l.starts_with("bound") || l.starts_with("no answer") || (l == "no link" && wifi != Some(true))
+        }),
+    }
+}
 
 /// A network from the driver's scan list.
 #[derive(Debug, PartialEq)]

@@ -15,9 +15,11 @@ starts xhcid as on other machines.
 
 The register arithmetic and devicetree cell parsing are in
 brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
+
 ---
  drivers/hwd/src/main.rs                       |  15 +-
  drivers/pcid-spawner/src/main.rs              |   6 +
+ drivers/pcid/Cargo.toml                       |   3 +
  drivers/pcid/src/cfg_access/brcmstb.rs        | 405 +++++++++++++++++
  drivers/pcid/src/cfg_access/brcmstb_dt.rs     |  89 ++++
  drivers/pcid/src/cfg_access/brcmstb_layout.rs | 417 ++++++++++++++++++
@@ -29,7 +31,7 @@ brcmstb_layout.rs, with host tests (rustc --edition 2021 --test).
  drivers/usb/xhcid/src/main.rs                 |  20 +-
  init.d/00_pcid-spawner.service                |   6 +-
  init.initfs.d/40_pcid-spawner-initfs.service  |   6 +-
- 13 files changed, 1028 insertions(+), 15 deletions(-)
+ 14 files changed, 1031 insertions(+), 15 deletions(-)
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb.rs
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_dt.rs
  create mode 100644 drivers/pcid/src/cfg_access/brcmstb_layout.rs
@@ -84,9 +86,23 @@ index daf85684..eb742d73 100644
      for entry in fs::read_dir("/scheme/pci")? {
          let entry = entry.context("failed to get entry")?;
          let device_path = entry.path();
+diff --git a/drivers/pcid/Cargo.toml b/drivers/pcid/Cargo.toml
+index ceee2bee..f771f784 100644
+--- a/drivers/pcid/Cargo.toml
++++ b/drivers/pcid/Cargo.toml
+@@ -15,6 +15,9 @@ path = "src/lib.rs"
+ [dependencies]
+ postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+ fdt.workspace = true
++# The BCM2711 bridge code (brcmstb) is written for fdt 0.2.0-alpha1, as
++# our other Pi drivers; the workspace moved to alpha3.
++fdt01 = { package = "fdt", git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ libc.workspace = true
+ log.workspace = true
+ pci_types = "0.10.1"
 diff --git a/drivers/pcid/src/cfg_access/brcmstb.rs b/drivers/pcid/src/cfg_access/brcmstb.rs
 new file mode 100644
-index 00000000..95bbd627
+index 00000000..7eff4e03
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb.rs
 @@ -0,0 +1,405 @@
@@ -114,7 +130,7 @@ index 00000000..95bbd627
 +use std::time::{Duration, Instant};
 +
 +use common::{MemoryType, PhysBorrowed, Prot};
-+use fdt::Fdt;
++use fdt01::Fdt;
 +use pci_types::PciAddress;
 +
 +use super::brcmstb_dt::{self, DtBridge};
@@ -497,17 +513,17 @@ index 00000000..95bbd627
 +}
 diff --git a/drivers/pcid/src/cfg_access/brcmstb_dt.rs b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 new file mode 100644
-index 00000000..6588be8b
+index 00000000..c6ddf027
 --- /dev/null
 +++ b/drivers/pcid/src/cfg_access/brcmstb_dt.rs
 @@ -0,0 +1,89 @@
 +//! What pcid needs to know about the BCM2711's PCIe bridge from the
 +//! devicetree: where its registers are, its outbound and inbound windows
-+//! and its interrupt map. Uses only the `fdt` crate and
++//! and its interrupt map. Uses only the `fdt` crate (0.2.0-alpha1 as `fdt01`) and
 +//! `brcmstb_layout.rs`, so it is tested on the build host against the
 +//! Raspberry Pi firmware's devicetrees.
 +
-+use fdt::Fdt;
++use fdt01::Fdt;
 +
 +use super::brcmstb_layout::*;
 +
@@ -1014,11 +1030,11 @@ index 00000000..e26fe48a
 +    }
 +}
 diff --git a/drivers/pcid/src/cfg_access/mod.rs b/drivers/pcid/src/cfg_access/mod.rs
-index 67875e8e..355ada15 100644
+index 0041f0c7..697f0212 100644
 --- a/drivers/pcid/src/cfg_access/mod.rs
 +++ b/drivers/pcid/src/cfg_access/mod.rs
-@@ -5,8 +5,12 @@ use common::{MemoryType, PhysBorrowed, Prot};
- use fdt::Fdt;
+@@ -7,8 +7,12 @@ use fdt::properties::interrupts::InterruptCells;
+ use fdt::properties::PHandle;
  use pci_types::{ConfigRegionAccess, PciAddress};
  
 +use self::brcmstb::Brcmstb;
@@ -1029,8 +1045,8 @@ index 67875e8e..355ada15 100644
 +mod brcmstb_layout;
  mod fallback;
  
- pub struct InterruptMap {
-@@ -217,6 +221,8 @@ pub struct Pcie {
+ type FdtParser<'a> = (
+@@ -228,6 +232,8 @@ pub struct Pcie {
      pub interrupt_map: Vec<InterruptMap>,
      pub interrupt_map_mask: [u32; 4],
      fallback: Pci,
@@ -1039,7 +1055,7 @@ index 67875e8e..355ada15 100644
  }
  struct Alloc {
      seg: u16,
-@@ -232,6 +238,31 @@ const BYTES_PER_BUS: usize = 1 << 20;
+@@ -243,6 +249,31 @@ const BYTES_PER_BUS: usize = 1 << 20;
  
  impl Pcie {
      pub fn new() -> Self {
@@ -1071,7 +1087,7 @@ index 67875e8e..355ada15 100644
          match Mcfg::with(Self::from_allocs) {
              Ok(pcie) => pcie,
              Err(acpi_error) => match locate_ecam_dtb(Self::from_allocs) {
-@@ -250,6 +281,7 @@ impl Pcie {
+@@ -261,6 +292,7 @@ impl Pcie {
                          fallback: Pci::new(),
                          interrupt_map: Vec::new(),
                          interrupt_map_mask: [u32::MAX, u32::MAX, u32::MAX, u32::MAX],
@@ -1079,7 +1095,7 @@ index 67875e8e..355ada15 100644
                      }
                  }
              },
-@@ -298,9 +330,16 @@ impl Pcie {
+@@ -309,9 +341,16 @@ impl Pcie {
              interrupt_map,
              interrupt_map_mask,
              fallback: Pci::new(),
@@ -1096,7 +1112,7 @@ index 67875e8e..355ada15 100644
      fn bus_addr(&self, seg: u16, bus: u8) -> Option<*mut u32> {
          let alloc = match self
              .allocs
-@@ -354,6 +393,9 @@ impl ConfigRegionAccess for Pcie {
+@@ -365,6 +404,9 @@ impl ConfigRegionAccess for Pcie {
      unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
          let _guard = self.lock.lock().unwrap();
  
@@ -1106,7 +1122,7 @@ index 67875e8e..355ada15 100644
          match self.mmio_addr(address, offset) {
              Some(addr) => addr.read_volatile(),
              None => self.fallback.read(address, offset),
-@@ -363,6 +405,9 @@ impl ConfigRegionAccess for Pcie {
+@@ -374,6 +416,9 @@ impl ConfigRegionAccess for Pcie {
      unsafe fn write(&self, address: PciAddress, offset: u16, value: u32) {
          let _guard = self.lock.lock().unwrap();
  
@@ -1117,7 +1133,7 @@ index 67875e8e..355ada15 100644
              Some(addr) => addr.write_volatile(value),
              None => self.fallback.write(address, offset, value),
 diff --git a/drivers/pcid/src/main.rs b/drivers/pcid/src/main.rs
-index 7a27cda8..e0200a9e 100644
+index ea00e350..c694000e 100644
 --- a/drivers/pcid/src/main.rs
 +++ b/drivers/pcid/src/main.rs
 @@ -42,14 +42,17 @@ fn handle_parsed_header(
@@ -1151,7 +1167,7 @@ index 7a27cda8..e0200a9e 100644
                  };
                  skip = true; // Each 64bit memory BAR occupies two slots
 diff --git a/drivers/pcid/src/scheme.rs b/drivers/pcid/src/scheme.rs
-index ce26b51f..90c515bd 100644
+index 0e8a28c2..9c48428e 100644
 --- a/drivers/pcid/src/scheme.rs
 +++ b/drivers/pcid/src/scheme.rs
 @@ -332,7 +332,7 @@ impl SchemeSync for PciScheme {
@@ -1164,12 +1180,12 @@ index ce26b51f..90c515bd 100644
          };
  
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 58758304..eeedf9af 100644
+index 3b16b717..bdbd6acb 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -23,6 +23,11 @@
- //!   `on` or `off`; writing sets it. It hangs on the firmware's GPIO
- //!   expander, so only the firmware can switch it. Other boards do not have
+@@ -27,6 +27,11 @@
+ //!   Wi-Fi chip, `1` (on) or `0` (off); writing sets it. Like the power LED
+ //!   it hangs on the firmware's GPIO expander. Other boards do not have
  //!   this file.
 +//! - `/scheme/rpi-firmware/xhci_reset` (write only): writing a PCI address
 +//!   (`bus << 20 | device << 15 | function << 12`, hex with `0x` or
@@ -1179,18 +1195,18 @@ index 58758304..eeedf9af 100644
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
  //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -58,7 +63,7 @@ const PAGE_SIZE: usize = 4096;
+@@ -62,7 +67,7 @@ const PAGE_SIZE: usize = 4096;
  
- const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled"];
+ const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
  /// Files that can be written: settings.
--const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led"];
-+const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "xhci_reset"];
+-const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
++const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power", "xhci_reset"];
  
  const THROTTLE_POLL: Duration = Duration::from_secs(5);
  
-@@ -163,6 +168,18 @@ impl FirmwareScheme {
-                 println!("rpi-firmwared: ARM clock {} MHz, governor off", rate / 1_000_000);
-                 Ok(())
+@@ -205,6 +210,18 @@ impl FirmwareScheme {
+                     ref answer => Err(fail(format!("firmware refused GPIO {gpio}: {answer:x?}"))),
+                 }
              }
 +            "xhci_reset" => {
 +                let address = match value.strip_prefix("0x") {
@@ -1208,10 +1224,10 @@ index 58758304..eeedf9af 100644
          }
      }
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 39ad30e7..4b7b2cd7 100644
+index 366e5bfe..70340fc1 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
-@@ -46,6 +46,8 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
+@@ -47,6 +47,8 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
  pub const TAG_SET_CLOCK_RATE: u32 = 0x0003_8002;
  pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
  pub const TAG_SET_GPIO_STATE: u32 = 0x0003_8041;
@@ -1300,3 +1316,6 @@ index 080b8e02..38303eb7 100644
  
  [service]
  cmd = "pcid-spawner"
+-- 
+2.54.0 (Apple Git-157)
+

@@ -51,6 +51,7 @@ patches/experiments/usb-*               usb
 patches/experiments/termios-speed/*     usb
 patches/experiments/rtl8152/*           network,usb
 patches/experiments/netdiag/*           network
+patches/experiments/genet-*             network,pi400
 tools/netdiag/*                         network
 scripts/tcp-churn-check.py              network
 patches/experiments/lan78xx-*           network,usb
@@ -79,9 +80,12 @@ patches/experiments/prebuilt-programs/* relibc,stability
 patches/experiments/rpi-fb/*            graphics
 patches/experiments/vc4d/*              graphics
 patches/experiments/pointer-bench/*     graphics
+patches/experiments/vc4d-trace/*        graphics
 tools/pointer-bench/*                   graphics
 tools/desktop-runas/*                   graphics
+tools/rpi-games/*                       graphics
 patches/experiments/orbital/*           graphics
+patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics
 patches/experiments/relibc-tests/*      relibc
 patches/experiments/sig*                relibc,stability

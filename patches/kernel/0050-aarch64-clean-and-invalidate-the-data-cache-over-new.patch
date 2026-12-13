@@ -1,4 +1,4 @@
-From 912849ce9fb20e6aa67a4f612c0ff892354e094e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 1 Nov 2026 16:35:56 +0000
 Subject: [PATCH] aarch64: clean and invalidate the data cache over new
@@ -9,10 +9,10 @@ Subject: [PATCH] aarch64: clean and invalidate the data cache over new
  1 file changed, 29 insertions(+)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 74ef9e74..61b2f24e 100644
+index cd72660b..5760f837 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -1356,6 +1356,15 @@ impl Grant {
+@@ -1428,6 +1428,15 @@ impl Grant {
                  .allocate(FrameCount::new(span.count))
                  .ok_or(Enomem)?,
          );
@@ -28,7 +28,7 @@ index 74ef9e74..61b2f24e 100644
  
          for (i, page) in span.pages().enumerate() {
              let frame = base.next_by(i);
-@@ -3129,3 +3138,23 @@ impl TlbShootdownActions {
+@@ -3230,3 +3239,23 @@ impl TlbShootdownActions {
          this
      }
  }
@@ -53,5 +53,5 @@ index 74ef9e74..61b2f24e 100644
 +    unsafe { asm!("dsb sy", options(nostack)) };
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -9,32 +9,40 @@
 //! net-setup wifi                    network (from the scan list or typed) and passphrase (not shown), Wi-Fi on
 //! net-setup wifi on|off             only switch Wi-Fi
 //! net-setup wifi scan               the networks the Wi-Fi driver sees
+//! net-setup apply                   apply the file as it is (after an edit by hand)
 //! ```
 //!
-//! The scan list comes from the Wi-Fi driver (`/scheme/wifi.wlan0`, #942),
-//! which runs only while Wi-Fi is on; with Wi-Fi off the name is typed.
+//! The scan list comes from the Wi-Fi driver (`/scheme/wifi.wlan0`, #942)
+//! while Wi-Fi is on; with Wi-Fi off the name is typed.
 //!
 //! Comments and the rest of the file stay; it is written readable by root
-//! only. dhcpd and the Wi-Fi driver read the file when they start, so a
-//! change takes effect at the next boot. The network name is shown, it is
+//! only. After writing it, net-setup asks dhcpd and the Wi-Fi driver to
+//! read it again (`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`,
+//! #956), waits until the change has taken effect (at most 15 s, 45 s when
+//! Wi-Fi comes on) and prints the new state. The network name is shown, it is
 //! not secret (#942); the passphrase is never printed, only its length.
+//! For the network already set, Enter keeps its name and its passphrase.
 //! `wifi-set`, which scripts drive over the serial console, still asks for
 //! both without echo.
 
 use std::fs;
 use std::net::Ipv4Addr;
 use std::process;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use net_setup::{
-    ask_hidden, ask_line, check_wifi, edit, needs_dhcp, parse_scan, pick, quote, read_config, sections, write_config,
-    Network, Section, CONFIG, WIFI_SCAN, WIFI_STATUS,
+    ask_hidden, ask_line, check_wifi, dhcp_line, edit, needs_dhcp, parse_scan, pick, quote, read_config, sections,
+    settled, status_value, write_config, Network, Section, CONFIG, DHCPD_RELOAD, DHCPD_STATUS, WIFI_RELOAD, WIFI_SCAN,
+    WIFI_STATUS,
 };
 
 const USAGE: &str = "usage: net-setup
        net-setup dhcp <iface>
        net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
        net-setup off <iface>
-       net-setup wifi [on|off|scan]";
+       net-setup wifi [on|off|scan]
+       net-setup apply";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +55,15 @@ fn main() {
         }
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
+            return;
+        }
+        ["apply"] => {
+            let wifi = reload(WIFI_RELOAD, "the Wi-Fi driver");
+            let dhcpd = reload(DHCPD_RELOAD, "dhcpd");
+            if wifi || dhcpd {
+                println!("net-setup: {CONFIG} applied");
+            }
+            show(&old);
             return;
         }
         ["dhcp", iface] => (iface, vec![("ipv4", quote("dhcp"))], vec!["address", "router", "dns"]),
@@ -112,14 +129,25 @@ fn main() {
                     Err(name) => (name.to_string(), false),
                 },
             };
+            // The same network again: Enter keeps its passphrase (Test 915).
+            let kept = kept_psk(&old, &ssid);
             let psk = if open {
                 println!("net-setup: {ssid:?} is an open network, no passphrase");
                 String::new()
             } else {
-                let Some(psk) = ask_hidden("net-setup: passphrase (not shown, empty for an open network)") else {
-                    fail("no input", 1)
+                let question = if kept.is_some() {
+                    "net-setup: passphrase (not shown, Enter keeps it)"
+                } else {
+                    "net-setup: passphrase (not shown, empty for an open network)"
                 };
-                psk
+                let Some(typed) = ask_hidden(question) else { fail("no input", 1) };
+                match kept {
+                    Some(psk) if typed.is_empty() => {
+                        println!("net-setup: passphrase kept");
+                        psk
+                    }
+                    _ => typed,
+                }
             };
             check_wifi(ssid.as_bytes(), psk.as_bytes()).unwrap_or_else(|e| fail(&e, 2));
             println!("net-setup: network {ssid:?}, passphrase {} bytes", psk.len());
@@ -133,15 +161,70 @@ fn main() {
     }
     let new = edit(&old, iface, &set, &remove);
     if new == old {
-        println!("net-setup: {CONFIG} unchanged");
+        // The file may already say what was asked while the running setup
+        // does not: wifi-set writes the file without a reload (#994,
+        // Test 878). So the driver and dhcpd read it again anyway.
+        println!("net-setup: {CONFIG} unchanged; asking the running setup to follow it");
+    } else {
+        if let Err(e) = write_config(&new) {
+            fail(&format!("{CONFIG}: {e}"), 1);
+        }
+        println!("net-setup: {CONFIG} written");
+    }
+    let section = sections(&new).into_iter().find(|s| s.name == iface);
+    if let Some(s) = &section {
+        println!("  {}", describe(s));
+    }
+    let ipv4 = section.as_ref().and_then(|s| s.text("ipv4")).unwrap_or("off").to_string();
+    let wifi = set.iter().find(|(k, _)| *k == "wifi").map(|(_, v)| *v == quote("on"));
+    apply(iface, &ipv4, wifi);
+}
+
+/// Asks dhcpd and, for a Wi-Fi change, the Wi-Fi driver to read the file
+/// again, waits until the change has taken effect and prints the state.
+fn apply(iface: &str, ipv4: &str, wifi: Option<bool>) {
+    let wifi = wifi.filter(|_| reload(WIFI_RELOAD, "the Wi-Fi driver"));
+    let dhcpd = reload(DHCPD_RELOAD, "dhcpd");
+    if wifi.is_none() && !dhcpd {
         return;
     }
-    if let Err(e) = write_config(&new) {
-        fail(&format!("{CONFIG}: {e}"), 1);
+    let limit = Duration::from_secs(if wifi == Some(true) { 45 } else { 15 });
+    let start = Instant::now();
+    loop {
+        let status = fs::read_to_string(DHCPD_STATUS).unwrap_or_default();
+        let line = dhcp_line(&status, iface);
+        let driver = if iface == "wlan0" { fs::read_to_string(WIFI_STATUS).ok() } else { None };
+        let done = settled(dhcpd.then_some(ipv4), wifi, line, driver.as_deref());
+        if done || start.elapsed() >= limit {
+            println!("Now:");
+            if let Some(d) = &driver {
+                println!("  {}", wifi_status(d));
+            }
+            if dhcpd {
+                match line {
+                    Some(l) => println!("  {iface:<6} {l}"),
+                    None => println!("  {iface:<6} no IPv4 from dhcpd"),
+                }
+            }
+            if !done {
+                println!("net-setup: not done after {} s; `net-setup` shows the state later", limit.as_secs());
+            }
+            return;
+        }
+        thread::sleep(Duration::from_millis(500));
     }
-    println!("net-setup: {CONFIG} written; it takes effect at the next boot");
-    if let Some(s) = sections(&new).into_iter().find(|s| s.name == iface) {
-        println!("  {}", describe(&s));
+}
+
+/// Reads a `reload` file (the read starts the reload, #1004); false (with
+/// one line) when the service is not running: then the change takes effect
+/// at the next boot.
+fn reload(path: &str, who: &str) -> bool {
+    match fs::read(path) {
+        Ok(_) => true,
+        Err(e) => {
+            println!("net-setup: {who} is not running ({e}); the change takes effect at the next boot");
+            false
+        }
     }
 }
 
@@ -173,8 +256,22 @@ fn current_ssid(text: &str) -> Option<String> {
     s.text("ssid").filter(|n| !n.is_empty()).map(str::to_string)
 }
 
+/// The passphrase set for wlan0 when its network is `ssid`, so that a
+/// second `net-setup wifi` for the same network can keep it.
+fn kept_psk(text: &str, ssid: &str) -> Option<String> {
+    let s = sections(text).into_iter().find(|s| s.name == "wlan0")?;
+    if s.text("ssid") != Some(ssid) {
+        return None;
+    }
+    s.text("psk").filter(|p| !p.is_empty()).map(str::to_string)
+}
+
 /// The networks the Wi-Fi driver sees, strongest first.
 fn scan() -> Result<Vec<Network>, String> {
+    let state = fs::read_to_string(WIFI_STATUS).unwrap_or_default();
+    if status_value(&state, "state") == Some("off") {
+        return Err("no scan list: Wi-Fi is off (`net-setup wifi on` switches it on)".into());
+    }
     match fs::read_to_string(WIFI_SCAN) {
         Ok(text) => Ok(parse_scan(&text)),
         // No scheme: ENODEV (19); no such file in it: ENOENT.
@@ -233,7 +330,7 @@ fn describe(s: &Section) -> String {
 }
 
 fn show(text: &str) {
-    println!("Setup ({CONFIG}, read at boot):");
+    println!("Setup ({CONFIG}):");
     let all = sections(text);
     if all.is_empty() {
         println!("  nothing: no interface is started");
@@ -270,13 +367,17 @@ fn show(text: &str) {
 
 /// The Wi-Fi driver's `status` file as one line.
 fn wifi_status(text: &str) -> String {
-    let get = |key: &str| {
-        text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("")
-    };
-    match get("state") {
-        "joined" => format!("Wi-Fi  joined {:?}, link {}", get("network"), get("link")),
-        "waiting" => "Wi-Fi  radio on, waiting for a network name".to_string(),
-        other => format!("Wi-Fi  {other}"),
+    let get = |key: &str| status_value(text, key).unwrap_or("");
+    let error = status_value(text, "error");
+    match (get("state"), error) {
+        ("joined", _) => format!("Wi-Fi  joined {:?}, link {}", get("network"), get("link")),
+        ("joining", None) => format!("Wi-Fi  joining {:?}, try {}", get("network"), get("try")),
+        ("joining", Some(e)) => format!("Wi-Fi  joining {:?}, try {} (last: {e})", get("network"), get("try")),
+        ("waiting", None) => "Wi-Fi  radio on, waiting for a network name".to_string(),
+        ("waiting", Some(e)) => format!("Wi-Fi  radio on, not joining: {e}"),
+        ("off", None) => "Wi-Fi  off".to_string(),
+        ("off", Some(e)) => format!("Wi-Fi  off: {e}"),
+        (other, _) => format!("Wi-Fi  {other}"),
     }
 }
 
@@ -311,6 +412,38 @@ mod tests {
     fn driver_status() {
         assert_eq!(wifi_status("state=joined\nnetwork=Lab net\nlink=up\n"), "Wi-Fi  joined \"Lab net\", link up");
         assert_eq!(wifi_status("state=waiting\nlink=down\n"), "Wi-Fi  radio on, waiting for a network name");
+        assert_eq!(wifi_status("state=off\nlink=down\n"), "Wi-Fi  off");
+        assert_eq!(
+            wifi_status("state=joining\nnetwork=Lab net\ntry=2\nerror=no link within 20 s\nlink=down\n"),
+            "Wi-Fi  joining \"Lab net\", try 2 (last: no link within 20 s)"
+        );
+    }
+
+    #[test]
+    fn change_taken() {
+        let joined = Some("state=joined\nnetwork=Lab net\nlink=up\n");
+        let joining = Some("state=joining\nnetwork=Lab net\ntry=1\nlink=down\n");
+        let off = Some("state=off\nlink=down\n");
+        // Wi-Fi on: joined and a lease.
+        assert!(!settled(Some("dhcp"), Some(true), Some("no link"), joining));
+        assert!(!settled(Some("dhcp"), Some(true), Some("no link"), joined));
+        assert!(settled(Some("dhcp"), Some(true), Some("bound 192.0.2.5/24 via 192.0.2.1"), joined));
+        assert!(settled(Some("dhcp"), Some(true), None, Some("state=waiting\nlink=down\n")));
+        // Wi-Fi off: the driver off, the lease gone.
+        assert!(!settled(Some("dhcp"), Some(false), Some("bound 192.0.2.5/24"), off));
+        assert!(!settled(Some("dhcp"), Some(false), Some("no link"), joined));
+        assert!(settled(Some("dhcp"), Some(false), Some("no link"), off));
+        // Addresses on a cable.
+        assert!(settled(Some("static"), None, Some("fixed 192.0.2.20/24"), None));
+        assert!(!settled(Some("static"), None, Some("bound 192.0.2.5/24"), None));
+        assert!(settled(Some("off"), None, None, None));
+        assert!(!settled(Some("off"), None, Some("bound 192.0.2.5/24"), None));
+        assert!(settled(Some("dhcp"), None, Some("no link"), None));
+        assert!(!settled(Some("dhcp"), None, Some("asking"), None));
+        // No dhcpd: nothing to wait for.
+        assert!(settled(None, None, None, None));
+        assert_eq!(dhcp_line("eth0: no link\nwlan0: bound 192.0.2.5/24\n", "wlan0"), Some("bound 192.0.2.5/24"));
+        assert_eq!(dhcp_line("eth0: no link\n", "eth"), None);
     }
 
     #[test]
@@ -332,6 +465,16 @@ mod tests {
         let new = edit(old, "wlan0", &with_dhcp(old, vec![("wifi", quote("on"))]), &[]);
         let s = &sections(&new)[0];
         assert_eq!((s.text("wifi"), s.text("ipv4")), (Some("on"), Some("dhcp")));
+    }
+
+    #[test]
+    fn keeps_passphrase_of_same_network_only() {
+        let text = "[interface.wlan0]\nipv4 = \"dhcp\"\nwifi = \"on\"\nssid = \"Lab net\"\npsk = \"12345678\"\n";
+        assert_eq!(kept_psk(text, "Lab net").as_deref(), Some("12345678"));
+        assert_eq!(kept_psk(text, "Other net"), None);
+        let open = "[interface.wlan0]\nwifi = \"on\"\nssid = \"Lab net\"\npsk = \"\"\n";
+        assert_eq!(kept_psk(open, "Lab net"), None);
+        assert_eq!(kept_psk("", "Lab net"), None);
     }
 
     #[test]

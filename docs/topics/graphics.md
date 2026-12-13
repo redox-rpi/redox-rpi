@@ -13,7 +13,7 @@ Three display paths exist; each image uses one of them:
 |---|---|---|---|
 | `vesad` | the boot framebuffer that U-Boot (UEFI GOP) or the boot stub hands over, one fixed mode, software drawing | every board | default in every image |
 | `rpi-fbd` | the firmware framebuffer through the mailbox (`rpi-firmwared`'s `property` file): EDID, mode list, double buffering, DMA blits, blanking | Pi 3B+, Zero 2 W, Pi 400 | experiment [`rpi-fb`](../../patches/experiments/rpi-fb/README.md); the desktop of the release options |
-| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit |
+| `vc4d` | the HVS itself ([redox-rpi/vc4d](https://github.com/redox-rpi/vc4d), GPL-2.0-only): primary, overlay and cursor planes, flips on the vertical blank | HVS4: Pi 3, 3B+, Zero 2 W; HVS5: Pi 4, 400 | experiment [`vc4d`](../../patches/experiments/vc4d/README.md), a recipe that pins a vc4d commit; in `rpi-fb` images chosen at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt` or the boot environment ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)) |
 
 The desktop is Orbital (experiments `orbital`, `orbital-apps`, `desktop`).
 It boots to the console; `desktop` on a logged-in console starts Orbital on
@@ -24,6 +24,10 @@ returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
 composite its screen on the GPU into vc4d's buffers.
+
+On the Pi 3 family the V3D 2.1 renders too: `v3d21d`, Mesa's `vc4`
+driver (OpenGL ES 2.0) and Orbital compositing on the GPU, described in
+[graphics-pi3-gpu.md](graphics-pi3-gpu.md).
 
 ### Modes and monitors
 
@@ -59,10 +63,15 @@ address 0x37).
   written. The `ddc` tool builds the MCCS messages: `ddc detect`,
   `ddc get brightness`, `ddc set brightness 30`, `ddc set power standby`,
   `ddc set input 15`, `ddc caps`.
+- Without vc4d, next to `rpi-fbd` (experiment `rpi-fb`), `ddcd` serves the
+  same `/scheme/ddc` from the same code (package `ddc`,
+  [#958](https://github.com/redox-rpi/redox-rpi/issues/958)): it opens the
+  bus at the first use, waits while the firmware reads the EDID and tries
+  a failed transfer again.
 - Our own small tool instead of a ddcutil port: Redox has no i2c-dev, and
   ddcutil needs GLib.
-- On the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`),
-  which takes the bus from the firmware. The monitor needs DDC/CI switched
+- On the Pi 4 and 400, vc4d needs its EDID read (`/etc/vc4d-edid-on`),
+  which takes the bus from the firmware; `ddcd` takes it at the first use. The monitor needs DDC/CI switched
   on in its menu.
 - Input codes are the monitor's own: the lab's HP 27 uses 15 for DVI,
   17 for HDMI and 19 for USB, not the MCCS table (`/etc/ddc-inputs`
@@ -119,7 +128,7 @@ From the firmware's framebuffer to the GPU. "Before" is the estimate of
 | 2a | DMA blits: the copy to the screen by the DMA controller | 2–4 weeks | experiment `rpi-fb` |
 | – | Desktop: Orbital, keyboard, mouse, terminal, apps | – | experiments `orbital`, `orbital-apps`, `desktop` |
 | 2b | Own display driver `vc4d`: HVS planes and cursor, flips on the vertical blank, EDID over DDC, mode registers ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)) | 2–3 months | experiment `vc4d`, on HVS4 and HVS5 |
-| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: no code |
+| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: [graphics-pi3-gpu.md](graphics-pi3-gpu.md) |
 
 Steps 1 and 2a went fast because Redox had a template for every part and
 the firmware does the HDMI work (see Effort below).

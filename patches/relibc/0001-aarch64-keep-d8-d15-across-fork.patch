@@ -1,7 +1,7 @@
-From d4a38678b7e3cac2725b3a21d3397aa94872a1d0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 16:48:32 +0100
-Subject: [PATCH 1/4] aarch64: keep d8-d15 across fork
+Subject: [PATCH] aarch64: keep d8-d15 across fork
 
 The child of fork() starts at __relibc_internal_fork_ret on a copy of the
 parent's stack, which held only the callee-saved integer registers. d8-d15
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
-index c10a304..5bd4343 100644
+index 304fc3ec..c922d290 100644
 --- a/redox-rt/src/arch/aarch64.rs
 +++ b/redox-rt/src/arch/aarch64.rs
 @@ -111,6 +111,15 @@ unsafe extern "C" fn child_hook(scratchpad: &ForkScratchpad) {
