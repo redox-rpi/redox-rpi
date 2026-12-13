@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 114 insertions(+)
 
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index 7f88aad3..94f4aafc 100644
+index 5229edb3..bfceb13e 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
-@@ -1707,12 +1707,126 @@ pub fn init_frame_unreserved(init_rc: RefCount, must_be_zero: bool) -> Result<Fr
+@@ -1672,12 +1672,126 @@ pub fn init_frame_unreserved(init_rc: RefCount, must_be_zero: bool) -> Result<Fr
  
      Ok(new_frame)
  }
@@ -152,5 +152,5 @@ index 7f88aad3..94f4aafc 100644
              allocate_frames(count, |order| {
                  allocate_p2frame_with_mask(mask, order, fallback, true)
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

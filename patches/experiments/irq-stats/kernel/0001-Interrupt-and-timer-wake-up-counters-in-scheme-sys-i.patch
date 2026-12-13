@@ -76,7 +76,7 @@ index 1331ab48..8b4b4353 100644
          // IDs 1020..1023 are special/spurious GIC values and must not be
          // written to EOIR because no interrupt was acknowledged.
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 5f99123a..a8469fe8 100644
+index f6823189..553f2885 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
 @@ -90,6 +90,7 @@ fn update_runnable(
@@ -87,7 +87,7 @@ index 5f99123a..a8469fe8 100644
          context.wake = None;
          context.unblock_no_ipi();
      }
-@@ -368,6 +369,7 @@ fn schedule(
+@@ -361,6 +362,7 @@ fn schedule(
                      && guard.status.is_soft_blocked()
                      && guard.wake == Some(wake)
                  {
@@ -230,7 +230,7 @@ index 00000000..06b96993
 +    Ok(crate::irq_stats::report().into_bytes())
 +}
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
-index d16049cc..e5184127 100644
+index f29cc056..2758ea70 100644
 --- a/src/scheme/sys/mod.rs
 +++ b/src/scheme/sys/mod.rs
 @@ -32,6 +32,7 @@ mod exe;
@@ -240,15 +240,15 @@ index d16049cc..e5184127 100644
 +mod irqstat;
  mod log;
  mod memory;
- #[cfg(all(feature = "numa", target_arch = "x86_64"))]
-@@ -78,6 +79,7 @@ const FILES: &[(&str, Kind)] = &[
+ mod memstat;
+@@ -79,6 +80,7 @@ const FILES: &[(&str, Kind)] = &[
      ("exe", Rd(exe::resource)),
      ("iostat", Rd(iostat::resource)),
      ("irq", Rd(irq::resource)),
 +    ("irqstat", Rd(irqstat::resource)),
      ("log", Rd(log::resource)),
      ("memory", Rd(memory::resource)),
-     #[cfg(all(feature = "numa", target_arch = "x86_64"))]
+     ("memstat", Rd(memstat::resource)),
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
