@@ -140,9 +140,12 @@ failed: fix it before the row. The checks:
 | basics | – | `pi-test.py` standard checks, 50 starts |
 | signals-stop | #345 | inputd and logd survive SIGSTOP/SIGCONT with the same PIDs; `/scheme/log` still reaches the console |
 | waitpid | #386 | `waitpid` while only default-action signals arrive returns the child, never EINTR (needs the experiment tcc) |
+| fs-heap | #1121 | 20,000 opens and closes of a `/tmp` file leave at most 256 KB more kernel heap in use (`/scheme/sys/memory`); redoxfs once left one kernel event per request (needs the experiment tcc) |
+| fs-wake | #1123 | While a second process writes to a file every 0.3 s, so redoxfs collects writes and sleeps on its flush timer, 40 opens of another file each answer within 500 ms (needs the experiment tcc) |
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
+| kill-heap | #1129 | 300 children blocked in `pause()`, each ended with SIGKILL, leave at most 64 KB more kernel heap in use (`/scheme/sys/memory`); the kernel once kept each killed sleeper's memory (needs the experiment tcc) |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |

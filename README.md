@@ -60,6 +60,14 @@ scripts/qemu-raspi3b.sh --daily --kernel upstream/kernel/build/aarch64/kernel
 **For developers:** boot a Pi over the network from your own build server,
 no SD card swapping after each build: [docs/netboot.md](docs/netboot.md).
 
+## Installing packages
+
+A release card installs software with `pkg` (as root, with the network
+up): `pkg install <name>`. Our own builds come from our package repository
+on [redox-rpi/pkg](https://github.com/redox-rpi/pkg/releases), one release
+per version; everything else comes from the Redox repository. How it works:
+[wiki: Packages](https://github.com/redox-rpi/redox-rpi/wiki/Packages).
+
 ## Repository layout
 
 | Path | Content |
