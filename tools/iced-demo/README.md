@@ -11,6 +11,12 @@ through winit and softbuffer in an Orbital window. Redox on the Pi has no
 GPU backend for wgpu yet (#664), so an iced app built with `wgpu` alone
 stops at start.
 
+With wgpu compiled in as well (this crate's `wgpu` feature), the app
+panics at start unless it runs with `ICED_BACKEND=tiny-skia`: iced tries
+wgpu first, and wgpu panics (`No wgpu backend feature that is implemented
+for the target platform`) instead of returning an error iced could fall
+back from. With the variable set, the app works the same.
+
 The app prints each step on stdout, so a test can follow it without a
 picture:
 
