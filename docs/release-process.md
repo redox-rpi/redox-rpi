@@ -10,7 +10,10 @@ Send the build agent a request that names:
 
 - the **branch or commit** to build (a branch is pinned to its commit when
   the build starts);
-- the **experiments**, in order (`--experiment <name>` ...);
+- the **experiments**, in order (`--experiment <name>` ...); the release
+  set is the line "The release set" in
+  [config/experiment-combos.conf](../config/experiment-combos.conf), and a
+  change to it changes that line too;
 - the **image type**: SD card (`--sdcard`), network boot, or Zero 2 W
   network boot (`--zero2w`);
 - the **test to run** on the Pi: what to check and what counts as a pass.
