@@ -1,6 +1,6 @@
-From e7ee631c8477bf26bf326c7915cf1f0a11b13738 Mon Sep 17 00:00:00 2001
+From 38e13d62debd27a2d0014316c636c1e9e9d7973d Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
-Date: Mon, 14 Dec 2026 13:36:54 +0000
+Date: Mon, 14 Dec 2026 14:37:11 +0000
 Subject: [PATCH] dwc2d: USB device mode as a CDC-ACM serial port for a
  console, started by dr_mode peripheral (redox-rpi #422 steps 1a-1c)
 
@@ -2176,7 +2176,7 @@ index 00000000..a6e90cc6
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6c7ce34c..79b867d7 100644
+index 48311c6c..66b26681 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -21,6 +21,7 @@ mod dwc2;
@@ -2187,7 +2187,7 @@ index 6c7ce34c..79b867d7 100644
  mod hid;
  mod hidreport;
  mod inputs;
-@@ -568,6 +569,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -571,6 +572,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              .expect("dwc2d: failed to map registers") as usize
      };
  
@@ -2201,5 +2201,5 @@ index 6c7ce34c..79b867d7 100644
 +    }
 +
      let boot_start = Instant::now();
-     let mut hc = Dwc2::new(base);
-     println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
+     // SAFETY: `base` is the mapping above, which stays mapped. The
+     // devicetree gives 0x10000 bytes for the controller on every Pi, more
