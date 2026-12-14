@@ -1,0 +1,56 @@
+From c96218c7dcca018459c4c63077bdf026af2bfb45 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 06:36:55 +0000
+Subject: [PATCH] scheduler: do not switch back past a sleeper that is due
+
+When context A direct-switches to B (a scheme call), a timer interrupt
+switches back to A without running the scheduler. Sleepers become runnable
+only in the scheduler, so a sleeper whose wake-up interrupt came while two
+services were switching to each other stayed asleep until the next
+scheduler run, at the third 10 ms tick. On a Raspberry Pi 3B+ with eight
+1 ms sleepers during login, most of the worst sleeps were 20 ms.
+
+Run the scheduler instead of switching back when a sleeper in this CPU's
+run queue is due.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/switch.rs | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index ff0896d..ff0d05b 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -191,7 +191,11 @@ fn switch_inner(
+     schedule_time: u128,
+     token: &mut CleanLockToken,
+ ) -> SwitchResult {
+-    if try_direct_switch_back(percpu, schedule_time, token) {
++    // A sleeper on this CPU whose wake time has passed is only made runnable
++    // by `schedule`. Switching straight back to the context that
++    // direct-switched would skip it: with two services switching to each
++    // other, the sleeper then waited for the third tick, 20-30 ms.
++    if !sleeper_due(percpu, schedule_time) && try_direct_switch_back(percpu, schedule_time, token) {
+         return SwitchResult::Switched;
+     }
+ 
+@@ -235,6 +239,18 @@ fn switch_inner(
+ 
+     SwitchResult::Switched
+ }
++
++/// Whether a sleeper in this CPU's run queue is due to wake at `now`.
++fn sleeper_due(percpu: &PercpuBlock, now: u128) -> bool {
++    percpu
++        .switch_internals
++        .run_queue
++        .lock()
++        .timers
++        .first()
++        .is_some_and(|(wake, _)| *wake <= now)
++}
++
+ enum ScheduleResult {
+     Picked {
+         prev_sched_context: ArcContextLockWriteGuard,
