@@ -444,8 +444,15 @@ for name in "${recipes[@]}"; do
     git -C "$REDOX" checkout -q -- "recipes/core/$name"
     drop_copied_patches "recipes/core/$name"
     prepare_recipe "$name"
-    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" \
-        "$REDOX/recipes/core/$name/recipe.toml"
+    # An upstream recipe may already have a rev and patches of its own
+    # (uutils: a release tag and redox.patch): our pin replaces its rev, and
+    # its patches come first, then ours.
+    recipe_toml="$REDOX/recipes/core/$name/recipe.toml"
+    own_patches="$(awk '/^\[/ { s = ($0 == "[source]") } s && /^patches = \[/ { p = 1 } p { print } p && /\]/ { p = 0 }' "$recipe_toml" |
+        { grep -o '"[^"]*"' || true; } | sed 's/$/, /' | tr -d '\n')"
+    awk '/^\[/ { s = ($0 == "[source]") } s && /^rev = / { next } s && /^patches = \[/ { p = 1 } p { if (/\]/) p = 0; next } { print }' \
+        "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
+    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $own_patches$recipe_patches]" "$recipe_toml"
 done
 
 # Recipes in config/static-recipes.conf are linked statically: their build
@@ -463,6 +470,10 @@ for name in "${recipes[@]}"; do
             sed -i 's/^template = "cargo"$/template = "custom"\nscript = """\ncookbook_cargo\n"""/' "$recipe/recipe.toml"
         else
             sed -i '/^DYNAMIC_INIT$/d' "$recipe/recipe.toml"
+            # uutils links the system libonig as a shared library, and the
+            # sysroot has no libonig.a: without this, onig_sys builds its
+            # bundled copy and links it statically.
+            sed -i '/^export RUSTONIG_DYNAMIC_LIBONIG=1$/d' "$recipe/recipe.toml"
         fi
         if grep -q 'DYNAMIC_INIT\|^template = "cargo"' "$recipe/recipe.toml"; then
             echo "$name: cannot make the recipe static (config/static-recipes.conf)" >&2
