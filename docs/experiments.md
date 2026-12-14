@@ -165,6 +165,7 @@ Wi-Fi or compiler.
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
+| [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |
