@@ -155,3 +155,39 @@ cmd = "ion"
 args = ["/usr/lib/rpi-firmware/governor.ion"]
 type = "oneshot"
 """
+
+# Login on the serial console (#619): SERIAL=off in cmdline.txt runs no
+# getty on the serial port, for a release that wants no serial login.
+# Without SERIAL, or with SERIAL=verbose or SERIAL=quiet, the login is there
+# as before. Replaces base's 30_getty_debug.service with the same unit
+# behind the check.
+[[files]]
+path = "/usr/lib/serial-console.ion"
+data = """
+# An unset variable is an expansion error in ion: ask first.
+let level = ""
+if exists -s SERIAL
+    let level = $SERIAL
+end
+if test "$level" = "off"
+    echo "serial-console: SERIAL=off, no login on the serial console"
+else
+    exec getty /scheme/debug/no-preserve -J
+end
+"""
+
+[[files]]
+path = "/usr/lib/init.d/30_getty_debug.service"
+data = """
+[unit]
+description = "Initialize terminal /scheme/debug, unless SERIAL=off"
+requires_weak = [
+    "00_ptyd.service",
+]
+
+[service]
+cmd = "ion"
+args = ["/usr/lib/serial-console.ion"]
+inherit_envs = ["SERIAL"]
+type = "oneshot_async"
+"""
