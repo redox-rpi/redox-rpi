@@ -444,15 +444,14 @@ for name in "${recipes[@]}"; do
     git -C "$REDOX" checkout -q -- "recipes/core/$name"
     drop_copied_patches "recipes/core/$name"
     prepare_recipe "$name"
-    # An upstream recipe may already have a rev and patches of its own
-    # (uutils: a release tag and redox.patch): our pin replaces its rev, and
-    # its patches come first, then ours.
+    # Our pin replaces an upstream recipe's own rev, and its own patches go
+    # with it: they were made for that rev (uutils: tag 0.11.0 and
+    # redox.patch; upstream's later recipe for 0.13.0 has none). A patch we
+    # still need goes into patches/<recipe>/.
     recipe_toml="$REDOX/recipes/core/$name/recipe.toml"
-    own_patches="$(awk '/^\[/ { s = ($0 == "[source]") } s && /^patches = \[/ { p = 1 } p { print } p && /\]/ { p = 0 }' "$recipe_toml" |
-        { grep -o '"[^"]*"' || true; } | sed 's/$/, /' | tr -d '\n')"
     awk '/^\[/ { s = ($0 == "[source]") } s && /^rev = / { next } s && /^patches = \[/ { p = 1 } p { if (/\]/) p = 0; next } { print }' \
         "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
-    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $own_patches$recipe_patches]" "$recipe_toml"
+    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" "$recipe_toml"
 done
 
 # Recipes in config/static-recipes.conf are linked statically: their build
