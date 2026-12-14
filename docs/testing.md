@@ -66,6 +66,13 @@ on every push, on pull requests and daily. Results:
 [Actions](https://github.com/redox-rpi/redox-rpi/actions); the serial log of
 each run is attached as an artifact.
 
+[`.github/workflows/base-host-tests.yml`](../.github/workflows/base-host-tests.yml)
+runs on changes to base patches or base experiments: it prepares the base
+source at the pinned commit with `patches/base/` and the experiment that
+adds a crate, then runs that crate's host unit tests (`dwc2-gadget`, from
+the experiment usb-gadget). Without the experiment in the tree the job
+does nothing.
+
 [`.github/workflows/relibc.yml`](../.github/workflows/relibc.yml) runs on
 changes to relibc patches, relibc experiments or `tools/sigregs`, and
 weekly:
