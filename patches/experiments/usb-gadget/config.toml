@@ -1,0 +1,26 @@
+# usb-gadget (#422): a login on the Zero 2 W's USB port, for the computer
+# it is plugged into. dwc2d offers the port as /scheme/usb-acm/0 only when
+# the card says dr_mode=peripheral (scripts/make-sdcard.sh --usb-device);
+# without it this unit does nothing.
+
+[[files]]
+path = "/usr/lib/init.d/31_getty_usb.service"
+data = """
+[unit]
+description = "Login on the USB serial port (usb-gadget)"
+requires_weak = ["00_ptyd.service"]
+
+[service]
+cmd = "ion"
+args = ["/usr/lib/usb-console.ion"]
+type = "oneshot_async"
+"""
+
+[[files]]
+path = "/usr/lib/usb-console.ion"
+data = """
+# getty on the USB serial port, when dwc2d runs in device mode.
+if test -e /scheme/usb-acm/0
+    getty /scheme/usb-acm/0 -J
+end
+"""

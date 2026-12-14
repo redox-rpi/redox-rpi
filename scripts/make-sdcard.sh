@@ -45,6 +45,14 @@
 #   all three also take [--family <name>]
 #   --local also takes [--live] and [--board pi4]
 #
+#   --usb-device       for the usb-gadget experiment (#422) only: the Zero 2 W's
+#                      USB port becomes a USB device (a serial console for
+#                      the computer it is plugged into) instead of a host.
+#                      Adds overlays/dwc2.dtbo and, in a [pi02] section,
+#                      dtoverlay=dwc2,dr_mode=peripheral to config.txt. Never
+#                      for other cards: on a Zero 2 W the port is then no
+#                      longer a host, so no hub, keyboard, mouse or USB
+#                      Ethernet adapter works on it
 #   --keymap <name>    keyboard layout at boot, written as KEYMAP=<name> into
 #                      cmdline.txt (#36): de for German. Default: none,
 #                      the layout is US. Release cards use the default;
@@ -117,6 +125,7 @@ live=
 card_root=
 board=pi3
 keymap=
+usb_device=
 serial=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -133,6 +142,7 @@ while [ $# -gt 0 ]; do
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
+        --usb-device) usb_device=yes; shift ;;
         --serial)
             case "$2" in
                 verbose|quiet|off) serial="$2" ;;
@@ -246,6 +256,10 @@ else
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
 fi
 
+if [ -n "$usb_device" ]; then
+    [ "$board" = pi3 ] || { echo "--usb-device is for the Zero 2 W (board pi3)" >&2; exit 1; }
+    FIRMWARE_FILES+=(overlays/dwc2.dtbo)
+fi
 fetch_firmware "$ROOT"
 cache="$firmware_cache"
 
@@ -293,6 +307,20 @@ if [ -n "$direct" ]; then
     rm -f "$out.config"
 else
     mcopy -i "$fat" "$config_txt" ::config.txt
+fi
+if [ -n "$usb_device" ]; then
+    # Only for the usb-gadget experiment (#422), see --usb-device.
+    mcopy -i "$fat" ::config.txt "$out.config"
+    cat >> "$out.config" <<'CONFIG'
+
+# usb-gadget experiment (#422): on the Zero 2 W the USB port is a USB device
+# (a serial console for the computer it is plugged into), not a host.
+[pi02]
+dtoverlay=dwc2,dr_mode=peripheral
+[all]
+CONFIG
+    mcopy -o -i "$fat" "$out.config" ::config.txt
+    rm -f "$out.config"
 fi
 if [ -n "$direct" ]; then image_id=sdcard-direct
 elif [ -n "$image" ]; then image_id=sdcard-redox; else image_id=sdcard-netboot; fi
