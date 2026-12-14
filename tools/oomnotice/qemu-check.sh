@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # QEMU check for oomnotice (#791): starts the desktop, runs oomtest twice
-# from the serial shell, takes a screenshot of the notice
+# from the serial shell (each in its own ion: --run joins the commands into
+# one line, and ion drops the rest of a line after a killed job), takes a screenshot of the notice
 # (images/oomnotice.ppm) and prints oomnotice's lines from the desktop log.
 # Build with the desktop experiments (../../patches/experiments/desktop/README.md)
 # and oom-test. Usage: qemu-check.sh [image]
@@ -49,8 +50,8 @@ PY
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
     --run "ps | grep oomnotice" \
-    --run "oomtest; echo OOM-RC \$?" \
-    --run "oomtest; echo OOM-RC \$?" \
+    --run "ion -c oomtest; echo OOM-RC \$?" \
+    --run "ion -c oomtest; echo OOM-RC \$?" \
     --run "sleep 10" \
     --run "grep oomnotice /tmp/desktop.log" \
     --run "cat /scheme/proc/oom" > /dev/null 2>&1
