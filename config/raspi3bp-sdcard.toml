@@ -38,6 +38,9 @@ coreutils = "source"
 # userutils (login, sudo, su, passwd) from source, linked statically
 # (config/static-recipes.conf, #799).
 userutils = "source"
+# uutils (cat, ls, sleep, ...: one coreutils binary) from source, linked
+# statically (config/static-recipes.conf, #815).
+uutils = "source"
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,
