@@ -1,4 +1,4 @@
-From 478741fca96358c5aeb28a2efa238552b1803c12 Mon Sep 17 00:00:00 2001
+From f59c65cf565dd7a4e5cea6b47eee3300cbf3b391 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 15:58:38 +0000
 Subject: [PATCH] log: SERIAL=quiet|off keeps the kernel's own lines off the
@@ -13,12 +13,11 @@ in the firmware's format (rpi-open-firmware #86). The time is ms
 since power-on: BOOT_TIME_US and BOOT_CNTPCT from rpi-boot-stub plus
 the ARM counter since then, or the ARM counter alone.
 ---
- src/arch/aarch64/start.rs |   3 ++
- src/log.rs                | 101 +++++++++++++++++++++++++++++++++++++-
- src/macros.rs             |  16 ++++--
- src/panic.rs              |   1 +
- src/startup/mod.rs        |   1 +
- 5 files changed, 117 insertions(+), 5 deletions(-)
+ src/arch/aarch64/start.rs |  3 ++
+ src/log.rs                | 98 ++++++++++++++++++++++++++++++++++++++-
+ src/macros.rs             | 16 +++++--
+ src/startup/mod.rs        |  1 +
+ 4 files changed, 113 insertions(+), 5 deletions(-)
 
 diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
 index 3bcae8d..f7c7c58 100644
@@ -35,10 +34,10 @@ index 3bcae8d..f7c7c58 100644
              graphical_debug::init(args.env());
  
 diff --git a/src/log.rs b/src/log.rs
-index 3cec0b8..ff6e4bc 100644
+index 3cec0b8..1f33825 100644
 --- a/src/log.rs
 +++ b/src/log.rs
-@@ -1,11 +1,99 @@
+@@ -1,11 +1,94 @@
  use alloc::collections::VecDeque;
  use core::fmt;
 +use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -94,11 +93,6 @@ index 3cec0b8..ff6e4bc 100644
 +    SERIAL_LEVEL.load(Ordering::Relaxed)
 +}
 +
-+/// After a panic everything goes to serial again.
-+pub fn serial_loud() {
-+    SERIAL_LEVEL.store(SERIAL_VERBOSE, Ordering::Relaxed);
-+}
-+
 +/// Milliseconds since power-on: the firmware's system timer at the boot
 +/// stub plus the ARM counter since then. Without the stub's values (another
 +/// bootloader, QEMU), the ARM counter alone.
@@ -124,11 +118,11 @@ index 3cec0b8..ff6e4bc 100644
 +}
 +
 +/// A milestone of the boot, in the firmware's format (rpi-open-firmware
-+/// #86): `[  4120 ms] redox: ...`. On serial unless `SERIAL=off`, and
-+/// always in the kernel log.
++/// #86): `[  4120 ms] redox: ...`. On serial only with `SERIAL=quiet`, so
++/// a boot without the key prints as before; always in the kernel log.
 +pub fn milestone(what: fmt::Arguments) {
 +    let ms = boot_ms();
-+    if serial_level() == SERIAL_OFF {
++    if serial_level() != SERIAL_QUIET {
 +        log_only(format_args!("[{:6} ms] redox: {}\n", ms, what));
 +    } else {
 +        let _ = fmt::Write::write_fmt(&mut Writer::new(), format_args!("[{:6} ms] redox: {}\n", ms, what));
@@ -138,7 +132,7 @@ index 3cec0b8..ff6e4bc 100644
  pub fn init() {
      *LOG.lock() = Some(Log::new(1024 * 1024));
  }
-@@ -56,6 +144,7 @@ pub struct Writer<'a> {
+@@ -56,6 +139,7 @@ pub struct Writer<'a> {
      log: MutexGuard<'a, Option<Log>>,
      display: MutexGuard<'a, Option<DebugDisplay>>,
      arch: crate::arch::debug::Writer<'a>,
@@ -146,7 +140,7 @@ index 3cec0b8..ff6e4bc 100644
  }
  
  impl<'a> Writer<'a> {
-@@ -64,9 +153,17 @@ impl<'a> Writer<'a> {
+@@ -64,9 +148,19 @@ impl<'a> Writer<'a> {
              log: LOG.lock(),
              display: DEBUG_DISPLAY.lock(),
              arch: crate::arch::debug::Writer::new(),
@@ -154,17 +148,19 @@ index 3cec0b8..ff6e4bc 100644
          }
      }
  
-+    /// For the kernel's own lines: not on serial with `SERIAL=quiet|off`.
++    /// For the kernel's own lines: not on serial with `SERIAL=quiet|off`,
++    /// except after a panic (which sets `SYNC_OUTPUT`).
 +    pub fn kernel() -> Writer<'a> {
 +        let mut writer = Self::new();
-+        writer.serial = serial_level() == SERIAL_VERBOSE;
++        writer.serial = serial_level() == SERIAL_VERBOSE
++            || crate::devices::serial::SYNC_OUTPUT.load(Ordering::Relaxed);
 +        writer
 +    }
 +
      pub fn write(&mut self, buf: &[u8], preserve: bool) {
          if preserve && let Some(ref mut log) = *self.log {
              log.write(buf);
-@@ -76,7 +173,9 @@ impl<'a> Writer<'a> {
+@@ -76,7 +170,9 @@ impl<'a> Writer<'a> {
              display.write(buf);
          }
  
@@ -221,18 +217,6 @@ index 4f93b0a..06ad8f0 100644
      };
  }
  
-diff --git a/src/panic.rs b/src/panic.rs
-index d3161c9..4b37575 100644
---- a/src/panic.rs
-+++ b/src/panic.rs
-@@ -35,6 +35,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
- #[cfg_attr(test, expect(dead_code))]
- fn panic_handler_inner(info: &PanicInfo) -> ! {
-     crate::devices::serial::SYNC_OUTPUT.store(true, core::sync::atomic::Ordering::Relaxed);
-+    crate::log::serial_loud();
-     println!("KERNEL PANIC: {}", info);
- 
-     unsafe {
 diff --git a/src/startup/mod.rs b/src/startup/mod.rs
 index 3e8b9af..052599f 100644
 --- a/src/startup/mod.rs
