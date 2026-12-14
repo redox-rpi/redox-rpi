@@ -1,4 +1,4 @@
-From 2e332f7e625d0421345c7ed76ebb1e3c2a1a4a6f Mon Sep 17 00:00:00 2001
+From 131769e0192dc99535a22d2a5820072b9bb48648 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 17:36:50 +0000
 Subject: [PATCH] inputd: keyboard layout from the Pi firmware rpi-country-code
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 34 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index c65a27ae..4314c872 100644
+index 58e0dbdd..fb8136b1 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
-@@ -718,8 +718,9 @@ inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keyma
+@@ -824,8 +824,9 @@ inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keyma
     --keymap-boot [file]
                 : set the keyboard mapping from KEYMAP= in the environment or
                   on the kernel command line (on a Raspberry Pi: cmdline.txt
@@ -32,7 +32,7 @@ index c65a27ae..4314c872 100644
     --keymap    : print the active keyboard mapping
     --keymaps   : list available keyboard mappings
  "#;
-@@ -754,6 +755,35 @@ fn keymap_from_command_line() -> Option<(String, &'static str)> {
+@@ -860,6 +861,35 @@ fn keymap_from_command_line() -> Option<(String, &'static str)> {
      Some((name.to_owned(), "the command line"))
  }
  
@@ -65,10 +65,10 @@ index c65a27ae..4314c872 100644
 +    Some((name.to_owned(), format!("the firmware (rpi-country-code {code})")))
 +}
 +
- fn main() {
-     let mut args = std::env::args().skip(1);
- 
-@@ -776,6 +806,7 @@ fn main() {
+ /// The control handle for the client modes (-A, -K, --keymap). Only root
+ /// may open it; anyone else gets an error and exit status 1, not a panic
+ /// (redox-rpi#974: `inputd -A` as `user` panicked into the stack guard).
+@@ -898,6 +928,7 @@ fn main() {
                      let file = args.next().unwrap_or_else(|| "/etc/keymap".to_owned());
                      let found = keymap_from_command_line()
                          .map(|(name, from)| (name, from.to_owned()))
@@ -87,6 +87,3 @@ index beebaf57..0750745a 100644
  
  [service]
  cmd = "inputd"
--- 
-2.53.0
-
