@@ -1,6 +1,6 @@
-From 7c810b71eeb88cd81206f97d4ab2ca90c5efa311 Mon Sep 17 00:00:00 2001
+From cd955a06a0846b7d57584bafc8ab6ff3650b6dbd Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Sat, 12 Dec 2026 03:04:35 +0000
+Date: Mon, 14 Dec 2026 04:28:22 +0000
 Subject: [PATCH] dwc2d, gpiod: register accessors check their offset (#1086)
 
 Dwc2::read/write are pub and took any offset; Gpio's pin methods took
