@@ -1,4 +1,4 @@
-From 60269292c590958204aefe2d8eef5e6153844e2b Mon Sep 17 00:00:00 2001
+From 8a7cd363d1af5d3a6a665f0f6ab3747e76832d86 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 17 Nov 2026 10:11:17 +0000
 Subject: [PATCH] aarch64: PL011 receive interrupt at 1/8 full, receive
@@ -28,13 +28,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/scheme/sys/uart.rs
 
 diff --git a/src/devices/uart_pl011.rs b/src/devices/uart_pl011.rs
-index 555df62..6c5ceed 100644
+index 730ed2e..67c2f18 100644
 --- a/src/devices/uart_pl011.rs
 +++ b/src/devices/uart_pl011.rs
 @@ -1,6 +1,9 @@
  #![allow(unused)]
  
--use core::ptr;
+-use core::{ptr, sync::atomic::Ordering};
 +use core::{
 +    ptr,
 +    sync::atomic::{AtomicUsize, Ordering},
@@ -42,9 +42,9 @@ index 555df62..6c5ceed 100644
  
  use crate::{
      scheme::debug::{debug_input, debug_notify},
-@@ -98,6 +101,19 @@ bitflags! {
- // longer writes, such as a shell redrawing its line after each key.
- const RX_STASH_SIZE: usize = 1024;
+@@ -108,6 +111,19 @@ const TX_RING_SIZE: usize = 16384;
+ // the early boot stack. Only touched with the port's lock held.
+ static mut TX_RING: [u8; TX_RING_SIZE] = [0; TX_RING_SIZE];
  
 +// Receive counters for /scheme/sys/uart (#28): bytes taken from the FIFO,
 +// receive FIFO overruns (OE in the data register: a byte arrived while the
@@ -62,7 +62,7 @@ index 555df62..6c5ceed 100644
  pub struct SerialPort {
      base: usize,
      data_reg: u8,
-@@ -137,7 +153,11 @@ impl SerialPort {
+@@ -152,7 +168,11 @@ impl SerialPort {
              masked_intr_stat_reg: 0x40,
              intr_clr_reg: 0x44,
              dma_ctrl_reg: 0x48,
@@ -75,7 +75,7 @@ index 555df62..6c5ceed 100644
              fifo_size: 32,
              cts_event_walkaround,
              rx_stash: [0; RX_STASH_SIZE],
-@@ -200,15 +220,29 @@ impl SerialPort {
+@@ -218,15 +238,29 @@ impl SerialPort {
      // receive timeout interrupt still comes and receive() hands over the
      // stash.
      fn stash_rx(&mut self) {
@@ -109,7 +109,7 @@ index 555df62..6c5ceed 100644
      }
  
      pub fn receive(&mut self, token: &mut CleanLockToken) {
-@@ -233,7 +267,7 @@ impl SerialPort {
+@@ -251,7 +285,7 @@ impl SerialPort {
                  if self.line_sts().contains(UartFrFlags::RXFE) {
                      break;
                  }
@@ -119,10 +119,10 @@ index 555df62..6c5ceed 100644
                      debug_input(c, token);
                  }
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
-index f4c0dba..1575df1 100644
+index d16049c..fcbf3e6 100644
 --- a/src/scheme/sys/mod.rs
 +++ b/src/scheme/sys/mod.rs
-@@ -37,6 +37,7 @@ mod log;
+@@ -38,6 +38,7 @@ mod memory;
  mod numa;
  mod stat;
  mod syscall;
@@ -130,7 +130,7 @@ index f4c0dba..1575df1 100644
  mod uname;
  
  enum Handle {
-@@ -81,6 +82,7 @@ const FILES: &[(&str, Kind)] = &[
+@@ -83,6 +84,7 @@ const FILES: &[(&str, Kind)] = &[
      #[cfg(all(feature = "numa", target_arch = "x86_64"))]
      ("numa", Rd(numa::resource)),
      ("syscall", Rd(syscall::resource)),

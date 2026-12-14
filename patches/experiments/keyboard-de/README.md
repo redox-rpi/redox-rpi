@@ -38,15 +38,17 @@ layout. `inputd` had maps for `us`, `gb`, `dvorak`, `azerty`, `bepo` and
 - `inputd --keymap` prints the active layout; orblogin (experiment
   `orbital`, orbutils `0002`) shows it in its layout menu.
 
-Cards made by `scripts/make-sdcard.sh` are German by default: their
-`cmdline.txt` holds
+Cards made by `scripts/make-sdcard.sh --keymap de` (lab, test, homenode
+and visit cards) start German: their `cmdline.txt` holds
 
 ```text
 KEYMAP=de
 ```
 
 Write another name there for another layout (`inputd --keymaps` lists
-them, e.g. `KEYMAP=us`); without the word the layout is `us`.
+them, e.g. `KEYMAP=us`); without the word the layout is `us`. Release
+cards are made without `--keymap`, so they start with `us` (maintainer
+decision 2026-12-12, #36).
 
 Switch on the running system:
 

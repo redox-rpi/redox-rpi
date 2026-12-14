@@ -4,8 +4,8 @@ The tasks are [GitHub issues](https://github.com/redox-rpi/redox-rpi/issues): ea
 and when it is done. Pick one, say in the issue that you take it, and read
 [CONTRIBUTING.md](../CONTRIBUTING.md) first. Labels filter by topic
 (`topic:…`) and by the hardware you need (`needs:pi`, `needs:qemu`,
-`needs:zero2w`, `needs:nothing`). The plan for the next release is the
-milestone [v0.3.0](https://github.com/redox-rpi/redox-rpi/milestone/1); the state of each topic is in [topics/](topics/).
+`needs:zero2w`, `needs:nothing`). The plan for each release is its
+[milestone](https://github.com/redox-rpi/redox-rpi/milestones); the state of each topic is in [topics/](topics/).
 
 Until 2026-10-28 the tasks were written here as T1 to T21. The issue keeps
 that name in its title:

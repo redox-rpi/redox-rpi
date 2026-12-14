@@ -1,8 +1,8 @@
-From 76d39c8176b56b8f65fafe609d1ca92b523e7c30 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 15:43:40 +0100
-Subject: [PATCH 190/204] bcm2835-sdiod: regulatory data, scan, WPA2 join with
- the firmware supplicant
+Subject: [PATCH] bcm2835-sdiod: regulatory data, scan, WPA2 join with the
+ firmware supplicant
 
 After the firmware answers: load the CLM blob (clmload in 1400-byte
 chunks), turn on the join, link, supplicant and scan events, roam_off,
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/drivers/net/bcm2835-sdiod/src/event.rs b/drivers/net/bcm2835-sdiod/src/event.rs
 new file mode 100644
-index 0000000..8c3168c
+index 00000000..8c3168c4
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/event.rs
 @@ -0,0 +1,157 @@
@@ -192,7 +192,7 @@ index 0000000..8c3168c
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 5c6118d..0a0a8c8 100644
+index 5c6118dc..0a0a8c8c 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -9,9 +9,10 @@
@@ -244,7 +244,7 @@ index 5c6118d..0a0a8c8 100644
  }
 diff --git a/drivers/net/bcm2835-sdiod/src/scan.rs b/drivers/net/bcm2835-sdiod/src/scan.rs
 new file mode 100644
-index 0000000..c7bd08c
+index 00000000..c7bd08cb
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/scan.rs
 @@ -0,0 +1,233 @@
@@ -482,7 +482,7 @@ index 0000000..c7bd08c
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
-index 193b3f2..94d3827 100644
+index 193b3f27..94d3827b 100644
 --- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 +++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
 @@ -19,22 +19,37 @@ const BCDC_FLAG_ERROR: u32 = 0x01;
@@ -532,7 +532,7 @@ index 193b3f2..94d3827 100644
      }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
 new file mode 100644
-index 0000000..fd51ede
+index 00000000..fd51eded
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -0,0 +1,230 @@
@@ -767,7 +767,7 @@ index 0000000..fd51ede
 +    a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index 870da12..6097477 100644
+index 870da121..60974779 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -8,9 +8,11 @@
@@ -1063,5 +1063,5 @@ index 870da12..6097477 100644
 +    );
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

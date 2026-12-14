@@ -45,6 +45,11 @@
 #   all three also take [--family <name>]
 #   --local also takes [--live] and [--board pi4]
 #
+#   --keymap <name>    keyboard layout at boot, written as KEYMAP=<name> into
+#                      cmdline.txt (#36): de for German. Default: none,
+#                      the layout is US. Release cards use the default;
+#                      internal cards (lab, test, homenode, visit) pass
+#                      --keymap de
 #   --card-root        with --direct: the root filesystem on the card
 #                      (partition 2) instead of in RAM, the data partition
 #                      last (partition 3, /scheme/disk.mmc/0p2), where it
@@ -104,6 +109,7 @@ family=
 live=
 card_root=
 board=pi3
+keymap=
 while [ $# -gt 0 ]; do
     case "$1" in
         --tftp-dir) tftp="$2"; shift 2 ;;
@@ -118,6 +124,7 @@ while [ $# -gt 0 ]; do
         --live) live=yes; shift ;;
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
+        --keymap) keymap="$2"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -306,14 +313,14 @@ else
     mcopy -i "$fat" "$uboot" ::u-boot.bin
     mcopy -i "$fat" "$bootscr" ::boot.scr
 fi
-# Keyboard layout at boot (#36): German by default. inputd takes KEYMAP= from
-# the command line, which the firmware reads from cmdline.txt; another name
-# there (inputd --keymaps lists them) changes it, and without the word the
-# layout is us. A direct-boot card with its root on the card has its root
-# partition in this file too.
-cmdline="KEYMAP=de"
+# Keyboard layout at boot (#36): --keymap <name> writes KEYMAP=<name>, which
+# inputd takes from the command line; the firmware reads it from cmdline.txt.
+# Without it the layout is US (release cards). Another name there (inputd
+# --keymaps lists them) changes it after flashing. A direct-boot card with
+# its root on the card has its root partition in this file too.
+cmdline="${keymap:+KEYMAP=$keymap}"
 if [ -n "$direct" ] && [ -f "$fw/cmdline.txt" ]; then
-    cmdline="$(cat "$fw/cmdline.txt") $cmdline"
+    cmdline="$(cat "$fw/cmdline.txt")${cmdline:+ $cmdline}"
 fi
 echo "$cmdline" > "$out.cmdline"
 mcopy -i "$fat" "$out.cmdline" ::cmdline.txt
