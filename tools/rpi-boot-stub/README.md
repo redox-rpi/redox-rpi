@@ -46,6 +46,14 @@ stub does what the Redox bootloader does on aarch64 before the jump:
    console still gets everything. No card of ours writes `quiet`, but a
    `cmdline.txt` copied from Raspberry Pi OS (`quiet splash`) has it, so
    such a card boots quietly once the experiment's patches are default.
+   `SERIAL=quiet` or `SERIAL=off`
+   ([#619](https://github.com/redox-rpi/redox-rpi/issues/619)) keeps the
+   stub's own lines off the serial console; a panic still prints. With
+   `quiet` the stub prints one line, `[  2950 ms] redox: boot stub,
+   starting the kernel`, in the firmware's format. The stub always adds
+   `BOOT_TIME_US` (the firmware's system timer, us since power-on) and
+   `BOOT_CNTPCT` (the ARM counter at the same moment, both hex), so the
+   kernel's milestones count from power-on too.
 6. A framebuffer from the firmware through the mailbox property interface
    ([#33](https://github.com/redox-rpi/redox-rpi/issues/33), `src/fb.rs`):
    the size the firmware chose for the display (from the monitor's EDID, or
