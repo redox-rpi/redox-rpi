@@ -1,0 +1,1255 @@
+From 90b27fd5910d4771db89757337bc49951a7b2de6 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 13:14:22 +0000
+Subject: [PATCH] dwc2d: device mode core, started by dr_mode peripheral
+ (redox-rpi #422 step 1a)
+
+New crate dwc2-gadget: the DWC2 controller as a USB device in slave mode
+(core reset, forced device mode, full speed, FIFO layout checked against
+GHWCFG3, soft connect; bus reset, enumeration done, suspend and resume;
+SETUP packets from the receive FIFO; IN and OUT transfers on endpoint 0
+and three more endpoints). It uses only core and alloc, with register
+access behind a trait, so `cargo test -p dwc2-gadget --target
+x86_64-unknown-linux-gnu` runs it against a model of the controller.
+
+dwc2d starts it instead of host mode when the controller's devicetree
+node says dr_mode = "peripheral", and logs every event. Nothing answers
+the host's requests yet (endpoint 0, step 1b).
+---
+ Cargo.lock                           |   5 +
+ Cargo.toml                           |   1 +
+ drivers/usb/dwc2-gadget/Cargo.toml   |   7 +
+ drivers/usb/dwc2-gadget/src/lib.rs   | 446 +++++++++++++++++++++++++++
+ drivers/usb/dwc2-gadget/src/model.rs | 444 ++++++++++++++++++++++++++
+ drivers/usb/dwc2-gadget/src/regs.rs  | 128 ++++++++
+ drivers/usb/dwc2d/Cargo.toml         |   1 +
+ drivers/usb/dwc2d/src/gadget.rs      |  95 ++++++
+ drivers/usb/dwc2d/src/main.rs        |   6 +
+ 9 files changed, 1133 insertions(+)
+ create mode 100644 drivers/usb/dwc2-gadget/Cargo.toml
+ create mode 100644 drivers/usb/dwc2-gadget/src/lib.rs
+ create mode 100644 drivers/usb/dwc2-gadget/src/model.rs
+ create mode 100644 drivers/usb/dwc2-gadget/src/regs.rs
+ create mode 100644 drivers/usb/dwc2d/src/gadget.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 038172e1..5dfa0b52 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -716,6 +716,10 @@ dependencies = [
+  "linux-raw-sys 0.9.4",
+ ]
+ 
++[[package]]
++name = "dwc2-gadget"
++version = "0.1.0"
++
+ [[package]]
+ name = "dwc2d"
+ version = "0.1.0"
+@@ -723,6 +727,7 @@ dependencies = [
+  "common",
+  "daemon",
+  "driver-network",
++ "dwc2-gadget",
+  "fdt 0.2.0-alpha1",
+  "libredox",
+  "redox_syscall 0.9.5",
+diff --git a/Cargo.toml b/Cargo.toml
+index 79e59b34..7f44d6dd 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -79,6 +79,7 @@ members = [
+ 
+     "drivers/usb/xhcid",
+     "drivers/usb/dwc2d",
++    "drivers/usb/dwc2-gadget",
+     "drivers/usb/usbctl",
+     "drivers/usb/usbhubd",
+ 
+diff --git a/drivers/usb/dwc2-gadget/Cargo.toml b/drivers/usb/dwc2-gadget/Cargo.toml
+new file mode 100644
+index 00000000..aaf23e29
+--- /dev/null
++++ b/drivers/usb/dwc2-gadget/Cargo.toml
+@@ -0,0 +1,7 @@
++[package]
++name = "dwc2-gadget"
++description = "DWC2 USB controller in device mode: core, endpoints, events (no OS dependencies, tested on the build host)"
++version = "0.1.0"
++edition = "2021"
++
++[dependencies]
+diff --git a/drivers/usb/dwc2-gadget/src/lib.rs b/drivers/usb/dwc2-gadget/src/lib.rs
+new file mode 100644
+index 00000000..dbb33f31
+--- /dev/null
++++ b/drivers/usb/dwc2-gadget/src/lib.rs
+@@ -0,0 +1,446 @@
++//! The DWC2 USB controller in device mode (#422): core setup, interrupts,
++//! endpoint 0 and data endpoints in slave mode (the CPU moves the data
++//! through the FIFOs, no DMA).
++//!
++//! The crate uses only `core` and `alloc`: register access goes through
++//! [`Regs`], so `cargo test` on the build host runs it against a model of
++//! the controller (`model.rs`). `dwc2d` maps the real registers.
++//!
++//! What it does not do: answer requests. [`Device::poll`] hands out
++//! [`Event`]s (a bus reset, a SETUP packet, data that came in, an IN
++//! transfer that went out); endpoint 0's state machine and the functions
++//! (CDC-ACM first) sit on top.
++
++#![cfg_attr(not(test), no_std)]
++
++extern crate alloc;
++
++use alloc::collections::VecDeque;
++use alloc::vec::Vec;
++
++pub mod regs;
++#[cfg(test)]
++mod model;
++
++use regs::*;
++
++/// Register access to one controller, plus a short wait.
++pub trait Regs {
++    fn read(&mut self, reg: usize) -> u32;
++    fn write(&mut self, reg: usize, value: u32);
++    /// Wait about `us` microseconds.
++    fn delay_us(&mut self, us: u32);
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Speed {
++    High,
++    Full,
++    Low,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum EpType {
++    Control = 0,
++    Isochronous = 1,
++    Bulk = 2,
++    Interrupt = 3,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Error {
++    /// A register did not reach the state named in time.
++    Timeout(&'static str),
++    /// The FIFO sizes need more words than the controller has.
++    FifoTooSmall { need: u32, have: u32 },
++    /// An endpoint number this setup has no FIFO for.
++    NoEndpoint(u8),
++    /// An IN transfer longer than the endpoint's transmit FIFO.
++    TooLong { ep: u8, len: usize, max: usize },
++    /// The endpoint has a transfer running.
++    Busy(u8),
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Event {
++    /// The host reset the bus: address 0, every endpoint but 0 is off.
++    Reset,
++    /// Speed negotiation after the reset is done; endpoint 0 is ready.
++    Enumerated(Speed),
++    Suspend,
++    Resume,
++    /// A SETUP packet on endpoint 0.
++    Setup([u8; 8]),
++    /// An OUT transfer on `ep` ended (short packet or the length asked for).
++    Out { ep: u8, data: Vec<u8> },
++    /// The IN transfer on `ep` went out.
++    InDone(u8),
++}
++
++/// Number of endpoints in each direction this setup uses (0..=3): EP0,
++/// then for CDC-ACM bulk IN/OUT and an interrupt IN.
++pub const ENDPOINTS: usize = 4;
++
++/// FIFO layout in 32-bit words: receive FIFO first, then a transmit FIFO
++/// per IN endpoint. `TX[0]` is EP0's (the non-periodic FIFO).
++const RX_FIFO_WORDS: u32 = 512;
++const TX_FIFO_WORDS: [u32; ENDPOINTS] = [64, 256, 16, 128];
++
++const EP0_MPS: usize = 64;
++
++pub struct Device<R: Regs> {
++    regs: R,
++    events: VecDeque<Event>,
++    /// The SETUP packet read from the receive FIFO, until the core says
++    /// the setup stage is over (DOEPINT0.SETUP).
++    setup: Option<[u8; 8]>,
++    /// Data read for each OUT endpoint's running transfer.
++    out: [Vec<u8>; ENDPOINTS],
++    /// Maximum packet size per endpoint and direction (0 = off).
++    in_mps: [usize; ENDPOINTS],
++    out_mps: [usize; ENDPOINTS],
++    in_busy: [bool; ENDPOINTS],
++}
++
++impl<R: Regs> Device<R> {
++    pub fn new(regs: R) -> Self {
++        Self {
++            regs,
++            events: VecDeque::new(),
++            setup: None,
++            out: Default::default(),
++            in_mps: [EP0_MPS, 0, 0, 0],
++            out_mps: [EP0_MPS, 0, 0, 0],
++            in_busy: [false; ENDPOINTS],
++        }
++    }
++
++    pub fn regs(&mut self) -> &mut R {
++        &mut self.regs
++    }
++
++    fn wait(&mut self, what: &'static str, reg: usize, mask: u32, want: u32) -> Result<(), Error> {
++        // 100 ms in 100 µs steps.
++        for _ in 0..1000 {
++            if self.regs.read(reg) & mask == want {
++                return Ok(());
++            }
++            self.regs.delay_us(100);
++        }
++        Err(Error::Timeout(what))
++    }
++
++    /// True when the ID pin says a plain cable is in (B-device), so the
++    /// port can be a device; false with an OTG adapter (A-device).
++    pub fn id_pin_says_device(&mut self) -> bool {
++        self.regs.read(GOTGCTL) & GOTGCTL_CONIDSTS != 0
++    }
++
++    /// Reset the core and set it up as a full-speed device, then connect
++    /// (the host sees the device appear).
++    pub fn init(&mut self) -> Result<(), Error> {
++        self.regs.write(PCGCCTL, 0);
++        self.wait("AHB idle", GRSTCTL, GRSTCTL_AHB_IDLE, GRSTCTL_AHB_IDLE)?;
++        self.regs.write(GRSTCTL, GRSTCTL_CSFT_RST);
++        self.wait("core reset", GRSTCTL, GRSTCTL_CSFT_RST, 0)?;
++        self.wait("AHB idle", GRSTCTL, GRSTCTL_AHB_IDLE, GRSTCTL_AHB_IDLE)?;
++
++        // Force device mode; the switch takes up to 25 ms.
++        let usbcfg = self.regs.read(GUSBCFG);
++        self.regs.write(
++            GUSBCFG,
++            (usbcfg & !GUSBCFG_FORCE_HOST_MODE) | GUSBCFG_FORCE_DEV_MODE,
++        );
++        self.regs.delay_us(30_000);
++        self.wait("device mode", GINTSTS, GINTSTS_CUR_MODE_HOST, 0)?;
++
++        // Stay disconnected until everything is set up.
++        self.regs.write(DCTL, DCTL_SFTDISCON);
++        self.regs.write(DCFG, DCFG_DEVSPD_FS_ON_HS_PHY);
++
++        let need = RX_FIFO_WORDS + TX_FIFO_WORDS.iter().sum::<u32>();
++        let have = self.regs.read(GHWCFG3) >> GHWCFG3_DFIFO_DEPTH_SHIFT;
++        if need > have {
++            return Err(Error::FifoTooSmall { need, have });
++        }
++        self.regs.write(GRXFSIZ, RX_FIFO_WORDS);
++        let mut start = RX_FIFO_WORDS;
++        for (ep, &words) in TX_FIFO_WORDS.iter().enumerate() {
++            let reg = if ep == 0 { GNPTXFSIZ } else { dieptxf(ep) };
++            self.regs.write(reg, (words << 16) | start);
++            start += words;
++        }
++        self.regs.write(GRSTCTL, GRSTCTL_TXF_FLSH | GRSTCTL_TXF_NUM_ALL);
++        self.wait("TX FIFO flush", GRSTCTL, GRSTCTL_TXF_FLSH, 0)?;
++        self.regs.write(GRSTCTL, GRSTCTL_RXF_FLSH);
++        self.wait("RX FIFO flush", GRSTCTL, GRSTCTL_RXF_FLSH, 0)?;
++
++        for ep in 0..ENDPOINTS {
++            self.regs.write(diepint(ep), u32::MAX);
++            self.regs.write(doepint(ep), u32::MAX);
++        }
++        self.regs.write(DIEPMSK, DEPINT_XFERCOMPL | DIEPINT_TIMEOUT);
++        self.regs.write(DOEPMSK, DEPINT_XFERCOMPL | DOEPINT_SETUP);
++        self.regs.write(DAINTMSK, 0);
++        self.regs.write(GINTSTS, u32::MAX);
++        self.regs.write(
++            GINTMSK,
++            GINTSTS_RXFLVL
++                | GINTSTS_USBSUSP
++                | GINTSTS_USBRST
++                | GINTSTS_ENUMDONE
++                | GINTSTS_IEPINT
++                | GINTSTS_OEPINT
++                | GINTSTS_WKUPINT,
++        );
++        self.regs.write(GAHBCFG, GAHBCFG_GLBL_INTR_EN);
++
++        // Connect.
++        let dctl = self.regs.read(DCTL);
++        self.regs.write(DCTL, dctl & !DCTL_SFTDISCON);
++        Ok(())
++    }
++
++    /// Leave the bus (the host sees the device unplugged).
++    pub fn disconnect(&mut self) {
++        let dctl = self.regs.read(DCTL);
++        self.regs.write(DCTL, dctl | DCTL_SFTDISCON);
++    }
++
++    /// Handle what the controller reports and return the next event.
++    /// Call it after each interrupt until it returns `None`.
++    pub fn poll(&mut self) -> Option<Event> {
++        if self.events.is_empty() {
++            self.handle_interrupts();
++        }
++        self.events.pop_front()
++    }
++
++    fn handle_interrupts(&mut self) {
++        let sts = self.regs.read(GINTSTS) & self.regs.read(GINTMSK);
++
++        if sts & GINTSTS_USBRST != 0 {
++            self.regs.write(GINTSTS, GINTSTS_USBRST);
++            self.bus_reset();
++        }
++        if sts & GINTSTS_ENUMDONE != 0 {
++            self.regs.write(GINTSTS, GINTSTS_ENUMDONE);
++            self.enumeration_done();
++        }
++        if sts & GINTSTS_USBSUSP != 0 {
++            self.regs.write(GINTSTS, GINTSTS_USBSUSP | GINTSTS_ERLYSUSP);
++            self.events.push_back(Event::Suspend);
++        }
++        if sts & GINTSTS_WKUPINT != 0 {
++            self.regs.write(GINTSTS, GINTSTS_WKUPINT);
++            self.events.push_back(Event::Resume);
++        }
++        // The receive FIFO before the endpoint interrupts: a SETUP packet
++        // must be read before DOEPINT0.SETUP is handled.
++        if sts & GINTSTS_RXFLVL != 0 {
++            while self.regs.read(GINTSTS) & GINTSTS_RXFLVL != 0 {
++                self.receive();
++            }
++        }
++        // Popping SETUP_DONE or OUT_DONE raises the endpoint interrupt, so
++        // read the status again rather than wait for the next interrupt.
++        let sts = sts | (self.regs.read(GINTSTS) & self.regs.read(GINTMSK));
++        if sts & GINTSTS_OEPINT != 0 {
++            let daint = self.regs.read(DAINT) >> 16;
++            for ep in 0..ENDPOINTS {
++                if daint & (1 << ep) != 0 {
++                    self.out_endpoint_interrupt(ep);
++                }
++            }
++        }
++        if sts & GINTSTS_IEPINT != 0 {
++            let daint = self.regs.read(DAINT) & 0xFFFF;
++            for ep in 0..ENDPOINTS {
++                if daint & (1 << ep) != 0 {
++                    self.in_endpoint_interrupt(ep);
++                }
++            }
++        }
++    }
++
++    fn bus_reset(&mut self) {
++        // NAK every OUT endpoint, drop what was running, address 0.
++        for ep in 0..ENDPOINTS {
++            self.regs.write(doepctl(ep), DEPCTL_SNAK);
++            if ep != 0 {
++                self.regs.write(diepctl(ep), DEPCTL_SNAK);
++                self.in_mps[ep] = 0;
++                self.out_mps[ep] = 0;
++            }
++            self.out[ep].clear();
++            self.in_busy[ep] = false;
++        }
++        self.setup = None;
++        self.regs.write(DAINTMSK, 1 | (1 << 16));
++        let dcfg = self.regs.read(DCFG);
++        self.regs.write(DCFG, dcfg & !DCFG_DEVADDR_MASK);
++        self.events.push_back(Event::Reset);
++    }
++
++    fn enumeration_done(&mut self) {
++        let speed = match (self.regs.read(DSTS) >> DSTS_ENUMSPD_SHIFT) & DSTS_ENUMSPD_MASK {
++            0 => Speed::High,
++            2 => Speed::Low,
++            _ => Speed::Full,
++        };
++        self.regs.write(diepctl(0), DEPCTL0_MPS_64);
++        let dctl = self.regs.read(DCTL);
++        self.regs.write(DCTL, dctl | DCTL_CGNPINNAK);
++        self.arm_setup();
++        self.events.push_back(Event::Enumerated(speed));
++    }
++
++    /// Let endpoint 0 take the next SETUP packet (up to three back to back).
++    fn arm_setup(&mut self) {
++        self.regs.write(
++            doeptsiz(0),
++            (3 << DOEPTSIZ0_SUPCNT_SHIFT) | (1 << DEPTSIZ_PKTCNT_SHIFT) | (3 * 8),
++        );
++        let ctl = self.regs.read(doepctl(0));
++        self.regs.write(doepctl(0), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
++    }
++
++    /// Pop one entry of the receive status queue and read its data.
++    fn receive(&mut self) {
++        let status = self.regs.read(GRXSTSP);
++        let ep = (status & GRXSTS_EPNUM_MASK) as usize;
++        let len = ((status >> GRXSTS_BCNT_SHIFT) & GRXSTS_BCNT_MASK) as usize;
++        let kind = (status >> GRXSTS_PKTSTS_SHIFT) & GRXSTS_PKTSTS_MASK;
++        let mut data = Vec::with_capacity(len);
++        for _ in 0..len.div_ceil(4) {
++            let word = self.regs.read(fifo(0)).to_le_bytes();
++            let take = (len - data.len()).min(4);
++            data.extend_from_slice(&word[..take]);
++        }
++        match kind {
++            PKTSTS_SETUP_DATA if len == 8 => {
++                let mut packet = [0; 8];
++                packet.copy_from_slice(&data);
++                self.setup = Some(packet);
++            }
++            PKTSTS_OUT_DATA if ep < ENDPOINTS => self.out[ep].extend_from_slice(&data),
++            // OUT_DONE and SETUP_DONE come again as endpoint interrupts.
++            _ => {}
++        }
++    }
++
++    fn out_endpoint_interrupt(&mut self, ep: usize) {
++        let int = self.regs.read(doepint(ep)) & self.regs.read(DOEPMSK);
++        self.regs.write(doepint(ep), int);
++        if ep == 0 && int & DOEPINT_SETUP != 0 {
++            if let Some(packet) = self.setup.take() {
++                self.events.push_back(Event::Setup(packet));
++            }
++            self.arm_setup();
++        } else if int & DEPINT_XFERCOMPL != 0 {
++            let data = core::mem::take(&mut self.out[ep]);
++            self.events.push_back(Event::Out { ep: ep as u8, data });
++            if ep == 0 {
++                self.arm_setup();
++            }
++        }
++    }
++
++    fn in_endpoint_interrupt(&mut self, ep: usize) {
++        let int = self.regs.read(diepint(ep)) & self.regs.read(DIEPMSK);
++        self.regs.write(diepint(ep), int);
++        if int & DEPINT_XFERCOMPL != 0 && self.in_busy[ep] {
++            self.in_busy[ep] = false;
++            self.events.push_back(Event::InDone(ep as u8));
++        }
++    }
++
++    /// The address from SET_ADDRESS. Set it when the request arrives; the
++    /// controller answers the status stage still at address 0.
++    pub fn set_address(&mut self, address: u8) {
++        let dcfg = self.regs.read(DCFG) & !DCFG_DEVADDR_MASK;
++        self.regs
++            .write(DCFG, dcfg | ((address as u32 & 0x7F) << DCFG_DEVADDR_SHIFT));
++    }
++
++    /// Turn on endpoint `ep` (1..ENDPOINTS) in one direction, as
++    /// SET_CONFIGURATION does.
++    pub fn enable_endpoint(&mut self, ep: u8, is_in: bool, kind: EpType, mps: usize) -> Result<(), Error> {
++        let n = ep as usize;
++        if n == 0 || n >= ENDPOINTS {
++            return Err(Error::NoEndpoint(ep));
++        }
++        let mut ctl = (mps as u32 & DEPCTL_MPS_MASK)
++            | DEPCTL_USBACTEP
++            | ((kind as u32) << DEPCTL_EPTYPE_SHIFT)
++            | DEPCTL_SETD0PID
++            | DEPCTL_SNAK;
++        let mask = self.regs.read(DAINTMSK);
++        if is_in {
++            ctl |= (n as u32) << DEPCTL_TXFNUM_SHIFT;
++            self.regs.write(diepctl(n), ctl);
++            self.regs.write(DAINTMSK, mask | (1 << n));
++            self.in_mps[n] = mps;
++        } else {
++            self.regs.write(doepctl(n), ctl);
++            self.regs.write(DAINTMSK, mask | (1 << (16 + n)));
++            self.out_mps[n] = mps;
++        }
++        Ok(())
++    }
++
++    /// Stall endpoint `ep` (endpoint 0: the request is refused; the stall
++    /// ends with the next SETUP packet).
++    pub fn stall(&mut self, ep: u8, is_in: bool) {
++        let reg = if is_in { diepctl(ep as usize) } else { doepctl(ep as usize) };
++        let ctl = self.regs.read(reg);
++        self.regs.write(reg, ctl | DEPCTL_STALL);
++    }
++
++    /// Send `data` on IN endpoint `ep`; an empty slice sends a zero-length
++    /// packet. [`Event::InDone`] follows when the host has taken it.
++    pub fn send(&mut self, ep: u8, data: &[u8]) -> Result<(), Error> {
++        let n = ep as usize;
++        if n >= ENDPOINTS || self.in_mps[n] == 0 {
++            return Err(Error::NoEndpoint(ep));
++        }
++        if self.in_busy[n] {
++            return Err(Error::Busy(ep));
++        }
++        let max = TX_FIFO_WORDS[n] as usize * 4;
++        if data.len() > max || (n == 0 && data.len() > EP0_MPS) {
++            return Err(Error::TooLong { ep, len: data.len(), max: if n == 0 { EP0_MPS } else { max } });
++        }
++        let packets = data.len().div_ceil(self.in_mps[n]).max(1) as u32;
++        self.regs
++            .write(dieptsiz(n), (packets << DEPTSIZ_PKTCNT_SHIFT) | data.len() as u32);
++        let ctl = self.regs.read(diepctl(n));
++        self.regs.write(diepctl(n), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
++        self.in_busy[n] = true;
++        for chunk in data.chunks(4) {
++            let mut word = [0; 4];
++            word[..chunk.len()].copy_from_slice(chunk);
++            self.regs.write(fifo(n), u32::from_le_bytes(word));
++        }
++        Ok(())
++    }
++
++    /// Take up to `len` bytes on OUT endpoint `ep`; [`Event::Out`] follows
++    /// with the data (less on a short packet). On endpoint 0 this is the
++    /// data stage of a control write.
++    pub fn receive_out(&mut self, ep: u8, len: usize) -> Result<(), Error> {
++        let n = ep as usize;
++        if n >= ENDPOINTS || self.out_mps[n] == 0 {
++            return Err(Error::NoEndpoint(ep));
++        }
++        let mps = self.out_mps[n];
++        let packets = len.div_ceil(mps).max(1);
++        let size = packets * mps;
++        self.out[n].clear();
++        self.regs
++            .write(doeptsiz(n), ((packets as u32) << DEPTSIZ_PKTCNT_SHIFT) | size as u32);
++        let ctl = self.regs.read(doepctl(n));
++        self.regs.write(doepctl(n), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
++        Ok(())
++    }
++}
+diff --git a/drivers/usb/dwc2-gadget/src/model.rs b/drivers/usb/dwc2-gadget/src/model.rs
+new file mode 100644
+index 00000000..4307874f
+--- /dev/null
++++ b/drivers/usb/dwc2-gadget/src/model.rs
+@@ -0,0 +1,444 @@
++//! A model of the DWC2 controller in device mode, for `cargo test` on the
++//! build host: registers with their write-1-to-clear and self-clearing
++//! bits, the receive status queue and FIFO, and transmit FIFOs that finish
++//! an IN transfer once its bytes are in. Helper methods play the host's
++//! side (bus reset, SETUP packets, OUT data, taking IN data).
++//!
++//! It models what this driver relies on, not the whole controller. QEMU's
++//! DWC2 model is host only, so this is the only check before the Zero 2 W.
++
++use std::collections::{BTreeMap, VecDeque};
++
++use crate::regs::*;
++use crate::{Device, EpType, Error, Event, Regs, Speed, ENDPOINTS};
++
++pub struct Model {
++    regs: BTreeMap<usize, u32>,
++    /// Receive status queue: the GRXSTSP value and the FIFO words after it.
++    rx: VecDeque<(u32, Vec<u32>)>,
++    rx_words: VecDeque<u32>,
++    /// Bytes pushed into each IN endpoint's transmit FIFO.
++    tx: [Vec<u8>; ENDPOINTS],
++    /// IN transfers that went out, oldest first.
++    sent: [VecDeque<Vec<u8>>; ENDPOINTS],
++    pub waited_us: u64,
++}
++
++impl Model {
++    pub fn new() -> Self {
++        let mut regs = BTreeMap::new();
++        // The Pi's controller: 4080 words of FIFO RAM; it starts in host
++        // mode with the soft disconnect set.
++        regs.insert(GHWCFG3, 4080 << GHWCFG3_DFIFO_DEPTH_SHIFT);
++        regs.insert(GINTSTS, GINTSTS_CUR_MODE_HOST);
++        regs.insert(DCTL, DCTL_SFTDISCON);
++        regs.insert(GOTGCTL, GOTGCTL_CONIDSTS);
++        Self {
++            regs,
++            rx: VecDeque::new(),
++            rx_words: VecDeque::new(),
++            tx: Default::default(),
++            sent: Default::default(),
++            waited_us: 0,
++        }
++    }
++
++    pub fn get(&self, reg: usize) -> u32 {
++        self.regs.get(&reg).copied().unwrap_or(0)
++    }
++
++    fn set(&mut self, reg: usize, value: u32) {
++        self.regs.insert(reg, value);
++    }
++
++    fn or(&mut self, reg: usize, bits: u32) {
++        let v = self.get(reg);
++        self.set(reg, v | bits);
++    }
++
++    fn daint(&self) -> u32 {
++        let mut daint = 0;
++        for ep in 0..ENDPOINTS {
++            if self.get(diepint(ep)) != 0 {
++                daint |= 1 << ep;
++            }
++            if self.get(doepint(ep)) != 0 {
++                daint |= 1 << (16 + ep);
++            }
++        }
++        daint
++    }
++
++    /// Finish the IN transfer on `ep` when all its bytes are in the FIFO.
++    fn check_in_done(&mut self, ep: usize) {
++        let ctl = self.get(diepctl(ep));
++        let size = (self.get(dieptsiz(ep)) & DEPTSIZ_XFERSIZE_MASK) as usize;
++        let words = size.div_ceil(4) * 4;
++        if ctl & DEPCTL_EPENA != 0 && self.tx[ep].len() >= words {
++            let data: Vec<u8> = self.tx[ep][..size].to_vec();
++            self.tx[ep].clear();
++            self.sent[ep].push_back(data);
++            self.set(diepctl(ep), ctl & !DEPCTL_EPENA);
++            self.or(diepint(ep), DEPINT_XFERCOMPL);
++        }
++    }
++
++    // The host's side.
++
++    pub fn bus_reset(&mut self) {
++        self.or(GINTSTS, GINTSTS_USBRST);
++    }
++
++    pub fn enumeration_done(&mut self, enumspd: u32) {
++        self.set(DSTS, enumspd << DSTS_ENUMSPD_SHIFT);
++        self.or(GINTSTS, GINTSTS_ENUMDONE);
++    }
++
++    pub fn suspend(&mut self) {
++        self.or(GINTSTS, GINTSTS_USBSUSP | GINTSTS_ERLYSUSP);
++    }
++
++    pub fn wake_up(&mut self) {
++        self.or(GINTSTS, GINTSTS_WKUPINT);
++    }
++
++    /// The host sends a SETUP packet. Endpoint 0 takes it only when armed
++    /// for SETUP packets, as the real controller does.
++    pub fn setup(&mut self, packet: [u8; 8]) {
++        let tsiz = self.get(doeptsiz(0));
++        assert!(
++            tsiz >> DOEPTSIZ0_SUPCNT_SHIFT & 3 != 0,
++            "endpoint 0 is not armed for SETUP packets"
++        );
++        let words = vec![
++            u32::from_le_bytes(packet[..4].try_into().unwrap()),
++            u32::from_le_bytes(packet[4..].try_into().unwrap()),
++        ];
++        self.rx
++            .push_back(((PKTSTS_SETUP_DATA << GRXSTS_PKTSTS_SHIFT) | (8 << GRXSTS_BCNT_SHIFT), words));
++        self.rx
++            .push_back((PKTSTS_SETUP_DONE << GRXSTS_PKTSTS_SHIFT, Vec::new()));
++    }
++
++    /// The host sends `data` on OUT endpoint `ep` as one transfer.
++    /// Returns false (the controller would NAK) when the endpoint is not
++    /// enabled.
++    pub fn out(&mut self, ep: usize, data: &[u8], mps: usize) -> bool {
++        let ctl = self.get(doepctl(ep));
++        if ctl & DEPCTL_EPENA == 0 {
++            return false;
++        }
++        let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(mps).collect() };
++        for chunk in chunks {
++            let words = chunk
++                .chunks(4)
++                .map(|c| {
++                    let mut w = [0; 4];
++                    w[..c.len()].copy_from_slice(c);
++                    u32::from_le_bytes(w)
++                })
++                .collect();
++            let status = (PKTSTS_OUT_DATA << GRXSTS_PKTSTS_SHIFT)
++                | ((chunk.len() as u32) << GRXSTS_BCNT_SHIFT)
++                | ep as u32;
++            self.rx.push_back((status, words));
++        }
++        self.rx
++            .push_back(((PKTSTS_OUT_DONE << GRXSTS_PKTSTS_SHIFT) | ep as u32, Vec::new()));
++        self.set(doepctl(ep), ctl & !DEPCTL_EPENA);
++        true
++    }
++
++    /// The next IN transfer the host received on `ep`.
++    pub fn take_in(&mut self, ep: usize) -> Option<Vec<u8>> {
++        self.sent[ep].pop_front()
++    }
++}
++
++impl Regs for Model {
++    fn read(&mut self, reg: usize) -> u32 {
++        match reg {
++            GRSTCTL => self.get(GRSTCTL) | GRSTCTL_AHB_IDLE,
++            GINTSTS => {
++                let mut v = self.get(GINTSTS) & !(GINTSTS_RXFLVL | GINTSTS_IEPINT | GINTSTS_OEPINT);
++                if !self.rx.is_empty() {
++                    v |= GINTSTS_RXFLVL;
++                }
++                let daint = self.daint();
++                if daint & 0xFFFF != 0 {
++                    v |= GINTSTS_IEPINT;
++                }
++                if daint >> 16 != 0 {
++                    v |= GINTSTS_OEPINT;
++                }
++                v
++            }
++            DAINT => self.daint(),
++            GRXSTSP => {
++                let (status, words) = self.rx.pop_front().expect("GRXSTSP read with the queue empty");
++                assert!(self.rx_words.is_empty(), "data of the last entry not read");
++                self.rx_words.extend(words);
++                let ep = (status & GRXSTS_EPNUM_MASK) as usize;
++                match (status >> GRXSTS_PKTSTS_SHIFT) & GRXSTS_PKTSTS_MASK {
++                    PKTSTS_SETUP_DONE => self.or(doepint(0), DOEPINT_SETUP),
++                    PKTSTS_OUT_DONE => self.or(doepint(ep), DEPINT_XFERCOMPL),
++                    _ => {}
++                }
++                status
++            }
++            r if r >= fifo(0) && r < fifo(ENDPOINTS) => {
++                self.rx_words.pop_front().expect("FIFO read with no data")
++            }
++            r => self.get(r),
++        }
++    }
++
++    fn write(&mut self, reg: usize, value: u32) {
++        match reg {
++            GRSTCTL => {
++                // Reset and flushes finish at once.
++                self.set(GRSTCTL, value & !(GRSTCTL_CSFT_RST | GRSTCTL_RXF_FLSH | GRSTCTL_TXF_FLSH));
++                if value & GRSTCTL_CSFT_RST != 0 {
++                    self.set(GUSBCFG, 0);
++                    self.set(GINTSTS, GINTSTS_CUR_MODE_HOST);
++                }
++            }
++            GUSBCFG => {
++                self.set(GUSBCFG, value);
++                let sts = self.get(GINTSTS) & !GINTSTS_CUR_MODE_HOST;
++                let host = value & GUSBCFG_FORCE_DEV_MODE == 0;
++                self.set(GINTSTS, sts | if host { GINTSTS_CUR_MODE_HOST } else { 0 });
++            }
++            GINTSTS => {
++                let v = self.get(GINTSTS);
++                self.set(GINTSTS, v & !(value & !GINTSTS_CUR_MODE_HOST));
++            }
++            r if (0..ENDPOINTS).any(|ep| r == diepint(ep) || r == doepint(ep)) => {
++                let v = self.get(r);
++                self.set(r, v & !value);
++            }
++            r if r >= fifo(0) && r < fifo(ENDPOINTS) => {
++                let ep = r / 0x1000 - 1;
++                self.tx[ep].extend_from_slice(&value.to_le_bytes());
++                self.check_in_done(ep);
++            }
++            r if (0..ENDPOINTS).any(|ep| r == diepctl(ep)) => {
++                let ep = (r - 0x900) / 0x20;
++                // CNAK, SNAK and SETD0PID are actions, not state.
++                self.set(r, value & !(DEPCTL_CNAK | DEPCTL_SNAK | DEPCTL_SETD0PID));
++                self.check_in_done(ep);
++            }
++            r if (0..ENDPOINTS).any(|ep| r == doepctl(ep)) => {
++                self.set(r, value & !(DEPCTL_CNAK | DEPCTL_SNAK | DEPCTL_SETD0PID));
++            }
++            r => self.set(r, value),
++        }
++    }
++
++    fn delay_us(&mut self, us: u32) {
++        self.waited_us += us as u64;
++    }
++}
++
++/// A device that is set up, reset and enumerated at full speed.
++fn enumerated() -> Device<Model> {
++    let mut dev = Device::new(Model::new());
++    dev.init().unwrap();
++    dev.regs().bus_reset();
++    dev.regs().enumeration_done(3);
++    assert_eq!(dev.poll(), Some(Event::Reset));
++    assert_eq!(dev.poll(), Some(Event::Enumerated(Speed::Full)));
++    assert_eq!(dev.poll(), None);
++    dev
++}
++
++const GET_DEVICE_DESCRIPTOR: [u8; 8] = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00];
++
++#[test]
++fn init_sets_up_a_connected_full_speed_device() {
++    let mut dev = Device::new(Model::new());
++    dev.init().unwrap();
++    let m = dev.regs();
++    assert_ne!(m.get(GUSBCFG) & GUSBCFG_FORCE_DEV_MODE, 0);
++    assert_eq!(m.get(GUSBCFG) & GUSBCFG_FORCE_HOST_MODE, 0);
++    assert_eq!(m.read(GINTSTS) & GINTSTS_CUR_MODE_HOST, 0);
++    assert_eq!(m.get(DCTL) & DCTL_SFTDISCON, 0, "connected");
++    assert_eq!(m.get(DCFG) & 3, DCFG_DEVSPD_FS_ON_HS_PHY);
++    assert!(m.waited_us >= 25_000, "the mode switch needs 25 ms");
++    for bit in [GINTSTS_USBRST, GINTSTS_ENUMDONE, GINTSTS_RXFLVL, GINTSTS_IEPINT, GINTSTS_OEPINT] {
++        assert_ne!(m.get(GINTMSK) & bit, 0);
++    }
++    assert_ne!(m.get(GAHBCFG) & GAHBCFG_GLBL_INTR_EN, 0);
++}
++
++#[test]
++fn fifos_follow_each_other_without_overlap() {
++    let mut dev = Device::new(Model::new());
++    dev.init().unwrap();
++    let m = dev.regs();
++    let mut end = m.get(GRXFSIZ);
++    for ep in 0..ENDPOINTS {
++        let v = m.get(if ep == 0 { GNPTXFSIZ } else { dieptxf(ep) });
++        assert_eq!(v & 0xFFFF, end, "EP{ep} FIFO starts where the last ends");
++        end += v >> 16;
++    }
++    assert!(end <= 4080);
++}
++
++#[test]
++fn init_refuses_fifos_larger_than_the_controller() {
++    let mut m = Model::new();
++    m.set(GHWCFG3, 256 << GHWCFG3_DFIFO_DEPTH_SHIFT);
++    let mut dev = Device::new(m);
++    assert!(matches!(dev.init(), Err(Error::FifoTooSmall { have: 256, .. })));
++}
++
++#[test]
++fn reset_and_enumeration_arm_endpoint_0() {
++    let mut dev = enumerated();
++    let m = dev.regs();
++    assert_eq!(m.get(DCFG) & DCFG_DEVADDR_MASK, 0);
++    assert_eq!(m.get(DAINTMSK), 1 | 1 << 16);
++    assert_eq!(m.get(doeptsiz(0)) >> DOEPTSIZ0_SUPCNT_SHIFT, 3);
++    assert_ne!(m.get(doepctl(0)) & DEPCTL_EPENA, 0);
++    assert_eq!(m.get(GINTSTS) & (GINTSTS_USBRST | GINTSTS_ENUMDONE), 0, "cleared");
++}
++
++#[test]
++fn speed_from_dsts() {
++    for (code, speed) in [(0, Speed::High), (1, Speed::Full), (2, Speed::Low), (3, Speed::Full)] {
++        let mut dev = Device::new(Model::new());
++        dev.init().unwrap();
++        dev.regs().enumeration_done(code);
++        assert_eq!(dev.poll(), Some(Event::Enumerated(speed)));
++    }
++}
++
++#[test]
++fn setup_packet_arrives_whole_and_endpoint_0_is_armed_again() {
++    let mut dev = enumerated();
++    dev.regs().setup(GET_DEVICE_DESCRIPTOR);
++    assert_eq!(dev.poll(), Some(Event::Setup(GET_DEVICE_DESCRIPTOR)));
++    assert_eq!(dev.poll(), None);
++    // A second request right after the first.
++    let set_address = [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00];
++    dev.regs().setup(set_address);
++    assert_eq!(dev.poll(), Some(Event::Setup(set_address)));
++}
++
++#[test]
++fn endpoint_0_in_data_goes_out_whole() {
++    let mut dev = enumerated();
++    let descriptor: Vec<u8> = (0..18).collect();
++    dev.send(0, &descriptor).unwrap();
++    assert_eq!(dev.regs().get(dieptsiz(0)), 1 << DEPTSIZ_PKTCNT_SHIFT | 18);
++    assert_eq!(dev.poll(), Some(Event::InDone(0)));
++    assert_eq!(dev.regs().take_in(0), Some(descriptor));
++}
++
++#[test]
++fn zero_length_packet() {
++    let mut dev = enumerated();
++    dev.send(0, &[]).unwrap();
++    assert_eq!(dev.poll(), Some(Event::InDone(0)));
++    assert_eq!(dev.regs().take_in(0), Some(vec![]));
++}
++
++#[test]
++fn endpoint_0_refuses_more_than_one_packet() {
++    let mut dev = enumerated();
++    assert!(matches!(dev.send(0, &[0; 65]), Err(Error::TooLong { ep: 0, .. })));
++}
++
++#[test]
++fn set_address_goes_into_dcfg() {
++    let mut dev = enumerated();
++    dev.set_address(7);
++    assert_eq!((dev.regs().get(DCFG) & DCFG_DEVADDR_MASK) >> DCFG_DEVADDR_SHIFT, 7);
++    assert_eq!(dev.regs().get(DCFG) & 3, DCFG_DEVSPD_FS_ON_HS_PHY, "speed kept");
++    dev.regs().bus_reset();
++    assert_eq!(dev.poll(), Some(Event::Reset));
++    assert_eq!(dev.regs().get(DCFG) & DCFG_DEVADDR_MASK, 0, "a reset clears it");
++}
++
++#[test]
++fn bulk_endpoints_after_configuration() {
++    let mut dev = enumerated();
++    dev.enable_endpoint(1, true, EpType::Bulk, 64).unwrap();
++    dev.enable_endpoint(1, false, EpType::Bulk, 64).unwrap();
++    dev.enable_endpoint(2, true, EpType::Interrupt, 16).unwrap();
++    let ctl = dev.regs().get(diepctl(1));
++    assert_eq!(ctl & DEPCTL_MPS_MASK, 64);
++    assert_eq!(ctl >> DEPCTL_EPTYPE_SHIFT & 3, EpType::Bulk as u32);
++    assert_eq!(ctl >> DEPCTL_TXFNUM_SHIFT & 0xF, 1);
++    assert_ne!(ctl & DEPCTL_USBACTEP, 0);
++    assert_eq!(dev.regs().get(DAINTMSK), 0b111 | 0b11 << 16);
++
++    // 200 bytes in: 4 packets of up to 64.
++    let text: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
++    dev.send(1, &text).unwrap();
++    assert_eq!(dev.regs().get(dieptsiz(1)) >> DEPTSIZ_PKTCNT_SHIFT, 4);
++    assert_eq!(dev.poll(), Some(Event::InDone(1)));
++    assert_eq!(dev.regs().take_in(1), Some(text));
++
++    // OUT: the host may only send once the endpoint is armed.
++    assert!(!dev.regs().out(1, b"ls\n", 64));
++    dev.receive_out(1, 64).unwrap();
++    assert!(dev.regs().out(1, b"ls\n", 64));
++    assert_eq!(dev.poll(), Some(Event::Out { ep: 1, data: b"ls\n".to_vec() }));
++    // 100 bytes come in two packets.
++    dev.receive_out(1, 128).unwrap();
++    let long: Vec<u8> = (0..100).collect();
++    assert!(dev.regs().out(1, &long, 64));
++    assert_eq!(dev.poll(), Some(Event::Out { ep: 1, data: long }));
++}
++
++#[test]
++fn a_second_send_waits_for_the_first() {
++    let mut dev = enumerated();
++    dev.enable_endpoint(1, true, EpType::Bulk, 64).unwrap();
++    // The model completes a transfer as soon as its bytes are in, but the
++    // driver must still wait for the event before the next one.
++    dev.send(1, b"one").unwrap();
++    assert_eq!(dev.send(1, b"two"), Err(Error::Busy(1)));
++    assert_eq!(dev.poll(), Some(Event::InDone(1)));
++    dev.send(1, b"two").unwrap();
++}
++
++#[test]
++fn endpoints_off_until_configured_and_after_a_reset() {
++    let mut dev = enumerated();
++    assert_eq!(dev.send(1, b"x"), Err(Error::NoEndpoint(1)));
++    assert_eq!(dev.enable_endpoint(0, true, EpType::Bulk, 64), Err(Error::NoEndpoint(0)));
++    assert_eq!(dev.enable_endpoint(4, true, EpType::Bulk, 64), Err(Error::NoEndpoint(4)));
++    dev.enable_endpoint(1, true, EpType::Bulk, 64).unwrap();
++    dev.regs().bus_reset();
++    assert_eq!(dev.poll(), Some(Event::Reset));
++    assert_eq!(dev.send(1, b"x"), Err(Error::NoEndpoint(1)));
++}
++
++#[test]
++fn suspend_and_resume() {
++    let mut dev = enumerated();
++    dev.regs().suspend();
++    assert_eq!(dev.poll(), Some(Event::Suspend));
++    assert_eq!(dev.regs().get(GINTSTS) & (GINTSTS_USBSUSP | GINTSTS_ERLYSUSP), 0);
++    dev.regs().wake_up();
++    assert_eq!(dev.poll(), Some(Event::Resume));
++    assert_eq!(dev.poll(), None);
++}
++
++#[test]
++fn stall_sets_the_bit() {
++    let mut dev = enumerated();
++    dev.stall(0, true);
++    assert_ne!(dev.regs().get(diepctl(0)) & DEPCTL_STALL, 0);
++}
++
++#[test]
++fn id_pin() {
++    let mut dev = Device::new(Model::new());
++    assert!(dev.id_pin_says_device());
++    dev.regs().set(GOTGCTL, 0);
++    assert!(!dev.id_pin_says_device());
++}
+diff --git a/drivers/usb/dwc2-gadget/src/regs.rs b/drivers/usb/dwc2-gadget/src/regs.rs
+new file mode 100644
+index 00000000..372193b2
+--- /dev/null
++++ b/drivers/usb/dwc2-gadget/src/regs.rs
+@@ -0,0 +1,128 @@
++//! DWC2 register offsets and bits for device mode (Synopsys DWC_otg
++//! databook; the same names as Linux's `drivers/usb/dwc2/hw.h`).
++
++// Core global registers
++pub const GOTGCTL: usize = 0x000;
++pub const GAHBCFG: usize = 0x008;
++pub const GUSBCFG: usize = 0x00C;
++pub const GRSTCTL: usize = 0x010;
++pub const GINTSTS: usize = 0x014;
++pub const GINTMSK: usize = 0x018;
++/// Read pops the top entry of the receive status queue.
++pub const GRXSTSP: usize = 0x020;
++pub const GRXFSIZ: usize = 0x024;
++pub const GNPTXFSIZ: usize = 0x028;
++pub const GHWCFG3: usize = 0x04C;
++pub const PCGCCTL: usize = 0xE00;
++
++/// Device IN endpoint n's transmit FIFO size, n = 1..=15.
++pub const fn dieptxf(n: usize) -> usize {
++    0x104 + (n - 1) * 4
++}
++
++/// GOTGCTL: the ID pin; 1 = B-device (plain cable), 0 = A-device (OTG adapter).
++pub const GOTGCTL_CONIDSTS: u32 = 1 << 16;
++
++pub const GAHBCFG_GLBL_INTR_EN: u32 = 1 << 0;
++
++pub const GUSBCFG_FORCE_HOST_MODE: u32 = 1 << 29;
++pub const GUSBCFG_FORCE_DEV_MODE: u32 = 1 << 30;
++
++pub const GRSTCTL_CSFT_RST: u32 = 1 << 0;
++pub const GRSTCTL_RXF_FLSH: u32 = 1 << 4;
++pub const GRSTCTL_TXF_FLSH: u32 = 1 << 5;
++pub const GRSTCTL_TXF_NUM_ALL: u32 = 0x10 << 6;
++pub const GRSTCTL_AHB_IDLE: u32 = 1 << 31;
++
++pub const GINTSTS_CUR_MODE_HOST: u32 = 1 << 0;
++pub const GINTSTS_RXFLVL: u32 = 1 << 4;
++pub const GINTSTS_ERLYSUSP: u32 = 1 << 10;
++pub const GINTSTS_USBSUSP: u32 = 1 << 11;
++pub const GINTSTS_USBRST: u32 = 1 << 12;
++pub const GINTSTS_ENUMDONE: u32 = 1 << 13;
++pub const GINTSTS_IEPINT: u32 = 1 << 18;
++pub const GINTSTS_OEPINT: u32 = 1 << 19;
++pub const GINTSTS_WKUPINT: u32 = 1 << 31;
++
++/// GHWCFG3 bits 16..=31: the FIFO RAM in 32-bit words.
++pub const GHWCFG3_DFIFO_DEPTH_SHIFT: u32 = 16;
++
++pub const GRXSTS_EPNUM_MASK: u32 = 0xF;
++pub const GRXSTS_BCNT_SHIFT: u32 = 4;
++pub const GRXSTS_BCNT_MASK: u32 = 0x7FF;
++pub const GRXSTS_PKTSTS_SHIFT: u32 = 17;
++pub const GRXSTS_PKTSTS_MASK: u32 = 0xF;
++pub const PKTSTS_OUT_DATA: u32 = 2;
++pub const PKTSTS_OUT_DONE: u32 = 3;
++pub const PKTSTS_SETUP_DONE: u32 = 4;
++pub const PKTSTS_SETUP_DATA: u32 = 6;
++
++// Device mode registers
++pub const DCFG: usize = 0x800;
++pub const DCTL: usize = 0x804;
++pub const DSTS: usize = 0x808;
++pub const DIEPMSK: usize = 0x810;
++pub const DOEPMSK: usize = 0x814;
++pub const DAINT: usize = 0x818;
++pub const DAINTMSK: usize = 0x81C;
++
++/// DCFG DEVSPD: full speed on the high-speed (UTMI+) PHY.
++pub const DCFG_DEVSPD_FS_ON_HS_PHY: u32 = 1;
++pub const DCFG_DEVADDR_SHIFT: u32 = 4;
++pub const DCFG_DEVADDR_MASK: u32 = 0x7F << 4;
++
++pub const DCTL_SFTDISCON: u32 = 1 << 1;
++pub const DCTL_CGNPINNAK: u32 = 1 << 8;
++
++pub const DSTS_SUSPSTS: u32 = 1 << 0;
++pub const DSTS_ENUMSPD_SHIFT: u32 = 1;
++pub const DSTS_ENUMSPD_MASK: u32 = 0x3;
++
++pub const fn diepctl(ep: usize) -> usize {
++    0x900 + ep * 0x20
++}
++pub const fn diepint(ep: usize) -> usize {
++    0x908 + ep * 0x20
++}
++pub const fn dieptsiz(ep: usize) -> usize {
++    0x910 + ep * 0x20
++}
++pub const fn dtxfsts(ep: usize) -> usize {
++    0x918 + ep * 0x20
++}
++pub const fn doepctl(ep: usize) -> usize {
++    0xB00 + ep * 0x20
++}
++pub const fn doepint(ep: usize) -> usize {
++    0xB08 + ep * 0x20
++}
++pub const fn doeptsiz(ep: usize) -> usize {
++    0xB10 + ep * 0x20
++}
++/// The FIFO window of endpoint `ep`: reads pop the receive FIFO, writes
++/// push into the endpoint's transmit FIFO.
++pub const fn fifo(ep: usize) -> usize {
++    0x1000 * (ep + 1)
++}
++
++pub const DEPCTL_MPS_MASK: u32 = 0x7FF;
++/// EP0's MPS field: 0 = 64 bytes.
++pub const DEPCTL0_MPS_64: u32 = 0;
++pub const DEPCTL_USBACTEP: u32 = 1 << 15;
++pub const DEPCTL_EPTYPE_SHIFT: u32 = 18;
++pub const DEPCTL_STALL: u32 = 1 << 21;
++pub const DEPCTL_TXFNUM_SHIFT: u32 = 22;
++pub const DEPCTL_CNAK: u32 = 1 << 26;
++pub const DEPCTL_SNAK: u32 = 1 << 27;
++pub const DEPCTL_SETD0PID: u32 = 1 << 28;
++pub const DEPCTL_EPDIS: u32 = 1 << 30;
++pub const DEPCTL_EPENA: u32 = 1 << 31;
++
++pub const DEPINT_XFERCOMPL: u32 = 1 << 0;
++pub const DEPINT_EPDISBLD: u32 = 1 << 1;
++pub const DIEPINT_TIMEOUT: u32 = 1 << 3;
++pub const DOEPINT_SETUP: u32 = 1 << 3;
++
++pub const DEPTSIZ_PKTCNT_SHIFT: u32 = 19;
++pub const DEPTSIZ_XFERSIZE_MASK: u32 = 0x7FFFF;
++pub const DOEPTSIZ0_SUPCNT_SHIFT: u32 = 29;
+diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
+index de3a4ea5..f51d488c 100644
+--- a/drivers/usb/dwc2d/Cargo.toml
++++ b/drivers/usb/dwc2d/Cargo.toml
+@@ -8,6 +8,7 @@ edition = "2021"
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
++dwc2-gadget = { path = "../dwc2-gadget" }
+ driver-network = { path = "../../net/driver-network" }
+ inputd = { path = "../../inputd" }
+ 
+diff --git a/drivers/usb/dwc2d/src/gadget.rs b/drivers/usb/dwc2d/src/gadget.rs
+new file mode 100644
+index 00000000..20162480
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/gadget.rs
+@@ -0,0 +1,95 @@
++//! Device mode (#422): the controller as a USB device on the Zero 2 W's
++//! OTG port, chosen by `dr_mode = "peripheral"` in the devicetree
++//! (`dtoverlay=dwc2,dr_mode=peripheral` in config.txt). Host mode, the
++//! default, is not touched.
++//!
++//! Step 1a: the device core from the `dwc2-gadget` crate comes up and
++//! connects, and every event is logged. Nothing answers the host's
++//! requests yet (endpoint 0 is step 1b), so a host sees the device appear
++//! and then gives up on its descriptor.
++
++use std::fs::File;
++use std::io::{Read, Write};
++use std::ptr::{read_volatile, write_volatile};
++use std::time::Duration;
++
++use dwc2_gadget::{Device, Event, Regs};
++
++use crate::dwc2::delay;
++
++/// The controller's registers, mapped.
++pub struct Mmio(pub usize);
++
++impl Regs for Mmio {
++    fn read(&mut self, reg: usize) -> u32 {
++        unsafe { read_volatile((self.0 + reg) as *const u32) }
++    }
++    fn write(&mut self, reg: usize, value: u32) {
++        unsafe { write_volatile((self.0 + reg) as *mut u32, value) }
++    }
++    fn delay_us(&mut self, us: u32) {
++        delay(Duration::from_micros(us.into()));
++    }
++}
++
++/// Whether the devicetree asks for device mode.
++pub fn wanted(fdt: &fdt::Fdt) -> bool {
++    fdt.find_compatible(&["brcm,bcm2708-usb", "brcm,bcm2835-usb", "snps,dwc2"])
++        .and_then(|node| node.property("dr_mode"))
++        .and_then(|p| p.as_str())
++        .is_some_and(|mode| mode == "peripheral")
++}
++
++/// Run as a device until the end. Without the interrupt the controller is
++/// polled every millisecond.
++pub fn run(base: usize, irq_path: Option<String>, daemon: daemon::Daemon) -> ! {
++    let mut dev = Device::new(Mmio(base));
++    let id = if dev.id_pin_says_device() { "plain cable (device)" } else { "OTG adapter (host)" };
++    println!("dwc2d: device mode (dr_mode peripheral); ID pin: {id}");
++    if let Err(err) = dev.init() {
++        eprintln!("dwc2d: device mode: {err:?}");
++        daemon.ready();
++        std::process::exit(0);
++    }
++    println!("dwc2d: device mode, connected at full speed");
++    daemon.ready();
++
++    let mut irq = irq_path.and_then(|path| match File::options().read(true).write(true).open(&path) {
++        Ok(file) => Some(file),
++        Err(err) => {
++            eprintln!("dwc2d: {path}: {err}; polling instead");
++            None
++        }
++    });
++    loop {
++        match irq.as_mut() {
++            Some(file) => {
++                let mut count = [0; 8];
++                if file.read(&mut count).unwrap_or(0) == count.len() {
++                    handle(&mut dev);
++                    let _ = file.write(&count);
++                }
++            }
++            None => {
++                handle(&mut dev);
++                delay(Duration::from_millis(1));
++            }
++        }
++    }
++}
++
++fn handle(dev: &mut Device<Mmio>) {
++    while let Some(event) = dev.poll() {
++        match event {
++            Event::Setup(p) => println!(
++                "dwc2d: device: SETUP type {:#04x} request {:#04x} value {:#06x} index {:#06x} length {}",
++                p[0],
++                p[1],
++                u16::from_le_bytes([p[2], p[3]]),
++                u16::from_le_bytes([p[4], p[5]]),
++                u16::from_le_bytes([p[6], p[7]])
++            ),
++            event => println!("dwc2d: device: {event:?}"),
++        }
++    }
++}
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 6c7ce34c..a16f6cd0 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -21,6 +21,7 @@ mod dwc2;
+ mod wakeups;
+ mod ecm;
+ mod enumerate;
++mod gadget;
+ mod hid;
+ mod hidreport;
+ mod inputs;
+@@ -568,6 +569,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+             .expect("dwc2d: failed to map registers") as usize
+     };
+ 
++    if Fdt::new(&dtb).is_ok_and(|fdt| gadget::wanted(&fdt)) {
++        let irq_path = Fdt::new(&dtb).ok().and_then(|fdt| find_irq(&fdt));
++        gadget::run(base, irq_path, daemon);
++    }
++
+     let boot_start = Instant::now();
+     let mut hc = Dwc2::new(base);
+     println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
