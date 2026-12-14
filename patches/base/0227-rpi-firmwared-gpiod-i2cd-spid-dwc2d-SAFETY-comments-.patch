@@ -1,6 +1,6 @@
-From 964b7cbca3c1d3e7eda33a1126ce6849329f22e5 Mon Sep 17 00:00:00 2001
+From b025ea74f45ae543a1d472bf91ebf8fb89633e9e Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Sat, 12 Dec 2026 02:22:59 +0000
+Date: Mon, 14 Dec 2026 04:24:26 +0000
 Subject: [PATCH] rpi-firmwared, gpiod, i2cd, spid, dwc2d: SAFETY comments on
  every unsafe block (#272)
 
@@ -15,7 +15,6 @@ SAFETY comment too.
 No change in behaviour. Known gap: Gpio's pin methods and Dwc2::read/
 write trust their callers for the offset (#1086).
 ---
- Cargo.lock                        |  1 +
  drivers/bcm2835-gpiod/src/gpio.rs | 15 ++++++++++++++-
  drivers/bcm2835-gpiod/src/main.rs |  8 +++++++-
  drivers/bcm2835-i2cd/src/bsc.rs   | 13 ++++++++++++-
@@ -26,20 +25,8 @@ write trust their callers for the offset (#1086).
  drivers/rpi-firmwared/src/mbox.rs | 20 +++++++++++++++++---
  drivers/usb/dwc2d/src/dwc2.rs     | 19 ++++++++++++++++++-
  drivers/usb/dwc2d/src/main.rs     |  8 +++++++-
- 11 files changed, 109 insertions(+), 12 deletions(-)
+ 10 files changed, 108 insertions(+), 12 deletions(-)
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 7352bfd..9e5d03b 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -1361,6 +1361,7 @@ dependencies = [
-  "anyhow",
-  "common",
-  "daemon",
-+ "fdt 0.2.0-alpha1",
-  "libredox",
-  "log",
-  "orbclient",
 diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
 index 8128ca7..ff4f05f 100644
 --- a/drivers/bcm2835-gpiod/src/gpio.rs
@@ -323,10 +310,10 @@ index fd2ae05..cfe2033 100644
      }
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 86c825a..1f9460b 100644
+index 6c7ce34..48311c6 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -543,13 +543,19 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -563,13 +563,19 @@ fn daemon(daemon: daemon::Daemon) -> ! {
          daemon.ready();
          process::exit(0);
      };
