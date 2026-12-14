@@ -9,7 +9,8 @@
 //! The report is one text file, `~/bugreport-<YYYYMMDD-HHMMSS>.txt` (UTC),
 //! with the tester's text and the system state from a fixed list of
 //! sources: the release file, the board, uptime, memory, processes, the
-//! network and the kernel log. Nothing else is read: no file from a home
+//! network, the end of the previous boot's log (/var/log/boot.log.1, #836)
+//! and the kernel log. Nothing else is read: no file from a home
 //! directory, no environment variables, no other config files. MAC
 //! addresses are cut to their vendor half. Each source has a time limit, so
 //! a hung driver cannot stop the report.
@@ -31,6 +32,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CONF: &str = "/etc/bugreport.conf";
 const MAX_REPORT: usize = 256 * 1024;
 const MAX_SUMMARY: usize = 40;
+/// The previous boot's log, by logsink on a card root (#836): after a hang
+/// and a power cycle it holds the lines up to the hang.
+const PREVIOUS_BOOT: &str = "/var/log/boot.log.1";
+const PREVIOUS_LINES: usize = 150;
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
 const NET_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -123,6 +128,7 @@ fn build_report(text: &str, now: u64) -> String {
     section("Summary of the kernel log", &summary(&log));
     section("Network", &network());
     section("Processes", &run("ps", &[]));
+    section("Previous boot (end of /var/log/boot.log.1, #836)", &last_lines(&read_file(PREVIOUS_BOOT), PREVIOUS_LINES));
     let head = mask_macs(&out);
 
     // The kernel log comes last and loses its oldest lines if the report
@@ -138,6 +144,15 @@ fn build_report(text: &str, now: u64) -> String {
         log = format!("(older lines left out)\n{}", &log[cut..]);
     }
     format!("{head}== Kernel log (/scheme/sys/log)\n{}\n", log.trim_end())
+}
+
+/// The last `n` lines of a text.
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let skip = lines.len().saturating_sub(n);
+    let mut out = if skip > 0 { format!("({skip} older lines left out)\n") } else { String::new() };
+    out.push_str(&lines[skip..].join("\n"));
+    out
 }
 
 /// Reads a file in a thread, so a scheme that never answers costs at most
@@ -448,6 +463,12 @@ fn stamp(secs: u64, compact: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_lines_keeps_the_end() {
+        assert_eq!(last_lines("a\nb\nc\n", 2), "(1 older lines left out)\nb\nc");
+        assert_eq!(last_lines("a\n", 5), "a");
+    }
 
     #[test]
     fn macs_are_cut() {

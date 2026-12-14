@@ -2,6 +2,10 @@
 
 For [#3](https://github.com/redox-rpi/redox-rpi/issues/3).
 
+Default kernel patches [`0068` and `0069`](../../kernel/) now (`0001` and
+`0002` below); this README keeps the history and the name is still
+accepted.
+
 ## The gap
 
 On AArch64, instruction fetch does not see data that is still in the data
@@ -53,18 +57,13 @@ Fresh zeroed frames are left alone: exec fills a new program through such
 faults and syncs the whole address space at the switch, and a sync per
 fault made the QEMU loop 18 % slower for nothing.
 
-```bash
-scripts/build-image.sh --experiment icache-sync
-```
-
 ## Stress test
 
 [`icachetest`](../icachetest/README.md) writes `movz w0, #n; ret` into a
 page as data, makes it executable (`mprotect` on a new page, `mprotect` on
 the same page, `mmap` of a file, user-space maintenance on a
 read-write-execute page) and counts rounds that return an old n. Build
-it into an image with `--experiment icachetest`, with and without this
-experiment.
+it into an image with `--experiment icachetest`.
 
 ## Result
 

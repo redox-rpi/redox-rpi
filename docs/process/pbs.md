@@ -99,7 +99,7 @@ patches ([config/upstream.lock](../../config/upstream.lock), [patches/](../../pa
 | ID | Part | Where |
 |---|---|---|
 | 4.1 | Versioned SD card images (`v0.x.y`, release candidates `-rcN`) with checksums | [GitHub releases](https://github.com/redox-rpi/redox-rpi/releases) |
-| 4.2 | Release notes and known issues | [docs/releases/](../releases/), [known-issues.md](../known-issues.md) |
+| 4.2 | Release notes, with their known issues | [docs/releases/](../releases/), [known-issues.md](../known-issues.md) |
 
 ## 5 Documentation
 

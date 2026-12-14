@@ -92,6 +92,10 @@ def try_patch(repo, patch, pin, upstream):
         return r
     elif git(repo, "apply", "--3way", "--index", str(patch)).returncode == 0:
         r["result"] = "3-way"
+        if git(repo, "diff", "--cached", "--quiet").returncode == 0:
+            # merged to nothing: the change is already upstream
+            r["result"] = "upstream"
+            return r
     else:
         files = git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split()
         files = files or sorted(set(PLUS.findall(patch.read_text(errors="replace"))))

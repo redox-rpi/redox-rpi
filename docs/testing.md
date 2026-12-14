@@ -140,15 +140,19 @@ failed: fix it before the row. The checks:
 | basics | – | `pi-test.py` standard checks, 50 starts |
 | signals-stop | #345 | inputd and logd survive SIGSTOP/SIGCONT with the same PIDs; `/scheme/log` still reaches the console |
 | waitpid | #386 | `waitpid` while only default-action signals arrive returns the child, never EINTR (needs the experiment tcc) |
+| fs-heap | #1121 | 20,000 opens and closes of a `/tmp` file leave at most 256 KB more kernel heap in use (`/scheme/sys/memory`); redoxfs once left one kernel event per request (needs the experiment tcc) |
+| fs-wake | #1123 | While a second process writes to a file every 0.3 s, so redoxfs collects writes and sleeps on its flush timer, 40 opens of another file each answer within 500 ms (needs the experiment tcc) |
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
+| kill-heap | #1129 | 300 children blocked in `pause()`, each ended with SIGKILL, leave at most 64 KB more kernel heap in use (`/scheme/sys/memory`); the kernel once kept each killed sleeper's memory (needs the experiment tcc) |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
 | dns-outside | REQ-NET-7 crit. 2 | with `--outside-name`: a name outside the LAN resolves (QEMU: `static.redox-os.org`) |
 | dns-silent | REQ-NET-7 crit. 4, #374 | with `--dead-dns` as name server: "Try again" within 10 s (full name) and 15 s (short name, local domain set); unknown name resolves to "Name does not resolve" again after it is set back |
 | launcher-sopwith | #335, REQ-GFX-2 | launcher entry `70_sopwith` names `/usr/bin/sopwith` and its icon; both exist (experiment orbital-apps) |
+| detach-heap | #1131 | 1000 threads that have ended before `pthread_detach()` leave at most 24 KB more kernel heap in use (`/scheme/sys/memory`); each once kept its thread handle and state (needs the experiment tcc) |
 | ifconfig-mac | #444, #171 | `ifconfig eth0` shows the MAC address from `netcfg`, not zeros (skipped while ifconfig prints the netmask as a prefix length: netutils 0002, #446) |
 | gamepad-console | #320 | `gamepad-test --console` prints every event `gamepad-test --send` sends; the last line holds A with X, Y and RZ set (skipped without `gamepad-test`, experiment gamepad-test, or while it reports no controllers handle or no `--console`: #455) |
 | tcp | #364, #92 | 1 MiB (QEMU) or 4 MiB (Pi) from the host with `nc`, same SHA-256 |
@@ -172,6 +176,15 @@ criterion 2 (#494): 1000 short TCP connections out of Redox and 1000 into
 devshd leave no growing `sockets_tcp` in `/scheme/netcfg/stats` (needs the
 experiment `netdiag`). QEMU: `scripts/tcp-churn-check.py 127.0.0.1
 --devsh-port <DEVSH_PORT> --host-ip 10.0.2.2`; Pi: `scripts/tcp-churn-check.py <pi>`.
+
+[`scripts/test-pkg-remote.py`](../scripts/test-pkg-remote.py) checks #1141: a
+package that `pkg` takes from another repository records that repository, so
+the next update checks its header with the right key (pkgutils 0002). Without
+`/etc/pkg.d/40_redox-rpi` it updates `zlib` from static.redox-os.org, then with
+the file back it must take our build again; before the fix that update failed
+with `authentication failed`. Needs the experiments `pkg-hold` and `pkg-repo`
+and both repositories reachable: `scripts/test-pkg-remote.py 127.0.0.1 --port
+<DEVSH_PORT>` in QEMU, `scripts/test-pkg-remote.py <pi>` on a Pi.
 
 ### Building on the build host
 

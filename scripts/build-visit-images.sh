@@ -206,7 +206,11 @@ build_one() {
         else
             # A whole card (make-sdcard.sh --local), published by the one
             # script for the image server (docs/topics/ci.md, "Image server").
-            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img \
+            # German keyboard (#36). A make-sdcard.sh from before --keymap
+            # writes KEYMAP=de anyway and refuses the option.
+            local keymap=()
+            grep -q -- '--keymap)' scripts/make-sdcard.sh && keymap=(--keymap de)
+            scripts/make-sdcard.sh --local upstream/redox/build/aarch64/sdcard/harddrive.img "${keymap[@]}" \
                 --family "redox-rpi-visit-$name" --out build/visit-sdcard.img > /dev/null &&
                 "$ROOT/scripts/publish-sdcard.sh" build/visit-sdcard.img --family "redox-rpi-visit-$name" \
                     --manifest "$manifest" --owner "$owner" --visit "$name" --latest ||

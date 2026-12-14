@@ -1,4 +1,4 @@
-From bd4945caf2cb314e40f3f5eabb99a4e4a8a870e0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 21 Nov 2026 02:04:12 +0000
 Subject: [PATCH] dwc2d: keep a working root port from U-Boot, recover an empty
@@ -18,6 +18,7 @@ before. When the port still stays empty or its device fails, start_bus
 resets the port without waiting for a connection, then switches the
 port power off and on, and tries again each time, logging HPRT0,
 GUSBCFG, GOTGCTL, PCGCCTL and GINTSTS.
+
 ---
  drivers/usb/dwc2d/src/dwc2.rs | 75 ++++++++++++++++++++++++++++++-----
  drivers/usb/dwc2d/src/main.rs | 57 ++++++++++++++++++--------
@@ -25,7 +26,7 @@ GUSBCFG, GOTGCTL, PCGCCTL and GINTSTS.
  3 files changed, 110 insertions(+), 25 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 4e26ae5..f15cac2 100644
+index 4e26ae53..f15cac28 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -100,15 +100,38 @@ impl Dwc2 {
@@ -118,10 +119,10 @@ index 4e26ae5..f15cac2 100644
          let value = self.read(HPRT0) & !HPRT0_W1C;
          self.write(HPRT0, (value | set) & !clear);
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 402a7a3..450a383 100644
+index abf965ad..f2e24d76 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -742,29 +742,54 @@ fn start_bus(hc: &mut Dwc2) -> Result<Bus, dwc2::Error> {
+@@ -773,29 +773,54 @@ fn start_bus(hc: &mut Dwc2) -> Result<Bus, dwc2::Error> {
  
      // Devices sometimes fail their first requests after a reset (seen on the
      // real Pi 3B+ hub); reset the port and start over, like Linux does.
@@ -193,7 +194,7 @@ index 402a7a3..450a383 100644
 -    unreachable!()
  }
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index afca2ca..5482565 100644
+index afca2ca5..54825659 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -1,6 +1,9 @@
@@ -207,5 +208,5 @@ index afca2ca..5482565 100644
  pub const GUSBCFG: usize = 0x00C;
  pub const GRSTCTL: usize = 0x010;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

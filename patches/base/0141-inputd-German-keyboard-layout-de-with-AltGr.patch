@@ -1,4 +1,4 @@
-From 77e18ada2c4449333c67027c4f395b57699d20b9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 09:37:01 +0000
 Subject: [PATCH] inputd: German keyboard layout (de) with AltGr
@@ -9,10 +9,11 @@ Content-Transfer-Encoding: 8bit
 inputd -K de switches to it. AltGr gives @ € { [ ] } \ ~ | ² ³ µ; the
 dead keys ^ ´ ` type their character at once. Layouts without an AltGr
 table ignore AltGr as before.
+
 ---
  drivers/inputd/src/keymap.rs | 102 +++++++++++++++++++++++++++++++++--
  drivers/inputd/src/main.rs   |   9 +++-
- 2 files changed, 120 insertions(+), 6 deletions(-)
+ 2 files changed, 105 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/inputd/src/keymap.rs b/drivers/inputd/src/keymap.rs
 index 27d54751..b3eb5a85 100644
@@ -175,7 +176,7 @@ index 27d54751..b3eb5a85 100644
              if shift {
                  c[1]
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 4d849c8f..64c17de3 100644
+index a6d59266..5cf1e78f 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -84,6 +84,7 @@ struct InputScheme<'a> {
@@ -185,16 +186,16 @@ index 4d849c8f..64c17de3 100644
 +    altgr: bool,
  
      has_new_events: bool,
-     pending_activate: Option<usize>,
-@@ -105,6 +106,7 @@ impl<'a> InputScheme<'a> {
+     /// The boot log (VT 1) gave back its display while another VT is
+@@ -111,6 +112,7 @@ impl<'a> InputScheme<'a> {
              active_keymap: KeymapData::new(KeymapKind::US),
              lshift: false,
              rshift: false,
 +            altgr: false,
              has_new_events: false,
-             pending_activate: None,
-         }
-@@ -428,10 +430,13 @@ impl SchemeSync for InputScheme<'_> {
+             bootlog_released: false,
+             release_bootlog: false,
+@@ -476,10 +478,13 @@ impl SchemeSync for InputScheme<'_> {
                      orbclient::K_RIGHT_SHIFT => {
                          self.rshift = key_event.pressed;
                      }
@@ -209,7 +210,7 @@ index 4d849c8f..64c17de3 100644
                          key_event.character = ev;
                          events.to_mut()[i] = key_event.to_event();
                      }
-@@ -707,7 +712,7 @@ fn main() {
+@@ -763,7 +768,7 @@ fn main() {
              // List available keymaps
              "--keymaps" => {
                  // TODO: configurable KeymapKind using files
@@ -219,5 +220,5 @@ index 4d849c8f..64c17de3 100644
                  }
              }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

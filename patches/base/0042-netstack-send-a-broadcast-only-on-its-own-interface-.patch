@@ -1,8 +1,8 @@
-From abcf7a062b19432ba5cab502a7f46efe34c249b8 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 16:20:08 +0100
-Subject: [PATCH 42/44] netstack: send a broadcast only on its own interface,
- fix checksums
+Subject: [PATCH] netstack: send a broadcast only on its own interface, fix
+ checksums
 
 A DHCP client message goes out only on the adapter whose MAC is its
 chaddr, a broadcast from an interface address only on that interface.
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 72 insertions(+), 3 deletions(-)
 
 diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
-index 3cfd0a2..141094b 100644
+index 3cfd0a2f..141094ba 100644
 --- a/netstack/src/router/mod.rs
 +++ b/netstack/src/router/mod.rs
 @@ -4,7 +4,9 @@ use std::rc::Rc;

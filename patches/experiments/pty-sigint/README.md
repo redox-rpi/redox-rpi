@@ -147,4 +147,4 @@ QEMU shows the same with no delay between Enter and Ctrl-C: 8 of 8 lost.
 ## Check
 
     patches/experiments/pty-sigint/ctrlc-test.py <host> [--port 2323] [--rounds 10]
-    patches/experiments/pty-sigint/serial-ctrlc-test.py --device /dev/ttyUSB0 [--delays 0.05,0.1,0.3,1]
+    patches/experiments/pty-sigint/serial-ctrlc-test.py --device "$REDOX_PI_SERIAL" [--delays 0.05,0.1,0.3,1]

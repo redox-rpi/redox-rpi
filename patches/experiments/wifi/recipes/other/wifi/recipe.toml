@@ -1,0 +1,35 @@
+# Wi-Fi for the Pi 3B+ and the Pi Zero 2 W as a package (#915): the driver
+# bcm2835-sdiod and its init service. The driver source is in base (patches
+# 0188-0203), but base neither builds nor starts it; this recipe builds that
+# one crate from base's source. `pkg install wifi` also pulls in the
+# firmware (wifi-firmware) and net-setup with wifi-set.
+[source]
+same_as = "../../core/base"
+
+[build]
+template = "custom"
+script = """
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_PANIC=abort \\
+    "${COOKBOOK_CARGO}" build --release \\
+    --manifest-path "${COOKBOOK_SOURCE}/Cargo.toml" \\
+    --target-dir "${COOKBOOK_BUILD}" \\
+    -p bcm2835-sdiod
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/drivers" "${COOKBOOK_STAGE}/usr/lib/init.d"
+cp -v "${COOKBOOK_BUILD}/${TARGET}/release/bcm2835-sdiod" "${COOKBOOK_STAGE}/usr/lib/drivers/"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/50_bcm2835-sdiod.service" << SERVICE
+[unit]
+description = "Wi-Fi chip over SDIO (Pi 3B+, Pi Zero 2 W)"
+condition_architecture = ["aarch64"]
+condition_board = ["raspi3bp"]
+
+[service]
+cmd = "/usr/lib/drivers/bcm2835-sdiod"
+type = "oneshot_async"
+SERVICE
+"""
+
+[package]
+dependencies = [
+    "wifi-firmware",
+    "net-setup",
+]

@@ -24,10 +24,10 @@ scheme memory while tearing down, and that must reach the scheme.
  1 file changed, 28 insertions(+), 4 deletions(-)
 
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index d91ae0ab..d92627b0 100644
+index 8eb1d404..a1dcd131 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
-@@ -232,9 +232,22 @@ impl UserInner {
+@@ -233,9 +233,22 @@ impl UserInner {
      ) -> Result<Response> {
          {
              let current_context = context::current();
@@ -53,7 +53,7 @@ index d91ae0ab..d92627b0 100644
              {
                  let mut states = self.states.lock(token.token());
                  states[sqe.tag as usize] = State::Waiting {
-@@ -336,7 +349,16 @@ impl UserInner {
+@@ -337,7 +350,16 @@ impl UserInner {
                                  callee_responsible,
                              };
  
@@ -71,7 +71,7 @@ index d91ae0ab..d92627b0 100644
  
                              // We do not want to preempt between sending the
                              // cancellation and blocking again where we might
-@@ -360,6 +382,8 @@ impl UserInner {
+@@ -361,6 +383,8 @@ impl UserInner {
                                  token.token(),
                              );
  
@@ -81,5 +81,5 @@ index d91ae0ab..d92627b0 100644
                              // before the scheme processed the request, an
                              // acknowledgement will be sent back after the
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

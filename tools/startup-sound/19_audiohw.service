@@ -1,0 +1,10 @@
+[unit]
+description = "Raspberry Pi sound: headphone jack and HDMI"
+condition_architecture = ["aarch64"]
+condition_board = ["raspi3bp"]
+# rpi-firmwared (initfs) is up by now: HDMI's CTS needs the pixel clock.
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "bcm2835-audiohwd"
+type = { scheme = "audiohw" }
