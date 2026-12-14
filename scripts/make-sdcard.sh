@@ -50,6 +50,13 @@
 #                      the layout is US. Release cards use the default;
 #                      internal cards (lab, test, homenode, visit) pass
 #                      --keymap de
+#   --serial <level>   serial console, written as SERIAL=<level> into
+#                      cmdline.txt (#619): verbose (as without it), quiet
+#                      (errors, warnings and a few milestone lines with ms
+#                      since power-on) or off (errors and warnings only, no
+#                      login on the serial port). Default: none, verbose.
+#                      Which value a release card uses is the maintainer's
+#                      choice; lab, test and internal cards leave it out
 #   --card-root        with --direct: the root filesystem on the card
 #                      (partition 2) instead of in RAM, the data partition
 #                      last (partition 3, /scheme/disk.mmc/0p2), where it
@@ -110,6 +117,7 @@ live=
 card_root=
 board=pi3
 keymap=
+serial=
 while [ $# -gt 0 ]; do
     case "$1" in
         --tftp-dir) tftp="$2"; shift 2 ;;
@@ -125,6 +133,12 @@ while [ $# -gt 0 ]; do
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
+        --serial)
+            case "$2" in
+                verbose|quiet|off) serial="$2" ;;
+                *) echo "--serial: verbose, quiet or off, not '$2'" >&2; exit 1 ;;
+            esac
+            shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -319,6 +333,8 @@ fi
 # --keymaps lists them) changes it after flashing. A direct-boot card with
 # its root on the card has its root partition in this file too.
 cmdline="${keymap:+KEYMAP=$keymap}"
+# Serial console level (#619), next to it in the same file.
+cmdline="${cmdline}${serial:+${cmdline:+ }SERIAL=$serial}"
 if [ -n "$direct" ] && [ -f "$fw/cmdline.txt" ]; then
     cmdline="$(cat "$fw/cmdline.txt")${cmdline:+ $cmdline}"
 fi

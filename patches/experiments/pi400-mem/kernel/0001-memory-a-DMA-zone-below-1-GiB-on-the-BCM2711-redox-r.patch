@@ -17,7 +17,7 @@ it, so the Pi 4 and 400 can run without total_mem=1024.
  create mode 100644 src/memory/dma_zone.rs
 
 diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
-index 3bcae8d2..415c86c0 100644
+index 3bcae8d..415c86c 100644
 --- a/src/arch/aarch64/start.rs
 +++ b/src/arch/aarch64/start.rs
 @@ -113,6 +113,15 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
@@ -37,7 +37,7 @@ index 3bcae8d2..415c86c0 100644
              crate::log::init();
  
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 1b058527..404af5ff 100644
+index 70851eb..5e963c3 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
 @@ -1516,12 +1516,17 @@ impl Grant {
@@ -66,7 +66,7 @@ index 1b058527..404af5ff 100644
          // back to RAM and drop the lines now: else the CPU and the device
 diff --git a/src/memory/dma_zone.rs b/src/memory/dma_zone.rs
 new file mode 100644
-index 00000000..1b552488
+index 0000000..1b55248
 --- /dev/null
 +++ b/src/memory/dma_zone.rs
 @@ -0,0 +1,190 @@
@@ -261,7 +261,7 @@ index 00000000..1b552488
 +    Some((zone.blocks.len() * BLOCK_PAGES, zone.used_pages, zone.limit))
 +}
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index 5229edb3..9b7471fe 100644
+index 29f0bd0..6563e39 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
 @@ -32,6 +32,7 @@ use rmm::{
@@ -272,8 +272,8 @@ index 5229edb3..9b7471fe 100644
  mod kernel_mapper;
  pub mod page;
  pub use page::*;
-@@ -71,6 +72,14 @@ pub fn used_frames() -> usize {
-         .map(|e| e.free_list_inner.lock().used_frames)
+@@ -89,6 +90,14 @@ pub fn user_frames() -> usize {
+         })
          .sum()
  }
 +/// End of the highest frame the allocator manages.
@@ -287,7 +287,7 @@ index 5229edb3..9b7471fe 100644
  pub fn total_frames() -> usize {
      // TODO: Include bump allocator static pages?
      sections().iter().map(|section| section.frames.len()).sum()
-@@ -242,6 +251,9 @@ fn get_index_for_deallocation(addr: usize) -> Option<usize> {
+@@ -260,6 +269,9 @@ fn get_index_for_deallocation(addr: usize) -> Option<usize> {
  }
  
  pub unsafe fn deallocate_p2frame(orig_frame: Frame, order: u32) {
@@ -298,5 +298,5 @@ index 5229edb3..9b7471fe 100644
          get_index_for_deallocation(orig_frame.physaddr.get()).expect("Expected an index")
      } else {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

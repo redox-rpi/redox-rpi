@@ -6,12 +6,41 @@
 |---|---|---|
 | Build the kernel (`aarch64`) | yes, see below | yes |
 | Replace files in an image (`tools/redoxfs-file`) | yes | yes |
+| Mount a card image (`scripts/mount-image.sh`, FUSE) | with macFUSE, untested | yes |
 | Run QEMU `raspi3b` / `virt` | yes | yes |
 | Full image build (`make all`) | only via Podman (Linux VM), slow | **recommended** |
 | Flash SD cards, serial console | yes | yes |
 
 Redox is developed and tested on x86_64 Linux, and its prebuilt cross
 toolchains target that host. Use it for full image builds.
+
+## Add files to a card image
+
+To add or change files in a card image without building it again, mount
+its RedoxFS, as `make mount` does in the upstream Redox build:
+
+```sh
+scripts/mount-image.sh build/sdcard-direct.img   # mounts on build/mount
+cp my-program build/mount/usr/bin/
+scripts/mount-image.sh --unmount                 # before writing the card
+```
+
+`make mount` and `make unmount` in the top folder do the same
+(`IMAGE=`, `PART=`, `MOUNT_DIR=`). With no image the script takes the
+most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
+It mounts the first RedoxFS partition: the root filesystem of a
+`--card-root` or `--local` card and of `harddrive.img`, the data partition
+of a network-boot or `--direct` card. `--part 3` mounts the data partition
+of a `--card-root` card.
+
+- Unmount before the image is written to a card or used again:
+  `--unmount` waits until `redoxfs` has written everything.
+- New files belong to root (uid 0). For the Redox user, `chown 1000:1000`.
+- It needs the `redoxfs` of the fstools, built by an image build in the
+  same clone (else set `REDOXFS`), and FUSE.
+- For a single file without FUSE, `tools/redoxfs-file` reads or replaces
+  files in a GPT image.
+- `scripts/test-mount-image.sh` is the round trip that CI runs.
 
 ## What the project needs from a build server
 
