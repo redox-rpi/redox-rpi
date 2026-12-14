@@ -1,7 +1,7 @@
-From 1943eb9a0864f60b87eddc57d48f58727d826065 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 10:20:40 +0100
-Subject: [PATCH 09/16] dwc2d: take the LAN7800 MAC address from the devicetree
+Subject: [PATCH] dwc2d: take the LAN7800 MAC address from the devicetree
 
 The Pi firmware writes the board's address as local-mac-address into the
 ethernet0 node; the chip registers were empty on a Pi 3B+.
@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 26 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index f6cb51e..b301c72 100644
+index f6cb51e2..b301c722 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -196,19 +196,23 @@ fn valid_mac(mac: &[u8; 6]) -> bool {
@@ -48,7 +48,7 @@ index f6cb51e..b301c72 100644
      r.write(HW_CFG, HW_CFG_LRST)?;
      r.wait_clear(HW_CFG, HW_CFG_LRST, "lite reset")?;
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 8c0bb52..b5e8933 100644
+index 8c0bb524..b5e89339 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -67,6 +67,17 @@ fn get_dtb() -> Vec<u8> {

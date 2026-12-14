@@ -1,4 +1,4 @@
-From 608b2ca29e7c92436c95a1d1c7dd41b5b3c1c766 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 14:37:26 +0000
 Subject: [PATCH] inputd, fbbootlogd: the boot log gives back its display while
@@ -15,6 +15,7 @@ VT 1 is activated again (Super+F1), inputd hands the boot log a display
 the way it does after a display change, and fbbootlogd redraws the
 scrollback on it. A display that registers in between is handed over on
 that activation too.
+
 ---
  drivers/graphics/console-draw/src/lib.rs |  8 ++++
  drivers/graphics/fbbootlogd/src/main.rs  | 24 ++++++++--
@@ -22,7 +23,7 @@ that activation too.
  3 files changed, 83 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/graphics/console-draw/src/lib.rs b/drivers/graphics/console-draw/src/lib.rs
-index 8e58e8d..b8fa926 100644
+index 8e58e8d3..b8fa926b 100644
 --- a/drivers/graphics/console-draw/src/lib.rs
 +++ b/drivers/graphics/console-draw/src/lib.rs
 @@ -422,6 +422,14 @@ impl TextScreen {
@@ -41,7 +42,7 @@ index 8e58e8d..b8fa926 100644
          let mut min_changed_x = map.width / self.font.width;
          let mut max_changed_x = 0;
 diff --git a/drivers/graphics/fbbootlogd/src/main.rs b/drivers/graphics/fbbootlogd/src/main.rs
-index f6240ef..b349f1f 100644
+index 784fec16..8ef7557f 100644
 --- a/drivers/graphics/fbbootlogd/src/main.rs
 +++ b/drivers/graphics/fbbootlogd/src/main.rs
 @@ -92,10 +92,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -80,7 +81,7 @@ index f6240ef..b349f1f 100644
      fn handle_input(&mut self, ev: &Event) {
          match ev.to_option() {
              EventOption::Key(key_event) => {
-@@ -229,6 +243,8 @@ impl Fbbootlog {
+@@ -228,6 +242,8 @@ impl Fbbootlog {
      fn handle_logs(&mut self, buf: &[u8]) {
          if let Some(map) = &mut self.display_map {
              self.text_screen.write(map, buf, &mut VecDeque::new());
@@ -90,7 +91,7 @@ index f6240ef..b349f1f 100644
      }
  }
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 8fe6c44..a6d5926 100644
+index 8fe6c440..a6d59266 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -86,6 +86,12 @@ struct InputScheme<'a> {
@@ -211,5 +212,5 @@ index 8fe6c44..a6d5926 100644
                          || !events.contains(EventFlags::EVENT_READ)
                      {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

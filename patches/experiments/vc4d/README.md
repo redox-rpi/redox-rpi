@@ -19,7 +19,10 @@ scripts/build-image.sh --experiment pi400 --experiment vc4d \
 ```
 
 Not together with `--experiment rpi-fb` (`conflicts`): `rpi-fbd` would take
-the display first. Without it, `vesad` shows the boot framebuffer until
+the display first. Images with experiment `rpi-fb` have `vc4d` too and
+choose it at boot with `DISPLAY_DRIVER=vc4d` in `cmdline.txt`
+([#967](https://github.com/redox-rpi/redox-rpi/issues/967), see
+[`rpi-fb`](../rpi-fb/README.md)). Without it, `vesad` shows the boot framebuffer until
 `vc4d` starts (`/usr/lib/init.d/15_vc4d.service`, before Orbital).
 
 On the Pi 4 and 400, vc4d shows a waiting flip on pixel valve 2's vertical
@@ -60,8 +63,11 @@ names; the app's Rename button gives them names of one's own, kept in
 them for all users). `desktop` typed on the console starts Orbital and its
 apps as root, so there the names go to `/home/root/.config/`. The monitor needs DDC/CI switched on in its menu. On
 the Pi 4 and 400 it needs vc4d's EDID read (`/etc/vc4d-edid-on`), which
-takes the DDC bus from the firmware. `VC4D_DDCCI=off` leaves the scheme
-out.
+takes the DDC bus from the firmware. The experiment does not ship that
+file and has no `ddcd` (that comes with the rpi-fb experiment), so on a
+Pi 4 or 400 without it there is no `/scheme/ddc` at all and `ddc` gets
+`ENODEV`, for root as well (pi-tests Test 891). `VC4D_DDCCI=off` leaves the
+scheme out.
 
 `desktop-check.py` checks the console and Orbital on vc4d without a person,
 in QEMU or on a Pi over devsh.

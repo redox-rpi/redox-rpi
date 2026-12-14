@@ -1,4 +1,4 @@
-From 18dd74422862e75acf895b577f1772a742f10da9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 21:51:29 +0000
 Subject: [PATCH] ioctl: GEM_CLOSE and the V3D driver ioctls (Raspberry Pi 4)
@@ -317,7 +317,7 @@ index 00000000..cfcae94a
 +const _: () = assert!(size_of::<drm_v3d_submit_csd>() == 88);
 +const _: () = assert!(size_of::<SubmitCsdWire>() == 80);
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 7d22e691..1114f91c 100644
+index 3701be27..4c76a47f 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
 @@ -1,6 +1,6 @@
@@ -325,10 +325,10 @@ index 7d22e691..1114f91c 100644
  
 -use redox_ioctl::{IoctlData, drm::*};
 +use redox_ioctl::{IoctlData, drm::*, v3d};
- use syscall::flag::{F_SETFD, O_RDWR};
+ use redox_protocols::protocol::F_SETFD;
+ use syscall::flag::O_RDWR;
  
- use crate::{
-@@ -124,10 +124,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+@@ -125,10 +125,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
          0x00 => unsafe { dev.read_write_ioctl::<drm_version>(buf, VERSION) },
          0x01 => unsafe { dev.read_write_ioctl::<drm_unique>(buf, GET_UNIQUE) },
          0x07 => unsafe { dev.read_write_ioctl::<drm_set_version>(buf, SET_VERSION) },
@@ -351,5 +351,5 @@ index 7d22e691..1114f91c 100644
          0xA1 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_GET_CRTC) },
          0xA2 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_SET_CRTC) },
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

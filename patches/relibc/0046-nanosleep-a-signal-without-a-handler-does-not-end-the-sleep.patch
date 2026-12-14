@@ -1,0 +1,130 @@
+From e088d4e4cd3fae44f2fad44e009be45da62fe6f3 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 08:20:01 +0000
+Subject: [PATCH] nanosleep: a signal without a handler does not end the sleep
+ (redox-rpi #1156)
+
+The shell sends SIGCONT to the first process of a pipeline. With no
+handler its default action only continues the process, and POSIX does
+not let it interrupt a call, but nanosleep returned EINTR and sleep()
+returned early. Since redox-rpi #386 such a signal restarts read and
+write; nanosleep could not use that path, because after a handler it
+must return EINTR even with SA_RESTART.
+
+Record whether the trampoline ran a handler, and sleep on for the time
+left when it did not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-rt/src/arch/aarch64.rs |  2 ++
+ redox-rt/src/arch/i686.rs    |  2 ++
+ redox-rt/src/arch/riscv64.rs |  2 ++
+ redox-rt/src/arch/x86_64.rs  |  2 ++
+ redox-rt/src/signal.rs       |  5 ++++-
+ redox-rt/src/sys.rs          | 18 ++++++++++++++++--
+ 6 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
+index 70112de4..882d1dcf 100644
+--- a/redox-rt/src/arch/aarch64.rs
++++ b/redox-rt/src/arch/aarch64.rs
+@@ -29,6 +29,8 @@ pub struct SigArea {
+     pub disable_signals_depth: u64,
+     pub pctl: usize, // TODO: remove
+     pub last_sig_was_restart: bool,
++    /// Whether the last signal delivered by the trampoline ran a handler.
++    pub last_sig_handled: bool,
+     pub last_sigstack: Option<NonNull<SigStack>>,
+     pub tmp_rt_inf: RtSigInfo,
+     pub tmp_id_inf: u64,
+diff --git a/redox-rt/src/arch/i686.rs b/redox-rt/src/arch/i686.rs
+index 41546ecf..82969626 100644
+--- a/redox-rt/src/arch/i686.rs
++++ b/redox-rt/src/arch/i686.rs
+@@ -41,6 +41,8 @@ pub struct SigArea {
+     pub tmp_mm0: u64,
+     pub disable_signals_depth: u64,
+     pub last_sig_was_restart: bool,
++    /// Whether the last signal delivered by the trampoline ran a handler.
++    pub last_sig_handled: bool,
+     pub last_sigstack: Option<NonNull<SigStack>>,
+ }
+ #[derive(Debug, Default)]
+diff --git a/redox-rt/src/arch/riscv64.rs b/redox-rt/src/arch/riscv64.rs
+index 8a973915..03522bab 100644
+--- a/redox-rt/src/arch/riscv64.rs
++++ b/redox-rt/src/arch/riscv64.rs
+@@ -38,6 +38,8 @@ pub struct SigArea {
+     pub altstack_bottom: usize,
+     pub disable_signals_depth: u64,
+     pub last_sig_was_restart: bool,
++    /// Whether the last signal delivered by the trampoline ran a handler.
++    pub last_sig_handled: bool,
+     pub last_sigstack: Option<NonNull<SigStack>>,
+ }
+ #[repr(C)]
+diff --git a/redox-rt/src/arch/x86_64.rs b/redox-rt/src/arch/x86_64.rs
+index 0bc8b8bd..cd92a07f 100644
+--- a/redox-rt/src/arch/x86_64.rs
++++ b/redox-rt/src/arch/x86_64.rs
+@@ -47,6 +47,8 @@ pub struct SigArea {
+     pub altstack_bottom: usize,
+     pub disable_signals_depth: u64,
+     pub last_sig_was_restart: bool,
++    /// Whether the last signal delivered by the trampoline ran a handler.
++    pub last_sig_handled: bool,
+     pub last_sigstack: Option<NonNull<SigStack>>,
+     pub ymm_regs: YmmRegs,
+ }
+diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
+index 05f88ce9..28f746a9 100644
+--- a/redox-rt/src/signal.rs
++++ b/redox-rt/src/signal.rs
+@@ -207,7 +207,10 @@ unsafe fn inner(stack: &mut SigStack) {
+             );
+             unreachable!()
+         }
+-        SigactionKind::Handled { handler } => handler,
++        SigactionKind::Handled { handler } => {
++            unsafe { (*os.arch.get()).last_sig_handled = true };
++            handler
++        }
+     };
+ 
+     // Set sigmask to sa_mask and unmark the signal as pending.
+diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
+index 0b22a3de..0a64bcd2 100644
+--- a/redox-rt/src/sys.rs
++++ b/redox-rt/src/sys.rs
+@@ -52,6 +52,7 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
+             // only a handler without SA_RESTART clears this (redox-rpi #386).
+             unsafe {
+                 (*rt_sigarea.arch.get()).last_sig_was_restart = true;
++                (*rt_sigarea.arch.get()).last_sig_handled = false;
+                 manually_enter_trampoline();
+             }
+             if restart && unsafe { (*rt_sigarea.arch.get()).last_sig_was_restart } {
+@@ -619,8 +620,21 @@ pub fn posix_setsid() -> Result<u32> {
+     Ok(posix_getpid())
+ }
+ pub fn posix_nanosleep(rqtp: &TimeSpec, rmtp: &mut TimeSpec) -> Result<()> {
+-    wrapper(false, false, || syscall::nanosleep(rqtp, rmtp))?;
+-    Ok(())
++    // A handler ends the sleep with EINTR, even with SA_RESTART. A signal
++    // without one (default SIGCONT, which the shell sends to the first
++    // process of a pipeline) does not: sleep on for the time left
++    // (redox-rpi #1156).
++    let mut req = *rqtp;
++    loop {
++        match wrapper(false, false, || syscall::nanosleep(&req, rmtp)) {
++            Err(Error { errno: EINTR })
++                if !unsafe { (*Tcb::current().unwrap().os_specific.arch.get()).last_sig_handled } =>
++            {
++                req = *rmtp;
++            }
++            res => return res.map(|_| ()),
++        }
++    }
+ }
+ pub fn setns(fd: usize) -> Option<FdGuardUpper> {
+     let mut info = DYNAMIC_PROC_INFO.lock();

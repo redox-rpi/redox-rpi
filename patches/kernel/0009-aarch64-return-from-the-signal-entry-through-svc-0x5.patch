@@ -1,4 +1,4 @@
-From f2ea81cb82e3a4674d1b679173cf69b4c9360ac6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 09:38:22 +0000
 Subject: [PATCH] aarch64: return from the signal entry through svc #0x5352
@@ -40,7 +40,7 @@ index 29ac806c..75c10726 100644
                  let scratch = &stack.scratch;
                  let elr = stack.iret.elr_el1;
 diff --git a/src/context/signal.rs b/src/context/signal.rs
-index cd6215c6..8cbb579f 100644
+index 5ca64b36..e900b0d3 100644
 --- a/src/context/signal.rs
 +++ b/src/context/signal.rs
 @@ -22,6 +22,44 @@ pub fn set_saved_syscall_ret(ret: usize, token: &mut CleanLockToken) {
@@ -89,5 +89,5 @@ index cd6215c6..8cbb579f 100644
      let context_lock = context::current();
      let context = context_lock.upgradeable_read(token.token());
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
