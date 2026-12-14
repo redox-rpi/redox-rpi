@@ -47,8 +47,8 @@
 
 ## In progress
 
-- Bluetooth, [#54](https://github.com/redox-rpi/redox-rpi/issues/54)
-  (outlook for v0.9.0), see below.
+- Bluetooth, [#54](https://github.com/redox-rpi/redox-rpi/issues/54),
+  see below.
 - `cputop` ([#58](https://github.com/redox-rpi/redox-rpi/issues/58)): CPU
   time per core and per thread over an interval, to find what keeps a core
   busy; the per-thread wakeups are in State.

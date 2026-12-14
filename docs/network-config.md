@@ -7,7 +7,7 @@ section per interface.
 ```toml
 [interface.eth0]
 ipv4 = "dhcp"
-ipv6 = "off"
+ipv6 = "slaac"
 ```
 
 ## Keys
@@ -18,7 +18,7 @@ Per `[interface.<name>]` section:
 |---|---|---|
 | `boards` | list of board names, e.g. `["raspi3bp"]` | used: the section applies only on these boards (see Board names); missing means every board |
 | `ipv4` | `"dhcp"`, `"static"`, `"off"` (default `"off"`) | used |
-| `ipv6` | `"slaac"`, `"static"`, `"off"` (default `"off"`) | accepted, not used yet |
+| `ipv6` | `"slaac"`, `"off"` (default `"off"`) | used, on `eth0` only; any other value (`"static"` too, not there yet) gives one line and no IPv6 |
 | `address` | `"192.168.1.20/24"` | with `ipv4 = "static"`: needed, address and prefix length |
 | `router` | `"192.168.1.1"` | with `ipv4 = "static"`: optional, the default route |
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
@@ -53,9 +53,12 @@ switch Wi-Fi on first (`net-setup wifi on`), or type the name. `net-setup` also 
 or joined and the link).
 
 `net-setup` shows the network name, which is not secret; Enter at the
-name question keeps the current one. The passphrase is never shown.
+name question keeps the current one. For that same network, Enter at the
+passphrase question keeps the passphrase too (Test 915). The passphrase
+is never shown.
 `wifi-set`, for scripts over the serial console, asks for both without
-echo (#942).
+echo (#942). It only writes the file; `net-setup apply` puts it to use
+without a reboot.
 
 Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
@@ -63,9 +66,12 @@ off, so the join gets an address (#952). A static address stays.
 
 A change takes effect at once, without a reboot (#956). After writing
 the file, `net-setup` asks dhcpd and the Wi-Fi driver to read it again
-(`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`), waits until the
+(`reload` on `/scheme/dhcpd` and `/scheme/wifi.wlan0`; reading the file
+starts the reload, opening it alone does not, #1004), waits until the
 change has taken effect (at most 15 s, 45 s when Wi-Fi comes on) and
-prints the new state:
+prints the new state. It does that also when the file already says
+what was asked, since the running setup may not follow it yet (after
+`wifi-set`, #994):
 
 - Wi-Fi off: the driver leaves the network and powers the chip down;
   dhcpd drops the wlan0 lease when the link goes down.
@@ -115,18 +121,32 @@ adapter on the Zero 2 W.
   DHCP lease: the first wired interface with a router gets the default
   route and the name server. A missing or malformed `address`, `router` or
   `dns` gives one line and nothing starts on that interface.
+- `ipv6 = "slaac"` on `eth0`: dhcpd switches IPv6 on as soon as the
+  interface appears (netcfg `ifaces/eth0/ipv6`, see below). netstack then
+  takes the link-local address, sends a router solicitation and takes the
+  addresses and default route from router advertisements (#27). On any
+  other interface: one line, nothing starts.
+- `ipv6 = "off"` or no `ipv6` key: no IPv6 on that interface, not even a
+  link-local address.
 - `ipv4 = "off"`, or no section for the interface: nothing.
 - No file: dhcpd exits at once, without a line. A file that starts
   nothing: dhcpd stays, idle, so `net-setup` can start something later.
 
+IPv6 can also be switched at run time: `cat /scheme/netcfg/ifaces/eth0/ipv6`
+gives `slaac` or `off`; `echo off > /scheme/netcfg/ifaces/eth0/ipv6` drops
+the IPv6 addresses and routes, `echo slaac > …` starts SLAAC again.
+
 dhcpd reads the file when it starts and on `reload` (#956). On reload, a
 file that does not parse leaves the setup in use (one line).
+The `ipv6` key follows the file on reload too: an interface no longer set
+to `slaac` gets `off` (its IPv6 addresses and routes go), a new one
+starts SLAAC.
 
 ## Defaults
 
 - Every image built from `config/raspi3bp-sdcard.toml` (the 3B+ card and
   network-boot images, the Zero 2 W image, the Pi 400 images): `eth0` with
-  `ipv4 = "dhcp"`.
+  `ipv4 = "dhcp"` and `ipv6 = "slaac"`.
 - The minimal console card (`scripts/console-image.sh --minimal`, the
   open-firmware release card): no file (it removes `etc/net`), so no
   network starts.
@@ -143,14 +163,23 @@ router = "192.168.1.1"
 dns = ["192.168.1.1"]
 ```
 
-No DHCP on this image: remove the file, or set
+No network on this image: remove the file, or set
 
 ```toml
 [interface.eth0]
 ipv4 = "off"
+ipv6 = "off"
 ```
 
-IPv6 only, for the smart home node (later, needs the IPv6 work):
+IPv4 only, no IPv6:
+
+```toml
+[interface.eth0]
+ipv4 = "dhcp"
+ipv6 = "off"
+```
+
+IPv6 only:
 
 ```toml
 [interface.eth0]

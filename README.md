@@ -9,8 +9,9 @@ microkernel OS.
 
 Bringing [Redox OS](https://www.redox-os.org/) (server profile) to the
 **Raspberry Pi 3 Model B+** and **Raspberry Pi Zero 2 W**, with one kernel for both.
-The Pi 3 Model B (without +) is not supported yet: it has a different
-Ethernet chip (LAN9514), see [docs/known-issues.md](docs/known-issues.md).
+The Pi 3 Model B (without +) has a different Ethernet chip (LAN9514); its
+Ethernet works but is beta, tested on one board so far, see
+[docs/known-issues.md](docs/known-issues.md).
 
 The Zero 2 W is close to a Raspberry Pi 3 (BCM2710A1, 4× Cortex-A53, 512 MB
 RAM, no onboard Ethernet). Redox already boots on the Pi 3 Model B+, so this
@@ -33,12 +34,14 @@ card without U-Boot and played sound over HDMI;
 [v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
 shows local time, starts the network from one config file, and ends a
 program that runs out of memory instead of the whole system; v0.7.1 put
-the root filesystem on the card. The current release is
-[v0.8.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0):
-Wi-Fi on the Pi 3B+ and Zero 2 W (off by default, `net-setup` switches it
-on), one card for both boards with the root filesystem on the card and a
-data partition that grows to the whole card, less memory after boot, and
-several keyboards, mice and gamepads at once. See [docs/status.md](docs/status.md),
+the root filesystem on the card; v0.8.0 brought Wi-Fi, one card for both
+boards and several keyboards, mice and gamepads at once. The current
+release is
+[v0.9.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.9.0):
+Wi-Fi and addresses change without a reboot, `net-setup` picks the Wi-Fi
+network from a scan, IPv6, the keyboard layout from `cmdline.txt` (US by
+default), Ethernet on the Pi 3 Model B (beta), and our own package
+repository on GitHub. See [docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
@@ -56,6 +59,14 @@ scripts/qemu-raspi3b.sh --daily --kernel upstream/kernel/build/aarch64/kernel
 
 **For developers:** boot a Pi over the network from your own build server,
 no SD card swapping after each build: [docs/netboot.md](docs/netboot.md).
+
+## Installing packages
+
+A release card installs software with `pkg` (as root, with the network
+up): `pkg install <name>`. Our own builds come from our package repository
+on [redox-rpi/pkg](https://github.com/redox-rpi/pkg/releases), one release
+per version; everything else comes from the Redox repository. How it works:
+[wiki: Packages](https://github.com/redox-rpi/redox-rpi/wiki/Packages).
 
 ## Repository layout
 

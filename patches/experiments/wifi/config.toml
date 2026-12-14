@@ -1,4 +1,5 @@
 [packages]
+wifi = "source"
 # Firmware, CLM and NVRAM files, downloaded at build time (tools/wifi-firmware).
 wifi-firmware = "source"
 # net-setup and wifi-set: edit /etc/net/config.toml, Wi-Fi name and

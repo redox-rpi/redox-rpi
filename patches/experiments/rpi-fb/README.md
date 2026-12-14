@@ -8,6 +8,23 @@ only inheriting the boot framebuffer.
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment rpi-fb
 ```
 
+- The display driver chosen at boot ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)):
+  the image has `rpi-fbd` and `vc4d` (package `vc4d`,
+  [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only `vc4d`
+  and its screenshot tool `vc4shot`, from the same vc4d commit as package
+  `ddc`). `rpi-fbd` is the default. To try `vc4d`, add
+  `DISPLAY_DRIVER=vc4d` to `cmdline.txt` (on the card's first partition,
+  or next to the image on the boot server) or to the boot environment
+  (`e` in the Redox bootloader)
+  and reboot; remove it (or set `DISPLAY_DRIVER=rpi-fb`) to go back.
+  `rpi-fbd` reads the key from the environment or the firmware's command
+  line ([`0076`](base/0076-rpi-fbd-off-when-DISPLAY_DRIVER-vc4d-is-chosen-at-boot.patch))
+  and stays off for `vc4d`; `vesad` shows the boot framebuffer until
+  `vc4d` starts (`/usr/lib/init.d/15_vc4d.service`, with `VC4D_OPT_IN=1`,
+  so it ends at once when it is not chosen). `ddcd` ends when `vc4d` is
+  chosen, since `vc4d` then serves `/scheme/ddc`. An unknown value means
+  `rpi-fbd`, with a log line. No switch at run time: fbcond, Orbital and
+  the boot log hold the display.
 - DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
   package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
   pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),

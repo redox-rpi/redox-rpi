@@ -1,0 +1,142 @@
+From f7f923df7a2bd6b461bcea9c3fbe78794d051095 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:34:02 +0000
+Subject: [PATCH] pkg: a flat repository (flat <url> in /etc/pkg.d)
+
+A line "flat <url>" in /etc/pkg.d names a repository whose packages,
+repo.toml and public key all sit directly at <url>, without the
+<target> directory. The assets of a GitHub release are such a flat set
+of files; downloads there answer with a redirect, which ureq follows.
+
+A remote is named by its host. Of two lines with the same host (another
+port or path) the first one in /etc/pkg.d order now counts, with a
+warning; before, the later line replaced the URL of the earlier one but
+kept its place in the order.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pkg-lib/src/repo_manager.rs | 98 +++++++++++++++++++++++++++++++------
+ 1 file changed, 84 insertions(+), 14 deletions(-)
+
+diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
+index 524d31c..1a91abe 100644
+--- a/pkg-lib/src/repo_manager.rs
++++ b/pkg-lib/src/repo_manager.rs
+@@ -171,26 +171,42 @@ impl RepoManager {
+     }
+ 
+     /// Add a remote target. The domain url will be used as a host (unique identifier).
++    ///
++    /// A line `flat <url>` names a flat repository: the packages, repo.toml and the
++    /// public key all sit directly at `<url>`, without the `<target>` directory, as in
++    /// the assets of a GitHub release.
+     pub fn add_remote(&mut self, url: &str, target: &str) -> Result<(), Error> {
++        let (url, flat) = match url.strip_prefix("flat ") {
++            Some(url) => (url.trim(), true),
++            None => (url, false),
++        };
++        let url = url.trim_end_matches('/');
+         let host = Self::extract_host(url)
+             .ok_or_else(|| Error::RepoPathInvalid(url.into()))?
+             .to_string();
+ 
+-        if self
+-            .remote_map
+-            .insert(
+-                host.clone(),
+-                RemotePath {
+-                    path: format!("{}/{}", url, target),
+-                    pubpath: format!("{}/{}", url, PUB_TOML),
+-                    name: host.clone(),
+-                    pubkey: None,
++        // A remote is named by its host. Of two lines with the same host (another port or
++        // path), the first one in /etc/pkg.d order counts, as for the order of remotes;
++        // replacing it would keep its place in the order but take the later line's URL.
++        if self.remote_map.contains_key(&host) {
++            eprintln!("pkg: ignoring {url}: a repository on {host} comes earlier in /etc/pkg.d");
++            return Ok(());
++        }
++
++        self.remote_map.insert(
++            host.clone(),
++            RemotePath {
++                path: if flat {
++                    url.to_string()
++                } else {
++                    format!("{}/{}", url, target)
+                 },
+-            )
+-            .is_none()
+-        {
+-            self.remotes.push(host);
+-        };
++                pubpath: format!("{}/{}", url, PUB_TOML),
++                name: host.clone(),
++                pubkey: None,
++            },
++        );
++        self.remotes.push(host);
+ 
+         Ok(())
+     }
+@@ -468,3 +484,57 @@ impl RepoManager {
+         self.remote_map.get(remote)
+     }
+ }
++
++#[cfg(test)]
++mod flat_remote_tests {
++    use super::*;
++    use crate::callback::SilentCallback;
++    use crate::net_backend::DefaultNetBackend;
++
++    fn manager() -> RepoManager {
++        RepoManager::new(
++            Rc::new(RefCell::new(SilentCallback::new())),
++            Box::new(DefaultNetBackend::new().unwrap()),
++        )
++    }
++
++    #[test]
++    fn flat_remote_has_no_target_dir() {
++        let mut m = manager();
++        m.add_remote(
++            "flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0/",
++            "aarch64-unknown-redox",
++        )
++        .unwrap();
++        let r = &m.remote_map["github.com"];
++        assert_eq!(r.path, "https://github.com/redox-rpi/pkg/releases/download/v0.9.0");
++        assert_eq!(
++            r.pubpath,
++            "https://github.com/redox-rpi/pkg/releases/download/v0.9.0/id_ed25519.pub.toml"
++        );
++    }
++
++    #[test]
++    fn first_line_of_a_host_counts() {
++        let mut m = manager();
++        m.add_remote("flat http://192.0.2.1:8099/releases/download/v0.9.0", "aarch64-unknown-redox")
++            .unwrap();
++        m.add_remote("http://192.0.2.1:8080/pkg", "aarch64-unknown-redox")
++            .unwrap();
++        assert_eq!(m.remotes, vec!["192.0.2.1".to_string()]);
++        assert_eq!(
++            m.remote_map["192.0.2.1"].path,
++            "http://192.0.2.1:8099/releases/download/v0.9.0"
++        );
++    }
++
++    #[test]
++    fn plain_remote_keeps_target_dir() {
++        let mut m = manager();
++        m.add_remote("https://static.redox-os.org/pkg", "aarch64-unknown-redox")
++            .unwrap();
++        let r = &m.remote_map["static.redox-os.org"];
++        assert_eq!(r.path, "https://static.redox-os.org/pkg/aarch64-unknown-redox");
++        assert_eq!(r.pubpath, "https://static.redox-os.org/pkg/id_ed25519.pub.toml");
++    }
++}
+-- 
+2.53.0
+

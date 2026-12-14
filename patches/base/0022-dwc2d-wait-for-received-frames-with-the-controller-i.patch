@@ -1,4 +1,4 @@
-From 4afd53f1ffd0b5c0c55ef3d7d8f018d0629e85b6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 27 Oct 2026 09:05:52 +0100
 Subject: [PATCH] dwc2d: wait for received frames with the controller interrupt
@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 187 insertions(+), 20 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
-index 32515bc..de3a4ea 100644
+index 32515bcf..de3a4ea5 100644
 --- a/drivers/usb/dwc2d/Cargo.toml
 +++ b/drivers/usb/dwc2d/Cargo.toml
 @@ -13,6 +13,7 @@ inputd = { path = "../../inputd" }
@@ -30,7 +30,7 @@ index 32515bc..de3a4ea 100644
  
  [lints]
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 16406d1..316df76 100644
+index 16406d16..316df766 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -121,8 +121,9 @@ impl Dwc2 {
@@ -61,7 +61,7 @@ index 16406d1..316df76 100644
          let value = self.read(HPRT0) & !HPRT0_W1C;
          self.write(HPRT0, (value | set) & !clear);
 diff --git a/drivers/usb/dwc2d/src/hid.rs b/drivers/usb/dwc2d/src/hid.rs
-index b765485..c881ad8 100644
+index b7654858..c881ad8e 100644
 --- a/drivers/usb/dwc2d/src/hid.rs
 +++ b/drivers/usb/dwc2d/src/hid.rs
 @@ -136,7 +136,18 @@ impl Keyboard {
@@ -85,7 +85,7 @@ index b765485..c881ad8 100644
          if let Some((key, at)) = self.repeat {
              if now >= at {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 0b0dd57..b18633d 100644
+index 0b0dd579..b18633db 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -6,7 +6,12 @@
@@ -322,7 +322,7 @@ index 0b0dd57..b18633d 100644
  
  /// Enumerate all devices; returns a network function, initialized, with its
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
-index fc7eaa2..afca2ca 100644
+index fc7eaa24..afca2ca5 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -26,6 +26,8 @@ pub const GRSTCTL_TXF_NUM_ALL: u32 = 0x10 << 6;
