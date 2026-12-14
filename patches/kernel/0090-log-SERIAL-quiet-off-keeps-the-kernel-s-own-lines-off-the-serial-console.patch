@@ -1,0 +1,247 @@
+From 478741fca96358c5aeb28a2efa238552b1803c12 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 15:58:38 +0000
+Subject: [PATCH] log: SERIAL=quiet|off keeps the kernel's own lines off the
+ serial console
+
+SERIAL= in the boot environment (cmdline.txt on a Raspberry Pi,
+redox-rpi #619) sets the serial console level. With quiet or off,
+print!, println! and info! go to the kernel log and the screen only;
+error!, warn! and a panic still go to serial. With quiet the kernel
+prints one milestone, "[  4120 ms] redox: kernel ready, starting init",
+in the firmware's format (rpi-open-firmware #86). The time is ms
+since power-on: BOOT_TIME_US and BOOT_CNTPCT from rpi-boot-stub plus
+the ARM counter since then, or the ARM counter alone.
+---
+ src/arch/aarch64/start.rs |   3 ++
+ src/log.rs                | 101 +++++++++++++++++++++++++++++++++++++-
+ src/macros.rs             |  16 ++++--
+ src/panic.rs              |   1 +
+ src/startup/mod.rs        |   1 +
+ 5 files changed, 117 insertions(+), 5 deletions(-)
+
+diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
+index 3bcae8d..f7c7c58 100644
+--- a/src/arch/aarch64/start.rs
++++ b/src/arch/aarch64/start.rs
+@@ -67,6 +67,9 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
+         let bootstrap = {
+             let args = args_ptr.read();
+ 
++            // The serial console's level (SERIAL=, redox-rpi #619)
++            crate::log::serial_init(args.env());
++
+             // Set up graphical debug
+             graphical_debug::init(args.env());
+ 
+diff --git a/src/log.rs b/src/log.rs
+index 3cec0b8..ff6e4bc 100644
+--- a/src/log.rs
++++ b/src/log.rs
+@@ -1,11 +1,99 @@
+ use alloc::collections::VecDeque;
+ use core::fmt;
++use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+ use spin::{Mutex, MutexGuard};
+ 
+ use crate::devices::graphical_debug::{DebugDisplay, DEBUG_DISPLAY};
+ 
+ pub static LOG: Mutex<Option<Log>> = Mutex::new(None);
+ 
++/// The serial console's level, from `SERIAL=` in the boot environment
++/// (`cmdline.txt` on a Raspberry Pi, redox-rpi #619): `verbose` (the
++/// default), `quiet` or `off`. With `quiet` or `off` the kernel's own
++/// `print!`, `println!` and `info!` lines go to the kernel log and the
++/// screen, not to the serial line. `error!`, `warn!` and a panic always go
++/// to serial. Output written through `/scheme/debug` (init, drivers, the
++/// login) is not affected here.
++static SERIAL_LEVEL: AtomicU8 = AtomicU8::new(SERIAL_VERBOSE);
++pub const SERIAL_VERBOSE: u8 = 0;
++pub const SERIAL_QUIET: u8 = 1;
++pub const SERIAL_OFF: u8 = 2;
++/// The firmware's system timer (us since power-on) and the ARM counter at
++/// the same moment, from `BOOT_TIME_US` and `BOOT_CNTPCT` (rpi-boot-stub).
++static BOOT_TIME_US: AtomicU64 = AtomicU64::new(0);
++static BOOT_CNTPCT: AtomicU64 = AtomicU64::new(0);
++
++/// Read `SERIAL`, `BOOT_TIME_US` and `BOOT_CNTPCT` from the environment.
++pub fn serial_init(env: &[u8]) {
++    for line in core::str::from_utf8(env).unwrap_or("").lines() {
++        let Some((name, value)) = line.split_once('=') else {
++            continue;
++        };
++        match name {
++            "SERIAL" => SERIAL_LEVEL.store(
++                match value {
++                    "quiet" => SERIAL_QUIET,
++                    "off" => SERIAL_OFF,
++                    _ => SERIAL_VERBOSE,
++                },
++                Ordering::Relaxed,
++            ),
++            "BOOT_TIME_US" => {
++                BOOT_TIME_US.store(u64::from_str_radix(value, 16).unwrap_or(0), Ordering::Relaxed)
++            }
++            "BOOT_CNTPCT" => {
++                BOOT_CNTPCT.store(u64::from_str_radix(value, 16).unwrap_or(0), Ordering::Relaxed)
++            }
++            _ => {}
++        }
++    }
++}
++
++pub fn serial_level() -> u8 {
++    SERIAL_LEVEL.load(Ordering::Relaxed)
++}
++
++/// After a panic everything goes to serial again.
++pub fn serial_loud() {
++    SERIAL_LEVEL.store(SERIAL_VERBOSE, Ordering::Relaxed);
++}
++
++/// Milliseconds since power-on: the firmware's system timer at the boot
++/// stub plus the ARM counter since then. Without the stub's values (another
++/// bootloader, QEMU), the ARM counter alone.
++pub fn boot_ms() -> u64 {
++    #[cfg(target_arch = "aarch64")]
++    {
++        let (count, freq): (u64, u64);
++        unsafe {
++            core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) count);
++            core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq);
++        }
++        let freq = freq.max(1);
++        let base = BOOT_CNTPCT.load(Ordering::Relaxed);
++        if base != 0 && count >= base {
++            return BOOT_TIME_US.load(Ordering::Relaxed) / 1000 + (count - base) * 1000 / freq;
++        }
++        count * 1000 / freq
++    }
++    #[cfg(not(target_arch = "aarch64"))]
++    {
++        0
++    }
++}
++
++/// A milestone of the boot, in the firmware's format (rpi-open-firmware
++/// #86): `[  4120 ms] redox: ...`. On serial unless `SERIAL=off`, and
++/// always in the kernel log.
++pub fn milestone(what: fmt::Arguments) {
++    let ms = boot_ms();
++    if serial_level() == SERIAL_OFF {
++        log_only(format_args!("[{:6} ms] redox: {}\n", ms, what));
++    } else {
++        let _ = fmt::Write::write_fmt(&mut Writer::new(), format_args!("[{:6} ms] redox: {}\n", ms, what));
++    }
++}
++
+ pub fn init() {
+     *LOG.lock() = Some(Log::new(1024 * 1024));
+ }
+@@ -56,6 +144,7 @@ pub struct Writer<'a> {
+     log: MutexGuard<'a, Option<Log>>,
+     display: MutexGuard<'a, Option<DebugDisplay>>,
+     arch: crate::arch::debug::Writer<'a>,
++    serial: bool,
+ }
+ 
+ impl<'a> Writer<'a> {
+@@ -64,9 +153,17 @@ impl<'a> Writer<'a> {
+             log: LOG.lock(),
+             display: DEBUG_DISPLAY.lock(),
+             arch: crate::arch::debug::Writer::new(),
++            serial: true,
+         }
+     }
+ 
++    /// For the kernel's own lines: not on serial with `SERIAL=quiet|off`.
++    pub fn kernel() -> Writer<'a> {
++        let mut writer = Self::new();
++        writer.serial = serial_level() == SERIAL_VERBOSE;
++        writer
++    }
++
+     pub fn write(&mut self, buf: &[u8], preserve: bool) {
+         if preserve && let Some(ref mut log) = *self.log {
+             log.write(buf);
+@@ -76,7 +173,9 @@ impl<'a> Writer<'a> {
+             display.write(buf);
+         }
+ 
+-        self.arch.write(buf);
++        if self.serial {
++            self.arch.write(buf);
++        }
+     }
+ }
+ 
+diff --git a/src/macros.rs b/src/macros.rs
+index 4f93b0a..06ad8f0 100644
+--- a/src/macros.rs
++++ b/src/macros.rs
+@@ -3,7 +3,7 @@
+ macro_rules! print {
+     ($($arg:tt)*) => ({
+         use core::fmt::Write;
+-        let _ = write!($crate::log::Writer::new(), $($arg)*);
++        let _ = write!($crate::log::Writer::kernel(), $($arg)*);
+     });
+ }
+ 
+@@ -12,21 +12,29 @@ macro_rules! print {
+ macro_rules! println {
+     ($($arg:tt)*) => ({
+         use core::fmt::Write;
+-        let _ = writeln!($crate::log::Writer::new(), $($arg)*);
++        let _ = writeln!($crate::log::Writer::kernel(), $($arg)*);
+     });
+ }
+ 
+ #[macro_export]
+ macro_rules! error {
+     ($($arg:tt)*) => {
+-        println!("{}:ERROR -- {}", core::module_path!(), format_args!($($arg)*));
++        {
++            use core::fmt::Write;
++            // Always on serial, also with SERIAL=quiet|off.
++            let _ = writeln!($crate::log::Writer::new(), "{}:ERROR -- {}", core::module_path!(), format_args!($($arg)*));
++        }
+     };
+ }
+ 
+ #[macro_export]
+ macro_rules! warn {
+     ($($arg:tt)*) => {
+-        println!("{}:WARN -- {}", core::module_path!(), format_args!($($arg)*));
++        {
++            use core::fmt::Write;
++            // Always on serial, also with SERIAL=quiet|off.
++            let _ = writeln!($crate::log::Writer::new(), "{}:WARN -- {}", core::module_path!(), format_args!($($arg)*));
++        }
+     };
+ }
+ 
+diff --git a/src/panic.rs b/src/panic.rs
+index d3161c9..4b37575 100644
+--- a/src/panic.rs
++++ b/src/panic.rs
+@@ -35,6 +35,7 @@ fn panic_handler(info: &PanicInfo) -> ! {
+ #[cfg_attr(test, expect(dead_code))]
+ fn panic_handler_inner(info: &PanicInfo) -> ! {
+     crate::devices::serial::SYNC_OUTPUT.store(true, core::sync::atomic::Ordering::Relaxed);
++    crate::log::serial_loud();
+     println!("KERNEL PANIC: {}", info);
+ 
+     unsafe {
+diff --git a/src/startup/mod.rs b/src/startup/mod.rs
+index 3e8b9af..052599f 100644
+--- a/src/startup/mod.rs
++++ b/src/startup/mod.rs
+@@ -138,6 +138,7 @@ pub(crate) fn init_env() -> &'static [u8] {
+ }
+ 
+ extern "C" fn userspace_init() {
++    crate::log::milestone(format_args!("kernel ready, starting init"));
+     let mut token = unsafe { CleanLockToken::new() };
+     let bootstrap = BOOTSTRAP.get().expect("BOOTSTRAP was not set");
+     unsafe { crate::syscall::process::usermode_bootstrap(bootstrap, &mut token) }
