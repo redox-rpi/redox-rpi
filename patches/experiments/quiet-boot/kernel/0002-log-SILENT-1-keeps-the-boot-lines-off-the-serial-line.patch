@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Fri, 11 Dec 2026 22:00:00 +0000
+Subject: [PATCH] log: SILENT=1 keeps the boot lines off the serial line
+
+With SILENT set in the kernel environment (any value but empty or 0),
+the kernel's own lines and what the boot writes to /scheme/debug go to
+the kernel log (/scheme/sys/log) only, not to the serial line. Writes
+through /scheme/debug/no-preserve (the serial getty's prompt and its
+session) always print. Silence ends at the first read from /scheme/debug,
+when the getty waits after its prompt; a kernel panic ends it first, so
+the panic shows.
+
+At 115200 baud the boot's serial lines (about 6 KB on a minimal Pi
+image) cost about half a second before the login (redox-rpi #1063).
+Without SILENT nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff -ru a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
+--- a/src/arch/aarch64/start.rs	2026-12-11 21:41:04.531831498 +0000
++++ b/src/arch/aarch64/start.rs	2026-12-11 21:41:04.562914350 +0000
+@@ -67,6 +67,9 @@
+         let bootstrap = {
+             let args = args_ptr.read();
+ 
++            // SILENT=1: no boot lines on the serial line (log.rs)
++            crate::log::init_silent(args.env());
++
+             // Set up graphical debug
+             graphical_debug::init(args.env());
+ 
+diff -ru a/src/log.rs b/src/log.rs
+--- a/src/log.rs	2026-12-11 21:41:04.522022546 +0000
++++ b/src/log.rs	2026-12-11 21:44:51.372834824 +0000
+@@ -1,11 +1,35 @@
+ use alloc::collections::VecDeque;
+ use core::fmt;
++use core::sync::atomic::{AtomicBool, Ordering};
+ use spin::{Mutex, MutexGuard};
+ 
+ use crate::devices::graphical_debug::{DebugDisplay, DEBUG_DISPLAY};
+ 
+ pub static LOG: Mutex<Option<Log>> = Mutex::new(None);
+ 
++/// SILENT=1 in the kernel environment: the kernel's lines and what the boot
++/// writes to /scheme/debug go to the kernel log only, not to the serial
++/// line, until the first read from /scheme/debug (the serial getty, waiting
++/// after its login prompt) or a kernel panic. Writes through
++/// /scheme/debug/no-preserve (the getty and its session) always print. At
++/// 115200 baud the boot's lines cost about half a second on the Raspberry
++/// Pi (redox-rpi #1063).
++static SILENT: AtomicBool = AtomicBool::new(false);
++
++/// Reads SILENT from the kernel environment (any value but empty or 0).
++pub fn init_silent(env: &[u8]) {
++    for line in core::str::from_utf8(env).unwrap_or("").lines() {
++        if let Some(value) = line.strip_prefix("SILENT=") {
++            SILENT.store(!value.is_empty() && value != "0", Ordering::Relaxed);
++        }
++    }
++}
++
++/// Ends SILENT: from now on everything goes to the serial line again.
++pub fn end_silent() {
++    SILENT.store(false, Ordering::Relaxed);
++}
++
+ pub fn init() {
+     *LOG.lock() = Some(Log::new(1024 * 1024));
+ }
+@@ -76,7 +100,9 @@
+             display.write(buf);
+         }
+ 
+-        self.arch.write(buf);
++        if !(preserve && SILENT.load(Ordering::Relaxed)) {
++            self.arch.write(buf);
++        }
+     }
+ }
+ 
+diff -ru a/src/panic.rs b/src/panic.rs
+--- a/src/panic.rs	2026-12-11 21:41:04.549483029 +0000
++++ b/src/panic.rs	2026-12-11 21:41:04.563117367 +0000
+@@ -35,6 +35,7 @@
+ #[cfg_attr(test, expect(dead_code))]
+ fn panic_handler_inner(info: &PanicInfo) -> ! {
+     crate::devices::graphical_debug::show_for_panic();
++    crate::log::end_silent();
+     println!("KERNEL PANIC: {}", info);
+ 
+     unsafe {
+diff -ru a/src/scheme/debug.rs b/src/scheme/debug.rs
+--- a/src/scheme/debug.rs	2026-12-11 21:41:04.541132957 +0000
++++ b/src/scheme/debug.rs	2026-12-11 21:44:51.372992962 +0000
+@@ -147,6 +147,9 @@
+             return Err(Error::new(EBADF));
+         }
+ 
++        // SILENT=1 ends when a terminal first waits for input (log.rs)
++        crate::log::end_silent();
++
+         // TODO: add "try_from_raw" or similar to prevent future bugs
+         #[cfg(feature = "profiling")]
+         if handle.num != SpecialFds::Default as usize

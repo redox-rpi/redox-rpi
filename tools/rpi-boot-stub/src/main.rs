@@ -246,9 +246,15 @@ fn putc(b: u8) {
     }
 }
 
+/// SILENT=1 in the command line: no lines from the stub, as from the kernel
+/// until the login prompt (redox-rpi #1063). A panic still prints.
+static SILENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 macro_rules! println {
     ($($arg:tt)*) => {{
-        let _ = writeln!(Uart, $($arg)*);
+        if !$crate::SILENT.load(core::sync::atomic::Ordering::Relaxed) {
+            let _ = writeln!(Uart, $($arg)*);
+        }
     }};
 }
 
@@ -256,6 +262,7 @@ mod fb;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    SILENT.store(false, core::sync::atomic::Ordering::Relaxed);
     println!("rpi-boot-stub: {}", info);
     loop {
         unsafe { asm!("wfe") };
@@ -339,9 +346,18 @@ unsafe extern "C" fn stub_main(dtb_addr: u64) -> ! {
 }
 
 unsafe fn boot(dtb_addr: u64) -> ! {
-    println!("rpi-boot-stub: devicetree at {:#x}", dtb_addr);
     let fdt = unsafe { fdt::Fdt::from_ptr(dtb_addr as *const u8) }
-        .unwrap_or_else(|e| panic!("no valid devicetree: {:?}", e));
+        .unwrap_or_else(|e| panic!("no valid devicetree at {:#x}: {:?}", dtb_addr, e));
+    let silent = fdt
+        .find_node("/chosen")
+        .and_then(|c| c.property("bootargs"))
+        .and_then(|p| p.as_str())
+        .is_some_and(|args| {
+            args.split_ascii_whitespace()
+                .any(|w| w.strip_prefix("SILENT=").is_some_and(|v| !v.is_empty() && v != "0"))
+        });
+    SILENT.store(silent, core::sync::atomic::Ordering::Relaxed);
+    println!("rpi-boot-stub: devicetree at {:#x}", dtb_addr);
     let fw_dtb_size = fdt.total_size() as u64;
     assert!(
         fw_dtb_size as usize <= DTB_MAX,
