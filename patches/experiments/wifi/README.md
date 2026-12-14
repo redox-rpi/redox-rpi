@@ -201,6 +201,11 @@ only byte counts:
   the serial log (the logger keeps reading the console; the script writes
   to the tty and reads the log). At the end it checks that neither value
   reached the log.
+- `--apply` (both ways): then `net-setup apply` on the Pi, so the Wi-Fi
+  driver and dhcpd read the settings at once and the Pi joins without a
+  reboot. The output of net-setup (it names the network) stays in a file
+  on the Pi that is removed; the script prints `net-setup apply: applied`,
+  `partly` (the Wi-Fi driver or dhcpd is not running) or `failed`.
 
 ## On the Pi
 

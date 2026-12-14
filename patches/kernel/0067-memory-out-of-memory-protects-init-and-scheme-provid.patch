@@ -1,4 +1,4 @@
-From 12c12014039a0e59bc375490694b78d6310131c4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 3 Dec 2026 12:05:00 +0000
 Subject: [PATCH] memory: out of memory protects init and scheme providers,
@@ -23,7 +23,7 @@ bootstrap (PID 0) and every process that provides a scheme are protected:
  4 files changed, 170 insertions(+), 5 deletions(-)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 71789efc..b99f589d 100644
+index 43ac256b..baf18ee8 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
 @@ -10,7 +10,7 @@ use core::{
@@ -35,7 +35,7 @@ index 71789efc..b99f589d 100644
  };
  use rmm::{Arch as _, FrameAllocator, FrameCount, PageFlush};
  use smallvec::SmallVec;
-@@ -96,6 +96,12 @@ pub struct AddrSpaceWrapper {
+@@ -117,6 +117,12 @@ pub struct AddrSpaceWrapper {
      pub inner: RwLock<L5, AddrSpace>,
      pub tlb_ack: AtomicU32,
      pub used_by: LogicalCpuSet,
@@ -48,7 +48,7 @@ index 71789efc..b99f589d 100644
  }
  impl AddrSpaceWrapper {
      pub fn new() -> Result<Arc<Self>> {
-@@ -103,6 +109,7 @@ impl AddrSpaceWrapper {
+@@ -124,6 +130,7 @@ impl AddrSpaceWrapper {
              inner: RwLock::new(AddrSpace::new()?),
              tlb_ack: AtomicU32::new(0),
              used_by: LogicalCpuSet::empty(),
@@ -56,7 +56,7 @@ index 71789efc..b99f589d 100644
          }))
      }
      pub fn acquire_read<'a>(
-@@ -1820,7 +1827,8 @@ impl Grant {
+@@ -1847,7 +1854,8 @@ impl Grant {
                          // TODO: Omit the unnecessary subsequent add_ref call.
                          let must_be_zero = true;
                          let new_frame =
@@ -67,7 +67,7 @@ index 71789efc..b99f589d 100644
                              src_mapper
                                  .map_phys(src_page.start_address(), new_frame.base(), flags, 0)
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index 4598c0fe..7f88aad3 100644
+index 2f2e03c2..5229edb3 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
 @@ -6,7 +6,7 @@ use core::{
@@ -79,7 +79,7 @@ index 4598c0fe..7f88aad3 100644
  };
  
  use alloc::sync::Arc;
-@@ -506,7 +506,7 @@ impl RaiiFrame {
+@@ -519,7 +519,7 @@ impl RaiiFrame {
      pub fn allocate() -> Result<Self, Enomem> {
          let must_be_zero = true;
  
@@ -88,7 +88,7 @@ index 4598c0fe..7f88aad3 100644
              .map_err(|_| Enomem)
              .map(|inner| Self { inner })
      }
-@@ -1457,7 +1457,30 @@ pub fn page_fault_handler(
+@@ -1422,7 +1422,30 @@ pub fn page_fault_handler(
      if address_is_user && (caused_by_user || is_usercopy) {
          let mut token = unsafe { CleanLockToken::new() };
          match context::memory::try_correcting_page_tables(faulting_page, mode, &mut token) {
@@ -120,7 +120,7 @@ index 4598c0fe..7f88aad3 100644
              Err(PfError::Oom) => {
                  // Out of memory: end the process that faulted, not the kernel
                  // (redox-rpi#644).
-@@ -1542,6 +1565,85 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
+@@ -1507,6 +1530,85 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
      }
  }
  
@@ -206,7 +206,7 @@ index 4598c0fe..7f88aad3 100644
  static THE_ZEROED_FRAME: SyncUnsafeCell<Option<(Frame, &'static PageInfo)>> =
      SyncUnsafeCell::new(None);
  
-@@ -1554,7 +1656,43 @@ pub fn the_zeroed_frame() -> (Frame, &'static PageInfo) {
+@@ -1519,7 +1621,43 @@ pub fn the_zeroed_frame() -> (Frame, &'static PageInfo) {
      }
  }
  
@@ -251,7 +251,7 @@ index 4598c0fe..7f88aad3 100644
      let page_info = get_page_info(new_frame).unwrap_or_else(|| {
          panic!(
 diff --git a/src/scheme/mod.rs b/src/scheme/mod.rs
-index 117f2185..c126cac3 100644
+index 4c9cd84a..e646affb 100644
 --- a/src/scheme/mod.rs
 +++ b/src/scheme/mod.rs
 @@ -240,6 +240,16 @@ impl SchemeList {
@@ -272,10 +272,10 @@ index 117f2185..c126cac3 100644
          let id = loop {
              let mut id = SCHEME_LIST_NEXT_ID.fetch_add(1, Ordering::Relaxed);
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index b92382f3..af5d9092 100644
+index 21205ec9..344ff4f8 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -1376,6 +1376,15 @@ impl ContextHandle {
+@@ -1396,6 +1396,15 @@ impl ContextHandle {
                  guard.name.push_str(debug_name);
  
                  guard.pid = info.pid as usize;
@@ -292,5 +292,5 @@ index b92382f3..af5d9092 100644
                  guard.egid = info.egid;
                  guard.prio = (info.prio as usize).min(39);
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

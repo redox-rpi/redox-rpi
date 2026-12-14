@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 62 insertions(+), 16 deletions(-)
 
 diff --git a/drivers/inputd/src/lib.rs b/drivers/inputd/src/lib.rs
-index 3cff9136..7fab1294 100644
+index badf9f1f..5cb149ac 100644
 --- a/drivers/inputd/src/lib.rs
 +++ b/drivers/inputd/src/lib.rs
 @@ -42,6 +42,16 @@ impl ConsumerHandle {
@@ -42,7 +42,7 @@ index 3cff9136..7fab1294 100644
          let file = OpenOptions::new()
              .read(true)
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index a6d59266..c5da0720 100644
+index 024cce8c..65f06514 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -10,6 +10,11 @@
@@ -67,7 +67,7 @@ index a6d59266..c5da0720 100644
  enum Handle {
      Producer,
      Consumer {
-@@ -284,6 +292,13 @@ impl SchemeSync for InputScheme<'_> {
+@@ -290,6 +298,13 @@ impl SchemeSync for InputScheme<'_> {
                      vt,
                  }
              }
@@ -81,7 +81,7 @@ index a6d59266..c5da0720 100644
              "consumer_bootlog" => {
                  if !self.vts.insert(1) {
                      return Err(SysError::new(EEXIST));
-@@ -515,24 +530,44 @@ impl SchemeSync for InputScheme<'_> {
+@@ -559,24 +574,44 @@ impl SchemeSync for InputScheme<'_> {
              )
          };
  
@@ -141,7 +141,7 @@ index a6d59266..c5da0720 100644
              }
          }
  
-@@ -593,8 +628,9 @@ impl SchemeSync for InputScheme<'_> {
+@@ -637,8 +672,9 @@ impl SchemeSync for InputScheme<'_> {
                      Handle::Consumer {
                          needs_handoff,
                          notified,
@@ -152,3 +152,6 @@ index a6d59266..c5da0720 100644
                          *needs_handoff = true;
                          *notified = false;
                      }
+-- 
+2.54.0 (Apple Git-157)
+

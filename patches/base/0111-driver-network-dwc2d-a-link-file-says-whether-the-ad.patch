@@ -1,19 +1,20 @@
-From 6cd98a2e0cee473db899d7e574302155eb8fa6dd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 22 Nov 2026 14:27:06 +0000
-Subject: [PATCH 111/113] driver-network, dwc2d: a link file says whether the
- adapter has a link
+Subject: [PATCH] driver-network, dwc2d: a link file says whether the adapter
+ has a link
 
 NetworkAdapter::link_up, default true. dwc2d says no without an adapter
 (placeholder address) or without a link on the adapter in use. dhcpd
 starts only on a link (redox-rpi #560).
+
 ---
  drivers/net/driver-network/src/lib.rs | 61 +++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/main.rs         | 17 +++++++-
  2 files changed, 76 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
-index 685b035..cf214d4 100644
+index 4e467809..32bb1ea4 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
 @@ -36,6 +36,13 @@ pub trait NetworkAdapter {
@@ -30,7 +31,7 @@ index 685b035..cf214d4 100644
  }
  
  pub struct NetworkScheme<T: NetworkAdapter> {
-@@ -132,6 +139,7 @@ resource_scheme! {
+@@ -127,6 +134,7 @@ resource_scheme! {
          Data(Data<T>),
          Mac(Mac<T>),
          Multicast(Multicast<T>),
@@ -38,7 +39,7 @@ index 685b035..cf214d4 100644
      }
  }
  
-@@ -182,6 +190,10 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
+@@ -177,6 +185,10 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
                  NetworkResource::Multicast(Multicast(PhantomData)),
                  NewFdFlags::empty(),
              ),
@@ -49,7 +50,7 @@ index 685b035..cf214d4 100644
              _ => return Err(Error::new(EINVAL)),
          };
  
-@@ -355,3 +367,52 @@ impl<T: NetworkAdapter> ResourceSync for Multicast<T> {
+@@ -350,3 +362,52 @@ impl<T: NetworkAdapter> ResourceSync for Multicast<T> {
          Ok(())
      }
  }
@@ -103,7 +104,7 @@ index 685b035..cf214d4 100644
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 402a7a3..8b51a71 100644
+index 402a7a35..8b51a71f 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -97,8 +97,9 @@ struct UsbNet {
@@ -138,5 +139,5 @@ index 402a7a3..8b51a71 100644
      fn set_multicast(&mut self, addrs: Option<&[[u8; 6]]>) -> syscall::Result<()> {
          self.multicast = addrs.map(<[_]>::to_vec);
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

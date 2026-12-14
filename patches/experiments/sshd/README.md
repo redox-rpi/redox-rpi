@@ -49,6 +49,11 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   process group it is, which `TIOCSCTTY` sets (relibc `0029`, a default
   patch). Before, every login logged "open /dev/tty failed - could not set
   controlling tty".
+- `recipes/net/openssh/0004`: a session with a terminal gets `TTY`, the
+  same pty path as `SSH_TTY` (#1147). `/dev/tty` on Redox is
+  `/scheme/libc/tty`, which relibc opens through `$TTY`; `login` and
+  devshd set it. Before, `sudo` in an SSH session stopped with "a terminal
+  is required to authenticate".
 - base `0041`: `netstack` reports a listening TCP socket readable only
   when a connection waits. smoltcp's `may_recv()` is false in Listen, so
   the socket was always readable and the listening `sshd` used a whole CPU
