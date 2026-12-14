@@ -30,7 +30,8 @@ not used for 30 days go.
 
 restore, right before the cook, puts the saved result back for every recipe
 of this build whose key is in the store and whose target/ does not already
-hold it, with fresh mtimes, so the cookbook takes it as cached and only
+hold it, after the cookbook's own fetch of its source (fetch_sources), with
+fresh mtimes, so the cookbook takes it as cached and only
 cooks the rest. It writes FILE: one line "<recipe> store <build ID>" per
 recipe taken from the store.
 
@@ -209,11 +210,46 @@ def adopt_key(store):
                 os.remove(path)
 
 
+def fetch_sources(config, entries):
+    """Prepare the source of every recipe about to be taken from the store.
+
+    The cookbook takes a package as cached only if the recipe's source is
+    there, at its commit, with its patches applied and source_info.toml
+    saying so. build-image.sh resets or deletes a source when the recipe's
+    target/ is gone or its patch set changed, and leaves the rest to the
+    cookbook, which does it only when it cooks. Without this, a recipe taken
+    from the store kept a bare source (the next build stopped at the drift
+    check, and a later cook would have built it unpatched) or none (the
+    cookbook fetched it and cooked again). So run the cookbook's own fetch
+    first: a no-op for a source that is in place, a clone or reset plus the
+    patches otherwise. A binary package (source.pkgar) needs no source.
+    Returns the names whose package can be put back; a failed fetch leaves
+    the recipe to the cookbook.
+    """
+    need = []
+    for name, path, entry in entries:
+        with tarfile.open(entry) as tar:
+            binary = any(m.name.lstrip("./") == "source.pkgar" for m in tar.getmembers())
+        if not binary:
+            need.append(name)
+    ok = {name for name, _, _ in entries} - set(need)
+    for name in need:
+        out = subprocess.run(["./target/release/repo", "fetch", f"--filesystem={config}",
+                              "--repo-binary", name], capture_output=True, text=True,
+                             env={**os.environ, "CI": "1"})
+        if out.returncode == 0:
+            ok.add(name)
+        else:
+            print(f"pkg-store: fetch of {name} failed, left to the cookbook:\n{out.stderr[-2000:]}",
+                  file=sys.stderr)
+    return ok
+
+
 def restore(args):
     adopt_key(args.store)
     names = cook_names(args.config)
     keys = Keys(names, load_rules(args.config))
-    taken, kept, cook = [], [], []
+    taken, kept, cook, wanted = [], [], [], []
     for name in names:
         key = keys.key(name)
         path = keys.paths.get(name)
@@ -231,6 +267,15 @@ def restore(args):
             continue
         if not os.path.isfile(entry):
             # Cooked here: until export stamps it, its target/ is not the key's.
+            if os.path.exists(stamp_path(path)):
+                os.remove(stamp_path(path))
+            cook.append(name)
+            continue
+        wanted.append((name, key, path, entry))
+    fetched = fetch_sources(args.config, [(n, p, e) for n, _, p, e in wanted])
+    for name, key, path, entry in wanted:
+        tdir = target_dir(path)
+        if name not in fetched:
             if os.path.exists(stamp_path(path)):
                 os.remove(stamp_path(path))
             cook.append(name)
