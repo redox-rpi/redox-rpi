@@ -11,6 +11,7 @@ frames and sends IPv4 multicast to 01:00:5e plus the group's low 23 bits
 without ARP; the router sends multicast on the route's device, not through
 its gateway. Memberships are counted per scheme and not left when a socket
 closes.
+
 ---
  netstack/Cargo.toml               |  2 +-
  netstack/src/link/ethernet.rs     | 20 +++++++++--
@@ -20,7 +21,7 @@ closes.
  5 files changed, 87 insertions(+), 7 deletions(-)
 
 diff --git a/netstack/Cargo.toml b/netstack/Cargo.toml
-index 520f7d96..f965d191 100644
+index 9a381996..05597b76 100644
 --- a/netstack/Cargo.toml
 +++ b/netstack/Cargo.toml
 @@ -27,7 +27,7 @@ default-features = false
@@ -33,10 +34,10 @@ index 520f7d96..f965d191 100644
      "iface-max-addr-count-8",
      "log"
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 5f32a479..b778a219 100644
+index 477bec66..e2513001 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -312,6 +312,20 @@ impl LinkDevice for EthernetLink {
+@@ -313,6 +313,20 @@ impl LinkDevice for EthernetLink {
              None => false,
          };
  
@@ -57,7 +58,7 @@ index 5f32a479..b778a219 100644
          if local_broadcast || next_hop.is_broadcast() {
              self.send_to(
                  EthernetAddress::BROADCAST,
-@@ -364,8 +378,10 @@ impl LinkDevice for EthernetLink {
+@@ -363,8 +377,10 @@ impl LinkDevice for EthernetLink {
                  continue;
              };
  
@@ -88,7 +89,7 @@ index 141094ba..abd7f5c2 100644
  
                      let mut devices = self.devices.borrow_mut();
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 80f1fd5b..fcd5d415 100644
+index 9c6822ac..94b122d4 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -35,6 +35,10 @@ fn gateway_cidr() -> IpCidr {
@@ -123,7 +124,7 @@ index 80f1fd5b..fcd5d415 100644
                                  notifier.borrow_mut().schedule_notify(&format!("ifaces/{name}/addr/list"));
                                  notifier.borrow_mut().schedule_notify("route/list");
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index d2ef7afe..8bf1d7d7 100644
+index 4880c6fe..aa5aa695 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
 @@ -13,6 +13,7 @@ use redox_scheme::scheme::{register_scheme_inner, Op, SchemeSync};
@@ -150,7 +151,7 @@ index d2ef7afe..8bf1d7d7 100644
  }
  
  pub struct NullFile {
-@@ -298,7 +305,11 @@ where
+@@ -306,7 +313,11 @@ where
              scheme_data: SocketT::new_scheme_data(),
              scheme_file,
              _phantom_socket: PhantomData,
@@ -163,7 +164,7 @@ index d2ef7afe..8bf1d7d7 100644
          };
          let cap_id = scheme.scheme_root()?;
          register_scheme_inner(&scheme.scheme_file, name, cap_id)?;
-@@ -436,6 +447,47 @@ where
+@@ -444,6 +455,47 @@ where
          }
      }
  
@@ -211,7 +212,7 @@ index d2ef7afe..8bf1d7d7 100644
      fn call_inner(
          &mut self,
          fd: usize,
-@@ -452,6 +504,9 @@ where
+@@ -460,6 +512,9 @@ where
              // TODO
              // SocketCall::Bind => self.handle_bind(id, &payload),
              // SocketCall::Connect => self.handle_connect(id, &payload),
@@ -221,3 +222,6 @@ index d2ef7afe..8bf1d7d7 100644
              SocketCall::SetSockOpt => {
                  // currently not used
                  // self.handle_setsockopt(id, metadata[1] as i32, &payload)
+-- 
+2.54.0 (Apple Git-157)
+

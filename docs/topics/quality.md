@@ -163,7 +163,6 @@ to Release & CI through the lead; R8 is owner work.
 - Severity labels `severity:S1`–`S3` (proposal in the QMP, lead decides);
   topic labels for the 8 unlabelled issues (owners).
 - #28 and #108: reopen or list as known in the v0.4.0 notes (Release & CI).
-- `docs/known-issues.md` still describes v0.2.0 (Release & CI).
 
 ## Later
 

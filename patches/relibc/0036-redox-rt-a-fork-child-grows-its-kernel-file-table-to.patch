@@ -1,8 +1,8 @@
-From 0bcc16b66ab4ae48f15f611015e0bd742b8d132e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 01:27:27 +0000
-Subject: [PATCH 36/36] redox-rt: a fork child grows its kernel file table to
- its view
+Subject: [PATCH] redox-rt: a fork child grows its kernel file table to its
+ view
 
 fork copies the kernel file table first and the address space, which
 holds redox-rt's view of that table, later. In between fork opens fds
@@ -139,10 +139,10 @@ index deb52f24..fefc099e 100644
  
      let mut total_bytes_read = 0;
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 74477de7..19b56fde 100644
+index 7807bb5b..0b22a3de 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
-@@ -1170,6 +1170,11 @@ impl FdTblInner {
+@@ -1172,6 +1172,11 @@ impl FdTblInner {
          self.upper_fdtbl.len()
      }
  
@@ -155,5 +155,5 @@ index 74477de7..19b56fde 100644
          index & !syscall::UPPER_FDTBL_TAG
      }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

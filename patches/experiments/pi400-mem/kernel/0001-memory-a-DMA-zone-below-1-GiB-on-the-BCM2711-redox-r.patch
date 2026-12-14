@@ -1,4 +1,4 @@
-From 85242fa5f76d3690d9dfc6de8ff7bdecb7e902f7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 10:18:43 +0000
 Subject: [PATCH] memory: a DMA zone below 1 GiB on the BCM2711 (redox-rpi
@@ -17,10 +17,10 @@ it, so the Pi 4 and 400 can run without total_mem=1024.
  create mode 100644 src/memory/dma_zone.rs
 
 diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
-index 6c942f12..35da011b 100644
+index 3bcae8d2..415c86c0 100644
 --- a/src/arch/aarch64/start.rs
 +++ b/src/arch/aarch64/start.rs
-@@ -111,6 +111,15 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
+@@ -113,6 +113,15 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
              // Setup kernel heap
              allocator::init();
  
@@ -37,10 +37,10 @@ index 6c942f12..35da011b 100644
              crate::log::init();
  
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index c404a40f..35a416e0 100644
+index 1b058527..404af5ff 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -1350,12 +1350,17 @@ impl Grant {
+@@ -1516,12 +1516,17 @@ impl Grant {
          flusher: &mut Flusher,
          mem_policy: NumaMemoryPolicy,
      ) -> Result<Grant, Enomem> {
@@ -261,18 +261,18 @@ index 00000000..1b552488
 +    Some((zone.blocks.len() * BLOCK_PAGES, zone.used_pages, zone.limit))
 +}
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index 47a9a0a1..b04b124b 100644
+index 5229edb3..9b7471fe 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
-@@ -27,6 +27,7 @@ use crate::{
- pub use rmm::{Arch as RmmArch, PageFlags, PhysicalAddress, TableKind, VirtualAddress};
- use rmm::{BumpAllocator, FrameAllocator, FrameCount, FrameUsage, MemoryArea};
+@@ -32,6 +32,7 @@ use rmm::{
+     MAX_MEMORY_AREA_COUNT,
+ };
  
 +pub mod dma_zone;
  mod kernel_mapper;
  pub mod page;
  pub use page::*;
-@@ -65,6 +66,14 @@ pub fn used_frames() -> usize {
+@@ -71,6 +72,14 @@ pub fn used_frames() -> usize {
          .map(|e| e.free_list_inner.lock().used_frames)
          .sum()
  }
@@ -287,7 +287,7 @@ index 47a9a0a1..b04b124b 100644
  pub fn total_frames() -> usize {
      // TODO: Include bump allocator static pages?
      sections().iter().map(|section| section.frames.len()).sum()
-@@ -236,6 +245,9 @@ fn get_index_for_deallocation(addr: usize) -> Option<usize> {
+@@ -242,6 +251,9 @@ fn get_index_for_deallocation(addr: usize) -> Option<usize> {
  }
  
  pub unsafe fn deallocate_p2frame(orig_frame: Frame, order: u32) {
@@ -298,5 +298,5 @@ index 47a9a0a1..b04b124b 100644
          get_index_for_deallocation(orig_frame.physaddr.get()).expect("Expected an index")
      } else {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

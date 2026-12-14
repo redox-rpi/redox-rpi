@@ -1,8 +1,8 @@
-From b4faec519eb7a2ed22b5b6a8b09c2d8900d8c697 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 4 Dec 2026 17:23:16 +0000
-Subject: [PATCH 197/204] bcm2835-sdiod: wait on an event queue, not
- thread::sleep, between polls
+Subject: [PATCH] bcm2835-sdiod: wait on an event queue, not thread::sleep,
+ between polls
 
 Test 831: after network.wlan0 was registered, the main loop went into its
 2 ms thread::sleep and did not come back for 200 s (the watchdog thread
@@ -10,13 +10,14 @@ kept running), while netstack waited for its open of the scheme. The
 loop now waits on an event queue for a scheme request or a 2 ms timer of
 the time scheme, as the other network drivers and bcm2835-pwmaudiod do,
 so a request from netstack also wakes it at once.
+
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml   |  1 +
  drivers/net/bcm2835-sdiod/src/netif.rs | 78 ++++++++++++++++++++++++--
  2 files changed, 75 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index d54b7df..2fe2efb 100644
+index d54b7dfa..2fe2efb5 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -7,6 +7,7 @@ edition = "2021"
@@ -28,7 +29,7 @@ index d54b7df..2fe2efb 100644
  daemon = { path = "../../../daemon" }
  driver-network = { path = "../driver-network" }
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 34dd6b4..ab56460 100644
+index 34dd6b4d..ab564609 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -4,14 +4,20 @@
@@ -143,5 +144,5 @@ index 34dd6b4..ab56460 100644
      })
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
