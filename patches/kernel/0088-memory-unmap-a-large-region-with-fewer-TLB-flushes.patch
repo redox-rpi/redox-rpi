@@ -1,0 +1,54 @@
+From 2322da80775bf2e64ed7023197c952470966a055 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 09:02:39 +0000
+Subject: [PATCH] memory: unmap a large region with fewer TLB flushes, freeing
+ frame runs
+
+munmap queues each freed frame for after the TLB flush, and the queue
+holds 32 entries: unmapping 19 MiB at a session start on a Raspberry Pi
+3B+ took 152 flush rounds and 4850 single-frame frees, 12-13 ms during
+which that CPU ran nothing else.
+
+A frame that follows the last queued one now extends that entry into a
+run of contiguous frames, which is freed as buddy blocks. Frames from
+page faults are mostly contiguous, so far fewer flushes and frees are
+needed. Only allocator frames (with a PageInfo) are joined.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/memory.rs | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 70851eb..9403b5e 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -3472,6 +3472,28 @@ impl GenericFlusher for Flusher<'_, '_> {
+     ) {
+         let actions = actions & !TlbShootdownActions::NEW_MAPPING;
+ 
++        // A frame that follows the last queued one extends it into a run, so
++        // that unmapping a large region flushes the TLB once per 32 runs, not
++        // once per 32 frames, and frees whole buddy blocks. Only allocator
++        // frames (with a PageInfo) are joined, as runs are freed as such.
++        if actions.contains(TlbShootdownActions::FREE)
++            && phys_contiguous_count.is_none()
++            && let Some(PageQueueEntry::Free {
++                base,
++                phys_contiguous_count: count,
++            }) = self.state.pagequeue.last_mut()
++        {
++            let len = count.map_or(1, NonZeroUsize::get);
++            if base.next_by(len) == frame
++                && get_page_info(frame).is_some()
++                && get_page_info(*base).is_some()
++            {
++                *count = NonZeroUsize::new(len + 1);
++                self.state.dirty = true;
++                return;
++            }
++        }
++
+         let entry = if actions.contains(TlbShootdownActions::FREE) {
+             PageQueueEntry::Free {
+                 base: frame,
