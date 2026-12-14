@@ -1,0 +1,90 @@
+From 0ce906e97eed66ea362533cd95f2759bc7f17083 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 16:54:43 +0000
+Subject: [PATCH] debug scheme: SERIAL=quiet|off keeps service output off
+ serial, except errors
+
+Step 2 of redox-rpi #619. With SERIAL=quiet or off, a chunk written to
+/scheme/debug (init, services, drivers) goes to the kernel log and the
+screen, and to serial only if it holds ERROR, WARN, error, panic,
+failed or fault. The login terminal (/scheme/debug/no-preserve) is not
+filtered. A line "milestone: <text>" from an init unit becomes a kernel
+milestone, stamped with ms since power-on and printed on serial with
+SERIAL=quiet only.
+---
+ src/log.rs          | 35 +++++++++++++++++++++++++++++++++++
+ src/scheme/debug.rs |  8 +++++++-
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/src/log.rs b/src/log.rs
+index 1f33825..f62cbb6 100644
+--- a/src/log.rs
++++ b/src/log.rs
+@@ -77,6 +77,28 @@ pub fn boot_ms() -> u64 {
+     }
+ }
+ 
++/// Words that keep a line of userspace output on serial with
++/// `SERIAL=quiet|off`: log levels of the `log` crate and of redox-log, and
++/// the usual words of a failure.
++fn is_alert(buf: &[u8]) -> bool {
++    const WORDS: &[&[u8]] = &[b"ERROR", b"WARN", b"error", b"panic", b"failed", b"fault"];
++    WORDS
++        .iter()
++        .any(|word| buf.windows(word.len()).any(|window| window == *word))
++}
++
++/// A line `milestone: <text>` written to `/scheme/debug` by an init unit
++/// becomes a kernel milestone (stamped, on serial with `SERIAL=quiet`).
++/// Returns false for any other line.
++pub fn userspace_milestone(buf: &[u8]) -> bool {
++    let Some(rest) = buf.strip_prefix(b"milestone: ") else {
++        return false;
++    };
++    let text = core::str::from_utf8(rest).unwrap_or("?").trim_end();
++    milestone(format_args!("{}", text));
++    true
++}
++
+ /// A milestone of the boot, in the firmware's format (rpi-open-firmware
+ /// #86): `[  4120 ms] redox: ...`. On serial only with `SERIAL=quiet`, so
+ /// a boot without the key prints as before; always in the kernel log.
+@@ -152,6 +174,19 @@ impl<'a> Writer<'a> {
+         }
+     }
+ 
++    /// For output that userspace writes to `/scheme/debug` (init, services,
++    /// drivers; redox-rpi #619). With `SERIAL=quiet|off` such a chunk
++    /// reaches serial only if it looks like an error or a warning. The
++    /// login terminal (`/scheme/debug/no-preserve`) is not filtered.
++    pub fn userspace(buf: &[u8], preserve: bool) -> Writer<'a> {
++        let mut writer = Self::new();
++        writer.serial = !preserve
++            || serial_level() == SERIAL_VERBOSE
++            || crate::devices::serial::SYNC_OUTPUT.load(Ordering::Relaxed)
++            || is_alert(buf);
++        writer
++    }
++
+     /// For the kernel's own lines: not on serial with `SERIAL=quiet|off`,
+     /// except after a panic (which sets `SYNC_OUTPUT`).
+     pub fn kernel() -> Writer<'a> {
+diff --git a/src/scheme/debug.rs b/src/scheme/debug.rs
+index 137c0bd..812f420 100644
+--- a/src/scheme/debug.rs
++++ b/src/scheme/debug.rs
+@@ -213,7 +213,13 @@ impl KernelScheme for DebugScheme {
+             // The reason why a new writer is created for each iteration, is because the page fault
+             // handler in usercopy might use the same lock when printing for debug purposes, and
+             // although it most likely won't, it would be dangerous to rely on that assumption.
+-            Writer::new().write(tmp_bytes, handle.num != SpecialFds::NoPreserve as usize);
++            let preserve = handle.num != SpecialFds::NoPreserve as usize;
++            // SERIAL=quiet|off (redox-rpi #619): milestones from init units,
++            // and service output off serial unless it is an error.
++            if preserve && crate::log::userspace_milestone(tmp_bytes) {
++                continue;
++            }
++            Writer::userspace(tmp_bytes, preserve).write(tmp_bytes, preserve);
+         }
+ 
+         Ok(buf.len())
