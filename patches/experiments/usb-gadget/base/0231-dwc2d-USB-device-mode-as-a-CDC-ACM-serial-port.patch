@@ -1,32 +1,39 @@
-From 90b27fd5910d4771db89757337bc49951a7b2de6 Mon Sep 17 00:00:00 2001
+From 2aef6954bf5e6ca608481d84d2998b1ba4008ca6 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
-Date: Mon, 14 Dec 2026 13:14:22 +0000
-Subject: [PATCH] dwc2d: device mode core, started by dr_mode peripheral
- (redox-rpi #422 step 1a)
+Date: Mon, 14 Dec 2026 13:24:18 +0000
+Subject: [PATCH] dwc2d: USB device mode as a CDC-ACM serial port, started by
+ dr_mode peripheral (redox-rpi #422 steps 1a, 1b)
 
-New crate dwc2-gadget: the DWC2 controller as a USB device in slave mode
-(core reset, forced device mode, full speed, FIFO layout checked against
-GHWCFG3, soft connect; bus reset, enumeration done, suspend and resume;
-SETUP packets from the receive FIFO; IN and OUT transfers on endpoint 0
-and three more endpoints). It uses only core and alloc, with register
-access behind a trait, so `cargo test -p dwc2-gadget --target
-x86_64-unknown-linux-gnu` runs it against a model of the controller.
+New crate dwc2-gadget, with only core and alloc and register access
+behind a trait, so `cargo test -p dwc2-gadget --target
+x86_64-unknown-linux-gnu` runs it against a model of the controller:
 
-dwc2d starts it instead of host mode when the controller's devicetree
-node says dr_mode = "peripheral", and logs every event. Nothing answers
-the host's requests yet (endpoint 0, step 1b).
+- the DWC2 controller as a USB device in slave mode (core reset, forced
+  device mode, full speed, FIFO layout checked against GHWCFG3, soft
+  connect; bus reset, enumeration done, suspend and resume; SETUP
+  packets; IN and OUT transfers on endpoint 0 and three more);
+- acm.rs: a CDC-ACM function on it (1209:0001, the pid.codes test ID):
+  endpoint 0's standard requests and CDC's line coding and control line
+  state, its descriptors, and the data on bulk endpoint 1. Output is
+  dropped while no program on the host has the port open (DTR).
+
+dwc2d runs it instead of host mode when the controller's devicetree node
+says dr_mode = "peripheral". Until the console is attached, it echoes
+what the host sends.
 ---
  Cargo.lock                           |   5 +
  Cargo.toml                           |   1 +
  drivers/usb/dwc2-gadget/Cargo.toml   |   7 +
- drivers/usb/dwc2-gadget/src/lib.rs   | 446 +++++++++++++++++++++++++++
- drivers/usb/dwc2-gadget/src/model.rs | 444 ++++++++++++++++++++++++++
- drivers/usb/dwc2-gadget/src/regs.rs  | 128 ++++++++
+ drivers/usb/dwc2-gadget/src/acm.rs   | 678 +++++++++++++++++++++++++++
+ drivers/usb/dwc2-gadget/src/lib.rs   | 470 +++++++++++++++++++
+ drivers/usb/dwc2-gadget/src/model.rs | 444 ++++++++++++++++++
+ drivers/usb/dwc2-gadget/src/regs.rs  | 128 +++++
  drivers/usb/dwc2d/Cargo.toml         |   1 +
- drivers/usb/dwc2d/src/gadget.rs      |  95 ++++++
- drivers/usb/dwc2d/src/main.rs        |   6 +
- 9 files changed, 1133 insertions(+)
+ drivers/usb/dwc2d/src/gadget.rs      |  97 ++++
+ drivers/usb/dwc2d/src/main.rs        |  10 +
+ 10 files changed, 1841 insertions(+)
  create mode 100644 drivers/usb/dwc2-gadget/Cargo.toml
+ create mode 100644 drivers/usb/dwc2-gadget/src/acm.rs
  create mode 100644 drivers/usb/dwc2-gadget/src/lib.rs
  create mode 100644 drivers/usb/dwc2-gadget/src/model.rs
  create mode 100644 drivers/usb/dwc2-gadget/src/regs.rs
@@ -80,12 +87,696 @@ index 00000000..aaf23e29
 +edition = "2021"
 +
 +[dependencies]
+diff --git a/drivers/usb/dwc2-gadget/src/acm.rs b/drivers/usb/dwc2-gadget/src/acm.rs
+new file mode 100644
+index 00000000..366bf214
+--- /dev/null
++++ b/drivers/usb/dwc2-gadget/src/acm.rs
+@@ -0,0 +1,678 @@
++//! A CDC-ACM serial port on top of [`Device`] (#422 step 1b): endpoint 0's
++//! requests (the standard ones and CDC's line coding and control line
++//! state), the descriptors, and the data on bulk endpoint 1.
++//!
++//! The host sees `1209:0001` (the pid.codes test ID, until the project
++//! has its own) with one configuration: a communication interface with an
++//! interrupt IN endpoint (0x82) and a data interface with bulk IN (0x81)
++//! and bulk OUT (0x01). Linux binds `cdc_acm` (`/dev/ttyACM0`), macOS its
++//! own driver (`/dev/tty.usbmodem…`), Windows `usbser.sys`.
++
++use alloc::collections::VecDeque;
++use alloc::vec::Vec;
++
++use crate::{Device, EpType, Event, Regs};
++
++pub const VENDOR_ID: u16 = 0x1209;
++pub const PRODUCT_ID: u16 = 0x0001;
++
++const DEVICE_DESCRIPTOR: [u8; 18] = [
++    18, 1, // length, DEVICE
++    0x00, 0x02, // USB 2.0
++    0x02, 0x00, 0x00, // class CDC, defined by the interfaces
++    64, // endpoint 0 max packet size
++    VENDOR_ID as u8, (VENDOR_ID >> 8) as u8,
++    PRODUCT_ID as u8, (PRODUCT_ID >> 8) as u8,
++    0x00, 0x01, // device release 1.00
++    1, 2, 3, // strings: manufacturer, product, serial number
++    1, // configurations
++];
++
++const CONFIG_LEN: usize = 67;
++const CONFIG_DESCRIPTOR: [u8; CONFIG_LEN] = [
++    // Configuration: 2 interfaces, value 1, bus powered, 100 mA.
++    9, 2, CONFIG_LEN as u8, 0, 2, 1, 0, 0x80, 50,
++    // Interface 0: communication, ACM, no AT protocol, one endpoint.
++    9, 4, 0, 0, 1, 0x02, 0x02, 0x00, 0,
++    // CDC header, version 1.10.
++    5, 0x24, 0x00, 0x10, 0x01,
++    // Call management: none, data interface 1.
++    5, 0x24, 0x01, 0x00, 1,
++    // ACM: SET/GET_LINE_CODING, SET_CONTROL_LINE_STATE, SERIAL_STATE.
++    4, 0x24, 0x02, 0x02,
++    // Union: interface 0 controls interface 1.
++    5, 0x24, 0x06, 0, 1,
++    // Endpoint 0x82: interrupt IN, 16 bytes, every 16 ms.
++    7, 5, 0x82, 3, 16, 0, 16,
++    // Interface 1: data, two endpoints.
++    9, 4, 1, 0, 2, 0x0A, 0x00, 0x00, 0,
++    // Endpoint 0x81: bulk IN, 64 bytes.
++    7, 5, 0x81, 2, 64, 0, 0,
++    // Endpoint 0x01: bulk OUT, 64 bytes.
++    7, 5, 0x01, 2, 64, 0, 0,
++];
++
++const MANUFACTURER: &str = "redox-rpi";
++const PRODUCT: &str = "Redox serial console";
++
++/// 115200 baud, 1 stop bit, no parity, 8 data bits. Only stored: the port
++/// has no real line, so the values change nothing.
++const DEFAULT_LINE_CODING: [u8; 7] = [0x00, 0xC2, 0x01, 0x00, 0, 0, 8];
++
++/// Output kept while the host is slow to read; more is dropped.
++const TX_QUEUE_MAX: usize = 16 * 1024;
++/// Bytes per IN transfer on endpoint 1.
++const TX_CHUNK: usize = 512;
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum AcmEvent {
++    /// The host reset the bus; the port is closed.
++    Reset,
++    /// SET_CONFIGURATION 1: the data endpoints are on.
++    Configured,
++    Unconfigured,
++    /// The host opened or closed the port (DTR) and set RTS.
++    LineState { dtr: bool, rts: bool },
++    /// SET_LINE_CODING: baud rate, stop bits, parity, data bits.
++    LineCoding([u8; 7]),
++    /// Bytes the host sent.
++    Data(Vec<u8>),
++    Suspend,
++    Resume,
++}
++
++/// Where endpoint 0 is within a control transfer.
++#[derive(Debug, PartialEq, Eq)]
++enum Ep0 {
++    Idle,
++    /// Data stage IN: the reply, how much is sent, whether a zero-length
++    /// packet must end it (a reply shorter than asked for that ends on a
++    /// full packet).
++    In { data: Vec<u8>, sent: usize, zlp: bool },
++    /// Data stage OUT of the request with this number.
++    Out(u8),
++    /// Status stage OUT (the host's zero-length packet after IN data).
++    StatusOut,
++    /// Status stage IN (our zero-length packet).
++    StatusIn,
++}
++
++pub struct Acm<R: Regs> {
++    dev: Device<R>,
++    serial: Vec<u8>,
++    ep0: Ep0,
++    configuration: u8,
++    line_coding: [u8; 7],
++    dtr: bool,
++    tx: VecDeque<u8>,
++    tx_busy: bool,
++    /// The last IN transfer ended on a full packet: a zero-length packet
++    /// ends it once there is nothing more to send.
++    tx_needs_zlp: bool,
++    events: VecDeque<AcmEvent>,
++}
++
++/// A string descriptor: length, type 3, the text in UTF-16LE.
++fn string_descriptor(text: &[u8]) -> Vec<u8> {
++    let mut d = Vec::with_capacity(2 + 2 * text.len());
++    d.push((2 + 2 * text.len()) as u8);
++    d.push(3);
++    for &c in text {
++        d.extend_from_slice(&[c, 0]);
++    }
++    d
++}
++
++impl<R: Regs> Acm<R> {
++    /// `serial` is the serial number string the host shows (the board's).
++    /// Only ASCII is used, at most 32 characters.
++    pub fn new(dev: Device<R>, serial: &str) -> Self {
++        Self {
++            dev,
++            serial: serial.bytes().filter(u8::is_ascii).take(32).collect(),
++            ep0: Ep0::Idle,
++            configuration: 0,
++            line_coding: DEFAULT_LINE_CODING,
++            dtr: false,
++            tx: VecDeque::new(),
++            tx_busy: false,
++            tx_needs_zlp: false,
++            events: VecDeque::new(),
++        }
++    }
++
++    pub fn device(&mut self) -> &mut Device<R> {
++        &mut self.dev
++    }
++
++    pub fn configured(&self) -> bool {
++        self.configuration != 0
++    }
++
++    /// Whether a program on the host has the port open.
++    pub fn open(&self) -> bool {
++        self.configured() && self.dtr
++    }
++
++    /// Queue `data` for the host. While the port is not open the data is
++    /// dropped, so a console never waits for a host that is not there.
++    /// Returns how much was taken.
++    pub fn write(&mut self, data: &[u8]) -> usize {
++        if !self.open() {
++            return 0;
++        }
++        let take = data.len().min(TX_QUEUE_MAX - self.tx.len());
++        self.tx.extend(&data[..take]);
++        self.pump();
++        take
++    }
++
++    /// Handle the controller's events and return the next one for the
++    /// port. Call it after each interrupt until it returns `None`.
++    pub fn poll(&mut self) -> Option<AcmEvent> {
++        while self.events.is_empty() {
++            let event = self.dev.poll()?;
++            self.handle(event);
++        }
++        self.events.pop_front()
++    }
++
++    fn handle(&mut self, event: Event) {
++        match event {
++            Event::Reset => {
++                self.ep0 = Ep0::Idle;
++                self.configuration = 0;
++                self.line_coding = DEFAULT_LINE_CODING;
++                self.dtr = false;
++                self.tx.clear();
++                self.tx_busy = false;
++                self.tx_needs_zlp = false;
++                self.events.push_back(AcmEvent::Reset);
++            }
++            Event::Enumerated(_) => {}
++            Event::Suspend => self.events.push_back(AcmEvent::Suspend),
++            Event::Resume => self.events.push_back(AcmEvent::Resume),
++            Event::Setup(packet) => self.setup(packet),
++            Event::Out { ep: 0, data } => match core::mem::replace(&mut self.ep0, Ep0::Idle) {
++                Ep0::Out(0x20) if data.len() == 7 => {
++                    self.line_coding.copy_from_slice(&data);
++                    self.events.push_back(AcmEvent::LineCoding(self.line_coding));
++                    self.status_in();
++                }
++                Ep0::Out(_) => self.refuse(),
++                // The host's status packet; the transfer is over.
++                _ => {}
++            },
++            Event::Out { ep: 1, data } => {
++                let _ = self.dev.receive_out(1, 64);
++                if !data.is_empty() {
++                    self.events.push_back(AcmEvent::Data(data));
++                }
++            }
++            Event::Out { .. } => {}
++            Event::InDone(0) => self.ep0_in_done(),
++            Event::InDone(1) => {
++                self.tx_busy = false;
++                self.pump();
++            }
++            Event::InDone(_) => {}
++        }
++    }
++
++    fn setup(&mut self, p: [u8; 8]) {
++        let value = u16::from_le_bytes([p[2], p[3]]);
++        let index = u16::from_le_bytes([p[4], p[5]]);
++        let length = u16::from_le_bytes([p[6], p[7]]) as usize;
++        self.ep0 = Ep0::Idle;
++        match (p[0], p[1]) {
++            // GET_DESCRIPTOR
++            (0x80, 0x06) => match self.descriptor(value) {
++                Some(d) => self.reply(d, length),
++                None => self.refuse(),
++            },
++            // SET_ADDRESS: the controller answers the status stage at the
++            // old address on its own.
++            (0x00, 0x05) if value < 128 => {
++                self.dev.set_address(value as u8);
++                self.status_in();
++            }
++            // SET_CONFIGURATION
++            (0x00, 0x09) => match value {
++                0 => {
++                    self.configuration = 0;
++                    self.dtr = false;
++                    self.tx.clear();
++                    self.status_in();
++                    self.events.push_back(AcmEvent::Unconfigured);
++                }
++                1 => {
++                    let ok = self.dev.enable_endpoint(1, true, EpType::Bulk, 64).is_ok()
++                        && self.dev.enable_endpoint(1, false, EpType::Bulk, 64).is_ok()
++                        && self.dev.enable_endpoint(2, true, EpType::Interrupt, 16).is_ok()
++                        && self.dev.receive_out(1, 64).is_ok();
++                    if ok {
++                        self.configuration = 1;
++                        self.tx_busy = false;
++                        self.tx_needs_zlp = false;
++                        self.status_in();
++                        self.events.push_back(AcmEvent::Configured);
++                    } else {
++                        self.refuse();
++                    }
++                }
++                _ => self.refuse(),
++            },
++            // GET_CONFIGURATION
++            (0x80, 0x08) => self.reply(alloc::vec![self.configuration], length),
++            // GET_STATUS of the device, an interface or an endpoint.
++            (0x80..=0x82, 0x00) => self.reply(alloc::vec![0, 0], length),
++            // GET_INTERFACE: alternate setting 0.
++            (0x81, 0x0A) => self.reply(alloc::vec![0], length),
++            // SET_INTERFACE: only alternate setting 0 exists.
++            (0x01, 0x0B) if value == 0 => self.status_in(),
++            // CLEAR_FEATURE / SET_FEATURE ENDPOINT_HALT
++            (0x02, 0x01) if value == 0 => {
++                self.dev.clear_stall(index as u8 & 0x7F, index & 0x80 != 0);
++                self.status_in();
++            }
++            (0x02, 0x03) if value == 0 => {
++                self.dev.stall(index as u8 & 0x7F, index & 0x80 != 0);
++                self.status_in();
++            }
++            // CDC SET_LINE_CODING: 7 bytes follow.
++            (0x21, 0x20) if length == 7 => {
++                if self.dev.receive_out(0, 7).is_ok() {
++                    self.ep0 = Ep0::Out(0x20);
++                } else {
++                    self.refuse();
++                }
++            }
++            // CDC GET_LINE_CODING
++            (0xA1, 0x21) => self.reply(self.line_coding.to_vec(), length),
++            // CDC SET_CONTROL_LINE_STATE: bit 0 DTR, bit 1 RTS.
++            (0x21, 0x22) => {
++                let (dtr, rts) = (value & 1 != 0, value & 2 != 0);
++                self.dtr = dtr;
++                if !dtr {
++                    self.tx.clear();
++                }
++                self.status_in();
++                self.events.push_back(AcmEvent::LineState { dtr, rts });
++            }
++            // CDC SEND_BREAK: nothing to break.
++            (0x21, 0x23) => self.status_in(),
++            _ => self.refuse(),
++        }
++    }
++
++    fn descriptor(&self, value: u16) -> Option<Vec<u8>> {
++        let (kind, index) = ((value >> 8) as u8, value as u8);
++        match (kind, index) {
++            (1, 0) => Some(DEVICE_DESCRIPTOR.to_vec()),
++            (2, 0) => Some(CONFIG_DESCRIPTOR.to_vec()),
++            // Language: English (US).
++            (3, 0) => Some(alloc::vec![4, 3, 0x09, 0x04]),
++            (3, 1) => Some(string_descriptor(MANUFACTURER.as_bytes())),
++            (3, 2) => Some(string_descriptor(PRODUCT.as_bytes())),
++            (3, 3) if !self.serial.is_empty() => Some(string_descriptor(&self.serial)),
++            // A full-speed-only device has no DEVICE_QUALIFIER: refused,
++            // so the host knows.
++            _ => None,
++        }
++    }
++
++    /// Refuse the request: endpoint 0 stalls until the next SETUP.
++    fn refuse(&mut self) {
++        self.dev.stall(0, true);
++        self.dev.stall(0, false);
++        self.ep0 = Ep0::Idle;
++    }
++
++    fn status_in(&mut self) {
++        if self.dev.send(0, &[]).is_ok() {
++            self.ep0 = Ep0::StatusIn;
++        }
++    }
++
++    /// Answer with `data`, cut to the `length` the host asked for.
++    fn reply(&mut self, mut data: Vec<u8>, length: usize) {
++        data.truncate(length);
++        let zlp = data.len() < length && !data.is_empty() && data.len().is_multiple_of(64);
++        self.ep0 = Ep0::In { data, sent: 0, zlp };
++        self.ep0_in_next();
++    }
++
++    fn ep0_in_next(&mut self) {
++        let Ep0::In { data, sent, zlp } = &mut self.ep0 else {
++            return;
++        };
++        if *sent < data.len() || (*sent == 0 && data.is_empty()) {
++            let end = (*sent + 64).min(data.len());
++            let chunk = data[*sent..end].to_vec();
++            *sent = end;
++            let _ = self.dev.send(0, &chunk);
++        } else if *zlp {
++            *zlp = false;
++            let _ = self.dev.send(0, &[]);
++        } else {
++            // All sent: wait for the host's status packet.
++            self.ep0 = Ep0::StatusOut;
++            let _ = self.dev.receive_out(0, 0);
++        }
++    }
++
++    fn ep0_in_done(&mut self) {
++        match self.ep0 {
++            Ep0::In { .. } => self.ep0_in_next(),
++            Ep0::StatusIn => self.ep0 = Ep0::Idle,
++            _ => {}
++        }
++    }
++
++    /// Start the next IN transfer on endpoint 1 if there is something to
++    /// send and none is running.
++    fn pump(&mut self) {
++        if self.tx_busy || !self.configured() {
++            return;
++        }
++        if self.tx.is_empty() {
++            if self.tx_needs_zlp && self.dev.send(1, &[]).is_ok() {
++                self.tx_needs_zlp = false;
++                self.tx_busy = true;
++            }
++            return;
++        }
++        let n = self.tx.len().min(TX_CHUNK).min(self.dev.max_send(1));
++        let chunk: Vec<u8> = self.tx.drain(..n).collect();
++        if self.dev.send(1, &chunk).is_ok() {
++            self.tx_busy = true;
++            self.tx_needs_zlp = n.is_multiple_of(64);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use alloc::vec;
++
++    use super::*;
++    use crate::model::Model;
++    use crate::regs::*;
++
++    fn acm() -> Acm<Model> {
++        let mut dev = Device::new(Model::new());
++        dev.init().unwrap();
++        let mut acm = Acm::new(dev, "00000000a1b2c3d4");
++        acm.device().regs().bus_reset();
++        acm.device().regs().enumeration_done(3);
++        assert_eq!(acm.poll(), Some(AcmEvent::Reset));
++        assert_eq!(acm.poll(), None);
++        acm
++    }
++
++    fn drain(acm: &mut Acm<Model>) -> Vec<AcmEvent> {
++        let mut events = Vec::new();
++        while let Some(e) = acm.poll() {
++            events.push(e);
++        }
++        events
++    }
++
++    fn setup(request_type: u8, request: u8, value: u16, index: u16, length: u16) -> [u8; 8] {
++        let mut p = [0; 8];
++        p[0] = request_type;
++        p[1] = request;
++        p[2..4].copy_from_slice(&value.to_le_bytes());
++        p[4..6].copy_from_slice(&index.to_le_bytes());
++        p[6..8].copy_from_slice(&length.to_le_bytes());
++        p
++    }
++
++    /// A control read as the host does it: SETUP, IN packets until a short
++    /// one, then the status OUT packet. Returns the data and the events.
++    fn control_in(acm: &mut Acm<Model>, p: [u8; 8]) -> (Vec<u8>, Vec<AcmEvent>) {
++        acm.device().regs().setup(p);
++        let mut events = drain(acm);
++        let mut data = Vec::new();
++        while let Some(packet) = acm.device().regs().take_in(0) {
++            assert!(packet.len() <= 64);
++            data.extend_from_slice(&packet);
++            events.extend(drain(acm));
++        }
++        assert!(acm.device().regs().out(0, &[], 64), "status stage refused");
++        events.extend(drain(acm));
++        assert_eq!(acm.ep0, Ep0::Idle);
++        (data, events)
++    }
++
++    /// A control write: SETUP, the data OUT, then our status IN packet.
++    fn control_out(acm: &mut Acm<Model>, p: [u8; 8], data: &[u8]) -> Vec<AcmEvent> {
++        acm.device().regs().setup(p);
++        let mut events = drain(acm);
++        if !data.is_empty() {
++            assert!(acm.device().regs().out(0, data, 64), "data stage refused");
++            events.extend(drain(acm));
++        }
++        assert_eq!(acm.device().regs().take_in(0), Some(vec![]), "status stage");
++        events.extend(drain(acm));
++        assert_eq!(acm.ep0, Ep0::Idle);
++        events
++    }
++
++    fn stalled(acm: &mut Acm<Model>) -> bool {
++        acm.device().regs().get(diepctl(0)) & DEPCTL_STALL != 0
++    }
++
++    /// Linux 6.x enumerating a full-speed device, then cdc_acm and a
++    /// terminal opening the port (the order `usbmon` shows).
++    fn linux_enumeration(acm: &mut Acm<Model>) {
++        let (d, _) = control_in(acm, setup(0x80, 6, 0x0100, 0, 64));
++        assert_eq!(d.len(), 18);
++        acm.device().regs().bus_reset();
++        acm.device().regs().enumeration_done(3);
++        assert_eq!(drain(acm), vec![AcmEvent::Reset]);
++        assert!(control_out(acm, setup(0x00, 5, 9, 0, 0), &[]).is_empty());
++        assert_eq!((acm.device().regs().get(DCFG) & DCFG_DEVADDR_MASK) >> DCFG_DEVADDR_SHIFT, 9);
++        let (d, _) = control_in(acm, setup(0x80, 6, 0x0100, 0, 18));
++        assert_eq!(d, DEVICE_DESCRIPTOR);
++        let (d, _) = control_in(acm, setup(0x80, 6, 0x0200, 0, 9));
++        assert_eq!(d, CONFIG_DESCRIPTOR[..9]);
++        let (d, _) = control_in(acm, setup(0x80, 6, 0x0200, 0, CONFIG_LEN as u16));
++        assert_eq!(d, CONFIG_DESCRIPTOR);
++        let (d, _) = control_in(acm, setup(0x80, 6, 0x0300, 0, 255));
++        assert_eq!(d, [4, 3, 0x09, 0x04]);
++        for index in 1..=3 {
++            let (d, _) = control_in(acm, setup(0x80, 6, 0x0300 | index, 0x0409, 255));
++            assert_eq!(d[0] as usize, d.len());
++            assert_eq!(d[1], 3);
++        }
++        let events = control_out(acm, setup(0x00, 9, 1, 0, 0), &[]);
++        assert_eq!(events, vec![AcmEvent::Configured]);
++        let (d, _) = control_in(acm, setup(0xA1, 0x21, 0, 0, 7));
++        assert_eq!(d, DEFAULT_LINE_CODING);
++        let coding = [0x80, 0x25, 0, 0, 0, 0, 8]; // 9600 8N1
++        let events = control_out(acm, setup(0x21, 0x20, 0, 0, 7), &coding);
++        assert_eq!(events, vec![AcmEvent::LineCoding(coding)]);
++        let events = control_out(acm, setup(0x21, 0x22, 3, 0, 0), &[]);
++        assert_eq!(events, vec![AcmEvent::LineState { dtr: true, rts: true }]);
++        assert!(acm.open());
++    }
++
++    #[test]
++    fn linux_enumerates_and_opens_the_port() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        let m = acm.device().regs();
++        for (reg, kind) in [(diepctl(1), 2), (doepctl(1), 2), (diepctl(2), 3)] {
++            assert_ne!(m.get(reg) & DEPCTL_USBACTEP, 0);
++            assert_eq!(m.get(reg) >> DEPCTL_EPTYPE_SHIFT & 3, kind);
++        }
++        assert_ne!(m.get(doepctl(1)) & DEPCTL_EPENA, 0, "bulk OUT ready for the host");
++    }
++
++    #[test]
++    fn configuration_descriptor_is_consistent() {
++        let d = &CONFIG_DESCRIPTOR;
++        assert_eq!(u16::from_le_bytes([d[2], d[3]]) as usize, d.len());
++        let (mut i, mut interfaces, mut endpoints) = (0, 0, Vec::new());
++        while i < d.len() {
++            let len = d[i] as usize;
++            assert!(len >= 2 && i + len <= d.len(), "descriptor at {i}");
++            match d[i + 1] {
++                4 => interfaces += 1,
++                5 => endpoints.push((d[i + 2], d[i + 3], u16::from_le_bytes([d[i + 4], d[i + 5]]))),
++                _ => {}
++            }
++            i += len;
++        }
++        assert_eq!(i, d.len());
++        assert_eq!(interfaces, d[4]);
++        assert_eq!(endpoints, vec![(0x82, 3, 16), (0x81, 2, 64), (0x01, 2, 64)]);
++    }
++
++    #[test]
++    fn strings_are_utf16() {
++        let d = string_descriptor(b"ab");
++        assert_eq!(d, vec![6, 3, b'a', 0, b'b', 0]);
++        let mut acm = acm();
++        let (d, _) = control_in(&mut acm, setup(0x80, 6, 0x0303, 0x0409, 255));
++        assert_eq!(d, string_descriptor(b"00000000a1b2c3d4"));
++    }
++
++    #[test]
++    fn short_length_cuts_the_reply() {
++        let mut acm = acm();
++        let (d, _) = control_in(&mut acm, setup(0x80, 6, 0x0200, 0, 4));
++        assert_eq!(d, CONFIG_DESCRIPTOR[..4]);
++    }
++
++    #[test]
++    fn a_reply_that_ends_on_a_full_packet_gets_a_zero_length_packet() {
++        let mut acm = acm();
++        acm.device().regs().setup(setup(0x80, 6, 0x0200, 0, 255));
++        drain(&mut acm);
++        // 67 bytes: 64, then 3; a short packet ends it, no ZLP.
++        let mut packets = Vec::new();
++        while let Some(p) = acm.device().regs().take_in(0) {
++            packets.push(p.len());
++            drain(&mut acm);
++        }
++        assert_eq!(packets, vec![64, 3]);
++        assert!(acm.device().regs().out(0, &[], 64));
++        drain(&mut acm);
++        // A 64-byte reply to a request for more must end with a ZLP.
++        acm.ep0 = Ep0::Idle;
++        acm.reply((0..64).collect(), 255);
++        let mut packets = Vec::new();
++        while let Some(p) = acm.device().regs().take_in(0) {
++            packets.push(p.len());
++            drain(&mut acm);
++        }
++        assert_eq!(packets, vec![64, 0]);
++    }
++
++    #[test]
++    fn unknown_requests_and_device_qualifier_stall_until_the_next_setup() {
++        let mut acm = acm();
++        acm.device().regs().setup(setup(0x80, 6, 0x0600, 0, 10));
++        drain(&mut acm);
++        assert!(stalled(&mut acm));
++        assert_eq!(acm.device().regs().take_in(0), None);
++        acm.device().regs().setup(setup(0xC0, 0x99, 0, 0, 1));
++        drain(&mut acm);
++        assert!(stalled(&mut acm));
++        let (d, _) = control_in(&mut acm, setup(0x80, 0, 0, 0, 2));
++        assert_eq!(d, [0, 0]);
++        assert!(!stalled(&mut acm));
++    }
++
++    #[test]
++    fn data_both_ways_once_open() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        assert_eq!(acm.write(b"login: "), 7);
++        assert_eq!(drain(&mut acm), vec![]);
++        assert_eq!(acm.device().regs().take_in(1), Some(b"login: ".to_vec()));
++
++        assert!(acm.device().regs().out(1, b"root\n", 64));
++        assert_eq!(drain(&mut acm), vec![AcmEvent::Data(b"root\n".to_vec())]);
++        // Armed again for the next bytes.
++        assert!(acm.device().regs().out(1, b"ls\n", 64));
++        assert_eq!(drain(&mut acm), vec![AcmEvent::Data(b"ls\n".to_vec())]);
++    }
++
++    #[test]
++    fn long_output_in_chunks_and_a_final_zero_length_packet() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        let text: Vec<u8> = (0..3000u32).map(|i| b'a' + (i % 26) as u8).collect();
++        assert_eq!(acm.write(&text), text.len());
++        let mut got = Vec::new();
++        let mut transfers = Vec::new();
++        loop {
++            drain(&mut acm);
++            let Some(t) = acm.device().regs().take_in(1) else { break };
++            transfers.push(t.len());
++            got.extend_from_slice(&t);
++        }
++        assert_eq!(got, text);
++        assert_eq!(transfers, vec![512, 512, 512, 512, 512, 440]);
++
++        // 128 bytes end on a full packet: a zero-length packet follows.
++        acm.write(&[b'x'; 128]);
++        let mut transfers = Vec::new();
++        loop {
++            drain(&mut acm);
++            let Some(t) = acm.device().regs().take_in(1) else { break };
++            transfers.push(t.len());
++        }
++        assert_eq!(transfers, vec![128, 0]);
++    }
++
++    #[test]
++    fn output_is_dropped_while_the_port_is_closed() {
++        let mut acm = acm();
++        assert_eq!(acm.write(b"boot log"), 0, "not configured");
++        linux_enumeration(&mut acm);
++        let events = control_out(&mut acm, setup(0x21, 0x22, 0, 0, 0), &[]);
++        assert_eq!(events, vec![AcmEvent::LineState { dtr: false, rts: false }]);
++        assert_eq!(acm.write(b"nobody reads this"), 0);
++        assert_eq!(acm.device().regs().take_in(1), None);
++    }
++
++    #[test]
++    fn a_bus_reset_closes_the_port() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        acm.device().regs().bus_reset();
++        assert_eq!(drain(&mut acm), vec![AcmEvent::Reset]);
++        assert!(!acm.configured());
++        assert_eq!(acm.write(b"x"), 0);
++        // And the host can enumerate again.
++        acm.device().regs().enumeration_done(3);
++        drain(&mut acm);
++        linux_enumeration(&mut acm);
++    }
++
++    #[test]
++    fn set_configuration_0_and_unknown_configurations() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        let events = control_out(&mut acm, setup(0x00, 9, 0, 0, 0), &[]);
++        assert_eq!(events, vec![AcmEvent::Unconfigured]);
++        assert!(!acm.open());
++        acm.device().regs().setup(setup(0x00, 9, 2, 0, 0));
++        drain(&mut acm);
++        assert!(stalled(&mut acm));
++    }
++
++    #[test]
++    fn clear_halt_on_the_bulk_endpoints() {
++        let mut acm = acm();
++        linux_enumeration(&mut acm);
++        control_out(&mut acm, setup(0x02, 3, 0, 0x81, 0), &[]);
++        assert_ne!(acm.device().regs().get(diepctl(1)) & DEPCTL_STALL, 0);
++        control_out(&mut acm, setup(0x02, 1, 0, 0x81, 0), &[]);
++        assert_eq!(acm.device().regs().get(diepctl(1)) & DEPCTL_STALL, 0);
++    }
++}
 diff --git a/drivers/usb/dwc2-gadget/src/lib.rs b/drivers/usb/dwc2-gadget/src/lib.rs
 new file mode 100644
-index 00000000..dbb33f31
+index 00000000..d3c1e5a0
 --- /dev/null
 +++ b/drivers/usb/dwc2-gadget/src/lib.rs
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,470 @@
 +//! The DWC2 USB controller in device mode (#422): core setup, interrupts,
 +//! endpoint 0 and data endpoints in slave mode (the CPU moves the data
 +//! through the FIFOs, no DMA).
@@ -106,6 +797,7 @@ index 00000000..dbb33f31
 +use alloc::collections::VecDeque;
 +use alloc::vec::Vec;
 +
++pub mod acm;
 +pub mod regs;
 +#[cfg(test)]
 +mod model;
@@ -421,6 +1113,12 @@ index 00000000..dbb33f31
 +        let int = self.regs.read(doepint(ep)) & self.regs.read(DOEPMSK);
 +        self.regs.write(doepint(ep), int);
 +        if ep == 0 && int & DOEPINT_SETUP != 0 {
++            // A new request ends endpoint 0's stall and any data stage
++            // that was still running.
++            self.clear_stall(0, true);
++            self.clear_stall(0, false);
++            self.in_busy[0] = false;
++            self.out[0].clear();
 +            if let Some(packet) = self.setup.take() {
 +                self.events.push_back(Event::Setup(packet));
 +            }
@@ -483,6 +1181,23 @@ index 00000000..dbb33f31
 +        let reg = if is_in { diepctl(ep as usize) } else { doepctl(ep as usize) };
 +        let ctl = self.regs.read(reg);
 +        self.regs.write(reg, ctl | DEPCTL_STALL);
++    }
++
++    /// End a stall (CLEAR_FEATURE ENDPOINT_HALT): the data toggle starts
++    /// again at DATA0.
++    pub fn clear_stall(&mut self, ep: u8, is_in: bool) {
++        let reg = if is_in { diepctl(ep as usize) } else { doepctl(ep as usize) };
++        let ctl = self.regs.read(reg) & !DEPCTL_STALL;
++        self.regs.write(reg, ctl | if ep == 0 { 0 } else { DEPCTL_SETD0PID });
++    }
++
++    /// The longest `data` that [`Device::send`] takes on endpoint `ep`.
++    pub fn max_send(&self, ep: u8) -> usize {
++        match ep as usize {
++            0 => EP0_MPS,
++            n if n < ENDPOINTS => TX_FIFO_WORDS[n] as usize * 4,
++            _ => 0,
++        }
 +    }
 +
 +    /// Send `data` on IN endpoint `ep`; an empty slice sends a zero-length
@@ -1130,26 +1845,27 @@ index de3a4ea5..f51d488c 100644
  
 diff --git a/drivers/usb/dwc2d/src/gadget.rs b/drivers/usb/dwc2d/src/gadget.rs
 new file mode 100644
-index 00000000..20162480
+index 00000000..761beb10
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/gadget.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,97 @@
 +//! Device mode (#422): the controller as a USB device on the Zero 2 W's
 +//! OTG port, chosen by `dr_mode = "peripheral"` in the devicetree
 +//! (`dtoverlay=dwc2,dr_mode=peripheral` in config.txt). Host mode, the
 +//! default, is not touched.
 +//!
-+//! Step 1a: the device core from the `dwc2-gadget` crate comes up and
-+//! connects, and every event is logged. Nothing answers the host's
-+//! requests yet (endpoint 0 is step 1b), so a host sees the device appear
-+//! and then gives up on its descriptor.
++//! Steps 1a and 1b: the device core from the `dwc2-gadget` crate comes
++//! up as a CDC-ACM serial port (`/dev/ttyACM0` on Linux). Until the console
++//! is attached (step 1c), what the host sends is echoed back, behind a
++//! greeting when the port is opened, so the cable can be checked.
 +
 +use std::fs::File;
 +use std::io::{Read, Write};
 +use std::ptr::{read_volatile, write_volatile};
 +use std::time::Duration;
 +
-+use dwc2_gadget::{Device, Event, Regs};
++use dwc2_gadget::acm::{Acm, AcmEvent};
++use dwc2_gadget::{Device, Regs};
 +
 +use crate::dwc2::delay;
 +
@@ -1178,7 +1894,7 @@ index 00000000..20162480
 +
 +/// Run as a device until the end. Without the interrupt the controller is
 +/// polled every millisecond.
-+pub fn run(base: usize, irq_path: Option<String>, daemon: daemon::Daemon) -> ! {
++pub fn run(base: usize, irq_path: Option<String>, serial: &str, daemon: daemon::Daemon) -> ! {
 +    let mut dev = Device::new(Mmio(base));
 +    let id = if dev.id_pin_says_device() { "plain cable (device)" } else { "OTG adapter (host)" };
 +    println!("dwc2d: device mode (dr_mode peripheral); ID pin: {id}");
@@ -1187,8 +1903,9 @@ index 00000000..20162480
 +        daemon.ready();
 +        std::process::exit(0);
 +    }
-+    println!("dwc2d: device mode, connected at full speed");
++    println!("dwc2d: device mode, connected at full speed as CDC-ACM {:04x}:{:04x}", dwc2_gadget::acm::VENDOR_ID, dwc2_gadget::acm::PRODUCT_ID);
 +    daemon.ready();
++    let mut acm = Acm::new(dev, serial);
 +
 +    let mut irq = irq_path.and_then(|path| match File::options().read(true).write(true).open(&path) {
 +        Ok(file) => Some(file),
@@ -1202,35 +1919,35 @@ index 00000000..20162480
 +            Some(file) => {
 +                let mut count = [0; 8];
 +                if file.read(&mut count).unwrap_or(0) == count.len() {
-+                    handle(&mut dev);
++                    handle(&mut acm);
 +                    let _ = file.write(&count);
 +                }
 +            }
 +            None => {
-+                handle(&mut dev);
++                handle(&mut acm);
 +                delay(Duration::from_millis(1));
 +            }
 +        }
 +    }
 +}
 +
-+fn handle(dev: &mut Device<Mmio>) {
-+    while let Some(event) = dev.poll() {
++fn handle(acm: &mut Acm<Mmio>) {
++    while let Some(event) = acm.poll() {
 +        match event {
-+            Event::Setup(p) => println!(
-+                "dwc2d: device: SETUP type {:#04x} request {:#04x} value {:#06x} index {:#06x} length {}",
-+                p[0],
-+                p[1],
-+                u16::from_le_bytes([p[2], p[3]]),
-+                u16::from_le_bytes([p[4], p[5]]),
-+                u16::from_le_bytes([p[6], p[7]])
-+            ),
++            AcmEvent::Data(data) => {
++                acm.write(&data);
++            }
++            AcmEvent::LineState { dtr: true, .. } => {
++                println!("dwc2d: device: port opened");
++                acm.write(b"redox-rpi USB serial (echo until the console is attached)\r\n");
++            }
++            AcmEvent::LineState { dtr: false, .. } => println!("dwc2d: device: port closed"),
 +            event => println!("dwc2d: device: {event:?}"),
 +        }
 +    }
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6c7ce34c..a16f6cd0 100644
+index 6c7ce34c..79b867d7 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -21,6 +21,7 @@ mod dwc2;
@@ -1241,13 +1958,17 @@ index 6c7ce34c..a16f6cd0 100644
  mod hid;
  mod hidreport;
  mod inputs;
-@@ -568,6 +569,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -568,6 +569,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              .expect("dwc2d: failed to map registers") as usize
      };
  
 +    if Fdt::new(&dtb).is_ok_and(|fdt| gadget::wanted(&fdt)) {
 +        let irq_path = Fdt::new(&dtb).ok().and_then(|fdt| find_irq(&fdt));
-+        gadget::run(base, irq_path, daemon);
++        let serial = Fdt::new(&dtb)
++            .ok()
++            .and_then(|fdt| fdt.find_node("/")?.property("serial-number")?.as_str().map(str::to_string))
++            .unwrap_or_default();
++        gadget::run(base, irq_path, &serial, daemon);
 +    }
 +
      let boot_start = Instant::now();
