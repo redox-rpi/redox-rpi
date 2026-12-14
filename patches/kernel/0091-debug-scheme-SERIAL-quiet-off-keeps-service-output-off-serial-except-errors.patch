@@ -1,4 +1,4 @@
-From 0ce906e97eed66ea362533cd95f2759bc7f17083 Mon Sep 17 00:00:00 2001
+From 4da1c8df27003ad882b304a2f06cef474905abc1 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 16:54:43 +0000
 Subject: [PATCH] debug scheme: SERIAL=quiet|off keeps service output off
@@ -12,26 +12,29 @@ filtered. A line "milestone: <text>" from an init unit becomes a kernel
 milestone, stamped with ms since power-on and printed on serial with
 SERIAL=quiet only.
 ---
- src/log.rs          | 35 +++++++++++++++++++++++++++++++++++
+ src/log.rs          | 38 ++++++++++++++++++++++++++++++++++++++
  src/scheme/debug.rs |  8 +++++++-
- 2 files changed, 42 insertions(+), 1 deletion(-)
+ 2 files changed, 45 insertions(+), 1 deletion(-)
 
 diff --git a/src/log.rs b/src/log.rs
-index 1f33825..f62cbb6 100644
+index 1f33825..908ada5 100644
 --- a/src/log.rs
 +++ b/src/log.rs
-@@ -77,6 +77,28 @@ pub fn boot_ms() -> u64 {
+@@ -77,6 +77,31 @@ pub fn boot_ms() -> u64 {
      }
  }
  
 +/// Words that keep a line of userspace output on serial with
 +/// `SERIAL=quiet|off`: log levels of the `log` crate and of redox-log, and
-+/// the usual words of a failure.
++/// the usual words of a failure. A word counts only at the start of a word,
++/// so "default route" is not a "fault" (pi-tests Test 1049).
 +fn is_alert(buf: &[u8]) -> bool {
 +    const WORDS: &[&[u8]] = &[b"ERROR", b"WARN", b"error", b"panic", b"failed", b"fault"];
-+    WORDS
-+        .iter()
-+        .any(|word| buf.windows(word.len()).any(|window| window == *word))
++    WORDS.iter().any(|word| {
++        buf.windows(word.len()).enumerate().any(|(i, window)| {
++            window == *word && (i == 0 || !buf[i - 1].is_ascii_alphanumeric())
++        })
++    })
 +}
 +
 +/// A line `milestone: <text>` written to `/scheme/debug` by an init unit
@@ -49,7 +52,7 @@ index 1f33825..f62cbb6 100644
  /// A milestone of the boot, in the firmware's format (rpi-open-firmware
  /// #86): `[  4120 ms] redox: ...`. On serial only with `SERIAL=quiet`, so
  /// a boot without the key prints as before; always in the kernel log.
-@@ -152,6 +174,19 @@ impl<'a> Writer<'a> {
+@@ -152,6 +177,19 @@ impl<'a> Writer<'a> {
          }
      }
  
