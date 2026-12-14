@@ -24,8 +24,8 @@
 # REDOX_PI400_SERIAL. If the Pi 400 hangs, only a person brings it back.
 #
 # Steps:
-#   1. Skip if REDOX_PI400_SERIAL is not set, or a row in the test queue is
-#      "on the Pi 400".
+#   1. Skip if REDOX_PI400_SERIAL is not set, or a row in the test queue has
+#      the Pi 400 (Status "on the Pi 400" or "running on the lab Pi 400").
 #   2. Build; the image goes to /srv/tftp/backup-pi400-<build ID>/
 #      (harddrive.img.gz, manifest.toml). Boot it in QEMU's raspi4b
 #      (scripts/qemu-raspi4b.sh: kernel, interrupts, SMP, serial console up to
@@ -203,7 +203,10 @@ else
         log "cannot read the test queue, not touching the Pi 400"
         exit 0
     fi
-    if grep -q '^| .*\*\*on the Pi 400\*\*' <<< "$queue"; then
+    # The Status cell (the last one) of a row that has the Pi 400: rule 2's
+    # "**on the Pi 400**", or "running on the lab Pi 400, started …".
+    if awk -F'|' '/^\| *[0-9]/ {print $(NF-1)}' <<< "$queue" |
+            grep -qiE '^ *(\*\*)?(running )?on the (lab )?Pi 400'; then
         log "a test is on the Pi 400 (queue.md), not touching it"
         exit 0
     fi
