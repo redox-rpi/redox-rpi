@@ -38,6 +38,9 @@ coreutils = "source"
 # userutils (login, sudo, su, passwd) from source, linked statically
 # (config/static-recipes.conf, #799).
 userutils = "source"
+# uutils (cat, ls, sleep, ...: one coreutils binary) from source, linked
+# statically (config/static-recipes.conf, #815).
+uutils = "source"
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,
@@ -62,6 +65,9 @@ uutils-grep = {}
 # tone, volume, audiotop and the startup sound: experiment sound (#841).
 # Time zone files for /etc/localtime below (tools/zoneinfo, #46).
 zoneinfo = "source"
+# `tz`: show or change the time zone, kept on the data partition (tools/tz,
+# #714). The other zones: `pkg install zoneinfo-all` (tools/zoneinfo-all).
+tz = "source"
 # The clock from the saved time and an NTP server (tools/timesync, service
 # 65_timesync below; #780, maintainer decision 2026-11-28, before that
 # experiment `timesync`). The Pi has no battery-backed clock.
@@ -93,12 +99,28 @@ type = "oneshot_async"
 # decision 2026-11-24, before that experiment `timezone`). As on Linux,
 # /etc/localtime points to the zone file: relibc (C programs, timerd) takes
 # the zone's name from the link, Rust programs (chrono, `date`) read the
-# file. `env TZ=UTC date` gives UTC for one command. To change the zone,
-# add its file to tools/zoneinfo and change the link (docs/time.md).
+# file. `env TZ=UTC date` gives UTC for one command. `tz ZONE` changes the
+# zone (docs/time.md).
 [[files]]
 path = "/etc/localtime"
 data = "/usr/share/zoneinfo/Europe/Berlin"
 symlink = true
+
+# A zone set with `tz` is kept in /scheme/data/timezone: on a network-boot
+# image the root is in RAM, so the link above is new at every boot. Right
+# after 60_data (init starts one unit at a time); nothing saved, nothing done.
+[[files]]
+path = "/usr/lib/init.d/61_tz.service"
+data = """
+[unit]
+description = "Time zone saved with tz"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "tz"
+args = ["--boot"]
+type = "oneshot"
+"""
 
 # How the network starts (#622, docs/network-config.md): DHCP on the first
 # wired interface. Every image built from this file gets it; the minimal
@@ -154,4 +176,40 @@ requires_weak = ["00_base.target"]
 cmd = "ion"
 args = ["/usr/lib/rpi-firmware/governor.ion"]
 type = "oneshot"
+"""
+
+# Login on the serial console (#619): SERIAL=off in cmdline.txt runs no
+# getty on the serial port, for a release that wants no serial login.
+# Without SERIAL, or with SERIAL=verbose or SERIAL=quiet, the login is there
+# as before. Replaces base's 30_getty_debug.service with the same unit
+# behind the check.
+[[files]]
+path = "/usr/lib/serial-console.ion"
+data = """
+# An unset variable is an expansion error in ion: ask first.
+let level = ""
+if exists -s SERIAL
+    let level = $SERIAL
+end
+if test "$level" = "off"
+    echo "serial-console: SERIAL=off, no login on the serial console"
+else
+    exec getty /scheme/debug/no-preserve -J
+end
+"""
+
+[[files]]
+path = "/usr/lib/init.d/30_getty_debug.service"
+data = """
+[unit]
+description = "Initialize terminal /scheme/debug, unless SERIAL=off"
+requires_weak = [
+    "00_ptyd.service",
+]
+
+[service]
+cmd = "ion"
+args = ["/usr/lib/serial-console.ion"]
+inherit_envs = ["SERIAL"]
+type = "oneshot_async"
 """

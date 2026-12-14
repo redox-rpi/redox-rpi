@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: v0.9.0 (2026-12-13), 124 experiments.
+State: v0.9.0 (2026-12-13), 125 experiments.
 
 ## Legend
 
@@ -146,6 +146,7 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
@@ -165,6 +166,7 @@ Wi-Fi or compiler.
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
+| [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |

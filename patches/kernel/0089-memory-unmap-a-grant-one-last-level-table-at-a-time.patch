@@ -1,0 +1,223 @@
+From a1f4f19e1b6757ab5450b76f50fc7b3c0b956959 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 14:42:35 +0000
+Subject: [PATCH] memory: unmap a grant one last-level table at a time, not one
+ walk from the root per page
+
+Grant::unmap called unmap_phys for every page, and each call walked the
+page table from the root. For the 4864-page region unmapped at every
+session start that walk took about 4 ms on a Pi 3B+, most of the unmap
+once 0088 cut the TLB flushes (redox-rpi #1158). PageMapper::unmap_range
+walks down once per last-level table, clears its entries in one pass,
+skips whole spans whose table is missing, and frees tables that become
+empty, as unmap_phys does. A large page goes through unmap_phys.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ rmm/src/page/mapper.rs | 118 +++++++++++++++++++++++++++++++++++++++++
+ src/context/memory.rs  |  55 +++++++++----------
+ 2 files changed, 146 insertions(+), 27 deletions(-)
+
+diff --git a/rmm/src/page/mapper.rs b/rmm/src/page/mapper.rs
+index 99eb592..8ac6879 100644
+--- a/rmm/src/page/mapper.rs
++++ b/rmm/src/page/mapper.rs
+@@ -264,6 +264,124 @@ impl<A: Arch, F: FrameAllocator> PageMapper<A, F> {
+                 .map(|(pa, lvl, pf)| (pa, lvl, pf, PageFlush::new(virt)))
+         }
+     }
++
++    /// Unmap `count` pages from `start`, and call `f` with the address,
++    /// the physical address, the level and the flags of each page that was
++    /// mapped. Pages that were not mapped are skipped.
++    ///
++    /// Unlike `unmap_phys` for each page, this walks from the root once per
++    /// last-level table and clears its entries in one pass, and a missing
++    /// table skips all pages under it. Tables that become empty are freed
++    /// as `unmap_phys` frees them. A large page is unmapped through
++    /// `unmap_phys`. No TLB entries are flushed; the caller flushes.
++    pub unsafe fn unmap_range(
++        &mut self,
++        start: VirtualAddress,
++        count: usize,
++        mut f: impl FnMut(VirtualAddress, PhysicalAddress, u8, PageFlags<A>),
++    ) {
++        let end = start.data().saturating_add(count << A::PAGE_SHIFT);
++        let mut virt = start;
++        while virt.data() < end {
++            unsafe {
++                virt = VirtualAddress::new(self.unmap_range_table(virt, end, &mut f));
++            }
++        }
++    }
++
++    /// One step of `unmap_range`: unmap the pages from `virt` up to `end`
++    /// that share one last-level table (or skip what a missing table
++    /// covers), and return where the next step starts.
++    unsafe fn unmap_range_table(
++        &mut self,
++        virt: VirtualAddress,
++        end: usize,
++        f: &mut impl FnMut(VirtualAddress, PhysicalAddress, u8, PageFlags<A>),
++    ) -> usize {
++        // The tables from the root down, as (physical address, base, index
++        // of the entry for virt).
++        let mut path = [(PhysicalAddress::new(0), VirtualAddress::new(0), 0usize); 8];
++        let mut depth = 0;
++
++        unsafe {
++            let mut table = self.table();
++            let unmap_parents = A::KERNEL_SEPARATE_TABLE
++                || table.index_of(virt).is_some_and(|i| i < A::PAGE_ENTRIES / 2);
++            loop {
++                let Some(i) = table.index_of(virt) else {
++                    // Outside the address space: nothing more to unmap.
++                    return end;
++                };
++                let level = table.level();
++                let span_end = |t: &PageTable<A>| {
++                    let shift = t.level() * A::PAGE_ENTRY_SHIFT + A::PAGE_SHIFT;
++                    let mask = (1usize << shift) - 1;
++                    (virt.data() | mask).saturating_add(1).min(end)
++                };
++                if level == 0 {
++                    break;
++                }
++                let entry = table.entry(i).expect("index within the table");
++                let lvl = NonZeroU8::new(level.try_into().unwrap()).unwrap();
++                if A::entry_flag_large(lvl).is_some_and(|fl| fl & entry.flags().data() != 0) {
++                    // A large page: the single-page path handles it.
++                    let next = span_end(&table);
++                    if let Some((phys, lvl, flags, flush)) = self.unmap_phys(virt) {
++                        flush.ignore();
++                        f(virt, phys, lvl, flags);
++                    }
++                    return next;
++                }
++                path[depth] = (table.phys(), table.base(), i);
++                depth += 1;
++                match table.next(i) {
++                    Some(next) => table = next,
++                    // No table below: nothing is mapped in this span.
++                    None => return span_end(&table),
++                }
++            }
++
++            // The last-level table: clear the entries from virt to the end of
++            // the table or the range.
++            let first = table.index_of(virt).expect("virt within the table");
++            let next = {
++                let shift = A::PAGE_ENTRY_SHIFT + A::PAGE_SHIFT;
++                (virt.data() | ((1usize << shift) - 1)).saturating_add(1).min(end)
++            };
++            let last = first + ((next - virt.data()) >> A::PAGE_SHIFT);
++            for j in first..last {
++                let entry = table.entry(j).expect("index within the table");
++                if entry.data() == 0 {
++                    continue;
++                }
++                table.set_entry(j, PageEntry::new(0, 0));
++                if let Ok(phys) = entry.address() {
++                    f(table.entry_base(j).unwrap(), phys, 0, entry.flags());
++                }
++            }
++
++            // Free the tables that are now empty, from the bottom up, and
++            // clear their entries in the parent. The root stays.
++            if unmap_parents {
++                let mut child = table;
++                while depth > 0 {
++                    let populated = (0..A::PAGE_ENTRIES)
++                        .any(|k| child.entry(k).expect("index within the table").present());
++                    if populated {
++                        break;
++                    }
++                    depth -= 1;
++                    let (phys, base, i) = path[depth];
++                    let mut parent = PageTable::new(base, phys, child.level() + 1);
++                    self.allocator.free_one(child.phys());
++                    parent.set_entry(i, PageEntry::new(0, 0));
++                    child = parent;
++                }
++            }
++
++            next
++        }
++    }
+ }
+ 
+ unsafe fn unmap_phys_inner<A: Arch>(
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 9403b5e..5ae5a2c 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -2281,18 +2281,23 @@ impl Grant {
+             let (phys_base, _) = mapper.translate(self.base.start_address()).unwrap();
+             let base_frame = Frame::containing(phys_base);
+ 
+-            for i in 0..self.info.page_count {
+-                unsafe {
+-                    let (phys, lvl, _, flush) = mapper
+-                        .unmap_phys(self.base.next_by(i).start_address())
+-                        .expect("all physborrowed grants must be fully Present in the page tables");
+-                    flush.ignore();
+-                    // TODO: huge pages
+-                    debug_assert_eq!(lvl, 0);
+-
+-                    assert_eq!(phys, base_frame.next_by(i).base());
+-                }
++            let mut unmapped = 0;
++            unsafe {
++                mapper.unmap_range(
++                    self.base.start_address(),
++                    self.info.page_count,
++                    |_, phys, lvl, _| {
++                        // TODO: huge pages
++                        debug_assert_eq!(lvl, 0);
++                        assert_eq!(phys, base_frame.next_by(unmapped).base());
++                        unmapped += 1;
++                    },
++                );
+             }
++            assert_eq!(
++                unmapped, self.info.page_count,
++                "all physborrowed grants must be fully Present in the page tables"
++            );
+ 
+             flusher.queue(
+                 base_frame,
+@@ -2300,22 +2305,18 @@ impl Grant {
+                 TlbShootdownActions::FREE,
+             );
+         } else {
+-            for page in self.span().pages() {
+-                // Lazy mappings do not need to be unmapped.
+-                let Some((phys, lvl, _, flush)) =
+-                    (unsafe { mapper.unmap_phys(page.start_address()) })
+-                else {
+-                    continue;
+-                };
+-
+-                // TODO: huge pages
+-                debug_assert_eq!(lvl, 0);
+-
+-                unsafe {
+-                    flush.ignore();
+-                }
+-
+-                flusher.queue(Frame::containing(phys), None, TlbShootdownActions::FREE);
++            // One walk per last-level table, not one from the root per page
++            // (redox-rpi #1158). Lazy mappings are skipped.
++            unsafe {
++                mapper.unmap_range(
++                    self.base.start_address(),
++                    self.info.page_count,
++                    |_, phys, lvl, _| {
++                        // TODO: huge pages
++                        debug_assert_eq!(lvl, 0);
++                        flusher.queue(Frame::containing(phys), None, TlbShootdownActions::FREE);
++                    },
++                );
+             }
+         }
+ 

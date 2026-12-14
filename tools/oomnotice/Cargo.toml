@@ -1,0 +1,10 @@
+[package]
+name = "oomnotice"
+description = "Tells the person at the desktop which program was ended because memory ran out"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+orbclient = { version = "0.4.6", default-features = false, features = ["std", "unifont"] }
