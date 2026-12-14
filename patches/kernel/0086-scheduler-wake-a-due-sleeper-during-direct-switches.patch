@@ -1,11 +1,12 @@
-From 96e04aef876f784c57532c534017d39862dc3ddd Mon Sep 17 00:00:00 2001
+From 06166b572769cf57ed94287be04faaaeeb9f9641 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 06:36:55 +0000
-Subject: [PATCH] scheduler: wake a due sleeper during direct switches, and let
- idle CPUs take it
+Subject: [PATCH] scheduler: wake a due sleeper during direct switches, after a
+ tick, and on idle CPUs
 
-Two cases left a woken sleeper waiting about 20 ms on a Raspberry Pi 3B+
-(eight 1 ms sleepers during login), after "run a woken sleeper on time".
+Three cases left a woken sleeper waiting about 20 ms on a Raspberry Pi
+3B+ (eight 1 ms sleepers during login), after "run a woken sleeper on
+time".
 
 When context A direct-switches to B (a scheme call), a timer interrupt
 switches back to A without running the scheduler. Sleepers become
@@ -15,6 +16,11 @@ scheduler instead when a sleeper in this CPU's run queue is due. If it
 keeps A, switch back to A as before: the scheduler does not switch when
 it keeps its context, and B may have blocked.
 
+A periodic tick re-arms the timer for the next tick, past an earlier
+sleeper's wake-up time, and only every third tick runs the scheduler,
+which would arm it again. Arm the timer for the sleeper after the tick,
+and schedule at once if the sleeper is already due.
+
 When the scheduler keeps the running context, a context it just woke
 waits in the queue for the rest of that slice, while other CPUs may be
 idle: they were only woken when the scheduler picked another context.
@@ -22,14 +28,41 @@ Wake one idle CPU in this case too, so it steals the waiting context.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/context/switch.rs | 38 ++++++++++++++++++++++++++++++++++++--
- 1 file changed, 36 insertions(+), 2 deletions(-)
+ src/context/switch.rs | 58 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 56 insertions(+), 2 deletions(-)
 
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index ff0896d..b4fd8a7 100644
+index ff0896d..04b492f 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -191,7 +191,12 @@ fn switch_inner(
+@@ -123,6 +123,26 @@ pub fn tick(token: &mut CleanLockToken) {
+     if new_ticks >= TICK_INTERVAL as usize {
+         switch(token);
+         crate::context::signal::signal_handler(token);
++        return;
++    }
++
++    // The tick re-armed the timer for the next tick, past the wake-up time
++    // of a sleeper on this CPU: arm it for the sleeper again, or the sleeper
++    // waits until the scheduler runs, at the third tick. Schedule now for a
++    // sleeper that is already due.
++    let percpu = PercpuBlock::current();
++    let next_wake = percpu
++        .switch_internals
++        .run_queue
++        .lock()
++        .timers
++        .first()
++        .map(|(wake, _)| *wake);
++    if next_wake.is_some_and(|wake| wake <= crate::time::monotonic(token)) {
++        switch(token);
++        crate::context::signal::signal_handler(token);
++    } else {
++        crate::arch::time::set_next_wakeup(next_wake);
+     }
+ }
+ 
+@@ -191,7 +211,12 @@ fn switch_inner(
      schedule_time: u128,
      token: &mut CleanLockToken,
  ) -> SwitchResult {
@@ -43,7 +76,7 @@ index ff0896d..b4fd8a7 100644
          return SwitchResult::Switched;
      }
  
-@@ -211,6 +216,12 @@ fn switch_inner(
+@@ -211,6 +236,12 @@ fn switch_inner(
              // didn't change sched context, so will not change current context
              ScheduleResult::AlreadyCurrent => return SwitchResult::Switched,
              ScheduleResult::AllContextsIdle => {
@@ -56,7 +89,7 @@ index ff0896d..b4fd8a7 100644
                  percpu.stats.set_state(cpu_stats::CpuState::Idle);
  
                  return SwitchResult::AllContextsIdle;
-@@ -235,6 +246,18 @@ fn switch_inner(
+@@ -235,6 +266,18 @@ fn switch_inner(
  
      SwitchResult::Switched
  }
@@ -75,7 +108,7 @@ index ff0896d..b4fd8a7 100644
  enum ScheduleResult {
      Picked {
          prev_sched_context: ArcContextLockWriteGuard,
-@@ -471,7 +494,12 @@ fn schedule(
+@@ -471,7 +514,12 @@ fn schedule(
      ) {
          NextContextResult::CurrentContext => (cur_context_guard.take().unwrap(), None, true),
          NextContextResult::Other(guard, addr_space) => (guard, addr_space, false),
@@ -89,7 +122,7 @@ index ff0896d..b4fd8a7 100644
      };
  
      // select_next_context has unlocked the run queue: an idle CPU can steal now.
-@@ -1051,6 +1079,12 @@ fn select_next_context(
+@@ -1051,6 +1099,12 @@ fn select_next_context(
                  .switch_internals
                  .stealable
                  .store(contexts_data.is_stealable(), Ordering::Relaxed);
