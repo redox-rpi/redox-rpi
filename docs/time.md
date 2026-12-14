@@ -112,18 +112,25 @@ ls -l /etc/localtime         # /etc/localtime -> /usr/share/zoneinfo/Europe/Berl
 ```
 
 As on Linux, `/etc/localtime` is a link to the zone's file in
-`/usr/share/zoneinfo`. The image has only two zones: `Europe/Berlin` and
-`Etc/UTC`.
+`/usr/share/zoneinfo`.
 
-**Switching between them**, as root:
+**Changing the zone** with `tz` ([#714](https://github.com/redox-rpi/redox-rpi/issues/714)), as root:
 
 ```sh
-ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime            # UTC
-ln -sf /usr/share/zoneinfo/Europe/Berlin /etc/localtime      # back to Berlin
+tz                      # shows the zone: Europe/Berlin
+tz Etc/UTC              # changes it; date follows at once
+tz --list               # the zones in this image
+tz Europe/Berlin        # back
 ```
 
-`date` follows at once. On the network-boot image the change is lost at
-reboot (the root filesystem is in memory).
+The image has only the zones `tz --list` shows. All others come as a
+package: `pkg install zoneinfo-all`, then `tz Europe/London` and so on.
+
+The zone stays after a reboot. On a card with the root filesystem on the
+card the link itself is kept. On the network-boot image the root is in
+memory, so `tz` also writes the zone's name to `/scheme/data/timezone` on
+the SD card's data partition, and the unit `61_tz` sets it again at boot.
+Without a data partition the change lasts until the next boot.
 
 **For one command**, set `TZ`:
 
@@ -141,8 +148,10 @@ opposite of the usual one: `CET-1` means UTC+1.
 zone file; C programs and `timerd` use relibc, which has all zones built in
 and takes only the name from the link. The logs of `timesync` stay in UTC.
 
-**Another zone in the image:** add its file to
-[`tools/zoneinfo`](../tools/zoneinfo) and change the link in
+**Another zone in the image itself:** add its file to
+[`tools/zoneinfo`](../tools/zoneinfo) and to `BASE` in
+[`tools/zoneinfo-all/recipe.toml`](../tools/zoneinfo-all/recipe.toml), so
+the two packages own no file twice. The default zone is the link in
 [`config/raspi3bp-sdcard.toml`](../config/raspi3bp-sdcard.toml).
 
 ## Timers: running commands at set times

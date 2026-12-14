@@ -111,6 +111,11 @@ Checks, in this order:
                 before. QEMU's raspi3b has 1 GiB, the 3B+ about 600 MB free:
                 each mode takes 5-10 s on the 3B+ (Test 598). Skip without
                 /usr/bin/oomtest
+  oom-notice    #791: `oomnotice --text` (package oomnotice, comes with
+                rpi-desktop), started before the oom runs, prints
+                "oomtest was closed: not enough memory" once per run: it
+                waits on /scheme/proc/oom and wakes for each kill. Skip
+                without /usr/bin/oomtest or /usr/bin/oomnotice
   bugreport     #759: `bugreport --no-upload <text>` (experiment bugreport
                 or bugreport-upload) writes one report file and prints its
                 path; the file has the text and every section (release,
@@ -859,6 +864,11 @@ def check_oom(sh, check):
     if not has(sh, "/usr/bin/oomtest"):
         check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
         return
+    notice = has(sh, "/usr/bin/oomnotice")
+    if notice:
+        sh.run("rm -f /tmp/regr-oomn.out /tmp/regr-oomn.err; "
+               "oomnotice --text > /tmp/regr-oomn.out ^> /tmp/regr-oomn.err &")
+        time.sleep(2)
     before = free_kb(sh)
     notes, ok = [], True
     for mode in OOM_MODES:
@@ -872,6 +882,19 @@ def check_oom(sh, check):
     notes.append("no oomtest context left" if not left else "an oomtest context is left")
     notes.append(f"used memory {grew:+d} KB" if grew is not None else "no `free` output")
     check("oom", ok, "; ".join(notes))
+    if not notice:
+        check("oom-notice", None, "no /usr/bin/oomnotice (package oomnotice)")
+        return
+    time.sleep(2)
+    for pid in context_pids(sh, ["oomnotice"]).values():
+        sh.run(f"kill {pid}")
+    got = [l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30)
+           if "oomtest was closed: not enough memory" in l]
+    waiting = any("waiting on /scheme/proc/oom" in l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30))
+    detail = f"{len(got)} notices for {len(OOM_MODES)} runs" + ("" if waiting else ", no start line")
+    if len(got) != len(OOM_MODES):
+        detail += "; " + "; ".join(sh.run("cat /tmp/regr-oomn.err", timeout=30))[:120]
+    check("oom-notice", waiting and len(got) == len(OOM_MODES), detail)
 
 
 def check_end(check, args, first_free):

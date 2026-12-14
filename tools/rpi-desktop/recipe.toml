@@ -26,6 +26,7 @@ dependencies = [
     "orbterm",
     "orbutils",
     "desktop-runas",
+    "oomnotice",
     "zlib",
 ]
 # A minimal desktop: each user adds the apps they want as their own

@@ -139,6 +139,32 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   comes from the first repository in that order that has it, so the flat
   line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
 
+### The release's package set
+
+The package release holds every package of the release card, and the
+packages a card installs later: the desktop and the games
+([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
+v0.10.0 the release build gives the desktop experiments with `--pkg-only`
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+packages are built, but the card has neither them nor their files. Right
+after the build, from the same build:
+
+```
+scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+```
+
+`--image` publishes the packages installed in the image and checks that
+each hash in `repo.toml` is the image's, so `pkg update` on a new card
+replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).
+`--closure` adds a package with everything it depends on. On the card:
+
+```
+pkg install rpi-desktop rpi-games
+desktop
+```
+
 ## Things to check for a port
 
 - **Crypto:** prefer pure-Rust backends (RustCrypto, rustls with a
