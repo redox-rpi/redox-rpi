@@ -1,8 +1,8 @@
-From 2aef6954bf5e6ca608481d84d2998b1ba4008ca6 Mon Sep 17 00:00:00 2001
+From e7ee631c8477bf26bf326c7915cf1f0a11b13738 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
-Date: Mon, 14 Dec 2026 13:24:18 +0000
-Subject: [PATCH] dwc2d: USB device mode as a CDC-ACM serial port, started by
- dr_mode peripheral (redox-rpi #422 steps 1a, 1b)
+Date: Mon, 14 Dec 2026 13:36:54 +0000
+Subject: [PATCH] dwc2d: USB device mode as a CDC-ACM serial port for a
+ console, started by dr_mode peripheral (redox-rpi #422 steps 1a-1c)
 
 New crate dwc2-gadget, with only core and alloc and register access
 behind a trait, so `cargo test -p dwc2-gadget --target
@@ -18,20 +18,22 @@ x86_64-unknown-linux-gnu` runs it against a model of the controller:
   dropped while no program on the host has the port open (DTR).
 
 dwc2d runs it instead of host mode when the controller's devicetree node
-says dr_mode = "peripheral". Until the console is attached, it echoes
-what the host sends.
+says dr_mode = "peripheral", and offers the port as /scheme/usb-acm/0 for
+getty: reads take what the host sent, writes go to the host. Output
+written while the port is closed is held (the newest 1 KiB) and sent
+when it is opened, so the host sees the login prompt.
 ---
- Cargo.lock                           |   5 +
+ Cargo.lock                           |   7 +
  Cargo.toml                           |   1 +
  drivers/usb/dwc2-gadget/Cargo.toml   |   7 +
  drivers/usb/dwc2-gadget/src/acm.rs   | 678 +++++++++++++++++++++++++++
  drivers/usb/dwc2-gadget/src/lib.rs   | 470 +++++++++++++++++++
  drivers/usb/dwc2-gadget/src/model.rs | 444 ++++++++++++++++++
  drivers/usb/dwc2-gadget/src/regs.rs  | 128 +++++
- drivers/usb/dwc2d/Cargo.toml         |   1 +
- drivers/usb/dwc2d/src/gadget.rs      |  97 ++++
+ drivers/usb/dwc2d/Cargo.toml         |   3 +
+ drivers/usb/dwc2d/src/gadget.rs      | 311 ++++++++++++
  drivers/usb/dwc2d/src/main.rs        |  10 +
- 10 files changed, 1841 insertions(+)
+ 10 files changed, 2059 insertions(+)
  create mode 100644 drivers/usb/dwc2-gadget/Cargo.toml
  create mode 100644 drivers/usb/dwc2-gadget/src/acm.rs
  create mode 100644 drivers/usb/dwc2-gadget/src/lib.rs
@@ -40,7 +42,7 @@ what the host sends.
  create mode 100644 drivers/usb/dwc2d/src/gadget.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 038172e1..5dfa0b52 100644
+index 038172e1..029277e7 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -716,6 +716,10 @@ dependencies = [
@@ -54,14 +56,19 @@ index 038172e1..5dfa0b52 100644
  [[package]]
  name = "dwc2d"
  version = "0.1.0"
-@@ -723,6 +727,7 @@ dependencies = [
+@@ -723,9 +727,12 @@ dependencies = [
   "common",
   "daemon",
   "driver-network",
 + "dwc2-gadget",
   "fdt 0.2.0-alpha1",
   "libredox",
++ "redox-scheme",
   "redox_syscall 0.9.5",
++ "scheme-utils",
+ ]
+ 
+ [[package]]
 diff --git a/Cargo.toml b/Cargo.toml
 index 79e59b34..7f44d6dd 100644
 --- a/Cargo.toml
@@ -1832,42 +1839,64 @@ index 00000000..372193b2
 +pub const DEPTSIZ_XFERSIZE_MASK: u32 = 0x7FFFF;
 +pub const DOEPTSIZ0_SUPCNT_SHIFT: u32 = 29;
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
-index de3a4ea5..f51d488c 100644
+index de3a4ea5..5c9effb6 100644
 --- a/drivers/usb/dwc2d/Cargo.toml
 +++ b/drivers/usb/dwc2d/Cargo.toml
-@@ -8,6 +8,7 @@ edition = "2021"
+@@ -8,12 +8,15 @@ edition = "2021"
  fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
  common = { path = "../../common" }
  daemon = { path = "../../../daemon" }
 +dwc2-gadget = { path = "../dwc2-gadget" }
++scheme-utils = { path = "../../../scheme-utils" }
  driver-network = { path = "../../net/driver-network" }
  inputd = { path = "../../inputd" }
  
+ libredox.workspace = true
+ orbclient.workspace = true
+ redox_event.workspace = true
++redox-scheme.workspace = true
+ redox_syscall = { workspace = true, features = ["std"] }
+ 
+ [lints]
 diff --git a/drivers/usb/dwc2d/src/gadget.rs b/drivers/usb/dwc2d/src/gadget.rs
 new file mode 100644
-index 00000000..761beb10
+index 00000000..a6e90cc6
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/gadget.rs
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,311 @@
 +//! Device mode (#422): the controller as a USB device on the Zero 2 W's
 +//! OTG port, chosen by `dr_mode = "peripheral"` in the devicetree
-+//! (`dtoverlay=dwc2,dr_mode=peripheral` in config.txt). Host mode, the
-+//! default, is not touched.
++//! (`dtoverlay=dwc2,dr_mode=peripheral` in config.txt, set only by the
++//! usb-gadget experiment's card). Host mode, the default, is not touched.
 +//!
-+//! Steps 1a and 1b: the device core from the `dwc2-gadget` crate comes
-+//! up as a CDC-ACM serial port (`/dev/ttyACM0` on Linux). Until the console
-+//! is attached (step 1c), what the host sends is echoed back, behind a
-+//! greeting when the port is opened, so the cable can be checked.
++//! The device is a CDC-ACM serial port (crate `dwc2-gadget`), offered to
++//! the system as `/scheme/usb-acm/0`: what the host sends is read from
++//! it, what is written to it goes to the host. A `getty` on it gives the
++//! host a login (step 1c).
 +
++use std::collections::VecDeque;
 +use std::fs::File;
 +use std::io::{Read, Write};
++use std::os::fd::AsRawFd;
 +use std::ptr::{read_volatile, write_volatile};
 +use std::time::Duration;
 +
-+use dwc2_gadget::acm::{Acm, AcmEvent};
++use dwc2_gadget::acm::{Acm, AcmEvent, PRODUCT_ID, VENDOR_ID};
 +use dwc2_gadget::{Device, Regs};
++use event::{user_data, EventQueue};
++use redox_scheme::{CallerCtx, Response, SignalBehavior, Socket};
++use scheme_utils::{resource_scheme, FpathWriter, ReadinessBased, ResourceOpenResult, ResourceSync};
++use syscall::schemev2::NewFdFlags;
++use syscall::{Error, EventFlags, Result, Stat, EACCES, EAGAIN, ENOENT, EWOULDBLOCK, MODE_CHR, O_NONBLOCK};
 +
 +use crate::dwc2::delay;
++
++/// Output written while no program on the host has the port open: the
++/// newest part is kept and sent when the port is opened, so the host sees
++/// the login prompt that `getty` printed before.
++const HELD_MAX: usize = 1024;
++/// Input from the host not read yet; more is dropped.
++const RX_MAX: usize = 4096;
 +
 +/// The controller's registers, mapped.
 +pub struct Mmio(pub usize);
@@ -1892,6 +1921,125 @@ index 00000000..761beb10
 +        .is_some_and(|mode| mode == "peripheral")
 +}
 +
++resource_scheme! {
++    AcmScheme<>;
++    type SchemeData = Port;
++
++    enum AcmResource {
++        SchemeRoot(SchemeRoot),
++        Tty(TtyHandle),
++    }
++}
++
++/// The port as the scheme sees it: bytes from the host, bytes for it.
++struct Port {
++    rx: VecDeque<u8>,
++    tx: VecDeque<u8>,
++}
++
++#[derive(Debug)]
++struct SchemeRoot;
++
++impl ResourceSync for SchemeRoot {
++    type ResourceEnum = AcmResource;
++    type SchemeData = Port;
++
++    fn openat<'a>(
++        &mut self,
++        _port: &mut Port,
++        path: &str,
++        flags: usize,
++        fcntl_flags: u32,
++        ctx: &CallerCtx,
++    ) -> Result<ResourceOpenResult<Self::ResourceEnum>> {
++        if ctx.uid != 0 {
++            return Err(Error::new(EACCES));
++        }
++        if path != "0" {
++            return Err(Error::new(ENOENT));
++        }
++        Ok(ResourceOpenResult::ThisScheme {
++            data: AcmResource::Tty(TtyHandle {
++                flags: flags | fcntl_flags as usize,
++                events: EventFlags::empty(),
++                notified_read: false,
++            }),
++            flags: NewFdFlags::empty(),
++        })
++    }
++
++    fn fpath(&mut self, _port: &mut Port, _w: &mut FpathWriter) -> Result<()> {
++        Ok(())
++    }
++}
++
++#[derive(Debug)]
++struct TtyHandle {
++    flags: usize,
++    events: EventFlags,
++    notified_read: bool,
++}
++
++impl ResourceSync for TtyHandle {
++    type ResourceEnum = AcmResource;
++    type SchemeData = Port;
++
++    fn read(&mut self, port: &mut Port, buf: &mut [u8], _offset: u64, fcntl_flags: u32) -> Result<usize> {
++        if port.rx.is_empty() {
++            let nonblock = (self.flags | fcntl_flags as usize) & O_NONBLOCK != 0;
++            return Err(Error::new(if nonblock { EAGAIN } else { EWOULDBLOCK }));
++        }
++        let n = buf.len().min(port.rx.len());
++        for (b, c) in buf.iter_mut().zip(port.rx.drain(..n)) {
++            *b = c;
++        }
++        Ok(n)
++    }
++
++    fn write(&mut self, port: &mut Port, buf: &[u8], _offset: u64, _fcntl_flags: u32) -> Result<usize> {
++        port.tx.extend(buf);
++        Ok(buf.len())
++    }
++
++    fn fevent(&mut self, _port: &mut Port, flags: EventFlags) -> Result<EventFlags> {
++        self.notified_read = false;
++        self.events = flags;
++        Ok(EventFlags::empty())
++    }
++
++    fn fcntl(&mut self, _port: &mut Port, cmd: usize, arg: usize) -> Result<usize> {
++        match cmd {
++            syscall::F_GETFL => Ok(self.flags),
++            syscall::F_SETFL => {
++                self.flags = (self.flags & !O_NONBLOCK) | (arg & O_NONBLOCK);
++                Ok(0)
++            }
++            _ => Ok(0),
++        }
++    }
++
++    fn fsync(&mut self, _port: &mut Port) -> Result<()> {
++        Ok(())
++    }
++
++    fn fpath(&mut self, _port: &mut Port, w: &mut FpathWriter) -> Result<()> {
++        w.push_str("0");
++        Ok(())
++    }
++
++    fn fstat(&mut self, _port: &mut Port, stat: &mut Stat) -> Result<()> {
++        stat.st_mode = MODE_CHR | 0o600;
++        Ok(())
++    }
++}
++
++user_data! {
++    enum Source {
++        Irq,
++        Scheme,
++    }
++}
++
 +/// Run as a device until the end. Without the interrupt the controller is
 +/// polled every millisecond.
 +pub fn run(base: usize, irq_path: Option<String>, serial: &str, daemon: daemon::Daemon) -> ! {
@@ -1903,10 +2051,24 @@ index 00000000..761beb10
 +        daemon.ready();
 +        std::process::exit(0);
 +    }
-+    println!("dwc2d: device mode, connected at full speed as CDC-ACM {:04x}:{:04x}", dwc2_gadget::acm::VENDOR_ID, dwc2_gadget::acm::PRODUCT_ID);
-+    daemon.ready();
++    println!("dwc2d: device mode, connected at full speed as CDC-ACM {VENDOR_ID:04x}:{PRODUCT_ID:04x}");
 +    let mut acm = Acm::new(dev, serial);
 +
++    let socket = Socket::nonblock().expect("dwc2d: failed to create the usb-acm scheme");
++    let mut scheme = AcmScheme::new(
++        "usb-acm".into(),
++        Port { rx: VecDeque::new(), tx: VecDeque::new() },
++        AcmResource::SchemeRoot(SchemeRoot),
++    );
++    redox_scheme::scheme::register_sync_scheme(&socket, "usb-acm", &mut scheme)
++        .expect("dwc2d: failed to register the usb-acm scheme");
++    let mut readiness = ReadinessBased::new(Box::new(socket), 16);
++    daemon.ready();
++
++    let events = EventQueue::<Source>::new().expect("dwc2d: failed to create event queue");
++    events
++        .subscribe(readiness.socket().inner().raw(), Source::Scheme, event::EventFlags::READ)
++        .expect("dwc2d: failed to subscribe to the scheme");
 +    let mut irq = irq_path.and_then(|path| match File::options().read(true).write(true).open(&path) {
 +        Ok(file) => Some(file),
 +        Err(err) => {
@@ -1914,35 +2076,102 @@ index 00000000..761beb10
 +            None
 +        }
 +    });
-+    loop {
-+        match irq.as_mut() {
-+            Some(file) => {
-+                let mut count = [0; 8];
-+                if file.read(&mut count).unwrap_or(0) == count.len() {
-+                    handle(&mut acm);
-+                    let _ = file.write(&count);
++    if let Some(file) = &irq {
++        events
++            .subscribe(file.as_raw_fd() as usize, Source::Irq, event::EventFlags::READ)
++            .expect("dwc2d: failed to subscribe to the IRQ");
++    }
++
++    let mut held = VecDeque::new();
++    let mut step = |source: Source, acm: &mut Acm<Mmio>, irq: &mut Option<File>| {
++        match source {
++            Source::Irq => {
++                if let Some(file) = irq.as_mut() {
++                    let mut count = [0; 8];
++                    if file.read(&mut count).unwrap_or(0) == count.len() {
++                        handle_usb(acm, scheme.scheme_data_mut(), &mut held);
++                        let _ = file.write(&count);
++                    }
++                } else {
++                    handle_usb(acm, scheme.scheme_data_mut(), &mut held);
 +                }
 +            }
-+            None => {
-+                handle(&mut acm);
-+                delay(Duration::from_millis(1));
++            Source::Scheme => {
++                readiness
++                    .read_and_process_requests(&mut scheme)
++                    .expect("dwc2d: failed to read the usb-acm scheme");
 +            }
++        }
++        // Output written through the scheme goes to the host, or is held
++        // while the port is closed.
++        let port = scheme.scheme_data_mut();
++        if !port.tx.is_empty() {
++            let out: Vec<u8> = port.tx.drain(..).collect();
++            if acm.open() {
++                acm.write(&out);
++            } else {
++                held.extend(out);
++                let extra = held.len().saturating_sub(HELD_MAX);
++                held.drain(..extra);
++            }
++        }
++        readiness
++            .poll_all_requests(&mut scheme)
++            .expect("dwc2d: usb-acm scheme requests failed");
++        readiness.write_responses().expect("dwc2d: failed to answer the usb-acm scheme");
++        notify_readers(&mut scheme, &readiness);
++    };
++
++    if irq.is_some() {
++        step(Source::Scheme, &mut acm, &mut irq);
++        step(Source::Irq, &mut acm, &mut irq);
++        for event in events.map(|e| e.expect("dwc2d: failed to get event")) {
++            step(event.user_data, &mut acm, &mut irq);
++        }
++    } else {
++        // No interrupt: poll the controller every millisecond and the
++        // scheme in between.
++        loop {
++            step(Source::Irq, &mut acm, &mut irq);
++            step(Source::Scheme, &mut acm, &mut irq);
++            delay(Duration::from_millis(1));
++        }
++    }
++    std::process::exit(0);
++}
++
++fn handle_usb(acm: &mut Acm<Mmio>, port: &mut Port, held: &mut VecDeque<u8>) {
++    while let Some(event) = acm.poll() {
++        match event {
++            AcmEvent::Data(data) => {
++                let room = RX_MAX.saturating_sub(port.rx.len());
++                port.rx.extend(data.iter().take(room));
++            }
++            AcmEvent::LineState { dtr: true, .. } => {
++                println!("dwc2d: device: port opened");
++                let out: Vec<u8> = held.drain(..).collect();
++                acm.write(&out);
++            }
++            AcmEvent::LineState { dtr: false, .. } => println!("dwc2d: device: port closed"),
++            event => println!("dwc2d: device: {event:?}"),
 +        }
 +    }
 +}
 +
-+fn handle(acm: &mut Acm<Mmio>) {
-+    while let Some(event) = acm.poll() {
-+        match event {
-+            AcmEvent::Data(data) => {
-+                acm.write(&data);
-+            }
-+            AcmEvent::LineState { dtr: true, .. } => {
-+                println!("dwc2d: device: port opened");
-+                acm.write(b"redox-rpi USB serial (echo until the console is attached)\r\n");
-+            }
-+            AcmEvent::LineState { dtr: false, .. } => println!("dwc2d: device: port closed"),
-+            event => println!("dwc2d: device: {event:?}"),
++/// Tell readers waiting for input that there is some.
++fn notify_readers(scheme: &mut AcmScheme, readiness: &ReadinessBased<Box<Socket>>) {
++    let (handles, port) = scheme.handles_mut_and_scheme_data();
++    for (&id, handle) in handles {
++        let AcmResource::Tty(handle) = handle else { continue };
++        if !handle.events.contains(EventFlags::EVENT_READ) {
++            continue;
++        }
++        if port.rx.is_empty() {
++            handle.notified_read = false;
++        } else if !handle.notified_read {
++            handle.notified_read = true;
++            let response = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
++            let _ = readiness.socket().write_response(response, SignalBehavior::Restart);
 +        }
 +    }
 +}

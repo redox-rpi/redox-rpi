@@ -152,7 +152,7 @@ Wi-Fi or compiler.
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
 | [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | B | `dwc2d-netstats` `usb-hub-drop` | restarts a stuck USB controller |
-| [`usb-gadget`](../patches/experiments/usb-gadget/) | B | – | Zero 2 W OTG port as a USB device (#422): CDC-ACM serial port (echo), steps 1a and 1b |
+| [`usb-gadget`](../patches/experiments/usb-gadget/) | B P | – | Zero 2 W OTG port as a USB serial console (#422), with a `make-sdcard.sh --usb-device` card |
 | [`usb-hub-drop`](../patches/experiments/usb-hub-drop/) | B | `dwc2d-netstats` | USB hub drop: diagnosis and recovery |
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
