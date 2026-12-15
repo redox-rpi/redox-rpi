@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:31:37 +0000
+Subject: [PATCH] memory: a freed block whose sibling is frame 0 is not merged
+
+deallocate_p2frame computed the sibling with Frame::containing before it
+checked whether the allocator owns it. A block that has merged until its
+size equals its own address, such as 8..16 MiB, has its sibling at address
+0: Frame::containing panicked with "frame 0x0 is reserved".
+
+RAM starts at 0 on the Raspberry Pi. With upstream's 11 orders the blocks
+this concerns lie below 4 MiB, which the kernel's own data covers on a
+board with 1 GiB; the 13 orders of rpi-fb's 0049 make 4..8 and 8..16 MiB
+reachable as well (redox-rpi #1190).
+---
+ src/memory/mod.rs | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index 29f0bd09..7a7686c5 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -281,9 +281,14 @@ pub unsafe fn deallocate_p2frame(orig_frame: Frame, order: u32) {
+         // 2^addrwidth - 1. However, allocation and deallocation must be synchronized (the "next"
+         // word of the PageInfo).
+ 
+-        let sibling = Frame::containing(PhysicalAddress::new(
+-            current.base().data() ^ (PAGE_SIZE << merge_order),
+-        ));
++        let sibling_addr = current.base().data() ^ (PAGE_SIZE << merge_order);
++        if sibling_addr == 0 {
++            // The block starts at its own size (for example 8 MiB at 8 MiB),
++            // so its sibling would start at frame 0, which is never
++            // allocator-owned and which Frame cannot represent.
++            break;
++        }
++        let sibling = Frame::containing(PhysicalAddress::new(sibling_addr));
+ 
+         let Some(_cur_info) = get_page_info(current) else {
+             unreachable!("attempting to free non-allocator-owned page");
+-- 
+2.53.0
+
