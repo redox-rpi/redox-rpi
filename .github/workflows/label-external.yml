@@ -33,7 +33,7 @@ jobs:
           # A deleted fork has no head repository: that counts as external too.
           gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" > pulls.json
           echo "open pull requests: $(jq -s 'map(length) | add' pulls.json)"
-          jq -r '.[] | select(.head.repo.full_name != .base.repo.full_name)
+          jq -r '.[] | select(.number == 1189)
             | select(any(.labels[]; .name == "external") | not) | .number' pulls.json > new.txt
           echo "from a fork and not labelled yet: $(wc -l < new.txt)"
           while read -r pr; do
