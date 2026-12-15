@@ -5,6 +5,8 @@ For [#1217](https://github.com/redox-rpi/redox-rpi/issues/1217): a small
 a slider, drawn with `egui_glow`. The GPU of the Pi 3 family has OpenGL ES
 2.0 only, so iced and COSMIC apps cannot use it; egui can.
 
+![egui-demo in QEMU, drawn by Mesa's software renderer](../../../docs/images/egui-demo-qemu.png)
+
 - [`tools/egui-demo`](../../../tools/egui-demo/) asks Mesa for OpenGL ES 2.0
   even where it has more, so that it runs the same shaders everywhere.
 - It opens its own Orbital window with `orbclient`. `eframe` and winit are
@@ -31,6 +33,7 @@ On the target, with the desktop running:
 
 ```text
 egui-demo 800x600                      # the window; default 640x480
+egui-demo 480x320 100 100              # the same at a given place
 egui-demo --bench 640x480 1280x720     # time of each part of a frame
 ```
 
