@@ -603,6 +603,21 @@ while read -r rel; do
         "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").pkgar" "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").toml"
 done <<< "$old_extra"
 
+# Every core recipe must now have its pin, our patches, the experiments' and
+# its static linking; one that lost them would build without a message (#1041).
+check_core_recipes() {
+    local name mode patch
+    for name in kernel "${recipes[@]}"; do
+        mode=dynamic
+        case "$static_recipes" in *" $name "*) mode=static ;; esac
+        printf 'recipe\t%s\t%s\t%s\n' "$name" "$(pin "$name")" "$mode"
+        while read -r patch; do
+            printf 'patch\t%s\t%s\n' "$(recipe_patch_name "$patch")" "$patch"
+        done < <(patch_files "$name"; extra_patch_files "core/$name")
+    done | python3 "$ROOT/scripts/check-core-recipes.py" "$REDOX"
+}
+check_core_recipes
+
 if [ "$recipes_only" = 1 ]; then
     echo "recipes: kernel ${recipes[*]}"
     [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
@@ -1032,6 +1047,8 @@ for exp in "${experiments[@]}"; do
     done
 done
 python3 "$ROOT/scripts/package-origins.py" check --config "$cook_config" "${exp_touched[@]}"
+# Again: the steps since the first check also write to recipes/.
+check_core_recipes
 
 # make only rebuilds packages when repo.tag is older than what it tracks,
 # which does not include our patches. The cookbook itself skips unchanged
