@@ -1,0 +1,1078 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 13:43:08 +0000
+Subject: [PATCH] bcm2835-sdiod: WPA2 handshake in the driver where the
+ firmware has none
+
+The firmware of the Pi 400's CYW43456 has no supplicant: setting sup_wpa
+fails with -23. Then the driver gives it the RSN element, takes the EAPOL
+frames out of the data path, does the handshake with wpa2-psk and sets the
+keys (wsec_key). It also answers the access point's new keys later on, and
+joins again when the association is lost. Firmware with a supplicant keeps
+its path (redox-rpi #1203).
+
+The layout of wsec_key is the one of OpenBSD's bwfm(4).
+---
+ Cargo.lock                                  |   2 +
+ drivers/net/bcm2835-sdiod/Cargo.toml        |   2 +
+ drivers/net/bcm2835-sdiod/src/main.rs       |   1 +
+ drivers/net/bcm2835-sdiod/src/netif.rs      |  63 ++-
+ drivers/net/bcm2835-sdiod/src/scan.rs       |  44 ++-
+ drivers/net/bcm2835-sdiod/src/sdpcm.rs      |  13 +-
+ drivers/net/bcm2835-sdiod/src/station.rs    |  92 ++++-
+ drivers/net/bcm2835-sdiod/src/supplicant.rs | 406 ++++++++++++++++++++
+ drivers/net/bcm2835-sdiod/src/wifi.rs       |  53 ++-
+ 9 files changed, 640 insertions(+), 36 deletions(-)
+ create mode 100644 drivers/net/bcm2835-sdiod/src/supplicant.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 786fcefe..216686fe 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -349,6 +349,8 @@ dependencies = [
+  "redox_syscall 0.9.5",
+  "scheme-utils",
+  "toml",
++ "wpa2-psk",
++ "zeroize",
+ ]
+ 
+ [[package]]
+diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
+index a13fe246..2d01100e 100644
+--- a/drivers/net/bcm2835-sdiod/Cargo.toml
++++ b/drivers/net/bcm2835-sdiod/Cargo.toml
+@@ -12,6 +12,8 @@ toml.workspace = true
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
+ driver-network = { path = "../driver-network" }
++wpa2-psk = { path = "../wpa2-psk" }
++zeroize = "1.9"
+ redox-scheme.workspace = true
+ scheme-utils = { path = "../../../scheme-utils" }
+ 
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index a259f1d8..502a32ab 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -64,6 +64,7 @@ mod psk;
+ mod scan;
+ mod sdpcm;
+ mod station;
++mod supplicant;
+ mod wifi;
+ mod wifictl;
+ 
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 0896cccc..260a4162 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -46,6 +46,7 @@ use syscall::{Error, Result, EINVAL, EIO};
+ use crate::event;
+ use crate::scan::Bss;
+ use crate::station::{self, JoinWatch, Settings};
++use crate::supplicant::{Firmware, Supplicant};
+ use crate::wifi;
+ use crate::wifictl::{self, WifiScheme};
+ use crate::{Hw, Powered};
+@@ -121,6 +122,12 @@ pub struct Wlan {
+     /// it through the `link` file, and dhcpd asks for a lease only while it
+     /// is up.
+     link: bool,
++    /// Our WPA2 supplicant, if the firmware has none: the access point
++    /// renews the keys from time to time.
++    supplicant: Option<Supplicant>,
++    /// Only with our supplicant: the association ended or must end, join
++    /// again. A firmware with its own gets back into the network by itself.
++    lost: Option<String>,
+ }
+ 
+ impl Wlan {
+@@ -148,11 +155,27 @@ impl Wlan {
+                         if self.link { "up" } else { "down" },
+                         station::bssid(&e.addr),
+                         e.reason
+-                    )
++                    );
++                    if !self.link {
++                        self.lost = Some(format!("link down, reason {}", e.reason));
++                    }
++                }
++                event::E_DEAUTH | event::E_DEAUTH_IND | event::E_DISASSOC_IND => {
++                    wifi::log_event(&e);
++                    self.lost = Some(format!("{} from the access point, reason {}", event::name(e.kind), e.reason));
+                 }
+                 _ => wifi::log_event(&e),
+             }
+         }
++        match self.supplicant.as_mut() {
++            None => self.lost = None,
++            Some(s) if self.lost.is_none() => {
++                if let Err(e) = s.run(&mut Firmware { control: &mut r.control, bus: &mut r.bus }) {
++                    self.lost = Some(e);
++                }
++            }
++            Some(_) => {}
++        }
+         got
+     }
+ 
+@@ -172,6 +195,7 @@ impl Wlan {
+         }
+         r.control.take_events();
+         r.control.drop_received();
++        r.control.eapol.clear();
+     }
+ 
+     /// Leaves the network; the link goes down.
+@@ -183,6 +207,8 @@ impl Wlan {
+             println!("bcm2835-sdiod: left the network");
+         }
+         self.link = false;
++        self.supplicant = None;
++        self.lost = None;
+     }
+ }
+ 
+@@ -355,7 +381,7 @@ pub fn run(hw: Hw, names: Vec<String>, start: Option<(Powered, Option<Settings>)
+             Some((radio, None)) => (Some(radio), State::waiting()),
+         };
+         let mac = radio.as_ref().map_or([0; 6], |r| r.mac);
+-        let wlan = Wlan { radio, mac, ssid: Vec::new(), rx_frames: 0, tx_frames: 0, tx_errors: 0, link: false };
++        let wlan = Wlan { radio, mac, ssid: Vec::new(), rx_frames: 0, tx_frames: 0, tx_errors: 0, link: false, supplicant: None, lost: None };
+         Driver {
+             hw,
+             names,
+@@ -428,7 +454,8 @@ impl Driver {
+                     }
+                 }
+                 State::Joined { .. } => {
+-                    if self.iface.wlan().poll() {
++                    let got = self.iface.wlan().poll();
++                    if self.rejoin() || got {
+                         continue;
+                     }
+                     self.check_quiet();
+@@ -516,7 +543,8 @@ impl Driver {
+                         return;
+                     }
+                     let Some(r) = wlan.radio.as_mut() else { return };
+-                    match station::start_join(&mut r.control, &mut r.bus, &settings.0, settings.1.as_deref()) {
++                    let psk = settings.1.as_deref();
++                    match station::start_join(&mut r.control, &mut r.bus, &wlan.mac, &settings.0, psk) {
+                         Ok(w) => {
+                             *watch = Some(w);
+                             return;
+@@ -551,6 +579,9 @@ impl Driver {
+                     }
+                     // Link events after the decision are the interface's.
+                     r.control.put_back_events(events.collect());
++                    if decided.is_none() {
++                        decided = w.handshake(&mut r.control, &mut r.bus);
++                    }
+                     match decided.or_else(|| w.expired().map(Err)) {
+                         None => return,
+                         Some(Ok(())) => Outcome::Joined,
+@@ -584,7 +615,23 @@ impl Driver {
+         }
+     }
+ 
+-    /// Stops a join that did not work.
++    /// With our own supplicant a lost association needs a new handshake, so
++    /// the whole join is done again; true then.
++    fn rejoin(&mut self) -> bool {
++        let Some(why) = self.iface.wlan().lost.take() else { return false };
++        let State::Joined { settings, since, .. } = &self.state else { return false };
++        // An access point that throws us out at once gets a pause.
++        let pause = if since.elapsed() < QUIET_REJOIN { RETRY_FIRST } else { Duration::ZERO };
++        let mut next = State::joining(settings.clone());
++        if let State::Joining { next_try, .. } = &mut next {
++            *next_try += pause;
++        }
++        println!("bcm2835-sdiod: connection lost ({why}); joining again in {} s", pause.as_secs());
++        self.iface.wlan().leave();
++        self.state = next;
++        true
++    }
++
+     /// A join that has received nothing for `QUIET_REJOIN` is left and
+     /// done again, once per join (#954).
+     fn check_quiet(&mut self) {
+@@ -606,6 +653,7 @@ impl Driver {
+         self.state = State::joining(settings);
+     }
+ 
++    /// Stops a join that did not work.
+     fn stop_join(&mut self) {
+         if let Some(r) = self.iface.wlan().radio.as_mut() {
+             station::leave(&mut r.control, &mut r.bus);
+@@ -614,12 +662,15 @@ impl Driver {
+ 
+     /// The join worked: the network interface, registered the first time.
+     fn joined(&mut self) {
+-        let State::Joining { settings, .. } = &self.state else { return };
++        let State::Joining { settings, watch, .. } = &mut self.state else { return };
+         let settings = settings.clone();
++        let supplicant = watch.as_mut().and_then(|w| w.supplicant.take());
+         println!("bcm2835-sdiod: joined {}", station::ssid(&settings.0));
+         let wlan = self.iface.wlan();
+         wlan.ssid = settings.0.clone();
+         wlan.link = true;
++        wlan.supplicant = supplicant;
++        wlan.lost = None;
+         let rx_then = wlan.rx_frames;
+         self.state = State::Joined { settings, since: Instant::now(), rx_then, checked: false };
+         if self.iface.register() {
+diff --git a/drivers/net/bcm2835-sdiod/src/scan.rs b/drivers/net/bcm2835-sdiod/src/scan.rs
+index c7bd08cb..b93a221d 100644
+--- a/drivers/net/bcm2835-sdiod/src/scan.rs
++++ b/drivers/net/bcm2835-sdiod/src/scan.rs
+@@ -99,7 +99,8 @@ pub fn parse_result(data: &[u8]) -> Vec<Bss> {
+     list
+ }
+ 
+-fn parse_bss(b: &[u8]) -> Option<Bss> {
++/// The layout of a BSS description and its information elements.
++fn elements(b: &[u8]) -> Option<(Layout, &[u8])> {
+     let le16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+     let le32 = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+     let fits = |l: &Layout| {
+@@ -109,9 +110,34 @@ fn parse_bss(b: &[u8]) -> Option<Bss> {
+         }
+     };
+     let layout = [NATURAL, PACKED].into_iter().find(|l| fits(l))?;
+-    let ssid_len = (b[18] as usize).min(32);
+     let ie_start = le16(layout.ie_offset) as usize;
+     let ies = &b[ie_start..ie_start + le32(layout.ie_length)];
++    Some((layout, ies))
++}
++
++/// The RSN element in a BSS description (WLC_GET_BSS_INFO), whole.
++pub fn bss_rsn(b: &[u8]) -> Option<Vec<u8>> {
++    rsn(elements(b)?.1).map(<[u8]>::to_vec)
++}
++
++/// The first RSN element in a list of elements, with its ID and length.
++pub fn rsn(ies: &[u8]) -> Option<&[u8]> {
++    let mut rest = ies;
++    while let [id, len, ..] = rest {
++        let end = 2 + *len as usize;
++        let element = rest.get(..end)?;
++        if *id == IE_RSN {
++            return Some(element);
++        }
++        rest = &rest[end..];
++    }
++    None
++}
++
++fn parse_bss(b: &[u8]) -> Option<Bss> {
++    let le16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
++    let (layout, ies) = elements(b)?;
++    let ssid_len = (b[18] as usize).min(32);
+     let channel = match b[layout.ctl_ch] {
+         0 => le16(layout.chanspec) as u8,
+         ch => ch,
+@@ -230,4 +256,18 @@ mod tests {
+         let k = wsec_pmk(b"secret12");
+         assert_eq!((k.len(), &k[..4], &k[4..12]), (68, &[8, 0, 1, 0][..], &b"secret12"[..]));
+     }
++
++    #[test]
++    fn rsn_element() {
++        let rsn_ie = [&[IE_RSN, 20][..], &[7; 20]].concat();
++        let ies = [&[0, 3, b'n', b'e', b't'][..], &rsn_ie, &[221, 4, 0, 0x50, 0xf2, 1]].concat();
++        for layout in [&NATURAL, &PACKED] {
++            assert_eq!(bss_rsn(&bss(layout, b"net", 0x11, &ies)), Some(rsn_ie.clone()));
++            assert_eq!(bss_rsn(&bss(layout, b"net", 0x01, &ies[..5])), None);
++        }
++        assert_eq!(rsn(&ies[..20]), None);
++        assert_eq!(rsn(&[IE_RSN]), None);
++        assert_eq!(bss_rsn(&[]), None);
++        assert_eq!(bss_rsn(&[0xff; 130]), None);
++    }
+ }
+diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+index 64a98875..aa03969c 100644
+--- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
++++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+@@ -8,6 +8,10 @@
+ //! header (command, length, flags with request ID, status) and the command
+ //! data. Layout as in OpenBSD's bwfm(4) and Linux' brcmfmac (both ISC).
+ 
++use zeroize::Zeroizing;
++
++use crate::wifi::F2_BLOCK;
++
+ pub const HEADER_LEN: usize = 12;
+ pub const BCDC_LEN: usize = 16;
+ 
+@@ -27,9 +31,11 @@ const BCDC_FLAG_SET: u32 = 0x02;
+ pub const WLC_UP: u32 = 2;
+ pub const WLC_SET_INFRA: u32 = 20;
+ pub const WLC_SET_AUTH: u32 = 22;
++pub const WLC_GET_BSSID: u32 = 23;
+ pub const WLC_SET_SSID: u32 = 26;
+ pub const WLC_DISASSOC: u32 = 52;
+ pub const WLC_SET_WSEC: u32 = 134;
++pub const WLC_GET_BSS_INFO: u32 = 136;
+ pub const WLC_SET_WPA_AUTH: u32 = 165;
+ pub const WLC_GET_VAR: u32 = 262;
+ pub const WLC_SET_VAR: u32 = 263;
+@@ -40,7 +46,8 @@ pub const WLC_SET_WSEC_PMK: u32 = 268;
+ /// answer). The frame is padded to a multiple of 4 bytes.
+ pub fn control_frame(seq: u8, id: u16, cmd: u32, set: bool, data: &[u8]) -> Vec<u8> {
+     let flags = (id as u32) << 16 | if set { BCDC_FLAG_SET } else { 0 };
+-    let mut payload = Vec::with_capacity(BCDC_LEN + data.len());
++    // Wiped, as the data can be a key.
++    let mut payload = Zeroizing::new(Vec::with_capacity(BCDC_LEN + data.len()));
+     for word in [cmd, data.len() as u32, flags, 0] {
+         payload.extend_from_slice(&word.to_le_bytes());
+     }
+@@ -51,7 +58,9 @@ pub fn control_frame(seq: u8, id: u16, cmd: u32, set: bool, data: &[u8]) -> Vec<
+ /// An SDPCM frame on `channel`, padded to a multiple of 4 bytes.
+ pub fn frame(seq: u8, channel: u8, payload: &[u8]) -> Vec<u8> {
+     let len = HEADER_LEN + payload.len();
+-    let mut f = Vec::with_capacity(len + 3);
++    // With room for the padding to whole blocks, so that it does not move and
++    // leave a copy behind.
++    let mut f = Vec::with_capacity((len + 3).next_multiple_of(F2_BLOCK as usize));
+     f.extend_from_slice(&(len as u16).to_le_bytes());
+     f.extend_from_slice(&(!(len as u16)).to_le_bytes());
+     f.extend_from_slice(&[seq, channel, 0, HEADER_LEN as u8, 0, 0, 0, 0]);
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index c56bdd17..8df0b0a3 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -1,5 +1,6 @@
+ //! The steps after the firmware runs: regulatory data, events, scanning
+-//! and joining a network with the firmware's own WPA2 supplicant.
++//! and joining a network, with the firmware's own WPA2 supplicant or, where
++//! it has none, with the one in `supplicant`.
+ 
+ use std::fs;
+ use std::time::{Duration, Instant};
+@@ -9,6 +10,7 @@ use crate::event::{self, Event};
+ use crate::psk;
+ use crate::scan::{self, Bss};
+ use crate::sdpcm;
++use crate::supplicant::{Firmware, Supplicant};
+ use crate::wifi::{CmdError, Control};
+ 
+ /// CLM download: chunks of at most this size, with a 12-byte header
+@@ -22,6 +24,8 @@ const DL_TYPE_CLM: u16 = 2;
+ /// Security settings for WLC_SET_WSEC / WLC_SET_WPA_AUTH.
+ const AES_ENABLED: u32 = 0x4;
+ const WPA2_AUTH_PSK: u32 = 0x80;
++/// The firmware does not know this variable.
++const BCME_UNSUPPORTED: i32 = -23;
+ 
+ /// The settings file: `ssid=…` and, for WPA2, `psk=…` (8 to 63
+ /// characters). `ssid_hex=…` and `psk_hex=…` give the same as hex digits,
+@@ -249,13 +253,20 @@ pub fn pmk_key(passphrase: &[u8], ssid: &[u8]) -> Result<Vec<u8>, String> {
+     Ok(psk::hex(&psk::pmk(passphrase, ssid)).into_bytes())
+ }
+ 
+-/// Starts a join of `ssid`, with WPA2-PSK through the firmware supplicant
+-/// when a passphrase is given. The firmware's events decide it: the driver's
++/// Starts a join of `ssid`, with WPA2-PSK when a passphrase is given: through
++/// the firmware's supplicant, or through ours if the firmware has none. The firmware's events decide it: the driver's
+ /// loop feeds them to the returned watch, so it keeps answering requests
+ /// while the access point takes its time (Test 869: a join that blocks the
+ /// loop blocks netstack too). An error here means the join cannot be set
+-/// up (bad settings, a firmware without supplicant, a bus error).
+-pub fn start_join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option<&[u8]>) -> Result<JoinWatch, String> {
++/// up (bad settings, a bus error). `own`: our MAC address.
++pub fn start_join(
++    control: &mut Control,
++    bus: &mut Bus,
++    own: &[u8; 6],
++    ssid: &[u8],
++    psk: Option<&[u8]>,
++) -> Result<JoinWatch, String> {
++    let mut supplicant = None;
+     if ssid.is_empty() || ssid.len() > 32 {
+         return Err(format!("network name of {} bytes", ssid.len()));
+     }
+@@ -263,30 +274,39 @@ pub fn start_join(control: &mut Control, bus: &mut Bus, ssid: &[u8], psk: Option
+     control.set_u32(bus, sdpcm::WLC_SET_AUTH, 0)?;
+     match psk {
+         Some(psk) => {
+-            let key = pmk_key(psk, ssid)?;
+             control.set_u32(bus, sdpcm::WLC_SET_WSEC, AES_ENABLED)?;
+             control.set_u32(bus, sdpcm::WLC_SET_WPA_AUTH, WPA2_AUTH_PSK)?;
+             match control.set_var_u32(bus, "sup_wpa", 1) {
+-                Ok(()) => {}
+-                Err(CmdError::Firmware(code)) => {
+-                    return Err(format!(
+-                        "sup_wpa: firmware error {code}: this firmware has no supplicant (use the minimal one)"
+-                    )
+-                    .into())
++                Ok(()) => {
++                    let key = pmk_key(psk, ssid)?;
++                    control.command(bus, sdpcm::WLC_SET_WSEC_PMK, true, &scan::wsec_pmk(&key))?;
+                 }
+-                Err(e) => return Err(e.into()),
++                Err(CmdError::Firmware(BCME_UNSUPPORTED)) => {
++                    supplicant = Some(Supplicant::new(psk, ssid, *own)?);
++                    if let Err(e) = control.set_var_u32(bus, "mfp", 0) {
++                        println!("bcm2835-sdiod: mfp: {e}");
++                    }
++                    control.set_var(bus, "wpaie", &wpa2_psk::STATION_RSN)?;
++                    println!("bcm2835-sdiod: the firmware has no supplicant, the driver does the WPA2 handshake");
++                }
++                Err(e) => return Err(format!("sup_wpa: {e}")),
+             }
+-            control.command(bus, sdpcm::WLC_SET_WSEC_PMK, true, &scan::wsec_pmk(&key))?;
+         }
+         None => {
+             control.set_u32(bus, sdpcm::WLC_SET_WSEC, 0)?;
+             control.set_u32(bus, sdpcm::WLC_SET_WPA_AUTH, 0)?;
+-            let _ = control.set_var_u32(bus, "sup_wpa", 0);
++            if control.set_var_u32(bus, "sup_wpa", 0).is_err() {
++                // No RSN element left over from a network with a passphrase.
++                let _ = control.set_var(bus, "wpaie", &[]);
++            }
+         }
+     }
++    control.host_supplicant = supplicant.is_some();
++    control.eapol.clear();
+     control.command(bus, sdpcm::WLC_SET_SSID, true, &scan::ssid_le(ssid))?;
+     println!("bcm2835-sdiod: joining {}", self::ssid(ssid));
+     Ok(JoinWatch {
++        supplicant,
+         psk: psk.is_some(),
+         link: false,
+         keyed: psk.is_none(),
+@@ -300,6 +320,8 @@ const JOIN_WITHIN: Duration = Duration::from_secs(20);
+ 
+ /// A join under way.
+ pub struct JoinWatch {
++    /// Ours, if the firmware has none.
++    pub supplicant: Option<Supplicant>,
+     psk: bool,
+     link: bool,
+     keyed: bool,
+@@ -324,11 +346,17 @@ impl JoinWatch {
+                     if self.link { "up" } else { "down" },
+                     bssid(&e.addr)
+                 );
+-                if !self.link && e.reason != 0 {
+-                    return Some(Err(format!("link down, reason {}", e.reason)));
++                if !self.link {
++                    if e.reason != 0 {
++                        return Some(Err(format!("link down, reason {}{}", e.reason, self.hint())));
++                    }
++                    self.associated = false;
++                    if let Some(s) = self.supplicant.as_mut() {
++                        s.lost();
++                    }
+                 }
+             }
+-            event::E_PSK_SUP => {
++            event::E_PSK_SUP if self.supplicant.is_none() => {
+                 if e.status == event::SUP_KEYED {
+                     self.keyed = true;
+                     println!("bcm2835-sdiod: WPA2 keys in place");
+@@ -340,7 +368,8 @@ impl JoinWatch {
+                 }
+             }
+             event::E_DEAUTH | event::E_DEAUTH_IND | event::E_DISASSOC_IND => {
+-                return Some(Err(format!("{} from the access point, reason {}", event::name(e.kind), e.reason)))
++                let name = event::name(e.kind);
++                return Some(Err(format!("{name} from the access point, reason {}{}", e.reason, self.hint())))
+             }
+             _ => return None,
+         }
+@@ -351,15 +380,36 @@ impl JoinWatch {
+         (self.link && self.keyed).then_some(Ok(()))
+     }
+ 
++    /// An access point does not say that the passphrase is wrong: it gets no
++    /// message 2 it accepts, and gives up.
++    fn hint(&self) -> &'static str {
++        match self.supplicant {
++            Some(_) if self.link || self.associated => " (wrong passphrase?)",
++            _ => "",
++        }
++    }
++
++    /// Goes on with our own handshake, if it is ours to do; Some once it
++    /// decides the join.
++    pub fn handshake(&mut self, control: &mut Control, bus: &mut Bus) -> Option<Result<(), String>> {
++        let supplicant = self.supplicant.as_mut().filter(|_| self.link || self.associated)?;
++        match supplicant.run(&mut Firmware { control, bus }) {
++            Ok(false) => None,
++            Ok(true) => Some(Ok(())),
++            Err(e) => Some(Err(e)),
++        }
++    }
++
+     /// Why the join failed, once it took too long.
+     pub fn expired(&self) -> Option<String> {
+         (Instant::now() > self.deadline).then(|| {
+             format!(
+-                "no link within {} s (link {}, keyed {}, associated {})",
++                "no link within {} s (link {}, keyed {}, associated {}){}",
+                 JOIN_WITHIN.as_secs(),
+                 self.link,
+                 self.keyed,
+-                self.associated
++                self.associated,
++                self.hint()
+             )
+         })
+     }
+diff --git a/drivers/net/bcm2835-sdiod/src/supplicant.rs b/drivers/net/bcm2835-sdiod/src/supplicant.rs
+new file mode 100644
+index 00000000..a2886551
+--- /dev/null
++++ b/drivers/net/bcm2835-sdiod/src/supplicant.rs
+@@ -0,0 +1,406 @@
++//! WPA2-PSK for firmware without a supplicant of its own, such as the one of
++//! the Pi 400 (redox-rpi #1203): the driver takes the access point's EAPOL
++//! frames out of the data path, the library `wpa2-psk` says what to answer,
++//! and the keys go to the firmware, which encrypts with them.
++//!
++//! Which path a join takes is the firmware's answer to `sup_wpa`, not the
++//! name of the board (see `station::start_join`).
++
++use std::fs::File;
++use std::io::Read;
++
++use wpa2_psk::{Action, Mac, NoRandom, Outcome, Pmk, Station, STATION_RSN};
++use zeroize::Zeroizing;
++
++use crate::bus::Bus;
++use crate::scan;
++use crate::sdpcm;
++use crate::wifi::Control;
++
++/// EtherType of EAPOL frames.
++pub const ETHERTYPE_EAPOL: [u8; 2] = [0x88, 0x8e];
++const ETH_HEADER: usize = 14;
++
++/// Random numbers that nobody can predict, or an error (redox-rpi #1204).
++const RANDOM: &str = "/scheme/rand/seeded";
++
++/// `wsec_key`, as in OpenBSD's bwfm(4) (`struct bwfm_wsec_key`).
++const KEY_SIZE: usize = 164;
++const KEY_DATA: usize = 8;
++const KEY_ALGO: usize = 112;
++const KEY_FLAGS: usize = 116;
++const KEY_IV_SET: usize = 132;
++const KEY_IV_HIGH: usize = 140;
++const KEY_IV_LOW: usize = 144;
++const KEY_ADDRESS: usize = 156;
++const ALGO_AES_CCM: u32 = 4;
++/// The key for what is not for one station alone: the group key.
++const FLAG_PRIMARY: u32 = 1 << 1;
++
++/// Room for the answer to WLC_GET_BSS_INFO. The request is as long.
++const BSS_INFO: usize = 1400;
++/// Ignored frames logged per association.
++const LOG_IGNORED: u32 = 5;
++
++/// What a join needs from the firmware and the system.
++pub trait Radio {
++    /// The address of the access point we are associated with.
++    fn access_point(&mut self) -> Result<Mac, String>;
++    /// The RSN element in its beacon.
++    fn beacon_rsn(&mut self) -> Result<Vec<u8>, String>;
++    /// The RSN element the firmware sent in the association request.
++    fn sent_rsn(&mut self) -> Result<Vec<u8>, String>;
++    /// The next EAPOL frame, with its Ethernet header.
++    fn receive(&mut self) -> Option<Vec<u8>>;
++    /// Sends an Ethernet frame; back once the firmware has it.
++    fn send(&mut self, ether: &[u8]) -> Result<(), String>;
++    /// Sets a key, given as `wsec_key` takes it.
++    fn set_key(&mut self, key: &[u8; KEY_SIZE]) -> Result<(), String>;
++    fn random(&mut self, out: &mut [u8]) -> Result<(), NoRandom>;
++}
++
++/// The handshakes of one join, and of the time after it: the access point
++/// renews its keys now and then.
++pub struct Supplicant {
++    pmk: Pmk,
++    own: Mac,
++    /// None until the association.
++    station: Option<(Mac, Station)>,
++    ignored: u32,
++}
++
++impl Supplicant {
++    pub fn new(passphrase: &[u8], ssid: &[u8], own: Mac) -> Result<Self, String> {
++        // Says nothing about the passphrase but its length.
++        let pmk = Pmk::from_passphrase(passphrase, ssid).ok_or_else(|| {
++            format!("passphrase of {} characters: needs 8 to 63, all of them printable ASCII", passphrase.len())
++        })?;
++        Ok(Supplicant { pmk, own, station: None, ignored: 0 })
++    }
++
++    /// The association is gone: the next one starts from the beginning.
++    pub fn lost(&mut self) {
++        self.station = None;
++    }
++
++    /// Takes the EAPOL frames that are there. Only while associated; frames
++    /// that came before the news of the association wait until then. True
++    /// once the keys are set, an error if the network has to be left.
++    pub fn run(&mut self, radio: &mut impl Radio) -> Result<bool, String> {
++        if self.station.is_none() {
++            let ap = radio.access_point()?;
++            let beacon = radio.beacon_rsn()?;
++            let sent = radio.sent_rsn()?;
++            self.ignored = 0;
++            self.station = Some((ap, Station::new(self.pmk.clone(), ap, self.own, &beacon, &sent)));
++        }
++        let Some((ap, station)) = self.station.as_mut() else { return Ok(false) };
++        while let Some(ether) = radio.receive() {
++            // To us, from our access point.
++            if ether.len() < ETH_HEADER || ether[..6] != self.own || ether[6..12] != *ap {
++                continue;
++            }
++            // The firmware does not say whether a frame came encrypted, so
++            // "protected" is a claim here. What it lets through is a message
++            // 1 in the clear, which only gets an answer: message 3 and a new
++            // group key need a right MIC and a new counter in any case.
++            let outcome = station.receive(&ether[ETH_HEADER..], true, &mut |out| radio.random(out));
++            match outcome {
++                Outcome::Do(actions) => {
++                    for action in actions {
++                        match action {
++                            Action::Send(eapol) => {
++                                let mut ether = Vec::with_capacity(ETH_HEADER + eapol.len());
++                                ether.extend_from_slice(ap);
++                                ether.extend_from_slice(&self.own);
++                                ether.extend_from_slice(&ETHERTYPE_EAPOL);
++                                ether.extend_from_slice(&eapol);
++                                radio.send(&ether)?;
++                            }
++                            Action::SetPairwise(key) => {
++                                radio.set_key(&wsec_key(0, key.bytes(), Some(ap), 0))?;
++                                println!("bcm2835-sdiod: WPA2 pairwise key set");
++                            }
++                            Action::SetGroup { index, key, rsc } => {
++                                radio.set_key(&wsec_key(index, key.bytes(), None, rsc))?;
++                                println!("bcm2835-sdiod: WPA2 group key {index} set");
++                            }
++                        }
++                    }
++                }
++                Outcome::Ignored(why) => {
++                    self.ignored += 1;
++                    if self.ignored <= LOG_IGNORED {
++                        println!("bcm2835-sdiod: WPA2 frame ignored: {why:?}");
++                    }
++                }
++                Outcome::Failed(why) => return Err(format!("WPA2 handshake failed: {why:?}")),
++            }
++        }
++        Ok(station.connected())
++    }
++}
++
++/// A CCMP key for the firmware. `ap`: the pairwise key with this access
++/// point; None: a group key, with `rsc` the last packet number used.
++fn wsec_key(index: u8, key: &[u8; 16], ap: Option<&Mac>, rsc: u64) -> Zeroizing<[u8; KEY_SIZE]> {
++    let mut k = Zeroizing::new([0; KEY_SIZE]);
++    let mut word = |at: usize, value: u32| k[at..at + 4].copy_from_slice(&value.to_le_bytes());
++    word(0, index.into());
++    word(4, 16);
++    word(KEY_ALGO, ALGO_AES_CCM);
++    match ap {
++        Some(_) => {}
++        None => {
++            word(KEY_FLAGS, FLAG_PRIMARY);
++            word(KEY_IV_SET, 1);
++            word(KEY_IV_HIGH, (rsc >> 16) as u32);
++            word(KEY_IV_LOW, (rsc & 0xffff) as u32);
++        }
++    }
++    k[KEY_DATA..KEY_DATA + 16].copy_from_slice(key);
++    if let Some(ap) = ap {
++        k[KEY_ADDRESS..KEY_ADDRESS + 6].copy_from_slice(ap);
++    }
++    k
++}
++
++/// The firmware of the chip as a [`Radio`].
++pub struct Firmware<'a> {
++    pub control: &'a mut Control,
++    pub bus: &'a mut Bus,
++}
++
++impl Radio for Firmware<'_> {
++    fn access_point(&mut self) -> Result<Mac, String> {
++        let reply = self
++            .control
++            .command(self.bus, sdpcm::WLC_GET_BSSID, false, &[0; 6])
++            .map_err(|e| format!("address of the access point: {e}"))?;
++        reply.get(..6).and_then(|a| a.try_into().ok()).ok_or("address of the access point: short reply".into())
++    }
++
++    fn beacon_rsn(&mut self) -> Result<Vec<u8>, String> {
++        let mut request = vec![0; BSS_INFO];
++        request[..4].copy_from_slice(&(BSS_INFO as u32).to_le_bytes());
++        let reply = self
++            .control
++            .command(self.bus, sdpcm::WLC_GET_BSS_INFO, false, &request)
++            .map_err(|e| format!("beacon of the access point: {e}"))?;
++        // The size, then the description as in a scan result.
++        reply.get(4..).and_then(scan::bss_rsn).ok_or("no RSN element in the beacon of the access point".into())
++    }
++
++    fn sent_rsn(&mut self) -> Result<Vec<u8>, String> {
++        let sent = match self.control.get_var(self.bus, "assoc_req_ies", 512) {
++            Ok(ies) => scan::rsn(&ies).map(<[u8]>::to_vec),
++            Err(e) => {
++                println!("bcm2835-sdiod: assoc_req_ies: {e}");
++                None
++            }
++        };
++        match sent {
++            Some(rsn) => {
++                if rsn != STATION_RSN {
++                    println!("bcm2835-sdiod: the firmware sent an RSN element of its own ({} bytes)", rsn.len());
++                }
++                Ok(rsn)
++            }
++            // Then the one it was given must do.
++            None => {
++                println!("bcm2835-sdiod: RSN element of the association unknown, taking the one set");
++                Ok(STATION_RSN.to_vec())
++            }
++        }
++    }
++
++    fn receive(&mut self) -> Option<Vec<u8>> {
++        self.control.eapol.pop_front()
++    }
++
++    fn send(&mut self, ether: &[u8]) -> Result<(), String> {
++        self.control.send_eapol(self.bus, ether)
++    }
++
++    fn set_key(&mut self, key: &[u8; KEY_SIZE]) -> Result<(), String> {
++        self.control.set_var(self.bus, "wsec_key", key).map_err(|e| format!("setting a WPA2 key: {e}"))
++    }
++
++    fn random(&mut self, out: &mut [u8]) -> Result<(), NoRandom> {
++        File::open(RANDOM).and_then(|mut f| f.read_exact(out)).map_err(|e| {
++            println!("bcm2835-sdiod: no WPA2 handshake without good random numbers: {RANDOM}: {e}");
++            NoRandom
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::VecDeque;
++
++    /// The handshakes recorded with another implementation, from the library.
++    const RECORDED: &str = include_str!("../../wpa2-psk/tests/handshakes.txt");
++
++    #[derive(Default)]
++    struct Fake {
++        ap: Mac,
++        rsn: Vec<u8>,
++        snonce: Option<Vec<u8>>,
++        eapol: VecDeque<Vec<u8>>,
++        /// What the driver did, in the words of the recording.
++        done: Vec<String>,
++        asked: u32,
++        key_fails: bool,
++    }
++
++    impl Radio for Fake {
++        fn access_point(&mut self) -> Result<Mac, String> {
++            self.asked += 1;
++            Ok(self.ap)
++        }
++        fn beacon_rsn(&mut self) -> Result<Vec<u8>, String> {
++            Ok(self.rsn.clone())
++        }
++        fn sent_rsn(&mut self) -> Result<Vec<u8>, String> {
++            Ok(STATION_RSN.to_vec())
++        }
++        fn receive(&mut self) -> Option<Vec<u8>> {
++            self.eapol.pop_front()
++        }
++        fn send(&mut self, ether: &[u8]) -> Result<(), String> {
++            assert_eq!(ether[..6], self.ap);
++            assert_eq!(ether[12..14], ETHERTYPE_EAPOL);
++            self.done.push(format!("send {}", hex(&ether[14..])));
++            Ok(())
++        }
++        fn set_key(&mut self, k: &[u8; KEY_SIZE]) -> Result<(), String> {
++            if self.key_fails {
++                return Err("refused".into());
++            }
++            let word = |at: usize| u32::from_le_bytes(k[at..at + 4].try_into().unwrap());
++            assert_eq!((word(4), word(KEY_ALGO)), (16, ALGO_AES_CCM));
++            let key = hex(&k[KEY_DATA..KEY_DATA + 16]);
++            if word(0) == 0 {
++                assert_eq!((word(KEY_FLAGS), word(KEY_IV_SET)), (0, 0));
++                assert_eq!(k[KEY_ADDRESS..KEY_ADDRESS + 6], self.ap);
++                self.done.push(format!("pairwise {key}"));
++            } else {
++                assert_eq!((word(KEY_FLAGS), word(KEY_IV_SET)), (FLAG_PRIMARY, 1));
++                assert_eq!(k[KEY_ADDRESS..KEY_ADDRESS + 6], [0; 6]);
++                let rsc = u64::from(word(KEY_IV_HIGH)) << 16 | u64::from(word(KEY_IV_LOW));
++                self.done.push(format!("group {} {key} {rsc}", word(0)));
++            }
++            Ok(())
++        }
++        fn random(&mut self, out: &mut [u8]) -> Result<(), NoRandom> {
++            out.copy_from_slice(self.snonce.as_ref().ok_or(NoRandom)?);
++            Ok(())
++        }
++    }
++
++    fn hex(b: &[u8]) -> String {
++        b.iter().map(|b| format!("{b:02x}")).collect()
++    }
++
++    fn unhex(s: &str) -> Vec<u8> {
++        crate::psk::unhex(s).unwrap()
++    }
++
++    /// The first recorded connection: its settings and the lines after them.
++    fn recorded() -> (Supplicant, Fake, Vec<(&'static str, &'static str)>) {
++        let mut lines = RECORDED.lines().skip_while(|l| *l != "# ap first").skip(1).take_while(|l| !l.is_empty());
++        let mut next = |key: &str| unhex(lines.next().unwrap().strip_prefix(key).unwrap().trim());
++        let (passphrase, ssid) = (next("passphrase"), next("ssid"));
++        let (ap, own) = (next("ap"), next("station"));
++        let rsn = next("rsn");
++        let s = Supplicant::new(&passphrase, &ssid, own.try_into().unwrap()).unwrap();
++        let fake = Fake { ap: ap.try_into().unwrap(), rsn, ..Fake::default() };
++        (s, fake, lines.map(|l| l.split_once(' ').unwrap()).collect())
++    }
++
++    fn ether(to: &Mac, from: &Mac, eapol: &str) -> Vec<u8> {
++        [&to[..], from, &ETHERTYPE_EAPOL, &unhex(eapol)].concat()
++    }
++
++    /// Join, two new group keys and a whole new handshake, frame by frame.
++    #[test]
++    fn recorded_connection() {
++        let (mut s, mut radio, lines) = recorded();
++        let mut want: Vec<String> = Vec::new();
++        for (kind, value) in lines {
++            match kind {
++                "snonce" => radio.snonce = Some(unhex(value)),
++                "receive" => {
++                    assert_eq!(std::mem::take(&mut radio.done), std::mem::take(&mut want));
++                    radio.eapol.push_back(ether(&s.own, &radio.ap, value));
++                    s.run(&mut radio).unwrap();
++                }
++                _ => want.push(format!("{kind} {value}")),
++            }
++        }
++        assert_eq!(radio.done, want);
++        assert_eq!(radio.asked, 1);
++        assert!(s.run(&mut radio).unwrap());
++    }
++
++    fn first(lines: &[(&str, &'static str)], kind: &str, n: usize) -> &'static str {
++        lines.iter().filter(|(k, _)| *k == kind).nth(n).unwrap().1
++    }
++
++    /// Only frames to us and from our access point count.
++    #[test]
++    fn frames_of_others() {
++        let (mut s, mut radio, lines) = recorded();
++        radio.snonce = Some(unhex(first(&lines, "snonce", 0)));
++        let m1 = first(&lines, "receive", 0);
++        let other = [2, 9, 9, 9, 9, 9];
++        radio.eapol.push_back(ether(&s.own, &other, m1));
++        radio.eapol.push_back(ether(&other, &radio.ap, m1));
++        radio.eapol.push_back(ether(&s.own, &radio.ap, "")[..13].to_vec());
++        radio.eapol.push_back(ether(&s.own, &radio.ap, ""));
++        assert_eq!(s.run(&mut radio), Ok(false));
++        assert!(radio.done.is_empty());
++    }
++
++    /// Without random numbers there is no answer; once they are there, the
++    /// repeated message 1 gets one.
++    #[test]
++    fn waits_for_random_numbers() {
++        let (mut s, mut radio, lines) = recorded();
++        let m1 = ether(&s.own, &radio.ap, first(&lines, "receive", 0));
++        radio.eapol.push_back(m1.clone());
++        assert_eq!(s.run(&mut radio), Ok(false));
++        assert!(radio.done.is_empty());
++        radio.snonce = Some(unhex(first(&lines, "snonce", 0)));
++        radio.eapol.push_back(m1);
++        assert_eq!(s.run(&mut radio), Ok(false));
++        assert_eq!(radio.done.len(), 1);
++    }
++
++    /// A key the firmware refuses ends the join; after the association is
++    /// lost, the next one asks the firmware again.
++    #[test]
++    fn refused_key_and_new_association() {
++        let (mut s, mut radio, lines) = recorded();
++        radio.snonce = Some(unhex(first(&lines, "snonce", 0)));
++        radio.key_fails = true;
++        for n in 0..2 {
++            let frame = ether(&s.own, &radio.ap, first(&lines, "receive", n));
++            radio.eapol.push_back(frame);
++        }
++        assert!(s.run(&mut radio).is_err());
++        s.lost();
++        assert_eq!(s.run(&mut radio), Ok(false));
++        assert_eq!(radio.asked, 2);
++    }
++
++    #[test]
++    fn passphrases() {
++        for bad in ["", "1234567", &"x".repeat(64), "umlaut-\u{e4}"] {
++            let e = Supplicant::new(bad.as_bytes(), b"net", [0; 6]).err().unwrap();
++            assert!(bad.is_empty() || !e.contains(bad));
++        }
++        assert!(Supplicant::new(b"12345678", b"net", [0; 6]).is_ok());
++    }
++}
+diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
+index ed5f3359..06a000e0 100644
+--- a/drivers/net/bcm2835-sdiod/src/wifi.rs
++++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
+@@ -11,11 +11,14 @@ use std::thread;
+ use std::collections::VecDeque;
+ use std::time::{Duration, Instant};
+ 
++use zeroize::{Zeroize, Zeroizing};
++
+ use crate::bus::Bus;
+ use crate::event::{self, Event};
+ use crate::chip::Chip;
+ use crate::host::{wait_until, Data};
+ use crate::sdpcm;
++use crate::supplicant::ETHERTYPE_EAPOL;
+ 
+ // Function 1 registers.
+ const SBSDIO_WATERMARK: u32 = 0x10008;
+@@ -58,6 +61,9 @@ const FIRST_READ: usize = 64;
+ /// Received Ethernet frames kept until the network stack reads them; more
+ /// are dropped.
+ const RX_QUEUE: usize = 64;
++/// EAPOL frames kept for the handshake; more are dropped, and the access
++/// point sends them again.
++const EAPOL_QUEUE: usize = 8;
+ 
+ /// Writes firmware and NVRAM and starts the ARM.
+ pub fn download(bus: &mut Bus, chip: &Chip, firmware: &[u8], nvram: &[u8]) -> Result<(), String> {
+@@ -143,6 +149,11 @@ pub struct Control {
+     events: VecDeque<Event>,
+     /// Ethernet frames received on channel 2, for the network stack.
+     pub rx: VecDeque<Vec<u8>>,
++    /// Whether this driver does the WPA2 handshake. Then EAPOL frames go to
++    /// `eapol` and not to the network stack.
++    pub host_supplicant: bool,
++    /// EAPOL frames received, with their Ethernet header.
++    pub eapol: VecDeque<Vec<u8>>,
+     /// Frames dropped because `rx` was full.
+     pub rx_dropped: usize,
+     /// Data frames (SDPCM payloads) waiting for firmware credit. netstack
+@@ -207,6 +218,8 @@ impl Control {
+             replies: Vec::new(),
+             events: VecDeque::new(),
+             rx: VecDeque::new(),
++            host_supplicant: false,
++            eapol: VecDeque::new(),
+             rx_dropped: 0,
+             tx_queue: VecDeque::new(),
+             tx_dropped: 0,
+@@ -242,10 +255,13 @@ impl Control {
+ 
+     /// Sets firmware variable `name` (WLC_SET_VAR).
+     pub fn set_var(&mut self, bus: &mut Bus, name: &str, value: &[u8]) -> Result<(), CmdError> {
+-        let mut data = name.as_bytes().to_vec();
++        // The value can be a key: wipe it here and in the reply, which
++        // repeats it. The frames are wiped where they are sent and read.
++        let mut data = Zeroizing::new(Vec::with_capacity(name.len() + 1 + value.len()));
++        data.extend_from_slice(name.as_bytes());
+         data.push(0);
+         data.extend_from_slice(value);
+-        self.command(bus, sdpcm::WLC_SET_VAR, true, &data).map(|_| ())
++        self.command(bus, sdpcm::WLC_SET_VAR, true, &data).map(|reply| drop(Zeroizing::new(reply)))
+     }
+ 
+     pub fn get_var_u32(&mut self, bus: &mut Bus, name: &str) -> Result<u32, CmdError> {
+@@ -301,7 +317,7 @@ impl Control {
+     fn send_now(&mut self, bus: &mut Bus, channel: u8, build: impl FnOnce(u8) -> Vec<u8>) -> Result<(), String> {
+         let mut frame = build(self.seq);
+         self.seq = self.seq.wrapping_add(1);
+-        if frame.len() <= F2_BLOCK as usize {
++        let sent = if frame.len() <= F2_BLOCK as usize {
+             bus.host.cmd53(2, F2_ADDR, Data::Write(&frame), None)
+         } else {
+             frame.resize(frame.len().next_multiple_of(F2_BLOCK as usize), 0);
+@@ -309,7 +325,22 @@ impl Control {
+                 return Err(format!("frame of {} bytes on channel {channel}", frame.len()));
+             }
+             bus.host.cmd53(2, F2_ADDR, Data::Write(&frame), Some(F2_BLOCK))
++        };
++        if channel == sdpcm::CHANNEL_CONTROL {
++            frame.zeroize();
+         }
++        sent
++    }
++
++    /// Sends an EAPOL frame, ahead of queued data, and returns once the
++    /// firmware has it. A key set right after it must not be used for it yet;
++    /// the firmware does not say when a frame is on the air, so give it a
++    /// moment, as bwfm(4) does.
++    pub fn send_eapol(&mut self, bus: &mut Bus, ether: &[u8]) -> Result<(), String> {
++        let payload = event::data_payload(ether);
++        self.send(bus, sdpcm::CHANNEL_DATA, |seq| sdpcm::frame(seq, sdpcm::CHANNEL_DATA, &payload))?;
++        nap(Duration::from_millis(2));
++        Ok(())
+     }
+ 
+     /// Sends an Ethernet frame on the data channel, or queues it while the
+@@ -392,10 +423,14 @@ impl Control {
+         if status & I_HMB_FRAME_IND == 0 {
+             return Ok(true);
+         }
+-        while let Some(frame) = self.read_frame(bus)? {
++        while let Some(mut frame) = self.read_frame(bus)? {
+             let parsed = sdpcm::parse(&frame)?;
+             if parsed.channel != sdpcm::CHANNEL_GLOM {
++                let control = parsed.channel == sdpcm::CHANNEL_CONTROL;
+                 self.take(parsed)?;
++                if control {
++                    frame.zeroize();
++                }
+                 continue;
+             }
+             self.max_seq = parsed.max_seq;
+@@ -444,6 +479,11 @@ impl Control {
+                     Err(e) => println!("bcm2835-sdiod: event channel: {e}"),
+                 },
+                 sdpcm::CHANNEL_DATA => match event::ether_frame(parsed.payload) {
++                    Ok(ether) if self.host_supplicant && ether.get(12..14) == Some(&ETHERTYPE_EAPOL) => {
++                        if self.eapol.len() < EAPOL_QUEUE {
++                            self.eapol.push_back(ether.to_vec());
++                        }
++                    }
+                     Ok(ether) if self.rx.len() < RX_QUEUE => self.rx.push_back(ether.to_vec()),
+                     Ok(_) => self.rx_dropped += 1,
+                     Err(e) => println!("bcm2835-sdiod: data channel: {e}"),
+@@ -456,7 +496,10 @@ impl Control {
+ 
+     /// Reads one frame from function 2, or `None` when there is none.
+     fn read_frame(&mut self, bus: &mut Bus) -> Result<Option<Vec<u8>>, String> {
+-        let mut frame = vec![0u8; FIRST_READ];
++        // Room for any frame, so that it does not move and leave a copy of
++        // its start behind.
++        let mut frame = Vec::with_capacity(4 * F2_BLOCK as usize);
++        frame.resize(FIRST_READ, 0);
+         bus.host.cmd53(2, F2_ADDR, Data::Read(&mut frame), None)?;
+         if frame[..4] == [0; 4] {
+             return Ok(None);
+-- 
+2.53.0
+
