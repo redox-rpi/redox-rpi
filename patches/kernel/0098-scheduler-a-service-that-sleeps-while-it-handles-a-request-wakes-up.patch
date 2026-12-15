@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Tue, 15 Dec 2026 17:00:00 +0000
+Subject: [PATCH] scheduler: a service that sleeps while it handles a request
+ wakes up (redox-rpi #1218)
+
+A scheme call switches directly from the caller to the service, which
+then runs in the caller's timeslice: the caller stays the scheduled
+context, the service is only the current one. When the service went to
+sleep with a wake time (nanosleep, futex or event timeout), the scheduler
+put only the wake time of the scheduled context into the run queue's
+timers. The service's own was lost, and it slept until the next request
+to it happened to switch there, or forever.
+
+Put the wake time of the current context into the timers too, also when
+the CPU switches straight back to the caller without the scheduler.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 697ce98..dc367c1 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -629,6 +629,19 @@ fn select_next_context(
+         }
+     }
+ 
++    // The context that ran may be another one: a service that its caller
++    // (prev) direct-switched to. If it went to sleep while it handles the
++    // request, its wake time belongs in the timers too.
++    if let Some(cur) = cur_context_guard.as_ref()
++        && cur.status.is_soft_blocked()
++        && let Some(wake) = cur.wake
++    {
++        contexts_data.timers.insert((
++            wake,
++            WeakContextRef(Arc::downgrade(ArcContextLockWriteGuard::rwlock(cur))),
++        ));
++    }
++
+     // A sleeper's wake time may come before the next periodic tick: let the
+     // architecture fire its timer then, so the CPU schedules it on time.
+     crate::arch::time::set_next_wakeup(contexts_data.timers.first().map(|(wake, _)| *wake));
+@@ -1194,6 +1207,21 @@ fn try_direct_switch_back(
+         return false;
+     }
+ 
++    // The scheduler does not run here, which would put the wake time of a
++    // context that goes to sleep into the timers.
++    if prev_guard.status.is_soft_blocked()
++        && let Some(wake) = prev_guard.wake
++    {
++        let mut run_queue = percpu.switch_internals.run_queue.lock();
++        run_queue.timers.insert((
++            wake,
++            WeakContextRef(Arc::downgrade(ArcContextLockWriteGuard::rwlock(
++                &prev_guard,
++            ))),
++        ));
++        crate::arch::time::set_next_wakeup(run_queue.timers.first().map(|(wake, _)| *wake));
++    }
++
+     let addr_space = next_guard
+         .addr_space()
+         .ok()
+-- 
+2.53.0
+
