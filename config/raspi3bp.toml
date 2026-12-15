@@ -29,19 +29,6 @@ diagread = "source"
 # Not by UUID: `redoxfs --uuid` opens every partition for writing while it
 # searches, including a root filesystem that is already mounted. And not as
 # /data: Redox does not follow symlinks into another scheme.
-[[files]]
-path = "/usr/lib/init.d/60_data.service"
-data = """
-[unit]
-description = "Data partition on the SD card"
-requires_weak = ["00_base.target"]
-
-[service]
-cmd = "redoxfs"
-args = ["/scheme/disk.mmc/0p1", "data"]
-type = "oneshot"
-"""
-
 # Start the development shell. Unencrypted: for the home network only.
 # Right after the network (11_): init starts one unit at a time and waits
 # for each oneshot, so as 90_ devshd waited behind audiod, the startup sound

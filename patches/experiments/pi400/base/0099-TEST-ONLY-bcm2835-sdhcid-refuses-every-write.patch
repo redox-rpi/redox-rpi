@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 16:00:00 +0000
+Subject: [PATCH] TEST ONLY: bcm2835-sdhcid refuses every write
+---
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index a84a129..1fb2fd7 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -854,6 +854,11 @@ impl Disk for SdHostCtrl {
+ 
+     // TODO: real async?
+     async fn write(&mut self, block: u64, buffer: &[u8]) -> Result<usize> {
++        // TEST BUILD: the card must not change. No write command leaves here.
++        println!("bcm2835-sdhcid: TEST BUILD, write of block {block} ({} bytes) refused", buffer.len());
++        if true {
++            return Err(Error::new(syscall::EROFS));
++        }
+         if !buffer.len().is_multiple_of(512) {
+             println!("buffer.len {} should be aligned to {}", buffer.len(), 512);
+             return Err(Error::new(EINVAL));
