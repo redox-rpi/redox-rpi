@@ -165,9 +165,10 @@ experiment adds that package and the `wlan0` section of
 - base `0242`: the Pi 400. Controller, pins and power line (`wifi_power`)
   as on the 3B+; the pull-ups are in the BCM2711's own registers. The chip
   has the CYW43455's ID `0x4345`, but revision 9: a CYW43456, which takes
-  `brcmfmac43456-sdio.*`. The build tag of this firmware names no
-  supplicant (`idsup`), and there is no second variant, so a WPA2 join
-  probably needs the handshake in the driver. `bcm2835-sdiod once` as root
+  `brcmfmac43456-sdio.*`. This firmware has no supplicant (it refuses
+  `sup_wpa`, Test 1078), and there is no second variant, so a WPA2 join
+  needs the handshake in the driver, which is not there yet.
+  `/usr/lib/drivers/bcm2835-sdiod once` as root
   scans without any settings and prints what the firmware says about
   itself: its capability list and the answer to `sup_wpa`.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,

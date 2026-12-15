@@ -7,11 +7,81 @@ The Pi 400 has the same controller, pins and power line as the 3B+, but a
 CYW43456: chip ID 0x4345 as the CYW43455, revision 9, with firmware of its
 own. The BCM2711 has its pull-up settings in other registers, and the SD
 card has a controller of its own (redox-rpi #1199).
+
+The SD clock now starts right after the controller's reset, without waiting
+for an idle controller first: on the Pi 400 the first start after power-on
+failed there.
 ---
+ drivers/net/bcm2835-sdiod/src/host.rs |  38 +++++++-
  drivers/net/bcm2835-sdiod/src/main.rs | 124 +++++++++++++++++++++-----
  drivers/rpi-firmwared/src/main.rs     |  27 +++++-
- 2 files changed, 125 insertions(+), 26 deletions(-)
+ 3 files changed, 159 insertions(+), 30 deletions(-)
 
+diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
+index 0777aba4..6ef66c60 100644
+--- a/drivers/net/bcm2835-sdiod/src/host.rs
++++ b/drivers/net/bcm2835-sdiod/src/host.rs
+@@ -35,6 +35,7 @@ const TM_BLKCNT_EN: u32 = 1 << 1;
+ 
+ const SR_DAT_INHIBIT: u32 = 1 << 1;
+ const SR_CMD_INHIBIT: u32 = 1 << 0;
++const SR_INHIBIT: u32 = SR_CMD_INHIBIT | SR_DAT_INHIBIT;
+ 
+ const C0_HCTL_DWIDTH: u32 = 1 << 1;
+ 
+@@ -134,7 +135,29 @@ impl Host {
+             return Err("controller reset did not finish");
+         }
+         self.write(CONTROL1, self.read(CONTROL1) | C1_CLK_INTLEN | C1_TOUNIT_MAX);
+-        self.set_clock(freq)?;
++        // Nothing is on its way after a reset, so start the clock without
++        // waiting for an idle controller: on the Pi 400, whose firmware never
++        // used this controller, it stayed busy here (Test 1078).
++        let after_reset = self.read(STATUS);
++        self.start_clock(freq)?;
++        if after_reset & SR_INHIBIT != 0 {
++            println!(
++                "bcm2835-sdiod: controller busy after the reset (STATUS 0x{after_reset:08x}), \
++                 with the clock on 0x{:08x}",
++                self.read(STATUS)
++            );
++        }
++        if !self.idle() {
++            self.reset_lines();
++            if !self.idle() {
++                println!(
++                    "bcm2835-sdiod: STATUS 0x{:08x} CONTROL1 0x{:08x}",
++                    self.read(STATUS),
++                    self.read(CONTROL1)
++                );
++                return Err("controller busy after its reset");
++            }
++        }
+         // Report every flag in INTERRUPT, but raise no interrupt line: this
+         // driver polls.
+         self.write(IRPT_MASK, 0xffff_ffff);
+@@ -146,11 +169,18 @@ impl Host {
+     /// The controller reports spec version 3: SD clock = base / (2 * d),
+     /// d with 10 bits.
+     pub fn set_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
+-        if !wait_until(Duration::from_millis(100), || {
+-            self.read(STATUS) & (SR_CMD_INHIBIT | SR_DAT_INHIBIT) == 0
+-        }) {
++        if !self.idle() {
+             return Err("controller busy before clock change");
+         }
++        self.start_clock(freq)
++    }
++
++    /// Waits until no command and no data transfer is on its way.
++    fn idle(&self) -> bool {
++        wait_until(Duration::from_millis(100), || self.read(STATUS) & SR_INHIBIT == 0)
++    }
++
++    fn start_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
+         self.write(CONTROL1, self.read(CONTROL1) & !C1_CLK_EN);
+         let d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
+         let divider = (d & 0xff) << 8 | (d >> 8 & 3) << 6;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
 index e0e2f0c9..d6225523 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
