@@ -180,6 +180,7 @@ Wi-Fi or compiler.
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
+| [`pi3b-test`](../patches/experiments/pi3b-test/) | P | `wifi`, `bugreport` | one command that tests a Pi 3 Model B and leaves a report file on the card; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |

@@ -1,0 +1,8 @@
+[package]
+name = "pi3b-test"
+description = "Tests a Raspberry Pi 3 Model B from inside the image and leaves one report file"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]

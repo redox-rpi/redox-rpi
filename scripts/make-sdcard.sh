@@ -86,6 +86,8 @@
 #                      64 with --card-root). Only on a --card-root card does
 #                      it grow with the card (growfs); otherwise pick the
 #                      size you want to use.
+#   --boot-file <file> also put this file on the boot partition, e.g. the
+#                      empty report file of the pi3b-test experiment
 #
 # Also writes <out>.xz (a few MiB, the data partition is mostly zeros), which
 # Raspberry Pi Imager ("Use custom") or SwiftFlash flashes directly. Or write
@@ -118,6 +120,7 @@ card_root=
 board=pi3
 keymap=
 serial=
+boot_file=
 while [ $# -gt 0 ]; do
     case "$1" in
         --tftp-dir) tftp="$2"; shift 2 ;;
@@ -133,6 +136,9 @@ while [ $# -gt 0 ]; do
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
+        --boot-file)
+            [ -f "$2" ] || { echo "--boot-file: no file $2" >&2; exit 1; }
+            boot_file="$2"; shift 2 ;;
         --serial)
             case "$2" in
                 verbose|quiet|off) serial="$2" ;;
@@ -341,6 +347,8 @@ fi
 echo "$cmdline" > "$out.cmdline"
 mcopy -i "$fat" "$out.cmdline" ::cmdline.txt
 rm -f "$out.cmdline"
+# One more file, e.g. the empty report file of the pi3b-test experiment.
+[ -z "$boot_file" ] || mcopy -i "$fat" "$boot_file" "::$(basename "$boot_file")"
 echo "Boot partition:"
 mdir -i "$fat" -/ ::
 dd if="$fat" of="$out" bs=1M seek=1 conv=notrunc status=none
