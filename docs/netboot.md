@@ -74,7 +74,10 @@ scripts/make-sdcard.sh --tftp-dir /srv/tftp --keymap de
 
 `--keymap de` writes `KEYMAP=de` into `cmdline.txt`, so the card starts
 with the German layout; lab and other internal cards use it. Without it
-the layout is US, as on release cards (#36).
+the layout is US, as on release cards (#36). The layout's own place is
+`/etc/keymap` in the image (`build-image.sh --keymap de`, #1089), but a lab
+card boots whatever image is on TFTP, also ones built without it, so lab
+cards keep `KEYMAP=` on the command line, which wins over the file.
 
 Run this once, after the first `scripts/netboot.sh`: it takes `boot.scr`,
 which holds `<server-ip>`, from the TFTP directory. Writes

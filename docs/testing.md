@@ -152,7 +152,7 @@ failed: fix it before the row. The checks:
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
-| kill-heap | #1129 | 300 children blocked in `pause()`, each ended with SIGKILL, leave at most 64 KB more kernel heap in use (`/scheme/sys/memory`); the kernel once kept each killed sleeper's memory (needs the experiment tcc) |
+| kill-heap | #1129 | four rounds of 300 children blocked in `pause()`, each ended with SIGKILL: from the end of the first round to the end of the last one the kernel heap in use (`/scheme/sys/memory`) grows by at most 200 KB; the kernel once kept each killed sleeper's memory, about 600 KB there. A lost SIGKILL (#1201) is sent again and reported (needs the experiment tcc) |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
@@ -160,6 +160,7 @@ failed: fix it before the row. The checks:
 | dns-silent | REQ-NET-7 crit. 4, #374 | with `--dead-dns` as name server: "Try again" within 10 s (full name) and 15 s (short name, local domain set); unknown name resolves to "Name does not resolve" again after it is set back |
 | launcher-sopwith | #335, REQ-GFX-2 | launcher entry `70_sopwith` names `/usr/bin/sopwith` and its icon; both exist (experiment orbital-apps) |
 | detach-heap | #1131 | 1000 threads that have ended before `pthread_detach()` leave at most 24 KB more kernel heap in use (`/scheme/sys/memory`); each once kept its thread handle and state (needs the experiment tcc) |
+| service-sleep | #1218 | `sleeptest`: a service that sleeps 1 ms in each read answers 200 reads, none later than 5 s (skipped without `sleeptest`, test experiment service-sleep) |
 | ifconfig-mac | #444, #171 | `ifconfig eth0` shows the MAC address from `netcfg`, not zeros (skipped while ifconfig prints the netmask as a prefix length: netutils 0002, #446) |
 | gamepad-console | #320 | `gamepad-test --console` prints every event `gamepad-test --send` sends; the last line holds A with X, Y and RZ set (skipped without `gamepad-test`, experiment gamepad-test, or while it reports no controllers handle or no `--console`: #455) |
 | oom-notice | #791 | `oomnotice --text`, started before the oom runs, prints `oomtest was closed: not enough memory` once per oomtest run: it waits on `/scheme/proc/oom` (skipped without `oomtest` or `oomnotice`) |
