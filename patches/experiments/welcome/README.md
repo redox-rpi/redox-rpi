@@ -5,7 +5,7 @@ on the first boot for:
 
 | Question | File it writes |
 |---|---|
-| keyboard layout (the list of `inputd --keymaps`), applied at once with `inputd -K` | `/etc/keymap` (read at boot with the `keyboard-de` experiment, #36) |
+| keyboard layout (the list of `inputd --keymaps`), applied at once with `inputd -K` | `/etc/keymap` (read at boot by the unit `05_keymap`, #36, #1089) |
 | time zone (the files under `/usr/share/zoneinfo`; skipped without them) | `/etc/localtime`, a link to the zone file (as the `timezone` experiment, #46) |
 | hostname | `/etc/hostname` (no newline: relibc's `gethostname` returns the whole file) |
 | a new root password (optional, runs `passwd root`) | `/etc/shadow` through `passwd` |
