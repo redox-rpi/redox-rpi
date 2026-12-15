@@ -31,15 +31,19 @@ layout. `inputd` had maps for `us`, `gb`, `dvorak`, `azerty`, `bepo` and
 - the layout at boot: the unit `05_keymap` runs `inputd --keymap-boot`
   before the consoles start. It takes `KEYMAP=<name>` from the kernel
   command line, else the name in `/etc/keymap`, else the layout stays
-  `us`. On a Raspberry Pi the command line is `cmdline.txt` on the card's
+  `us`. `/etc/keymap` is the system setting (#1089): `build-image.sh
+  --keymap de` puts it into internal images (the stable and visit images
+  too), `welcome` writes it, and release images have none. `KEYMAP=` on the
+  command line is the override, for recovery. On a Raspberry Pi the command line is `cmdline.txt` on the card's
   FAT partition (the firmware puts it into the devicetree's `/chosen
   bootargs`), so the layout of a card is one word in one file, with no
   login. Network boot reads `cmdline.txt` from the card too.
 - `inputd --keymap` prints the active layout; orblogin (experiment
   `orbital`, orbutils `0002`) shows it in its layout menu.
 
-Cards made by `scripts/make-sdcard.sh --keymap de` (lab, test, homenode
-and visit cards) start German: their `cmdline.txt` holds
+Cards made by `scripts/make-sdcard.sh --keymap de` (lab, test and
+homenode cards) start German whatever image they boot: their
+`cmdline.txt` holds
 
 ```text
 KEYMAP=de
@@ -59,16 +63,22 @@ inputd -K us
 ## Test in QEMU
 
 ```bash
-scripts/test-keymap.sh [image]
+scripts/test-keymap.sh [--us | --etc | --override | --card <card.img>] [image]
 ```
 
-It boots the image with `KEYMAP=de` on the command line (QEMU `-append`,
+Without an option it boots the image with `KEYMAP=de` on the command line (QEMU `-append`,
 `scripts/qemu-raspi3b.sh --append`), logs in on the console with
 QEMU's USB keyboard, types `cat > /home/root/de.txt` and the line
 `zyß@{[]}\~|#öäü€"§'<>éàô´^x` (then Ctrl-D; the last six from the dead
 keys) as the keys of a German keyboard, and checks the file and that
 `inputd --keymap` prints `de`. The characters go to `cat`, not to ion,
 which rejects `[` even in quotes. It needs no network port.
+
+The other cases (#1089): `--us` boots without `KEYMAP=` an image without
+`/etc/keymap` and expects US (`yz-@#[;':` from the same keys); `--etc`
+boots without `KEYMAP=` an image built with `--keymap de` and expects
+German from `/etc/keymap`; `--override` boots that image with `KEYMAP=us`
+and expects US from the command line.
 
 ## Results
 

@@ -1,0 +1,16 @@
+[package]
+name = "iced-demo"
+description = "A small iced app (counter and text field) drawn with the tiny-skia software renderer, as an example for iced apps on the Pi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# pop-os/iced as COSMIC uses it: the iced submodule of libcosmic at the
+# commit cosmic-files locks (pop-os/iced 229186b5). No default features: no
+# wgpu (no GPU backend on Redox yet, #664), no Wayland/X11, no tokio.
+iced = { git = "https://github.com/pop-os/libcosmic.git", rev = "430f3d48a97d8779f9c1985473912e594ccca1ae", default-features = false, features = ["tiny-skia", "web-colors", "smol", "winit"] }
+
+[features]
+# Also compile in wgpu (to check ICED_BACKEND=tiny-skia with both renderers).
+wgpu = ["iced/wgpu"]
