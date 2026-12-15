@@ -6,7 +6,7 @@
 # network), so this checks the kernel, the interrupt controller, the timer,
 # SMP and the serial console up to the login. The root filesystem runs from
 # RAM: the script puts bootloader-live.efi in place of the image's UEFI
-# bootloader, as on the Pi 400 test card (there is no EMMC2 driver yet).
+# bootloader, as with network boot on the Pi 400.
 #
 # Needs: qemu-system-aarch64 (9.0 or newer), mtools, fdtput, and
 # scripts/build-uboot.sh run first (U-Boot and the BCM2711 devicetree).
