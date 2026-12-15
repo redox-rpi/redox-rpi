@@ -181,6 +181,19 @@ commits in `config/upstream.lock`.
     wake in between was lost (hangs in `thread::park`, `pthread_cond_*`).
   - Reproduce: relibc-tests patch `0005` (`pthread/cond_stress`), 3 of 21
     runs in QEMU `-smp 4`.
+- **Futex wake lost after a fork, kernel** (kernel patch `0094`,
+  [#1196](https://github.com/redox-rpi/redox-rpi/issues/1196); upstream kernel
+  [issue 217](https://gitlab.redox-os.org/redox-os/kernel/-/issues/217)).
+  - Where: `src/syscall/futex.rs`.
+  - Broken: waiters were listed under the physical address. After a fork
+    the next write to the page moves it to another frame (copy-on-write),
+    so `FUTEX_WAKE` found nobody and the waiter slept until its timeout.
+    relibc passes no private flag; the kernel tells private from shared
+    memory by the mapping. Private futexes are listed under address space
+    and virtual address, shared ones under the physical address.
+  - Reproduce: check `futex-fork` of `scripts/regression-set.py`.
+  - Limit: a wake from another process is not found when the wait began
+    before its owner lent the page to that process.
 - **Static TLS laid out like x86_64, aarch64** (experiment `tls-variant1`,
   branch `t-tls-mutex`, [#14](https://github.com/redox-rpi/redox-rpi/issues/14); Pi test 129 passed,
   draft PR [#123](https://github.com/redox-rpi/redox-rpi/pull/123), stacked on #62).
