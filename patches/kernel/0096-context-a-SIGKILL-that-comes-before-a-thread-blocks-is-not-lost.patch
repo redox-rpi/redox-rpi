@@ -1,0 +1,126 @@
+From f0dccf3c4e0317eefecea914a8fcf920439df289 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:34:17 +0000
+Subject: [PATCH] context: a SIGKILL that comes before a thread blocks is not
+ lost
+
+A forced kill sets being_sigkilled and makes the context runnable. If the
+thread was running on another CPU, there was nothing to wake, and that CPU
+reads the flag only at a context switch. The thread then blocked in
+nanosleep (pause) or a futex wait, and nothing woke it: the process stayed,
+and its parent waited in waitpid forever.
+
+Check the flag under the lock that puts the context to sleep, as
+WaitCondition and the start of a scheme call already do: in nanosleep, in
+FUTEX_WAIT and in the two places where a scheme call blocks again. A stop
+(SIGSTOP) that comes after the kill no longer puts the thread to sleep.
+
+Not changed: a page fault that waits for a scheme's page (AwaitingMmap).
+There the kill takes effect when the scheme has answered (redox-rpi #1201).
+---
+ src/context/context.rs | 17 +++++++++++++++++
+ src/scheme/proc.rs     |  2 ++
+ src/scheme/user.rs     |  6 ++++--
+ src/syscall/futex.rs   |  4 +++-
+ src/syscall/time.rs    |  4 +++-
+ 5 files changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/src/context/context.rs b/src/context/context.rs
+index 7fe5d1b..f9a06ee 100644
+--- a/src/context/context.rs
++++ b/src/context/context.rs
+@@ -297,6 +297,23 @@ impl Context {
+         }
+     }
+ 
++    /// `block` for the current context, in a wait that a SIGKILL ends. Returns false, and does
++    /// not block, only if the SIGKILL is already here: it found the context running and had
++    /// nothing to wake, so a block now would last forever (redox-rpi #1201). The kill sets
++    /// `being_sigkilled` under the context's lock, which the caller holds. This CPU learns of it
++    /// here, so that the thread ends when its syscall returns.
++    pub fn block_unless_killed(&mut self, reason: &'static str) -> bool {
++        if self.being_sigkilled {
++            PercpuBlock::current()
++                .switch_internals
++                .being_sigkilled
++                .set(true);
++            return false;
++        }
++        self.block(reason);
++        true
++    }
++
+     pub fn hard_block(&mut self, reason: HardBlockedReason) -> bool {
+         if self.status.is_runnable() {
+             self.status = Status::HardBlocked { reason };
+diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
+index 705895b..0fe49ed 100644
+--- a/src/scheme/proc.rs
++++ b/src/scheme/proc.rs
+@@ -1296,6 +1296,8 @@ impl ContextHandle {
+ 
+                         match guard.status {
+                             Status::Dead { .. } => return Err(Error::new(EOWNERDEAD)),
++                            // Already killed: stopped now, it would never end.
++                            _ if guard.being_sigkilled => return Ok(size_of::<usize>()),
+                             // Keep AwaitingMmap, or the scheme's reply would not find the
+                             // context: the page fault stops it once the page is there.
+                             Status::HardBlocked {
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index b7822b7..ac788a9 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -320,7 +320,9 @@ impl UserInner {
+ 
+                             context::current()
+                                 .write(token.token())
+-                                .block("UserInner::call (woken up after cancelation request)");
++                                .block_unless_killed(
++                                    "UserInner::call (woken up after cancelation request)",
++                                );
+ 
+                             // We do not want to drop the lock before blocking
+                             // as if we get preempted in between we might miss a
+@@ -397,7 +399,7 @@ impl UserInner {
+                             // State will be State::Responded then.
+                             context::current()
+                                 .write(token.token())
+-                                .block("UserInner::call (spurious wakeup)");
++                                .block_unless_killed("UserInner::call (spurious wakeup)");
+                             drop(states);
+                         }
+ 
+diff --git a/src/syscall/futex.rs b/src/syscall/futex.rs
+index 10a79ba..c58ae70 100644
+--- a/src/syscall/futex.rs
++++ b/src/syscall/futex.rs
+@@ -194,7 +194,9 @@ pub fn futex(
+                     {
+                         return Err(Error::new(EINTR));
+                     }
+-                    context.block("futex");
++                    if !context.block_unless_killed("futex") {
++                        return Err(Error::new(EINTR));
++                    }
+                     // Do not return early until rollback handled
+                 }
+ 
+diff --git a/src/syscall/time.rs b/src/syscall/time.rs
+index 6904463..e683301 100644
+--- a/src/syscall/time.rs
++++ b/src/syscall/time.rs
+@@ -46,8 +46,10 @@ pub fn nanosleep(
+             return Err(Error::new(EINTR));
+         }
+         let mut context = context.upgrade();
++        if !context.block_unless_killed("nanosleep") {
++            return Err(Error::new(EINTR));
++        }
+         context.wake = Some(end);
+-        context.block("nanosleep");
+     }
+ 
+     // TODO: The previous wakeup reason was most likely signals, but is there any other possible
+-- 
+2.53.0
+
