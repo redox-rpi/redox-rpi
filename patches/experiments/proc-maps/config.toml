@@ -1,0 +1,7 @@
+# Test only (#853, RFC 0007): a program that does nothing but sleep.
+[[files]]
+path = "/usr/share/proc-maps/tiny.c"
+data = '''
+#include <unistd.h>
+int main(void) { sleep(600); return 0; }
+'''

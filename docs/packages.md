@@ -139,6 +139,32 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   comes from the first repository in that order that has it, so the flat
   line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
 
+### The release's package set
+
+The package release holds every package of the release card, and the
+packages a card installs later: the desktop and the games
+([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
+v0.10.0 the release build gives the desktop experiments with `--pkg-only`
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+packages are built, but the card has neither them nor their files. Right
+after the build, from the same build:
+
+```
+scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+```
+
+`--image` publishes the packages installed in the image and checks that
+each hash in `repo.toml` is the image's, so `pkg update` on a new card
+replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).
+`--closure` adds a package with everything it depends on. On the card:
+
+```
+pkg install rpi-desktop rpi-games
+desktop
+```
+
 ## Things to check for a port
 
 - **Crypto:** prefer pure-Rust backends (RustCrypto, rustls with a
@@ -150,5 +176,15 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
 - **mDNS:** port 5353 belongs to `mdnsd`. Announce services through
   `mdnsd`'s arguments instead of a second responder.
 - **IPv6:** needs the `ipv6` experiment (#27).
+- **GUI apps with iced: use tiny-skia, not wgpu, until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664).** Redox on
+  the Pi has no GPU backend for wgpu, so an iced app that uses wgpu
+  panics at start (`No wgpu backend feature that is implemented for the
+  target platform`). Build iced with `default-features = false` and
+  `features = ["tiny-skia", "winit", ...]`, as
+  [`tools/iced-demo`](../tools/iced-demo/README.md) and COSMIC Files do.
+  With both renderers compiled in, start the app with
+  `ICED_BACKEND=tiny-skia`: iced then skips wgpu, and the app works (the
+  default order tries wgpu first, and wgpu panics instead of failing over).
 - **Files:** write data below `/scheme/data` or `/var`. `/` is in RAM
   on network-boot and direct-boot images.

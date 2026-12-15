@@ -1,7 +1,7 @@
-From 111bbfd7bdc21dfc2f474a13a2c17ca7c02dbd42 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 10:41:02 +0100
-Subject: [PATCH 31/31] dhcpd: try again until the server answers
+Subject: [PATCH] dhcpd: try again until the server answers
 
 Without a link or a network adapter the first attempt failed and dhcpd
 exited, so a cable or adapter plugged in later left the Pi without an
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 22 insertions(+), 6 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index a215312..4c20be3 100644
+index eae55791..f29541c8 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
@@ -53,7 +53,7 @@ index a215312..4c20be3 100644
          "failed to set write timeout"
      );
  
-@@ -457,9 +463,19 @@ fn main() {
+@@ -456,9 +462,19 @@ fn main() {
          }
      }
  

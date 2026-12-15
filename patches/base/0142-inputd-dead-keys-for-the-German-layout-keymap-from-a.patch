@@ -1,8 +1,7 @@
-From b36908b609ca6a9f0c3fd2ac8ca5653797d05ad7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 14:40:32 +0000
-Subject: [PATCH] inputd: dead keys for the German layout, keymap from a
- file
+Subject: [PATCH] inputd: dead keys for the German layout, keymap from a file
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -12,13 +11,14 @@ on; with space they type themselves; with any other key they type
 themselves and then that key. inputd --keymap-file /etc/keymap sets the
 layout named in the file and does nothing if the file is missing, so a
 boot unit can read the setting (#36).
+
 ---
  drivers/inputd/src/keymap.rs | 24 +++++++++++++
  drivers/inputd/src/main.rs   | 68 ++++++++++++++++++++++++++++++++----
  2 files changed, 86 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/inputd/src/keymap.rs b/drivers/inputd/src/keymap.rs
-index b3eb5a8..17fc130 100644
+index b3eb5a85..17fc130b 100644
 --- a/drivers/inputd/src/keymap.rs
 +++ b/drivers/inputd/src/keymap.rs
 @@ -484,9 +484,23 @@ pub struct KeymapData {
@@ -70,7 +70,7 @@ index b3eb5a8..17fc130 100644
          self.kind
      }
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index df69c06..fe0d234 100644
+index 5cf1e78f..6364ad45 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -20,7 +20,7 @@ use std::os::fd::IntoRawFd;
@@ -99,7 +99,7 @@ index df69c06..fe0d234 100644
              has_new_events: false,
              bootlog_released: false,
              release_bootlog: false,
-@@ -205,6 +208,7 @@ impl<'a> InputScheme<'a> {
+@@ -210,6 +213,7 @@ impl<'a> InputScheme<'a> {
          );
  
          self.active_keymap = KeymapData::new(new_active.into());
@@ -107,7 +107,7 @@ index df69c06..fe0d234 100644
      }
  }
  
-@@ -450,6 +454,10 @@ impl SchemeSync for InputScheme<'_> {
+@@ -455,6 +459,10 @@ impl SchemeSync for InputScheme<'_> {
                  buf.len() / size_of::<Event>(),
              )
          });
@@ -118,7 +118,7 @@ index df69c06..fe0d234 100644
  
          for i in 0..events.len() {
              let mut new_active_opt = None;
-@@ -479,7 +487,31 @@ impl SchemeSync for InputScheme<'_> {
+@@ -484,7 +492,31 @@ impl SchemeSync for InputScheme<'_> {
  
                      key => {
                          let shift = self.lshift | self.rshift;
@@ -151,7 +151,7 @@ index df69c06..fe0d234 100644
                          key_event.character = ev;
                          events.to_mut()[i] = key_event.to_event();
                      }
-@@ -505,6 +537,10 @@ impl SchemeSync for InputScheme<'_> {
+@@ -510,6 +542,10 @@ impl SchemeSync for InputScheme<'_> {
              }
          }
  
@@ -162,7 +162,7 @@ index df69c06..fe0d234 100644
          let handle = self.handles.get_mut(id)?;
          assert!(matches!(handle, Handle::Producer));
  
-@@ -536,7 +572,7 @@ impl SchemeSync for InputScheme<'_> {
+@@ -541,7 +577,7 @@ impl SchemeSync for InputScheme<'_> {
              }
          }
  
@@ -171,7 +171,7 @@ index df69c06..fe0d234 100644
      }
  
      fn on_sendfd(
-@@ -718,9 +754,12 @@ fn daemon_runner(redox_daemon: daemon::SchemeDaemon) -> ! {
+@@ -723,9 +759,12 @@ fn daemon_runner(redox_daemon: daemon::SchemeDaemon) -> ! {
  }
  
  const HELP: &str = r#"
@@ -185,7 +185,7 @@ index df69c06..fe0d234 100644
     --keymaps   : list available keyboard mappings
  "#;
  
-@@ -741,13 +780,30 @@ fn main() {
+@@ -746,13 +785,30 @@ fn main() {
                      .expect("inputd: failed to activate VT");
              }
              // Activates a keymap.
@@ -219,5 +219,5 @@ index df69c06..fe0d234 100644
                  let vt: KeymapKind = arg.to_ascii_lowercase().parse().unwrap_or_else(|_| {
                      eprintln!("inputd: unrecognized keymap code (see: inputd --keymaps)");
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

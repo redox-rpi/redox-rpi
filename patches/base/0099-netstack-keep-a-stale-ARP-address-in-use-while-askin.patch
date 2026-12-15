@@ -1,4 +1,4 @@
-From 452a89b3b99e6d8e3d83f99ac91506c6106d3ee8 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Mon, 16 Nov 2026 03:46:56 +0000
 Subject: [PATCH] netstack: keep a stale ARP address in use while asking again
@@ -10,12 +10,13 @@ them when the queue was full (redox-rpi issue 140, seen in 119's long
 downloads). Now an expired entry stays in use for 10 s more while an ARP
 request asks again, like Linux's stale state. The reply renews it; an
 entry that stays unanswered is removed as before.
+
 ---
  netstack/src/link/ethernet.rs | 26 ++++++++++++++++++++++++--
  1 file changed, 24 insertions(+), 2 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index d72322ce..0f562945 100644
+index 93d9829a..101fd90b 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -53,6 +53,11 @@ impl EthernetLink {
@@ -30,7 +31,7 @@ index d72322ce..0f562945 100644
      const ARP_SILENCE_TIME: Duration = Duration::from_secs(1);
  
      pub fn new(name: &str, network_file: File) -> Self {
-@@ -270,6 +275,19 @@ impl EthernetLink {
+@@ -271,6 +276,19 @@ impl EthernetLink {
          }
      }
  
@@ -50,7 +51,7 @@ index d72322ce..0f562945 100644
      fn send_arp(&mut self, now: Instant) {
          let Some(hardware_address) = self.hardware_address else {
              return;
-@@ -346,17 +364,21 @@ impl LinkDevice for EthernetLink {
+@@ -347,17 +365,21 @@ impl LinkDevice for EthernetLink {
          match self.neighbor_cache.entry(next_hop) {
              Entry::Vacant(_) => self.handle_missing_neighbor(next_hop, packet, now),
              Entry::Occupied(e) => {
@@ -75,5 +76,5 @@ index d72322ce..0f562945 100644
              }
          }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

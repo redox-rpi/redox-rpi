@@ -1,0 +1,9 @@
+#!/usr/bin/ion
+export LAUNCHER_EXIT_LABEL=Exit
+# A notice when a program is ended because memory ran out (#791).
+oomnotice &
+launcher &
+sleep 1
+orbterm /usr/bin/desktop-welcome &!
+wait
+/usr/bin/desktop-quit

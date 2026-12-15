@@ -108,7 +108,7 @@ by on the screen before the login prompt and shows
 | Timer | ARM generic timer, works |
 | Serial | PL011 only (`arm,pl011`). The mini UART (`brcm,bcm2835-aux-uart`) is not supported → `dtoverlay=disable-bt` is required so the PL011 is on GPIO14/15 |
 | SMP | Upstream supports only PSCI with a GICv2, so **only 1 of 4 cores** runs. ✅ Fixed here: [`patches/kernel/`](../patches/kernel/) adds `spin-table` and BCM2836 IPIs, all 4 cores come up in QEMU |
-| SD card | `bcm2835-sdhcid` (in `base/drivers/storage/`) for the Arasan controller `brcm,bcm2835-sdhci`. Only started on images built with `BOARD=raspi3bp` (`condition_board`) |
+| SD card | `bcm2835-sdhcid` (in `base/drivers/storage/`) for the Arasan controller `brcm,bcm2835-sdhci`. Only started on images built with `BOARD=raspi3bp` (`condition_board`). ✅ Replaced here: [`patches/base/0027`](../patches/base/0027-Start-bcm2835-sdhostd-at-boot-instead-of-bcm2835-sdh.patch) starts our `bcm2835-sdhostd` (controller `brcm,bcm2835-sdhost`) for the card instead; `bcm2835-sdhcid` is still built but no image starts it |
 | USB / Ethernet | No DWC2 driver. Redox USB is xHCI only. No LAN9514/LAN7515/RTL8152 drivers |
 | Reset / power-off | Not available (no PSCI node on the Pi) |
 
