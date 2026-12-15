@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: main after v0.8.0 (2026-12-09), 119 experiments.
+State: v0.9.0 (2026-12-13), 125 experiments.
 
 ## Legend
 
@@ -36,15 +36,23 @@ usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
 directory under `patches/experiments/` has no row here or a row names one
 that is gone, and when a `needs` file is incomplete.
 
+**Sets that must apply together**: two experiments can each apply alone
+and still change the same lines, so their patches fail in `cook` when an
+image has both (#999, #687). The sets images are built with are listed in
+[`config/experiment-combos.conf`](../config/experiment-combos.conf), and
+`check-patches.sh` (CI) applies each set too. An experiment that adds to a
+shared list or line (a Makefile line, a file list) puts its change in a
+block of its own instead, as `quiet-boot` and `wifi` (#937) do.
+
 **Test only**: has a `test-only` file or is in
 [`config/test-experiments.conf`](../config/test-experiments.conf);
 `--release` leaves it out or refuses it.
 
-## In the release v0.8.0
+## In the release v0.9.0
 
-The ten release options (`--release v0.8.0 --experiment ...`, see
-[releases/v0.8.0-checklist.md](releases/v0.8.0-checklist.md)), in build
-order:
+The twelve release options (`--release v0.9.0 --experiment ...`, see
+[releases/v0.9.0-checklist.md](releases/v0.9.0-checklist.md)), in build
+order; v0.8.0 had the first ten:
 
 | Experiment | Type | Needs | What it adds |
 |---|---|---|---|
@@ -58,6 +66,8 @@ order:
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | – | nothing any more: part of `sound`, kept as option |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
+| [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
+| [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg |
 
 A card built with `--release-netboot` and none of these has the text
 console, Ethernet, `ssh` and `pkg`, but no display driver, desktop, sound,
@@ -74,6 +84,8 @@ Wi-Fi or compiler.
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
+| [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
+| [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
 
 ### Pi 400 and V3D
 
@@ -82,6 +94,7 @@ Wi-Fi or compiler.
 | [`pi400`](../patches/experiments/pi400/) | K B | – | first test version on the Pi 400 (BCM2711) |
 | [`pi400-mem`](../patches/experiments/pi400-mem/) | K | – | all RAM on the Pi 4 and 400 |
 | [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
+| [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
@@ -116,7 +129,7 @@ Wi-Fi or compiler.
 | [`welcome`](../patches/experiments/welcome/) | B P | – | first-boot setup |
 | [`bugreport`](../patches/experiments/bugreport/) | P | – | bug report file from inside the image (release variant) |
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
-| [`homesync`](../patches/experiments/homesync/) | P | `sshd` | backs up the home directory over SSH |
+| [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timerd` | backs up the home directory over SSH, optional daily push |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |
@@ -124,6 +137,7 @@ Wi-Fi or compiler.
 | [`prebuilt-programs`](../patches/experiments/prebuilt-programs/) | P | – | bash, nano, vim, curl and others from upstream binaries |
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
+| [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
 
 ### Packages
 
@@ -132,6 +146,7 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
@@ -145,13 +160,13 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`futex-wait-lock`](../patches/experiments/futex-wait-lock/) | K | – | no lost futex wakeups (upstream backport) |
 | [`redoxfs-truncate`](../patches/experiments/redoxfs-truncate/) | F | – | frees all blocks of a removed file |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
+| [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |
@@ -168,6 +183,7 @@ Wi-Fi or compiler.
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
+| [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
 | [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check |
 | [`sigcont-restart`](../patches/experiments/sigcont-restart/) | P | `tcc` | fix is default; only the check |
 | [`waitpid-signal`](../patches/experiments/waitpid-signal/) | P | `tcc` | fix is default; only the check |

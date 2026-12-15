@@ -1,7 +1,7 @@
-From 43b5099e53cb54c8b08e97a484e4d8d6526a8e82 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 11:11:23 +0000
-Subject: [PATCH 1/2] Collect consecutive small writes of a handle into whole
+Subject: [PATCH] Collect consecutive small writes of a handle into whole
  records (redox-rpi #16)
 
 Every write call is its own transaction, which rewrites the whole record
@@ -11,22 +11,24 @@ A file written in 4 KiB calls costs about 28 times its size on the disk.
 The scheme now keeps the consecutive writes of one handle after the first
 one in memory and writes them when a record is complete, before any other
 request, and on close.
+
 ---
  src/mount/redox/mod.rs    |  17 ++++++-
- src/mount/redox/scheme.rs | 100 +++++++++++++++++++++++++++++++++++++-
- 2 files changed, 113 insertions(+), 4 deletions(-)
+ src/mount/redox/scheme.rs | 103 ++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 115 insertions(+), 5 deletions(-)
 
 diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
-index cd1462c..20d3ee0 100644
+index 0ed4673..a4df62f 100644
 --- a/src/mount/redox/mod.rs
 +++ b/src/mount/redox/mod.rs
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,6 @@
  use redox_scheme::{
+     RequestKind, Response, SignalBehavior, Socket,
 -    scheme::{SchemeState, SchemeSync},
 +    scheme::{Op, SchemeState, SchemeSync},
-     RequestKind, Response, SignalBehavior, Socket,
  };
  use std::io;
+ use std::path::Path;
 @@ -46,6 +46,7 @@ where
                  match req.kind() {
                      RequestKind::Call(r) => r,
@@ -64,19 +66,19 @@ index cd1462c..20d3ee0 100644
          if !socket.write_response(response, SignalBehavior::Restart)? {
              break;
 diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
-index 5117390..d0a3a51 100644
+index eb2172f..d718d09 100644
 --- a/src/mount/redox/scheme.rs
 +++ b/src/mount/redox/scheme.rs
-@@ -29,7 +29,7 @@ use syscall::MunmapFlags;
+@@ -30,7 +30,7 @@ use syscall::schemev2::NewFdFlags;
  
  use redox_path::RedoxPath;
  
--use crate::{Disk, FileSystem, Node, Transaction, TreeData, TreePtr, BLOCK_SIZE};
-+use crate::{Disk, FileSystem, Node, Transaction, TreeData, TreePtr, BLOCK_SIZE, RECORD_SIZE};
+-use crate::{BLOCK_SIZE, Disk, FileSystem, Node, Transaction, TreeData, TreePtr};
++use crate::{BLOCK_SIZE, Disk, FileSystem, Node, RECORD_SIZE, Transaction, TreeData, TreePtr};
  
  use super::resource::{DirResource, Entry, FileMmapInfo, FileResource, Resource};
  
-@@ -85,6 +85,21 @@ impl<D: Disk> Handle<D> {
+@@ -86,6 +86,21 @@ impl<D: Disk> Handle<D> {
      }
  }
  
@@ -98,7 +100,7 @@ index 5117390..d0a3a51 100644
  pub struct FileScheme<'sock, D: Disk> {
      scheme_name: RedoxScheme<'sock>,
      mounted_path: String,
-@@ -98,6 +113,11 @@ pub struct FileScheme<'sock, D: Disk> {
+@@ -99,6 +114,11 @@ pub struct FileScheme<'sock, D: Disk> {
      other_scheme_fd_map: BTreeMap<u32, Fd>,
  
      proc_creds_capability: Fd,
@@ -110,7 +112,7 @@ index 5117390..d0a3a51 100644
  }
  
  impl<'sock, D: Disk> FileScheme<'sock, D> {
-@@ -124,9 +144,48 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+@@ -125,9 +145,49 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
                      0,
                  )?
              },
@@ -132,10 +134,11 @@ index 5117390..d0a3a51 100644
 +        let id = pending.id;
 +        let offset = pending.offset - data.len() as u64;
 +        let result = match Handle::get_resource_mut(self.handles.get_mut(&id)) {
-+            Ok(file) => self
-+                .fs
-+                .tx(|tx| file.write(&mut self.fmap, &data, offset, tx))
-+                .and_then(|n| if n == data.len() { Ok(()) } else { Err(Error::new(EIO)) }),
++            Ok(file) => block_on(
++                self.fs
++                    .tx(async |tx| file.write(&mut self.fmap, &data, offset, tx)),
++            )
++            .and_then(|n| if n == data.len() { Ok(()) } else { Err(Error::new(EIO)) }),
 +            Err(err) => Err(err),
 +        };
 +        if let Err(err) = result {
@@ -159,7 +162,7 @@ index 5117390..d0a3a51 100644
      /// Resolve a symbolic link of given `node`. `full_path` must be non-canonicalized path from root node.
      fn resolve_symlink<'a>(
          scheme_name: &RedoxScheme<'sock>,
-@@ -939,8 +998,37 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+@@ -964,11 +1024,40 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
          _ctx: &CallerCtx,
      ) -> Result<usize> {
          // println!("Write {}, {:X} {}", id, buf.as_ptr() as usize, buf.len());
@@ -185,8 +188,12 @@ index 5117390..d0a3a51 100644
 +        // The first write of a run goes to the disk at once, so its errors
 +        // (no write access, a directory) come back to the caller.
          let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
--        self.fs.tx(|tx| file.write(&mut self.fmap, buf, offset, tx))
-+        let written = self.fs.tx(|tx| file.write(&mut self.fmap, buf, offset, tx))?;
+-        block_on(
++        let written = block_on(
+             self.fs
+                 .tx(async |tx| file.write(&mut self.fmap, buf, offset, tx)),
+-        )
++        )?;
 +        if small && written == buf.len() {
 +            self.pending = Some(PendingWrite {
 +                id,
@@ -198,7 +205,7 @@ index 5117390..d0a3a51 100644
      }
  
      fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
-@@ -1085,6 +1173,7 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+@@ -1113,6 +1202,7 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
  
      fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
          // println!("Fsync {}", id);
@@ -206,7 +213,7 @@ index 5117390..d0a3a51 100644
          let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
          let fmaps = &mut self.fmap;
  
-@@ -1141,6 +1230,13 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+@@ -1172,6 +1262,13 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
      }
  
      fn on_close(&mut self, id: usize) {
@@ -221,5 +228,5 @@ index 5117390..d0a3a51 100644
          let Some(file) = self.handles.remove(&id) else {
              return;
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

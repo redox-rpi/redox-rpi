@@ -1,4 +1,4 @@
-From 4f2067a92958b5e95a1cce46d0f24556a0d3a969 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 08:38:20 +0000
 Subject: [PATCH] Leave out pcid, pcid-spawner and rtcd on the Raspberry Pi 3
@@ -77,7 +77,7 @@ index 6945b9ea..080b8e02 100644
  [service]
  cmd = "pcid-spawner"
 diff --git a/init/src/unit.rs b/init/src/unit.rs
-index 98053cb2..97a5dfa3 100644
+index 20506514..50e7c235 100644
 --- a/init/src/unit.rs
 +++ b/init/src/unit.rs
 @@ -125,6 +125,7 @@ pub struct UnitInfo {
@@ -96,8 +96,8 @@ index 98053cb2..97a5dfa3 100644
                  },
                  kind: UnitKind::LegacyScript { script: script.0 },
              });
-@@ -246,6 +248,15 @@ impl Unit {
-             }
+@@ -244,6 +246,15 @@ impl Unit {
+             return false;
          }
  
 +        if let Some(condition_board_not) = &self.info.condition_board_not {
@@ -113,5 +113,5 @@ index 98053cb2..97a5dfa3 100644
      }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

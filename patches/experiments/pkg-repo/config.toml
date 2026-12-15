@@ -1,9 +1,14 @@
-# pkg asks the redox-rpi repository on the build host first
-# (scripts/publish-pkg-repo.sh), then static.redox-os.org (50_redox).
-# By address: the build host's name does not resolve in QEMU.
-# @BUILD_SERVER@ is the build server's address; scripts/build-image.sh
-# fills it in from REDOX_BUILD_SERVER (scripts/lab-env.sh) and records it
-# in the manifest.
+# pkg asks the redox-rpi repository first, then static.redox-os.org
+# (50_redox). scripts/build-image.sh fills in the two placeholders:
+# - @PKG_REPO@, the /etc/pkg.d line of our repository: on a --release build
+#   the assets of the GitHub release of redox-rpi/pkg with the release's
+#   tag (flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0,
+#   #1020); on every other build the repository on the build host,
+#   http://<REDOX_BUILD_SERVER>:8080/pkg (scripts/publish-pkg-repo.sh), by
+#   address because the build host's name does not resolve in QEMU.
+# - @PKG_HOST@, the name pkg gives that repository: its host, github.com or
+#   the build server's address.
+# Both are recorded in the manifest.
 [packages]
 # Built from source, with patches/pkgutils/: pkg also reads a flat
 # repository, the assets of a GitHub release (a "flat <url>" line, #1020).
@@ -12,7 +17,7 @@ pkgutils = "source"
 [[files]]
 path = "/etc/pkg.d/40_redox-rpi"
 data = """
-http://@BUILD_SERVER@:8080/pkg
+@PKG_REPO@
 """
 
 # Replaces the hold list of pkg-hold (list pkg-repo after pkg-hold): our
@@ -22,10 +27,10 @@ http://@BUILD_SERVER@:8080/pkg
 path = "/etc/pkg/hold"
 data = """
 # Packages pkg takes only from the redox-rpi repository (patches/experiments/pkg-repo).
-base @BUILD_SERVER@
-base-initfs @BUILD_SERVER@
-bootloader @BUILD_SERVER@
-kernel @BUILD_SERVER@
-relibc @BUILD_SERVER@
-pkgutils @BUILD_SERVER@
+base @PKG_HOST@
+base-initfs @PKG_HOST@
+bootloader @PKG_HOST@
+kernel @PKG_HOST@
+relibc @PKG_HOST@
+pkgutils @PKG_HOST@
 """

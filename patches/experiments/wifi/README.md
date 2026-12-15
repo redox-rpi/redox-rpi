@@ -160,7 +160,7 @@ experiment adds that package and the `wlan0` section of
 - base `0214`: both `reload` files start the reload on the first read
   of a handle, not on open, so a tool that opens the path only to check
   it starts nothing; one `cat` gives one reload (#1004).
-- base `0215`: the Pi 3B (#1030).
+- base `0238`: the Pi 3B (#1030).
   - The board comes from the devicetree (`raspberrypi,3-model-b`). Its
     WL_REG_ON is pin 1 of the firmware GPIO expander, as on the 3B+, so
     `wifi_power` (rpi-firmwared) now also answers on board type 0x08. The
@@ -214,6 +214,11 @@ only byte counts:
   the serial log (the logger keeps reading the console; the script writes
   to the tty and reads the log). At the end it checks that neither value
   reached the log.
+- `--apply` (both ways): then `net-setup apply` on the Pi, so the Wi-Fi
+  driver and dhcpd read the settings at once and the Pi joins without a
+  reboot. The output of net-setup (it names the network) stays in a file
+  on the Pi that is removed; the script prints `net-setup apply: applied`,
+  `partly` (the Wi-Fi driver or dhcpd is not running) or `failed`.
 
 ## On the Pi
 

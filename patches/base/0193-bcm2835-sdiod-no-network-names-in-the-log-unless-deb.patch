@@ -1,8 +1,8 @@
-From f1cc4ac70bf9a4ece4111295fdcbe587ae197acd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 3 Dec 2026 21:25:50 +0000
-Subject: [PATCH 193/204] bcm2835-sdiod: no network names in the log unless
- debug is set
+Subject: [PATCH] bcm2835-sdiod: no network names in the log unless debug is
+ set
 
 The scan list printed every network's BSSID and SSID, and the join
 printed the configured network name and the access point address. A
@@ -12,6 +12,7 @@ Now the scan list shows the number of networks and each one's channel
 and signal level; the join writes <ssid>, the link lines <bssid>.
 `bcm2835-sdiod debug` (alone or with standard / fw=<name>) logs names
 and addresses as before. The own MAC address is still logged.
+
 ---
  drivers/net/bcm2835-sdiod/src/main.rs    |  9 +++--
  drivers/net/bcm2835-sdiod/src/netif.rs   |  3 +-
@@ -19,7 +20,7 @@ and addresses as before. The own MAC address is still logged.
  3 files changed, 41 insertions(+), 14 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 616e2b1..9716925 100644
+index 616e2b1d..9716925b 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -23,6 +23,11 @@
@@ -53,7 +54,7 @@ index 616e2b1..9716925 100644
              netif::serve(bus, control, mac);
          }
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index db1d951..3cb7eb3 100644
+index db1d951e..3cb7eb39 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -16,7 +16,6 @@ use syscall::{Error, Result, EINVAL, EIO};
@@ -74,7 +75,7 @@ index db1d951..3cb7eb3 100644
                      )
                  }
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index 7294718..09dcd1a 100644
+index 72947188..09dcd1a3 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -124,14 +124,18 @@ pub fn scan(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
@@ -149,5 +150,5 @@ index 7294718..09dcd1a 100644
      a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

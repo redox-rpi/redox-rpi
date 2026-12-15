@@ -1,4 +1,4 @@
-From 6432a7030f8657fd2ee6dede0449a8bdfe772c65 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 18:00:00 +0000
 Subject: [PATCH] rpi-firmwared: v3d_power, the firmware V3D power domain
@@ -14,7 +14,7 @@ switches the domain when on or off is written. Only on BCM2711 boards.
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 61268de..d544e00 100644
+index 56795fed..79115e24 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,6 +32,11 @@
@@ -93,7 +93,7 @@ index 61268de..d544e00 100644
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 70340fc..d8d59ab 100644
+index efeeaa6d..75d0bf02 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -49,6 +49,11 @@ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
@@ -108,3 +108,6 @@ index 70340fc..d8d59ab 100644
  
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
+-- 
+2.53.0
+

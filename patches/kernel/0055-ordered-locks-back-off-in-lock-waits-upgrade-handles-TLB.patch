@@ -16,14 +16,14 @@ needs no readers never gets its compare-and-swap through.
 - RwLockUpgradableGuard::upgrade waited inside spin without handling TLB
   shootdowns, as write_arc did; it now loops on try_upgrade like the rest.
 ---
- src/sync/ordered.rs | 65 +++++++++++++++++++++++++++++++++++++++------
- 1 file changed, 57 insertions(+), 8 deletions(-)
+ src/sync/ordered.rs | 59 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 53 insertions(+), 6 deletions(-)
 
 diff --git a/src/sync/ordered.rs b/src/sync/ordered.rs
-index 62a7f2b2..6edbc12c 100644
+index ee70c67f..a8d11dfd 100644
 --- a/src/sync/ordered.rs
 +++ b/src/sync/ordered.rs
-@@ -230,13 +230,14 @@ impl<L: Level, T> Mutex<L, T> {
+@@ -232,13 +232,14 @@ impl<L: Level, T> Mutex<L, T> {
              #[cfg(feature = "busy_panic")]
              let mut i = DEADLOCK_SPIN_CAP;
              let my_percpu = PercpuBlock::current();
@@ -39,7 +39,7 @@ index 62a7f2b2..6edbc12c 100644
                          #[cfg(feature = "busy_panic")]
                          {
                              i -= 1;
-@@ -376,12 +377,13 @@ impl<L: Level, T> RwLock<L, T> {
+@@ -379,12 +380,13 @@ impl<L: Level, T> RwLock<L, T> {
              #[cfg(feature = "busy_panic")]
              let mut i = DEADLOCK_SPIN_CAP;
              let my_percpu = PercpuBlock::current();
@@ -54,7 +54,7 @@ index 62a7f2b2..6edbc12c 100644
                          #[cfg(feature = "busy_panic")]
                          {
                              i -= 1;
-@@ -416,12 +418,13 @@ impl<L: Level, T> RwLock<L, T> {
+@@ -419,12 +421,13 @@ impl<L: Level, T> RwLock<L, T> {
              #[cfg(feature = "busy_panic")]
              let mut i = DEADLOCK_SPIN_CAP;
              let my_percpu = PercpuBlock::current();
@@ -69,7 +69,7 @@ index 62a7f2b2..6edbc12c 100644
                          #[cfg(feature = "busy_panic")]
                          {
                              i -= 1;
-@@ -447,12 +450,13 @@ impl<L: Level, T> RwLock<L, T> {
+@@ -450,12 +453,13 @@ impl<L: Level, T> RwLock<L, T> {
              #[cfg(feature = "busy_panic")]
              let mut i = DEADLOCK_SPIN_CAP;
              let my_percpu = PercpuBlock::current();
@@ -84,52 +84,24 @@ index 62a7f2b2..6edbc12c 100644
                          #[cfg(feature = "busy_panic")]
                          {
                              i -= 1;
-@@ -503,12 +507,13 @@ impl<L: Level, T> RwLock<L, T> {
-             #[cfg(feature = "busy_panic")]
-             let mut i = DEADLOCK_SPIN_CAP;
-             let my_percpu = PercpuBlock::current();
-+            let mut backoff = Backoff::new();
-             loop {
-                 match self.inner.try_write() {
-                     Some(inner) => break inner,
-                     None => {
-                         my_percpu.maybe_handle_tlb_shootdown();
--                        core::hint::spin_loop();
-+                        backoff.spin();
-                         #[cfg(feature = "busy_panic")]
-                         {
-                             i -= 1;
-@@ -533,12 +538,13 @@ impl<L: Level, T> RwLock<L, T> {
-             #[cfg(feature = "busy_panic")]
-             let mut i = DEADLOCK_SPIN_CAP;
-             let my_percpu = PercpuBlock::current();
-+            let mut backoff = Backoff::new();
-             loop {
-                 match self.inner.try_upgradeable_read() {
-                     Some(inner) => break inner,
-                     None => {
-                         my_percpu.maybe_handle_tlb_shootdown();
--                        core::hint::spin_loop();
-+                        backoff.spin();
-                         #[cfg(feature = "busy_panic")]
-                         {
-                             i -= 1;
-@@ -560,12 +566,13 @@ impl<L: Level, T> RwLock<L, T> {
-         // acknowledgement, so handle shootdowns while waiting, like the
-         // other lock loops in this file (issue #207).
+@@ -500,6 +504,7 @@ impl<L: Level, T> RwLock<L, T> {
+         #[cfg(feature = "busy_panic")]
+         let mut i = DEADLOCK_SPIN_CAP;
          let my_percpu = PercpuBlock::current();
-+            let mut backoff = Backoff::new();
-         let guard = loop {
++        let mut backoff = Backoff::new();
+         loop {
              match self.inner.try_write() {
-                 Some(guard) => break guard,
+                 Some(guard) => {
+@@ -510,7 +515,7 @@ impl<L: Level, T> RwLock<L, T> {
+                 }
                  None => {
                      my_percpu.maybe_handle_tlb_shootdown();
 -                    core::hint::spin_loop();
 +                    backoff.spin();
-                 }
-             }
-         };
-@@ -664,8 +671,23 @@ impl<'a, L: Level, T> RwLockUpgradableGuard<'a, L, T> {
+                     #[cfg(feature = "busy_panic")]
+                     {
+                         i -= 1;
+@@ -615,8 +620,23 @@ impl<'a, L: Level, T> RwLockUpgradableGuard<'a, L, T> {
  
      /// Upgrade to RW lock
      pub fn upgrade(self) -> RwLockWriteGuard<'a, L, T> {
@@ -154,7 +126,7 @@ index 62a7f2b2..6edbc12c 100644
              lock_token: self.lock_token,
          }
      }
-@@ -758,3 +780,30 @@ impl<L: Level, T> Drop for ArcRwLockWriteGuard<L, T> {
+@@ -711,3 +731,30 @@ impl<L: Level, T> Drop for ArcRwLockWriteGuard<L, T> {
  /// This function can only be called if no lock is held by the calling thread/task
  #[inline]
  pub fn check_no_locks(_: LockToken<'_, L0>) {}
@@ -186,5 +158,5 @@ index 62a7f2b2..6edbc12c 100644
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

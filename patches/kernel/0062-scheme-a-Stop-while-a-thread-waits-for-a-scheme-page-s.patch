@@ -18,10 +18,10 @@ Unstop clears the flag, and SIGKILL ends the stop as before
  3 files changed, 25 insertions(+), 1 deletion(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index 28555062..aad81b8f 100644
+index d532d5f4..3a14a57a 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
-@@ -169,6 +169,9 @@ pub struct Context {
+@@ -170,6 +170,9 @@ pub struct Context {
      /// reads Dead, not ForceKilled.
      pub exiting_itself: bool,
      pub fmap_ret: Option<Frame>,
@@ -31,7 +31,7 @@ index 28555062..aad81b8f 100644
      /// Priority
      pub prio: usize,
      /// Virtual Run Time
-@@ -255,6 +258,7 @@ impl Context {
+@@ -257,6 +260,7 @@ impl Context {
              is_active: false,
              queue_key: None,
              being_sigkilled: false,
@@ -40,12 +40,12 @@ index 28555062..aad81b8f 100644
              owner_proc_id,
  
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 86dc9c9c..71789efc 100644
+index c3f9bfdc..43ac256b 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -2871,6 +2871,20 @@ fn correct_inner<'l>(
+@@ -2938,6 +2938,20 @@ impl<'a> PageFaultCtx<'a> {
  
-             super::switch(&mut token);
+             super::switch(token);
  
 +            // A Stop that came while we waited (see stop_pending): stop now, before the
 +            // return to user space. Unstop or a SIGKILL ends it.
@@ -58,17 +58,17 @@ index 86dc9c9c..71789efc 100644
 +                }
 +                context.hard_block(HardBlockedReason::Stopped);
 +                drop(context);
-+                super::switch(&mut token);
++                super::switch(token);
 +            }
 +
              let frame = context_lock
                  .write(token.token())
                  .fmap_ret
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index bc1343bb..1b817110 100644
+index 2803f94d..179a9714 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -1266,9 +1266,14 @@ impl ContextHandle {
+@@ -1273,9 +1273,14 @@ impl ContextHandle {
  
                          match guard.status {
                              Status::Dead { .. } => return Err(Error::new(EOWNERDEAD)),
@@ -84,7 +84,7 @@ index bc1343bb..1b817110 100644
                              _ => (),
                          }
                          guard.status = Status::HardBlocked {
-@@ -1279,6 +1284,7 @@ impl ContextHandle {
+@@ -1286,6 +1291,7 @@ impl ContextHandle {
                      }
                      ContextVerb::Unstop => {
                          let mut guard = context.write(token.token());
@@ -93,5 +93,5 @@ index bc1343bb..1b817110 100644
                          if let Status::HardBlocked {
                              reason: HardBlockedReason::Stopped,
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -10,7 +10,10 @@ Send the build agent a request that names:
 
 - the **branch or commit** to build (a branch is pinned to its commit when
   the build starts);
-- the **experiments**, in order (`--experiment <name>` ...);
+- the **experiments**, in order (`--experiment <name>` ...); the release
+  set is the line "The release set" in
+  [config/experiment-combos.conf](../config/experiment-combos.conf), and a
+  change to it changes that line too;
 - the **image type**: SD card (`--sdcard`), network boot, or Zero 2 W
   network boot (`--zero2w`);
 - the **test to run** on the Pi: what to check and what counts as a pass.
@@ -117,6 +120,10 @@ maintainer decision 2026-11-10; Pi 3B+ row 205, Zero 2 W row 415 with
   with the kernel) and the `initramfs` (initfs plus the image's RedoxFS
   partition); partition 2 is the data partition. The whole system runs from
   RAM, as with network boot, so the filesystem is at most 256 MiB.
+- Keyboard layout: release cards are US, so `make-sdcard.sh` runs without
+  `--keymap` and `cmdline.txt` has no `KEYMAP=` (maintainer decision
+  2026-12-12, #36). Internal cards (lab, test, homenode, visit) pass
+  `--keymap de`.
 - The card's banner and release files say `direct` (`scripts/fw-direct-boot.sh`);
   the build ID is the release-netboot build's.
 - The `--sdcard` build and the U-Boot card (`make-sdcard.sh --local`) stay
@@ -262,19 +269,24 @@ agent's session.
    install steps, and "Built from" with the build ID, experiments and
    checksum. "What is new" may link the closed issues of the release's
    [milestone](https://github.com/redox-rpi/redox-rpi/milestones).
-5. **GitHub release** `v<version>` with the notes as its text and three
+5. **Package release:** the packages of the release build, published as
+   in [packages.md](packages.md#the-releases-package-set) (`--image` for
+   the card, `--closure` for the desktop and games) and uploaded as the
+   assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` last.
+   Note the `repo.toml` hash in the checklist.
+6. **GitHub release** `v<version>` with the notes as its text and three
    files from the release build: `redox-rpi-v<version>-pi3bplus.img.xz`,
    `redox-rpi-v<version>-pi3bplus.img.manifest.toml` and `SHA256SUMS`.
-6. **One boot on the Pi** of the release image (the netboot image of the
+7. **One boot on the Pi** of the release image (the netboot image of the
    same build), queued for the Pi test agent. If it fails, the release
    notes and the GitHub release get a warning, and the fix goes into the
    next release.
-7. **Close the milestone** `v<version>`; issues still open in it move to
+8. **Close the milestone** `v<version>`; issues still open in it move to
    the next milestone. The release issue is closed with the release link.
-8. The `release-v<version>` branch (checklist, candidate notes, release
+9. The `release-v<version>` branch (checklist, candidate notes, release
    notes) reaches `main` by a docs pull request. The README, `ROADMAP.md`
    and the profile README name the new release.
-9. **Experiments overview:** [experiments.md](experiments.md) gets the
+10. **Experiments overview:** [experiments.md](experiments.md) gets the
    release's experiments (section "In the release"), new experiments, and
    those that became default patches, and its "State" line names the
    release.

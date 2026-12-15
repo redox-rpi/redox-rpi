@@ -21,6 +21,13 @@
 # one line per patch set and a Markdown summary to $GITHUB_STEP_SUMMARY when
 # that is set.
 #
+# Sets of experiments that must also apply together are listed in
+# config/experiment-combos.conf, one set per line in build order (#999,
+# #687): two experiments that each apply alone can still change the same
+# lines. A set is checked on each component where at least two of its
+# experiments have patches, and reported like an experiment, named
+# `a+b+c`. A set with a parked experiment counts as parked.
+#
 # Experiments that are knowingly broken are listed in
 # patches/experiments/parked.txt, one per line: the name, then the reason.
 # They never fail the check.
@@ -32,6 +39,12 @@
 # warning: it is not the pull request's doing.
 
 set -euo pipefail
+
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 work="$ROOT/build/check-patches"
@@ -62,6 +75,21 @@ netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
 # (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.
 needs() {
     sed 's/#.*//' "$1/patches/experiments/$2/needs" 2>/dev/null || true
+}
+
+# The sets of experiments that must apply together, one per line, always
+# from this tree, so --base checks them on the base too.
+combos() {
+    sed 's/#.*//' "$ROOT/config/experiment-combos.conf" 2>/dev/null | grep -v '^[[:space:]]*$' || true
+}
+
+# The reason a patch set is parked: of the experiment, or of the first
+# parked experiment of a set `a+b`. Empty if none is parked.
+parked_reason() {
+    local e
+    for e in ${1//+/ }; do
+        [ -z "${parked[$e]:-}" ] || { echo "$e: ${parked[$e]}"; return; }
+    done
 }
 
 shopt -s nullglob
@@ -97,7 +125,10 @@ source_dir() {
     if [ ! -e "$src/.fetched" ]; then
         rm -rf "$src"
         git init -q "$src"
-        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}"
+        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}" || {
+            echo "fetching $name ${rev:-HEAD} from $url failed or stalled (#1079)" >&2
+            exit 1
+        }
         git -C "$src" checkout -q FETCH_HEAD
         touch "$src/.fetched"
         echo .fetched >> "$src/.git/info/exclude"
@@ -156,6 +187,25 @@ check_tree() {
                 echo "$name $exp fail $short $bad" >> "$out"
             fi
         done
+
+        # Sets that must apply together, where two or more of the set
+        # change this component.
+        while read -r combo; do
+            files=()
+            local touching=0
+            for exp in $combo; do
+                patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
+                [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
+                files+=("${patches[@]}")
+            done
+            [ "$touching" -ge 2 ] || continue
+            git -C "$src" read-tree --reset -u "$base_tree"
+            if bad="$(apply "${files[@]}")"; then
+                echo "$name ${combo// /+} ok $short -" >> "$out"
+            else
+                echo "$name ${combo// /+} fail $short $bad" >> "$out"
+            fi
+        done < <(combos)
     done <<< "$repos"
 }
 
@@ -203,9 +253,10 @@ while read -r name exp status rev info; do
             echo "note  experiment $exp applies on $name but is in parked.txt"
         continue
     fi
-    if [ -n "${parked[$exp]:-}" ]; then
-        echo "park  $name@$rev: experiment $exp, first failing: $info (parked: ${parked[$exp]})"
-        summary+=("| $name | \`$rev\` | experiment \`$exp\` | fails at \`$info\` (parked: ${parked[$exp]}) |")
+    why_parked="$(parked_reason "$exp")"
+    if [ -n "$why_parked" ]; then
+        echo "park  $name@$rev: experiment $exp, first failing: $info (parked: $why_parked)"
+        summary+=("| $name | \`$rev\` | experiment \`$exp\` | fails at \`$info\` (parked: $why_parked) |")
         continue
     fi
     broken+=("- \`$exp\` on $name \`$rev\`: fails at \`$info\`")

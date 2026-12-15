@@ -232,8 +232,8 @@ examples and what to watch out for: [time.md](time.md#timers-running-commands-at
 
 `mqtt-pub` and `mqtt-sub` send and receive MQTT messages, and
 `ha-bridge` shows the Pi's temperature, clock, memory and uptime in Home
-Assistant ([#49](https://github.com/redox-rpi/redox-rpi/issues/49), planned
-for v0.8.0, not in the stable image yet). How to set them up:
+Assistant (branch `mqtt`, not on the release card; its state is in
+[#49](https://github.com/redox-rpi/redox-rpi/issues/49)). How to set them up:
 [smarthome.md](smarthome.md).
 
 ## Installing programs (`pkg`)
