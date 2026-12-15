@@ -1,6 +1,6 @@
-From f0dccf3c4e0317eefecea914a8fcf920439df289 Mon Sep 17 00:00:00 2001
+From f6c606e50f1eb928e799745bcf2adceb04dbdf2d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 12:34:17 +0000
+Date: Tue, 15 Dec 2026 12:55:59 +0000
 Subject: [PATCH] context: a SIGKILL that comes before a thread blocks is not
  lost
 
@@ -15,35 +15,46 @@ WaitCondition and the start of a scheme call already do: in nanosleep, in
 FUTEX_WAIT and in the two places where a scheme call blocks again. A stop
 (SIGSTOP) that comes after the kill no longer puts the thread to sleep.
 
+A scheme call of a killed thread already returned EINTR at once, but did
+not tell the CPU either: the program ran on with the error, often into an
+abort ("UNHANDLED EXCEPTION") instead of ending by SIGKILL.
+
 Not changed: a page fault that waits for a scheme's page (AwaitingMmap).
 There the kill takes effect when the scheme has answered (redox-rpi #1201).
 ---
- src/context/context.rs | 17 +++++++++++++++++
+ src/context/context.rs | 24 ++++++++++++++++++++++++
  src/scheme/proc.rs     |  2 ++
- src/scheme/user.rs     |  6 ++++--
+ src/scheme/user.rs     |  8 +++++---
  src/syscall/futex.rs   |  4 +++-
  src/syscall/time.rs    |  4 +++-
- 5 files changed, 29 insertions(+), 4 deletions(-)
+ 5 files changed, 37 insertions(+), 5 deletions(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index 7fe5d1b..f9a06ee 100644
+index 7fe5d1b..4ad0bc0 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
-@@ -297,6 +297,23 @@ impl Context {
+@@ -297,6 +297,30 @@ impl Context {
          }
      }
  
-+    /// `block` for the current context, in a wait that a SIGKILL ends. Returns false, and does
-+    /// not block, only if the SIGKILL is already here: it found the context running and had
-+    /// nothing to wake, so a block now would last forever (redox-rpi #1201). The kill sets
-+    /// `being_sigkilled` under the context's lock, which the caller holds. This CPU learns of it
-+    /// here, so that the thread ends when its syscall returns.
-+    pub fn block_unless_killed(&mut self, reason: &'static str) -> bool {
++    /// For the current context: true if a SIGKILL came while it ran. The kill had nothing to wake
++    /// then, and this CPU reads `being_sigkilled` only at a context switch. Tell it here, so that
++    /// the thread ends when its syscall returns, before any more code of the program runs.
++    pub fn check_killed(&self) -> bool {
 +        if self.being_sigkilled {
 +            PercpuBlock::current()
 +                .switch_internals
 +                .being_sigkilled
 +                .set(true);
++        }
++        self.being_sigkilled
++    }
++
++    /// `block` for the current context, in a wait that a SIGKILL ends. Returns false, and does
++    /// not block, only if the SIGKILL is already here: nothing would end the block (redox-rpi
++    /// #1201). The kill sets `being_sigkilled` under the context's lock, which the caller holds.
++    pub fn block_unless_killed(&mut self, reason: &'static str) -> bool {
++        if self.check_killed() {
 +            return false;
 +        }
 +        self.block(reason);
@@ -67,9 +78,18 @@ index 705895b..0fe49ed 100644
                              // context: the page fault stops it once the page is there.
                              Status::HardBlocked {
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index b7822b7..ac788a9 100644
+index b7822b7..54a39a3 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
+@@ -244,7 +244,7 @@ impl UserInner {
+                 // Munmap is left out: an exiting thread unmaps scheme memory
+                 // while it tears down its address space, and that must reach
+                 // the scheme.
+-                if context.being_sigkilled && sqe.opcode != Opcode::Munmap as u8 {
++                if sqe.opcode != Opcode::Munmap as u8 && context.check_killed() {
+                     return Err(Error::new(EINTR));
+                 }
+                 context.block("UserInner::call");
 @@ -320,7 +320,9 @@ impl UserInner {
  
                              context::current()
