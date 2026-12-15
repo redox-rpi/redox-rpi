@@ -1,4 +1,4 @@
-From 8b51265374e92a3517e08c4e29657e209b807ca2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Mon, 23 Nov 2026 14:08:11 +0000
 Subject: [PATCH] dhcpd: run DHCP only on the interfaces /etc/net/config.toml
@@ -9,6 +9,7 @@ there, "off" or no section starts nothing; boards limits a section to
 some boards (init BOARD names). No file, or no interface with DHCP: dhcpd
 exits at once, silently. Keys for a fixed address and IPv6 are accepted
 for later; unknown keys give one error line (redox-rpi #622).
+
 ---
  Cargo.lock        |   4 ++
  dhcpd/Cargo.toml  |   2 +
@@ -16,10 +17,10 @@ for later; unknown keys give one error line (redox-rpi #622).
  3 files changed, 119 insertions(+), 3 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index ef62d55..c91c910 100644
+index cab0439b..e717009f 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -679,6 +679,10 @@ dependencies = [
+@@ -594,6 +594,10 @@ dependencies = [
  [[package]]
  name = "dhcpd"
  version = "0.0.0"
@@ -31,7 +32,7 @@ index ef62d55..c91c910 100644
  [[package]]
  name = "digest"
 diff --git a/dhcpd/Cargo.toml b/dhcpd/Cargo.toml
-index c96d80a..05b9a8c 100644
+index c96d80a7..05b9a8cc 100644
 --- a/dhcpd/Cargo.toml
 +++ b/dhcpd/Cargo.toml
 @@ -5,6 +5,8 @@ edition = "2024"
@@ -44,7 +45,7 @@ index c96d80a..05b9a8c 100644
  [lints]
  workspace = true
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 25b2058..b66022f 100644
+index 25b20585..b66022f6 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -1,4 +1,4 @@
@@ -206,5 +207,5 @@ index 25b2058..b66022f 100644
  
      fn reply(op: u8, tid: u32, mac: [u8; 6], options: &[u8]) -> Vec<u8> {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

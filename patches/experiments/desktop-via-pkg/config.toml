@@ -1,0 +1,8 @@
+# The desktop and the games are packages on this card, not part of it
+# (#1134): the login text says how to get them.
+[[files]]
+path = "/etc/motd"
+data = """
+Desktop and games: `pkg install rpi-desktop rpi-games`, then type `desktop`.
+
+"""

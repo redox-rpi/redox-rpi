@@ -14,6 +14,11 @@
 //!                     fade, from left to right; about 1.8 s
 //! tone check          the audiohw contract: a short write fails with
 //!                     EINVAL, a full ring answers EWOULDBLOCK
+//! tone wait path [seconds]
+//!                     waits until the path exists, at most `seconds`
+//!                     (default 30); exit 1 on timeout. For the startup
+//!                     sound: a `sleep` loop would start the 10 MB uutils
+//!                     binary every second (#757).
 //! ```
 //!
 //! The sound fades in and out over 10 ms against clicks. Default: 1000 Hz,
@@ -26,7 +31,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::FromRawFd;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: tone [sweep|chime] [-f hz] [-s seconds] [-a amplitude] [-c both|left|right] [-o file] | check";
+const USAGE: &str = "usage: tone [sweep|chime] [-f hz] [-s seconds] [-a amplitude] [-c both|left|right] [-o file] | check | wait path [seconds]";
 const RATE: f64 = 44_100.0;
 const CHUNK: usize = 2048;
 const O_NONBLOCK: i32 = 0x0004_0000;
@@ -174,10 +179,31 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
+/// `tone wait path [seconds]`: polls every 100 ms until `path` exists.
+fn wait(args: &[String]) -> Result<(), String> {
+    let (path, seconds) = match args {
+        [path] => (path, 30.0),
+        [path, seconds] => (path, seconds.parse::<f64>().map_err(|_| format!("wait: not a number: {seconds}"))?),
+        _ => return Err(USAGE.to_string()),
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds.max(0.0));
+    loop {
+        if std::path::Path::new(path).exists() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= end {
+            return Err(format!("wait: no {path} after {seconds} s"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = if args.first().map(String::as_str) == Some("check") {
         check()
+    } else if args.first().map(String::as_str) == Some("wait") {
+        wait(&args[1..])
     } else {
         parse(&args).and_then(|o| {
             let result = match &o.output {

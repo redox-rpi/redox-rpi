@@ -1,8 +1,8 @@
-From ebac18dd087598be4b379c5fc31711be394a962d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 13:09:55 +0100
-Subject: [PATCH 12/16] bcm2835-sdhcid: recover from failed transfers, correct
- SD clock
+Subject: [PATCH] bcm2835-sdhcid: recover from failed transfers, correct SD
+ clock
 
 On a real Raspberry Pi 3B+, reads from the SD card failed after a while:
 one 'Timeout waiting for ready to read', then SR_DAT_INHIBIT TIMEOUT for
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 63 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
-index ec0217f..f84d571 100644
+index b020164d..097c9af4 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 @@ -124,6 +124,16 @@ const SCR_SUPP_SET_BLKCNT: u32 = 0x0200_0000;
@@ -49,7 +49,7 @@ index ec0217f..f84d571 100644
          let mut x: u32 = c - 1;
          let mut s: u32 = 32;
  
-@@ -642,9 +652,9 @@ impl SdHostCtrl {
+@@ -641,9 +651,9 @@ impl SdHostCtrl {
              let regs = self.regs.get_mut().unwrap();
              regs.blksizecnt.write((num) << 16 | 512);
              if num == 1 {
@@ -61,7 +61,7 @@ index ec0217f..f84d571 100644
              }
          } else {
              let regs = self.regs.get_mut().unwrap();
-@@ -654,7 +664,7 @@ impl SdHostCtrl {
+@@ -653,7 +663,7 @@ impl SdHostCtrl {
          let mut cnt = 0;
          while cnt < num {
              if (self.scr[0] & SCR_SUPP_CCS) == 0 {
@@ -69,8 +69,8 @@ index ec0217f..f84d571 100644
 +                self.sd_cmd(CMD_READ_SINGLE, (lba + cnt) * 512)?;
              }
  
-             if let Err(_) = self.sd_int(INT_READ_RDY) {
-@@ -672,7 +682,7 @@ impl SdHostCtrl {
+             if self.sd_int(INT_READ_RDY).is_err() {
+@@ -671,7 +681,7 @@ impl SdHostCtrl {
  
          if num > 1 && (self.scr[0] & SCR_SUPP_SET_BLKCNT) == 0 && (self.scr[0] & SCR_SUPP_CCS) != 0
          {
@@ -99,7 +99,7 @@ index ec0217f..f84d571 100644
 +                self.sd_cmd(CMD_WRITE_SINGLE, (lba + cnt) * 512)?;
              }
  
-             if let Err(_) = self.sd_int(INT_WRITE_RDY) {
+             if self.sd_int(INT_WRITE_RDY).is_err() {
 @@ -732,10 +742,30 @@ impl SdHostCtrl {
  
          if num > 1 && (self.scr[0] & SCR_SUPP_SET_BLKCNT) == 0 && (self.scr[0] & SCR_SUPP_CCS) != 0

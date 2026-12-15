@@ -1,0 +1,16 @@
+# vc4d next to rpi-fbd (#967): only the vc4d binary and vc4shot (its
+# screenshot tool, for checks), from the same pinned
+# commit of redox-rpi/vc4d (GPL-2.0-only) as package ddc; no vc4d source
+# in redox-rpi. Its start file (config.toml) sets VC4D_OPT_IN=1, so it
+# runs only when DISPLAY_DRIVER=vc4d is set at boot. Experiment vc4d has
+# its own recipe at the same path (all binaries) and does not go together
+# with rpi-fb.
+[source]
+git = "https://github.com/redox-rpi/vc4d.git"
+rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
+
+[build]
+template = "custom"
+script = """
+cookbook_cargo --bin vc4d --bin vc4shot
+"""

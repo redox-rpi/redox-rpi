@@ -1,10 +1,15 @@
 # Experiment desktop (#805): Orbital from source, pinned to the commit of
 # the upstream package, so that it ends with its session (0001,
-# ORBITAL_EXIT_WITH_SESSION) and "Quit desktop" can bring the console back.
+# ORBITAL_EXIT_WITH_SESSION) and "Exit" can bring the console back, and
+# so that it switches to the VT it really got and writes the number for
+# `desktop` (0002, ORBITAL_VT_FILE, Tests 855, 861).
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
 rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
-patches = ["0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch"]
+patches = [
+    "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
+    "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
+]
 
 [build]
 template = "cargo"

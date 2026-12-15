@@ -11,9 +11,13 @@
 //!
 //! Two modes: `process` sends the signals with kill() from a child
 //! process, `thread` with pthread_kill() from another thread. They take
-//! different paths in the signal entry. Without an argument both run.
+//! different paths in the signal entry. A third mode, `sender`, checks
+//! si_pid of one signal from another thread and one from a child process.
+//! Without an argument these three run. `segv` (only when named) makes
+//! loads from an unmapped address: each must raise SIGSEGV, and the program
+//! continues after the handler moved pc past the load (relibc 0014).
 //!
-//! Usage: sigregs [process|thread] [-n <signals>] [--x18]
+//! Usage: sigregs [process|thread|sender|segv] [-n <signals>] [--x18]
 //! Exit code 0 if every mode passed.
 
 use std::{
@@ -265,6 +269,107 @@ fn run(mode: &str, count: u64, x18: bool, start_sender: impl FnOnce() -> Box<dyn
     ok
 }
 
+/// si_pid of the last SIGUSR2, for the `sender` mode; 0 until one arrives.
+static LAST_PID: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn on_sigusr2(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    LAST_PID.store(unsafe { (*info).si_pid() } as u64, Ordering::SeqCst);
+}
+
+/// Waits up to 2 s for a SIGUSR2 and returns its si_pid, or None.
+fn wait_sigusr2() -> Option<u64> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        match LAST_PID.swap(0, Ordering::SeqCst) {
+            0 => thread::sleep(Duration::from_millis(1)),
+            pid => return Some(pid),
+        }
+    }
+    None
+}
+
+/// `sender` mode: si_pid of a signal sent to this thread with pthread_kill()
+/// must be our pid, then that of a signal from a child process the child's
+/// pid. The thread signal goes first, so a stale sender shows as our pid.
+fn sender() -> bool {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigusr2
+            as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
+            as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut());
+    }
+    let me = unsafe { libc::getpid() } as u64;
+    LAST_PID.store(0, Ordering::SeqCst);
+    unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGUSR2) };
+    let from_thread = wait_sigusr2();
+
+    let child = match unsafe { libc::fork() } {
+        0 => unsafe {
+            libc::kill(me as libc::pid_t, libc::SIGUSR2);
+            libc::_exit(0)
+        },
+        child => child as u64,
+    };
+    let from_child = wait_sigusr2();
+    unsafe { libc::waitpid(child as libc::pid_t, std::ptr::null_mut(), 0) };
+
+    if from_thread == Some(me) && from_child == Some(child) {
+        println!("PASS sender: si_pid {me} from the thread, {child} from the child");
+        true
+    } else {
+        println!(
+            "FAIL sender: si_pid {from_thread:?} from the thread (expected {me}), \
+             {from_child:?} from the child (expected {child})"
+        );
+        false
+    }
+}
+
+/// Address of the faulting load in the `segv` mode; unmapped on Redox.
+const BAD_ADDR: u64 = 0x10;
+/// Offset of the interrupted pc in the context relibc passes to a handler:
+/// the 64-byte head of SigStack, then x30-x1, sp and nzcv (ArchIntRegs).
+const CTX_PC: usize = 64 + 30 * 8 + 2 * 8;
+/// si_addr of the last SIGSEGV; 0 until one arrives.
+static SEGV_ADDR: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn on_sigsegv(_: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    SEGV_ADDR.store(unsafe { (*info).si_addr() } as u64, Ordering::SeqCst);
+    // Continue after the faulting load, one 4-byte instruction.
+    unsafe { *ctx.cast::<u8>().add(CTX_PC).cast::<u64>() += 4 };
+}
+
+/// `segv` mode: `count` loads from BAD_ADDR. Each must raise SIGSEGV with
+/// si_addr BAD_ADDR and return to the next instruction, through the
+/// exception entry's return (`svc #0x5352`).
+fn segv(count: u64) -> bool {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigsegv
+            as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
+            as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut());
+    }
+    for i in 0..count {
+        SEGV_ADDR.store(0, Ordering::SeqCst);
+        unsafe {
+            std::arch::asm!("ldr {v}, [{addr}]", addr = in(reg) BAD_ADDR, v = out(reg) _, options(nostack));
+        }
+        let addr = SEGV_ADDR.load(Ordering::SeqCst);
+        if addr != BAD_ADDR {
+            println!("FAIL segv: load {i}: si_addr {addr:#x}, expected {BAD_ADDR:#x}");
+            return false;
+        }
+    }
+    println!("PASS segv: {count} faults, each handled and continued");
+    true
+}
+
 fn process_sender() -> Box<dyn FnOnce()> {
     let parent = unsafe { libc::getpid() };
     match unsafe { libc::fork() } {
@@ -309,15 +414,15 @@ fn main() {
         match arg.as_str() {
             "-n" => count = args.next().and_then(|n| n.parse().ok()).expect("-n <signals>"),
             "--x18" => x18 = true,
-            "process" | "thread" => modes.push(arg),
+            "process" | "thread" | "sender" | "segv" => modes.push(arg),
             _ => {
-                eprintln!("usage: sigregs [process|thread] [-n <signals>] [--x18]");
+                eprintln!("usage: sigregs [process|thread|sender|segv] [-n <signals>] [--x18]");
                 std::process::exit(2);
             }
         }
     }
     if modes.is_empty() {
-        modes = vec!["process".into(), "thread".into()];
+        modes = vec!["process".into(), "thread".into(), "sender".into()];
     }
 
     unsafe {
@@ -329,11 +434,12 @@ fn main() {
 
     let mut passed = true;
     for mode in &modes {
-        let sender: fn() -> Box<dyn FnOnce()> = match mode.as_str() {
-            "process" => process_sender,
-            _ => thread_sender,
+        passed &= match mode.as_str() {
+            "process" => run(mode, count, x18, process_sender),
+            "thread" => run(mode, count, x18, thread_sender),
+            "segv" => segv(count),
+            _ => sender(),
         };
-        passed &= run(mode, count, x18, sender);
     }
     std::process::exit(if passed { 0 } else { 1 });
 }

@@ -1,0 +1,6 @@
+# Experiment v3d-vc4 (#664, test only): vc4d's v3d21probe for V3D 2.1 on
+# the Pi 3 family (BCM2837). Nothing starts at boot; v3d21probe runs by
+# hand as root.
+
+[packages]
+vc4d = "source"

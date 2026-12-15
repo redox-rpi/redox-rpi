@@ -69,8 +69,12 @@ Then power-cycle the Pi.
 
 ```sh
 scripts/build-uboot.sh
-scripts/make-sdcard.sh --tftp-dir /srv/tftp
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --keymap de
 ```
+
+`--keymap de` writes `KEYMAP=de` into `cmdline.txt`, so the card starts
+with the German layout; lab and other internal cards use it. Without it
+the layout is US, as on release cards (#36).
 
 Run this once, after the first `scripts/netboot.sh`: it takes `boot.scr`,
 which holds `<server-ip>`, from the TFTP directory. Writes
@@ -101,7 +105,11 @@ without a key it boots the default.
 
 The first network entry is the directory the script came from, the second
 `stable/` (or `redox/` when the script came from `stable/`).
-`scripts/netboot.sh --menu-delay <s>` sets the wait; `0` skips the menu.
+The menu waits 3 s on cards with Redox on them. On a network-only card it
+is skipped (delay 0, #890): it has only network entries, and the wait slowed
+every lab boot. `setenv redox_menu_delay 3; saveenv` in U-Boot brings it back
+on that card; `scripts/netboot.sh --menu-delay <s>` sets the wait for all
+cards (`0` skips the menu, `-1` waits for a key).
 Cards with Redox on them get the menu as their `boot.scr` (`boot-local.scr`
 from `netboot.sh`), so they no longer network-boot by accident. The menu needs
 a U-Boot with `bootmenu` (since #243); an older one on a card boots the
@@ -141,7 +149,7 @@ image, 128 MiB instead of 256, and its own directory:
 ```sh
 scripts/build-image.sh --zero2w
 scripts/netboot.sh --server <server-ip> --board zero2w --tftp-dir /srv/tftp
-scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w \
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w --keymap de \
     --boot-size 32 --data-size 0 --out build/sdcard-netboot-zero2w.img
 ```
 
@@ -190,7 +198,7 @@ on the server needs no new card, and the data partition is kept.
   because cards of the same nominal size differ. For a 32 GB card:
 
   ```sh
-  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w \
+  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w --keymap de \
       --boot-size 32 --data-size 28900 --out build/homenode-zero2w.img
   ```
 
@@ -332,10 +340,23 @@ there. Release candidates are family `redox-rpi`, version
 - The bootloader's resolution menu still waits for **Enter** on the serial
   console.
 - RAM: the unpacked image (256 MiB) sits at 256 MiB, the compressed one
-  after it, and the bootloader copies the 222 MiB RedoxFS once more. That
+  after it, and the bootloader copies the 253 MiB RedoxFS once more. That
   fits the Pi 3B+ (1 GB), but not the Zero 2 W (512 MB), which gets the
   128 MiB image (`--board zero2w`, see above). Transferring only the
   RedoxFS partition would save more.
+- Image size: a network-boot image is at most **256 MiB** (128 MiB on the
+  Zero 2 W). U-Boot unpacks it between `redox_img_addr` and `redox_gz_addr`.
+  Raising `redox_gz_addr` lets a larger image unpack, but then the live
+  bootloader's copy of the RedoxFS overwrites the image, its hash check
+  fails and it stops with a setup panic; the Pi needs a power cycle (pi-tests
+  Test 881, #979). So `scripts/build-image.sh` stops when a network-boot
+  image (`minimal`, `--release-netboot`, `--zero2w`) is larger, and
+  `scripts/netboot.sh` refuses to stage one. A config or experiment that
+  raises `filesystem_size` above that does not network-boot.
+- EFI partition: 1 MiB in the 256 MiB images (`efi_partition_size = 1`;
+  the Pi 3B+ and the Pi 400, #1068). A network boot never reads it, so the
+  rest goes to the RedoxFS. The Zero 2 W image keeps 8 MiB: the live copy
+  of the RedoxFS takes RAM, which the Zero has least of.
 - On the Zero 2 W, Redox has no network driver for the HAT's RTL8152 yet
   (experiment `rtl8152`, branch `rtl8152`): without it, only the serial
   console reaches the shell.

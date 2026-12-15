@@ -10,7 +10,10 @@ Send the build agent a request that names:
 
 - the **branch or commit** to build (a branch is pinned to its commit when
   the build starts);
-- the **experiments**, in order (`--experiment <name>` ...);
+- the **experiments**, in order (`--experiment <name>` ...); the release
+  set is the line "The release set" in
+  [config/experiment-combos.conf](../config/experiment-combos.conf), and a
+  change to it changes that line too;
 - the **image type**: SD card (`--sdcard`), network boot, or Zero 2 W
   network boot (`--zero2w`);
 - the **test to run** on the Pi: what to check and what counts as a pass.
@@ -117,6 +120,10 @@ maintainer decision 2026-11-10; Pi 3B+ row 205, Zero 2 W row 415 with
   with the kernel) and the `initramfs` (initfs plus the image's RedoxFS
   partition); partition 2 is the data partition. The whole system runs from
   RAM, as with network boot, so the filesystem is at most 256 MiB.
+- Keyboard layout: release cards are US, so `make-sdcard.sh` runs without
+  `--keymap` and `cmdline.txt` has no `KEYMAP=` (maintainer decision
+  2026-12-12, #36). Internal cards (lab, test, homenode, visit) pass
+  `--keymap de`.
 - The card's banner and release files say `direct` (`scripts/fw-direct-boot.sh`);
   the build ID is the release-netboot build's.
 - The `--sdcard` build and the U-Boot card (`make-sdcard.sh --local`) stay
@@ -166,6 +173,10 @@ agreed with V&V on 2026-11-08).
      names it. A control file such as `/usr/bin/ion` must be found. (On a
      U-Boot card, the fallback, the root filesystem is partition 2 of the
      card and partition 3 of the `--sdcard` build's `harddrive.img`.)
+     On a `--card-root` card (v0.7.1 on, #786/#843) the root is the card's
+     partition 2, rebuilt with free space, so it is no byte copy and the
+     initramfs holds only the initfs: skip the `cmp` and check instead that
+     the string `devshd` occurs neither in partition 1 nor in partition 2.
   2. In the visit, on the booted SD image: `nc -z -w 3 <pi> 2323` from the
      build host fails, and `ps` on the console shows no `devshd`.
 - **Green CI on the commit ([#257](https://github.com/redox-rpi/redox-rpi/issues/257)).**
@@ -206,7 +217,9 @@ dd if=$d/card.img bs=512 skip=$cs count=$cn status=none > $d/p1
 mcopy -i $d/p1 ::initramfs $d/initramfs
 read hs hn < <(partx -g -o START,SECTORS -n 3 $hd)
 cmp <(tail -c $((hn * 512)) $d/initramfs) \
-    <(dd if=$hd bs=512 skip=$hs count=$hn status=none)  # same root filesystem
+    <(dd if=$hd bs=512 skip=$hs count=$hn status=none)  # same root filesystem (not --card-root)
+read rs rn < <(partx -g -o START,SECTORS -n 2 $d/card.img)
+dd if=$d/card.img bs=512 skip=$rs count=$rn status=none | grep -c -a devshd  # --card-root: must print 0
 $tool $hd get /usr/bin/devshd $d/x                      # REQ-REL-1: must fail
 $tool $hd get /usr/bin/ion $d/ion                       # control: must work
 grep -c -a devshd $d/p1                                 # must print 0
@@ -256,15 +269,24 @@ agent's session.
    install steps, and "Built from" with the build ID, experiments and
    checksum. "What is new" may link the closed issues of the release's
    [milestone](https://github.com/redox-rpi/redox-rpi/milestones).
-5. **GitHub release** `v<version>` with the notes as its text and three
+5. **Package release:** the packages of the release build, published as
+   in [packages.md](packages.md#the-releases-package-set) (`--image` for
+   the card, `--closure` for the desktop and games) and uploaded as the
+   assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` last.
+   Note the `repo.toml` hash in the checklist.
+6. **GitHub release** `v<version>` with the notes as its text and three
    files from the release build: `redox-rpi-v<version>-pi3bplus.img.xz`,
    `redox-rpi-v<version>-pi3bplus.img.manifest.toml` and `SHA256SUMS`.
-6. **One boot on the Pi** of the release image (the netboot image of the
+7. **One boot on the Pi** of the release image (the netboot image of the
    same build), queued for the Pi test agent. If it fails, the release
    notes and the GitHub release get a warning, and the fix goes into the
    next release.
-7. **Close the milestone** `v<version>`; issues still open in it move to
+8. **Close the milestone** `v<version>`; issues still open in it move to
    the next milestone. The release issue is closed with the release link.
-8. The `release-v<version>` branch (checklist, candidate notes, release
+9. The `release-v<version>` branch (checklist, candidate notes, release
    notes) reaches `main` by a docs pull request. The README, `ROADMAP.md`
    and the profile README name the new release.
+10. **Experiments overview:** [experiments.md](experiments.md) gets the
+   release's experiments (section "In the release"), new experiments, and
+   those that became default patches, and its "State" line names the
+   release.

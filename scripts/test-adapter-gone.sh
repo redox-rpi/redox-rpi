@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# QEMU test for adapters that go away (#53, base 0165): when testnetd ends,
+# QEMU test for adapters that go away (#53, base 0239): when testnetd ends,
 # netstack drops eth1 with its address and routes, dhcpd drops its lease
 # and status line, and eth0 keeps the default route. When testnetd starts
 # again, eth1 comes back under the same name and gets a new lease.
