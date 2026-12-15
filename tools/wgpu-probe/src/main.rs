@@ -19,7 +19,7 @@ const ROW: u32 = SIZE * 4;
 // as in tools/gles-probe, so every renderer has to draw the same pixels.
 const SHADER: &str = "
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(1.03125, -1.0), vec2f(-1.0, 1.03125));
+    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(1.015625, -1.0), vec2f(-1.0, 1.015625));
     return vec4f(p[i], 0.0, 1.0);
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }
