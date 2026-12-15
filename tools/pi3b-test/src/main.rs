@@ -105,8 +105,11 @@ fn main() {
     // From here on only Wi-Fi may carry the packets.
     let before = if wlan { fs::read(CONFIG).ok() } else { None };
     let alone = run.when(wlan, "cable-out", 220, cable_out);
-    run.when(alone, "wlan0-ping", 60, || ping_out("wlan0"));
-    run.when(alone, "wlan0-download", 200, download);
+    // Three questions apart: does Wi-Fi carry packets, does the router let
+    // this device out, does a longer transfer arrive whole (Test 1072).
+    run.when(alone, "wlan0-router", 60, wifi_router);
+    let out = run.when(alone, "wlan0-internet", 45, wifi_internet);
+    run.when(out, "wlan0-download", 200, download);
     run.when(alone, "wifi-rejoin", 240, wifi_rejoin);
     if let Some(before) = before {
         // eth0 as it was, also if cable-out had to switch it off.
@@ -480,25 +483,59 @@ fn address(iface: &'static str) -> Outcome {
     }
 }
 
-fn replies(ping: &str) -> bool {
-    ping.contains(" time=")
+fn replies(ping: &str) -> usize {
+    ping.lines().filter(|l| l.contains(" time=")).count()
+}
+
+/// Echo replies to `count` pings.
+fn answers(to: &str, count: u32) -> u32 {
+    let out = command("ping", &["-c", &count.to_string(), to], 3 * u64::from(count) + 10).1;
+    replies(&out) as u32
+}
+
+/// The default route's router, if it is on `iface`.
+fn router_on(iface: &str) -> Result<String, String> {
+    match route() {
+        None => Err("no default route".into()),
+        Some((_, dev)) if dev != iface => Err(format!("the default route is on {dev}")),
+        Some((gateway, _)) => Ok(gateway.to_string()),
+    }
 }
 
 fn ping_out(iface: &'static str) -> Outcome {
-    let Some((gateway, dev)) = route() else { return failed("no default route") };
-    if iface == "wlan0" && dev != iface {
-        return failed(format!("the default route is on {dev}"));
-    }
-    let one = |to: &str| {
-        let (code, out) = command("ping", &["-c", "3", to], 20);
-        code == Some(0) && replies(&out)
+    let gateway = match router_on(iface) {
+        Ok(g) => g,
+        Err(e) => return failed(e),
     };
-    match (one(&gateway.to_string()), one(PING)) {
+    match (answers(&gateway, 3) > 0, answers(PING, 3) > 0) {
         (true, true) => pass(format!("router and {PING} answer")),
         // Some routers do not answer; the way out works.
         (false, true) => pass(format!("{PING} answers, the router does not")),
         (true, false) => failed(format!("router answers, {PING} does not")),
         (false, false) => failed(format!("neither the router nor {PING} answers")),
+    }
+}
+
+/// Whether Wi-Fi itself carries packets, whatever is behind the router.
+fn wifi_router() -> Outcome {
+    const COUNT: u32 = 10;
+    let gateway = match router_on("wlan0") {
+        Ok(g) => g,
+        Err(e) => return failed(e),
+    };
+    match answers(&gateway, COUNT) {
+        // It may just not answer pings.
+        0 if answers(PING, 3) > 0 => pass(format!("the router does not answer, {PING} does")),
+        0 => failed("Wi-Fi joined, but no packet comes back"),
+        n if n + 1 >= COUNT => pass(format!("router answers {n} of {COUNT} pings")),
+        n => failed(format!("router answers only {n} of {COUNT} pings")),
+    }
+}
+
+fn wifi_internet() -> Outcome {
+    match answers(PING, 5) {
+        0 => failed("Wi-Fi works up to the router, no internet behind it"),
+        n => pass(format!("{PING} answers {n} of 5 pings")),
     }
 }
 
@@ -618,7 +655,7 @@ fn wifi_rejoin() -> Outcome {
     if wait_for(30, || ipv4("wlan0").and(route())).is_none() {
         return failed("joined again, but no address or route");
     }
-    let (v, detail) = ping_out("wlan0");
+    let (v, detail) = wifi_router();
     (v, format!("joined again after {up} s, {detail}"))
 }
 
@@ -682,8 +719,8 @@ mod tests {
     #[test]
     fn output_of_other_programs() {
         assert_eq!(memory_kib("             total      used      free\nMem:        968040     78804    889236\n"), Some(968040));
-        assert!(replies("From 10.0.2.2 icmp_seq=0 time=3.098ms"));
-        assert!(!replies("2 packets transmitted, 0 packets received"));
+        assert_eq!(replies("From 10.0.2.2 icmp_seq=0 time=3.098ms\nFrom 10.0.2.2 icmp_seq=1 timeout\n"), 1);
+        assert_eq!(replies("2 packets transmitted, 0 packets received"), 0);
         assert_eq!(value("state=joined\nnetwork=a=b\n", "network").as_deref(), Some("a=b"));
         assert!(wifi_wanted("[interface.wlan0]\nwifi = \"on\"\n"));
         assert!(!wifi_wanted("# wifi = \"on\"\nwifi = \"off\"\n"));
