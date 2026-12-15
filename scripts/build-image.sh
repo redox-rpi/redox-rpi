@@ -1173,6 +1173,7 @@ check_cooked_sources() {
     done < "$extra_list"
     [ "$bad" = 0 ] || {
         echo "the manifest lists patches or commits that are not in the packages: no manifest written (#1041)" >&2
+        echo "remove source/ and target/ of the recipes named above and build again" >&2
         exit 1
     }
 }
