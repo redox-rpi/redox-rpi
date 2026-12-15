@@ -102,7 +102,7 @@ fallback, the week has no release.
   [v1-test-drafts.md](requirements/v1-test-drafts.md)) run on it over the
   serial console; the test that holds the Pi stages it with
   `scripts/netboot.sh --image upstream/redox/build/aarch64/release-netboot/harddrive.img`.
-  Its manifest is `build/manifests/release-netboot-<build ID>.toml`. It is
+  Its manifest is `build/manifests/release-netboot-<build ID>-<release name>.toml`. It is
   not published as a download.
 - The build ID (`git describe` plus the experiment hash) is shown next to
   the candidate's name, so `v0.3.0-rc2` can be traced to an exact build.
