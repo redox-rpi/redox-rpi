@@ -408,7 +408,9 @@ def check_kill_heap(sh, check, tcc):
         check("kill-heap", None, "no tcc in the image (experiment tcc)")
         return
     out = sh.run(f"echo '{KILL_HEAP_C}' > /tmp/regr-kill-heap.c; "
-                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 400)
+                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && grep Timers /scheme/sys/memory; "
+                 "/tmp/regr-kill-heap; grep Timers /scheme/sys/memory", 400)
+    print("\n".join(l for l in out if "Timers" in l))
     m = next((KILL_HEAP_RE.search(l) for l in out if KILL_HEAP_RE.search(l)), None)
     if not m:
         check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)

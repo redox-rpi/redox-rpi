@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Tue, 15 Dec 2026 21:00:00 +0000
+Subject: [PATCH] TEST ONLY: count what happens to the timer entries
+
+---
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index b2370ce..1531849 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -94,6 +94,11 @@ pub struct ContextQueueValue {
+ /// `RunContextData::prune_stale_timers` looks at `timers` from this size on.
+ const TIMERS_PRUNE_MIN: usize = 64;
+ 
++/// Test only, per CPU: entries added for the scheduled context, for the
++/// current one, on a switch back; prune runs; entries now.
++pub static TIMER_STATS: [[core::sync::atomic::AtomicUsize; 5]; 4] =
++    [const { [const { core::sync::atomic::AtomicUsize::new(0) }; 5] }; 4];
++
+ #[derive(Debug)]
+ pub struct RunContextData {
+     queue: BTreeMap<ContextQueueKey, ContextQueueValue>,
+@@ -117,6 +122,15 @@ impl RunContextData {
+             min_vtime: 0,
+         }
+     }
++    /// Test only: count what happens to this CPU's `timers`.
++    pub fn count_timer(&self, what: usize) {
++        use core::sync::atomic::Ordering::Relaxed;
++        let cpu = crate::cpu_id().get() as usize;
++        if let Some(stats) = TIMER_STATS.get(cpu) {
++            stats[what].fetch_add(1, Relaxed);
++            stats[4].store(self.timers.len(), Relaxed);
++        }
++    }
+     /// Drop the timer entries that will never wake anyone.
+     ///
+     /// An entry leaves `timers` only when its wake time has passed. A
+@@ -132,6 +146,7 @@ impl RunContextData {
+         if self.timers.len() < self.timers_prune_at {
+             return;
+         }
++        self.count_timer(3);
+         self.timers.retain(|(wake, context)| {
+             let Some(context_lock) = context.upgrade() else {
+                 return false;
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index dc367c1..4c15503 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -625,6 +625,7 @@ fn select_next_context(
+             contexts_data
+                 .timers
+                 .insert((wake, WeakContextRef(Arc::downgrade(&prev_context_lock))));
++            contexts_data.count_timer(0);
+             contexts_data.prune_stale_timers(&prev_context_lock);
+         }
+     }
+@@ -640,6 +641,7 @@ fn select_next_context(
+             wake,
+             WeakContextRef(Arc::downgrade(ArcContextLockWriteGuard::rwlock(cur))),
+         ));
++        contexts_data.count_timer(1);
+     }
+ 
+     // A sleeper's wake time may come before the next periodic tick: let the
+@@ -1219,6 +1221,7 @@ fn try_direct_switch_back(
+                 &prev_guard,
+             ))),
+         ));
++        run_queue.count_timer(2);
+         crate::arch::time::set_next_wakeup(run_queue.timers.first().map(|(wake, _)| *wake));
+     }
+ 
+diff --git a/src/scheme/sys/memory.rs b/src/scheme/sys/memory.rs
+index 8daf5ed..a4817e8 100644
+--- a/src/scheme/sys/memory.rs
++++ b/src/scheme/sys/memory.rs
+@@ -54,7 +54,7 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+     let kernel_other =
+         kernel.saturating_sub(heap_size + kernel_stacks + sum.tables + sum.dma);
+     let kb = |bytes: usize| bytes / 1024;
+-    let text = format!(
++    let mut text = format!(
+         "MemTotal: {} kB\n\
+          MemUsed: {} kB\n\
+          MemFree: {} kB\n\
+@@ -88,5 +88,17 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+         kb(kernel),
+         kb(kernel_other),
+     );
++    for (cpu, stats) in crate::context::TIMER_STATS.iter().enumerate() {
++        let n = |i: usize| stats[i].load(core::sync::atomic::Ordering::Relaxed);
++        text.push_str(&format!(
++            "Timers{}: sched {} cur {} back {} prunes {} entries {}\n",
++            cpu,
++            n(0),
++            n(1),
++            n(2),
++            n(3),
++            n(4)
++        ));
++    }
+     Ok(text.into_bytes())
+ }
