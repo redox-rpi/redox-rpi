@@ -168,7 +168,8 @@ experiment adds that package and the `wlan0` section of
   `brcmfmac43456-sdio.*`. The build tag of this firmware names no
   supplicant (`idsup`), and there is no second variant, so a WPA2 join
   probably needs the handshake in the driver. `bcm2835-sdiod once` as root
-  scans without any settings.
+  scans without any settings and prints what the firmware says about
+  itself: its capability list and the answer to `sup_wpa`.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their

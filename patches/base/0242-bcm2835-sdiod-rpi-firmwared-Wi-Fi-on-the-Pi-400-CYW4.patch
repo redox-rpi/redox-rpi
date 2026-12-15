@@ -8,12 +8,12 @@ CYW43456: chip ID 0x4345 as the CYW43455, revision 9, with firmware of its
 own. The BCM2711 has its pull-up settings in other registers, and the SD
 card has a controller of its own (redox-rpi #1199).
 ---
- drivers/net/bcm2835-sdiod/src/main.rs | 105 ++++++++++++++++++++------
- drivers/rpi-firmwared/src/main.rs     |  27 ++++++-
- 2 files changed, 106 insertions(+), 26 deletions(-)
+ drivers/net/bcm2835-sdiod/src/main.rs | 124 +++++++++++++++++++++-----
+ drivers/rpi-firmwared/src/main.rs     |  27 +++++-
+ 2 files changed, 125 insertions(+), 26 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index e0e2f0c9..9c22ee24 100644
+index e0e2f0c9..d6225523 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,12 +1,13 @@
@@ -144,7 +144,37 @@ index e0e2f0c9..9c22ee24 100644
          println!(
              "bcm2835-sdiod: GPFSEL3 0x{:08x} GPFSEL4 0x{:08x} GPFSEL5 0x{:08x}",
              gpio.read(0x0c),
-@@ -458,7 +481,7 @@ impl Hw {
+@@ -444,10 +467,29 @@ impl Hw {
+             Err(e) if files.clm_needed => return Err(format!("{}: {e}", files.clm)),
+             Err(_) => println!("bcm2835-sdiod: no {}, using the firmware's own regulatory data", files.clm),
+         }
++        // What the firmware says it can do, as brcmfmac asks for it.
++        match control.get_var(&mut bus, "cap", 768) {
++            Ok(cap) => {
++                let cap = String::from_utf8_lossy(cap.split(|&b| b == 0).next().unwrap_or(&[])).into_owned();
++                println!("bcm2835-sdiod: firmware capabilities: {}", cap.trim());
++            }
++            Err(e) => println!("bcm2835-sdiod: firmware capabilities: not available ({e})"),
++        }
+         match control.get_var_u32(&mut bus, "sup_wpa") {
+             Ok(v) => println!("bcm2835-sdiod: firmware supplicant: sup_wpa answers {v}"),
+             Err(e) => println!("bcm2835-sdiod: firmware supplicant: sup_wpa not available ({e})"),
+         }
++        if once() {
++            // Also the answer to switching it on, which a join does (#1199).
++            match control.set_var_u32(&mut bus, "sup_wpa", 1) {
++                Ok(()) => println!(
++                    "bcm2835-sdiod: firmware supplicant: sup_wpa set to 1, then answers {:?}",
++                    control.get_var_u32(&mut bus, "sup_wpa").ok()
++                ),
++                Err(e) => println!("bcm2835-sdiod: firmware supplicant: setting sup_wpa fails ({e})"),
++            }
++            let _ = control.set_var_u32(&mut bus, "sup_wpa", 0);
++        }
+         station::up(&mut control, &mut bus)?;
+         let networks = station::scan(&mut control, &mut bus)?;
+         station::print_networks(&networks);
+@@ -458,7 +500,7 @@ impl Hw {
      /// from reset again.
      pub fn power_down(&mut self) {
          match self.board {
@@ -153,7 +183,7 @@ index e0e2f0c9..9c22ee24 100644
                  if let Err(err) = fs::write("/scheme/rpi-firmware/wifi_power", "0") {
                      println!("bcm2835-sdiod: wifi_power 0: {err}");
                  }
-@@ -479,6 +502,7 @@ impl Hw {
+@@ -479,6 +521,7 @@ impl Hw {
  fn board_names(fdt: &Fdt, board: Board) -> Vec<String> {
      let mut names = vec![match board {
          Board::Zero2W => "zero2w".to_string(),
@@ -161,7 +191,7 @@ index e0e2f0c9..9c22ee24 100644
          _ => "raspi3bp".to_string(),
      }];
      names.extend(fdt.root().compatible().all().map(str::to_string));
-@@ -611,6 +635,12 @@ unsafe fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
+@@ -611,6 +654,12 @@ unsafe fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
      }
  }
  
@@ -174,7 +204,7 @@ index e0e2f0c9..9c22ee24 100644
  /// The EMMC clock from rpi-firmwared, a line "emmc <rate> <max>".
  fn emmc_clock() -> u32 {
      let rate = fs::read_to_string("/scheme/rpi-firmware/clocks").ok().and_then(|text| {
-@@ -758,6 +788,15 @@ impl Gpio {
+@@ -758,6 +807,15 @@ impl Gpio {
          self.write(offset, self.read(offset) & !(7 << shift) | function << shift);
      }
  
@@ -190,7 +220,7 @@ index e0e2f0c9..9c22ee24 100644
      /// Pull-up on the GPIO 32-53 pins in `mask` (bit 0 = GPIO 32): set
      /// GPPUD, clock it into the pins with GPPUDCLK1, then clear both.
      fn pull_up(&self, mask: u32) {
-@@ -772,3 +811,25 @@ impl Gpio {
+@@ -772,3 +830,25 @@ impl Gpio {
          self.write(GPPUDCLK1, 0);
      }
  }
