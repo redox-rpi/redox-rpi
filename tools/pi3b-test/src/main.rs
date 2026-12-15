@@ -32,6 +32,7 @@ use mask::Masker;
 const CONFIG: &str = "/etc/net/config.toml";
 const WIFI_STATUS: &str = "/scheme/wifi.wlan0/status";
 const BOOT_LOG: &str = "/var/log/boot.log";
+const KERNEL_LOG: &str = "/scheme/sys/log";
 const BOOT_PARTITION: &str = "/scheme/disk.mmc/0p0";
 const REPORT_83: &[u8; 11] = b"PI3BTESTTXT";
 const REPORT: &str = "/home/root/pi3b-test.txt";
@@ -97,7 +98,9 @@ fn main() {
     run.when(eth, "dns", 45, dns);
     run.test("starts", 300, starts);
     run.test("wifi-chip", 30, wifi_chip);
-    let joined = run.after("wifi-chip", "wifi-join", 90, wifi_join);
+    // Not only after a PASS: what the driver says counts, not its log lines.
+    let on = wifi_wanted(&text(CONFIG)) && !matches!(wifi_state().0.as_str(), "" | "off");
+    let joined = run.when(on, "wifi-join", 90, wifi_join);
     let wlan = run.when(joined, "wlan0-address", 60, || address("wlan0"));
     // From here on only Wi-Fi may carry the packets.
     let before = if wlan { fs::read(CONFIG).ok() } else { None };
@@ -189,8 +192,8 @@ impl Run {
             body += &format!("....  {name:<15} started; if this is the last line, the test run ended here\n");
         }
         if full {
-            body += "\n== Driver lines of this boot (/var/log/boot.log)\n";
-            let log = text(BOOT_LOG);
+            body += "\n== Driver lines of this boot\n";
+            let log = boot_log();
             let lines = driver_lines(&log);
             let cut = lines.len().saturating_sub(MAX_LINES);
             if cut > 0 {
@@ -273,6 +276,13 @@ fn text(path: &str) -> String {
         let _ = tx.send(fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
     });
     receive(&rx, 10).unwrap_or_default()
+}
+
+/// This boot's log: logsink's file on a card; with the root in RAM there is
+/// none, and the kernel's buffer has the same lines (Test 1071).
+fn boot_log() -> String {
+    let log = text(BOOT_LOG);
+    if log.is_empty() { text(KERNEL_LOG) } else { log }
 }
 
 fn value(text: &str, key: &str) -> Option<String> {
@@ -449,7 +459,7 @@ fn sd_test() -> io::Result<String> {
 }
 
 fn usb() -> Outcome {
-    let log = text(BOOT_LOG);
+    let log = boot_log();
     let count = |w: &str| log.lines().filter(|l| l.contains("dwc2d: ") && l.contains(w)).count();
     let net = ["LAN9514", "LAN7800", "CDC Ethernet", "RTL815x"].into_iter().find(|n| count(&format!("{n} at address")) > 0);
     let what = format!("{} hubs, {} keyboards, Ethernet {}", count("hub at address"), count("keyboard at address"), net.unwrap_or("none"));
@@ -537,7 +547,7 @@ fn wifi_chip() -> Outcome {
     if state == "off" {
         return failed(format!("chip off: {}", if error.is_empty() { "no reason given" } else { &error }));
     }
-    let log = text(BOOT_LOG);
+    let log = boot_log();
     let last = |w: &str| log.lines().rev().find_map(|l| Some(l.split_once(w)?.1.trim().to_string()));
     let file = last("bcm2835-sdiod: firmware /").map(|f| f.split(',').next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string());
     let id = last("chip ID OK ");
@@ -622,9 +632,9 @@ fn bad_lines(log: &str) -> (Vec<&str>, usize) {
 }
 
 fn log() -> Outcome {
-    let log = text(BOOT_LOG);
+    let log = boot_log();
     if log.is_empty() {
-        return failed("no /var/log/boot.log");
+        return failed("no log of this boot");
     }
     let (bad, errors) = bad_lines(&log);
     let lines = log.lines().count();
