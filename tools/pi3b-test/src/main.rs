@@ -143,9 +143,9 @@ impl Run {
         thread::spawn(move || {
             let _ = tx.send(f());
         });
-        let (verdict, detail) = rx.recv_timeout(Duration::from_secs(limit)).unwrap_or_else(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => failed(format!("no result in {limit} s")),
-            mpsc::RecvTimeoutError::Disconnected => failed("the test itself crashed"),
+        let (verdict, detail) = receive(&rx, limit).unwrap_or_else(|e| match e {
+            mpsc::TryRecvError::Empty => failed(format!("no result in {limit} s")),
+            mpsc::TryRecvError::Disconnected => failed("the test itself crashed"),
         });
         self.add(name, verdict, detail, start.elapsed());
         verdict == Pass
@@ -210,7 +210,7 @@ impl Run {
         thread::spawn(move || {
             let _ = tx.send(to_card(&text).map_err(|e| e.to_string()));
         });
-        self.card = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(Err("no answer from the card in 30 s".into()));
+        self.card = receive(&rx, 30).unwrap_or(Err("no answer from the card in 30 s".into()));
     }
 }
 
@@ -242,7 +242,7 @@ fn masker() -> Masker {
     }
     // The board serial number holds the MAC address.
     for word in text("/scheme/rpi-firmware/board").split(|c: char| !c.is_ascii_hexdigit()) {
-        if word.len() == 16 {
+        if word.len() == 16 && !word.ends_with("00000000") {
             m.add(word, "<serial>");
             m.add(&word[8..], "<serial>");
         }
@@ -252,6 +252,19 @@ fn masker() -> Masker {
 
 // Helpers
 
+/// Waits for a message by looking again and again: a thread asleep in
+/// `recv_timeout` is not woken once the process has started a program in the
+/// meantime, and comes back only at the end of its time.
+fn receive<T>(rx: &mpsc::Receiver<T>, limit: u64) -> Result<T, mpsc::TryRecvError> {
+    let start = Instant::now();
+    loop {
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) if start.elapsed().as_secs() < limit => thread::sleep(Duration::from_millis(5)),
+            other => return other,
+        }
+    }
+}
+
 /// A file's text; empty if it cannot be read or does not answer in 10 s.
 fn text(path: &str) -> String {
     let path = path.to_string();
@@ -259,7 +272,7 @@ fn text(path: &str) -> String {
     thread::spawn(move || {
         let _ = tx.send(fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
     });
-    rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default()
+    receive(&rx, 10).unwrap_or_default()
 }
 
 fn value(text: &str, key: &str) -> Option<String> {
@@ -302,7 +315,7 @@ fn command(cmd: &str, args: &[&str], limit: u64) -> (Option<i32>, String) {
             }
         }
     };
-    let out = (0..2).filter_map(|_| rx.recv_timeout(Duration::from_secs(2)).ok()).collect();
+    let out = (0..2).filter_map(|_| receive(&rx, 2).ok()).collect();
     (code, out)
 }
 
@@ -349,17 +362,19 @@ fn ipv4(iface: &str) -> Option<String> {
 // Tests
 
 fn board() -> Outcome {
-    // `model` of the devicetree's root node, the first text of that form.
     let dtb = fs::read("/scheme/kernel.dtb").unwrap_or_default();
-    let model = dtb
-        .split(|&b| b == 0)
-        .filter_map(|s| std::str::from_utf8(s).ok())
-        .find(|s| s.starts_with("Raspberry Pi"))
-        .unwrap_or("unknown board");
+    let model = model(&dtb).unwrap_or("unknown board".into());
     let release = text("/etc/redox-rpi-release");
-    let build = value(&release, "build_id").or(value(&release, "version")).unwrap_or("no build ID".into());
+    let build = value(&release, "BUILD_ID").unwrap_or("without an ID".into());
     let what = format!("{model}, build {}", build.trim_matches('"'));
-    if model.starts_with("Raspberry Pi 3 Model B") && !model.contains("Plus") { pass(what) } else { failed(what) }
+    if model.starts_with("Raspberry Pi 3 Model B") && !model.contains("Plus") && !model.contains("B+") { pass(what) } else { failed(what) }
+}
+
+/// The board's name in the devicetree, its first text of that form.
+fn model(dtb: &[u8]) -> Option<String> {
+    let at = dtb.windows(12).position(|w| w == b"Raspberry Pi")?;
+    let name = dtb[at..].split(|&b| b == 0).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
 }
 
 fn cpu_memory() -> Outcome {
@@ -435,7 +450,7 @@ fn sd_test() -> io::Result<String> {
 
 fn usb() -> Outcome {
     let log = text(BOOT_LOG);
-    let count = |w: &str| log.lines().filter(|l| l.starts_with("dwc2d:") && l.contains(w)).count();
+    let count = |w: &str| log.lines().filter(|l| l.contains("dwc2d: ") && l.contains(w)).count();
     let net = ["LAN9514", "LAN7800", "CDC Ethernet", "RTL815x"].into_iter().find(|n| count(&format!("{n} at address")) > 0);
     let what = format!("{} hubs, {} keyboards, Ethernet {}", count("hub at address"), count("keyboard at address"), net.unwrap_or("none"));
     if net.is_some() { pass(what) } else { failed(what) }
@@ -622,7 +637,7 @@ fn log() -> Outcome {
 // Report
 
 fn driver_lines(log: &str) -> Vec<&str> {
-    let from = ["bcm2835-", "rpi-firmwared", "dwc2d", "DHCP", "dhcpd", "timesync", "init:"];
+    let from = ["bcm2835-sdiod: ", "bcm2835-sdhostd: ", "rpi-firmwared: ", "dwc2d: ", "DHCP: ", "dhcpd: ", "timesync: ", "init: "];
     log.lines()
         .filter(|l| from.iter().any(|f| l.contains(f)) || BAD.iter().any(|b| l.contains(b)) || l.contains("ERROR"))
         .collect()
@@ -675,6 +690,22 @@ mod tests {
     fn screen_lines() {
         assert_eq!(line("usb", Pass, "ok"), "PASS  usb             ok");
         assert_eq!(line("usb", Fail, &"é".repeat(200)).chars().count(), 79);
+    }
+
+    #[test]
+    fn board_name() {
+        assert_eq!(model(b"\0\x03\0\0\0\x1bRaspberry Pi 3 Model B Rev 1.2\0\0x").as_deref(), Some("Raspberry Pi 3 Model B Rev 1.2"));
+        assert_eq!(model(b"other"), None);
+    }
+
+    #[test]
+    fn receiving() {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(7));
+        assert_eq!(receive(&rx, 5), Ok(7));
+        assert_eq!(receive(&rx, 5), Err(mpsc::TryRecvError::Disconnected));
+        let (_tx, rx) = mpsc::channel::<u8>();
+        assert_eq!(receive(&rx, 0), Err(mpsc::TryRecvError::Empty));
     }
 
     #[test]
