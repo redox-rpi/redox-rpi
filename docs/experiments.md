@@ -101,6 +101,7 @@ Wi-Fi or compiler.
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
 | [`sdl2-gles`](../patches/experiments/sdl2-gles/) | P | `mesa-v3d` `orbital-apps` | SDL2 with OpenGL ES |
+| [`wgpu-probe`](../patches/experiments/wgpu-probe/) | P | `mesa-v3d` `scanf-pipe` | prints wgpu's OpenGL ES adapter and draws a triangle off-screen (#1215) |
 | [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` | V3D renders into the display buffer; test only |
 | [`orbital-gl`](../patches/experiments/orbital-gl/) | P | `v3d-prime` and its needs | Orbital composites with OpenGL ES; test only |
 
