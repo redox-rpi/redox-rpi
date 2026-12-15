@@ -51,11 +51,13 @@ Checks, in this order:
                 the experiment sound the audio cases find no /scheme/audio
                 and only sleep). A case in KILL_TIME_FLAKY (none now) is
                 reported but does not fail the check
-  kill-heap     #1129: 300 children blocked in pause() are each ended
-                with SIGKILL; the kernel heap in use (/scheme/sys/memory)
-                grows by at most 64 KB (the kernel once kept each killed
+  kill-heap     #1129: four rounds of 300 children blocked in pause(),
+                each ended with SIGKILL; from the first round's end to the
+                last one's the kernel heap in use (/scheme/sys/memory)
+                grows by at most 200 KB (the kernel once kept each killed
                 sleeper's memory; compiled with tcc; skip without the
-                experiment tcc)
+                experiment tcc). A lost SIGKILL (#1201) is sent again and
+                reported
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -368,19 +370,33 @@ def check_unix_socket(sh, check, tcc):
     check("unix-socket", res == "UNIX-OK", detail, raw=out)
 
 
+KILL_HEAP_ROUNDS = 4
+KILL_HEAP_KILLS = 300  # per round
+# The heap in use jumps by 40 to 120 KB up and down from round to round, with
+# or without a leak, and grows most in the first round. So one round says
+# little: the growth counts from the end of the first round to the end of the
+# last one. Without the fix it is about 600 KB there; the most measured with
+# the fix is 113 KB (36 windows of three rounds, QEMU).
+KILL_HEAP_MAX_KB = 200
+# A SIGKILL can get lost while the child goes to sleep (#1201). Then the
+# parent sends it again after 1000 polls, counts it as lost, and gives up on
+# the child after 5000.
 KILL_HEAP_C = (
     "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
     "int sscanf(const char*,const char*,...);int printf(const char*,...);"
     "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
+    "int lost,stuck;"
     "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
     "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
-    "int main(void){int n=0;for(int i=0;i<20;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);int s;waitpid(p,&s,0);}"
-    "long a=used();for(int i=0;i<300;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);"
-    "if(kill(p,9)==0)n++;int s;waitpid(p,&s,0);}long b=used();"
-    "printf(\"KILL-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+    "void one(void){int s,p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);"
+    "for(int t=1;t<=5000;t++){if(waitpid(p,&s,1)==p)return;usleep(2000);"
+    "if(t%1000==0){if(t==1000)lost++;kill(p,9);}}stuck++;}"
+    f"int main(void){{long u[{KILL_HEAP_ROUNDS}];"
+    f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++){{for(int i=0;i<{KILL_HEAP_KILLS};i++)one();u[r]=used();}}"
+    f"printf(\"KILL-HEAP lost=%d stuck=%d used=\",lost,stuck);"
+    f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++)printf(\"%ld,\",u[r]);printf(\"end\\n\");return 0;}}"
 )
-KILL_HEAP_MAX_KB = 64  # kernel heap growth allowed for 300 kills (without the fix: about 200 KB)
-KILL_HEAP_RE = re.compile(r"KILL-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+KILL_HEAP_RE = re.compile(r"KILL-HEAP lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
 
 
 def check_kill_heap(sh, check, tcc):
@@ -388,18 +404,23 @@ def check_kill_heap(sh, check, tcc):
         check("kill-heap", None, "no tcc in the image (experiment tcc)")
         return
     out = sh.run(f"echo '{KILL_HEAP_C}' > /tmp/regr-kill-heap.c; "
-                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 180)
+                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 400)
     m = next((KILL_HEAP_RE.search(l) for l in out if KILL_HEAP_RE.search(l)), None)
     if not m:
         check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
         return
-    n, before, after, grew = (int(x) for x in m.groups())
-    if before < 0:
+    lost, stuck = int(m.group(1)), int(m.group(2))
+    used = [int(x) for x in m.group(3).rstrip(",").split(",")]
+    if used[0] < 0:
         check("kill-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
         return
-    ok = n == 300 and grew <= KILL_HEAP_MAX_KB
-    check("kill-heap", ok, f"{n} children killed in pause(): kernel heap in use {before} -> {after} KB "
-                           f"(+{grew} KB, limit {KILL_HEAP_MAX_KB}; #1129)", raw=out)
+    grew = used[-1] - used[0]
+    ok = len(used) == KILL_HEAP_ROUNDS and not stuck and grew <= KILL_HEAP_MAX_KB
+    check("kill-heap", ok, f"{KILL_HEAP_ROUNDS} rounds of {KILL_HEAP_KILLS} children killed in pause(): "
+                           f"kernel heap in use {' -> '.join(map(str, used))} KB ({grew:+d} KB after the first round, "
+                           f"limit {KILL_HEAP_MAX_KB}; #1129)"
+                           + (f"; {lost} SIGKILL lost and sent again (#1201)" if lost else "")
+                           + (f"; {stuck} children not ended" if stuck else ""), raw=out)
 
 
 # Cases of the kill-time check known to fail now and then, with the issue
