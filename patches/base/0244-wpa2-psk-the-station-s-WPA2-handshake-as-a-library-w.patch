@@ -10,7 +10,7 @@ with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
 ---
  Cargo.lock                                 | 295 ++++++-
  Cargo.toml                                 |   1 +
- drivers/net/wpa2-psk/Cargo.toml            |  15 +
+ drivers/net/wpa2-psk/Cargo.toml            |  16 +
  drivers/net/wpa2-psk/src/crypto.rs         | 145 ++++
  drivers/net/wpa2-psk/src/frame.rs          | 176 ++++
  drivers/net/wpa2-psk/src/lib.rs            | 395 +++++++++
@@ -19,7 +19,7 @@ with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
  drivers/net/wpa2-psk/tests/freed-memory.rs | 139 ++++
  drivers/net/wpa2-psk/tests/handshakes.rs   |  77 ++
  drivers/net/wpa2-psk/tests/handshakes.txt  | 265 ++++++
- 11 files changed, 2531 insertions(+), 7 deletions(-)
+ 11 files changed, 2532 insertions(+), 7 deletions(-)
  create mode 100644 drivers/net/wpa2-psk/Cargo.toml
  create mode 100644 drivers/net/wpa2-psk/src/crypto.rs
  create mode 100644 drivers/net/wpa2-psk/src/frame.rs
@@ -549,15 +549,16 @@ index 79e59b34..f2cd24da 100644
      "drivers/bcm2835-gpiod",
 diff --git a/drivers/net/wpa2-psk/Cargo.toml b/drivers/net/wpa2-psk/Cargo.toml
 new file mode 100644
-index 00000000..49c90bdf
+index 00000000..2bd1207d
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/Cargo.toml
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +[package]
 +name = "wpa2-psk"
 +description = "The station's side of the WPA2-PSK handshake, without I/O"
 +version = "0.1.0"
 +edition = "2021"
++license = "MIT"
 +
 +[dependencies]
 +aes-kw = { version = "0.3.1", features = ["zeroize"] }
