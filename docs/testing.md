@@ -153,8 +153,8 @@ failed: fix it before the row. The checks:
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
 | kill-heap | #1129 | 300 children blocked in `pause()`, each ended with SIGKILL, leave at most 64 KB more kernel heap in use (`/scheme/sys/memory`); the kernel once kept each killed sleeper's memory (needs the experiment tcc) |
-| kill-sleep | #1201 | 600 children that call `pause()`, each sent SIGKILL 0 to 3 ms after its `fork`, all end within 2 s; a kill that came before the child blocked once had no effect (needs the experiment tcc) |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
+| kill-sleep | #1201 | 600 children that call `pause()`, each sent SIGKILL 0 to 3 ms after its `fork`, all end within 2 s; a kill that came before the child blocked once had no effect (needs the experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
 | dns-outside | REQ-NET-7 crit. 2 | with `--outside-name`: a name outside the LAN resolves (QEMU: `static.redox-os.org`) |
