@@ -1,4 +1,4 @@
-From 6904525d2d3237a442c4ff735afd6674ced2be05 Mon Sep 17 00:00:00 2001
+From b5a97d5d33d80c7720da40e5427097cf0a624a3d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 10:18:10 +0100
 Subject: [PATCH] futex: find the waiters of a private futex after a fork
@@ -20,13 +20,17 @@ space, for a wait that began before the page was lent, is not found.
 A private page that moves between listing the waiter and reading the value
 no longer fails the wait with EAGAIN.
 
+A waiter that ends by timeout, signal or kill also removes its list when
+it was the last one. The empty list stayed before, until another wait used
+the same key; with a key per address space that could be never.
+
 Also reported upstream as kernel issue 217 (redox-rpi #1196).
 ---
- src/syscall/futex.rs | 97 ++++++++++++++++++++++++++++++++++----------
- 1 file changed, 75 insertions(+), 22 deletions(-)
+ src/syscall/futex.rs | 105 +++++++++++++++++++++++++++++++++----------
+ 1 file changed, 81 insertions(+), 24 deletions(-)
 
 diff --git a/src/syscall/futex.rs b/src/syscall/futex.rs
-index b2ab102..8ea0bc5 100644
+index b2ab102..10a79ba 100644
 --- a/src/syscall/futex.rs
 +++ b/src/syscall/futex.rs
 @@ -17,10 +17,10 @@ use syscall::EINTR;
@@ -199,7 +203,7 @@ index b2ab102..8ea0bc5 100644
                      let futexes = futexes_entry.get_mut();
                      // TODO: Use something like retain, once it is possible to tell it when to stop iterating...
                      while !futexes.is_empty() && woken < val {
-@@ -303,7 +356,7 @@ pub fn futex(
+@@ -303,16 +356,18 @@ pub fn futex(
  }
  
  fn remove_futex_entry(
@@ -208,6 +212,31 @@ index b2ab102..8ea0bc5 100644
  ) -> Option<FutexEntry> {
      let current_lock = context::current();
      let futexes = futexes_entry.get_mut();
++    let mut removed = None;
+     let mut i = 0;
+     while i < futexes.len() {
+         if let Some(ctx) = futexes[i].context_lock.upgrade() {
+             if Arc::ptr_eq(&ctx, &current_lock) {
+                 // Not woken up by FUTEX_WAKE, remove our entry
+-                return Some(futexes.swap_remove(i));
++                removed = Some(futexes.swap_remove(i));
++                break;
+             }
+             i += 1;
+         } else {
+@@ -320,9 +375,11 @@ fn remove_futex_entry(
+         }
+     }
+ 
++    // Also after removing our own entry: hardly any later wait uses the same
++    // private key, so nothing else would remove the empty list.
+     if futexes.is_empty() {
+         futexes_entry.remove();
+     }
+ 
+-    None
++    removed
+ }
 -- 
 2.54.0 (Apple Git-157)
 
