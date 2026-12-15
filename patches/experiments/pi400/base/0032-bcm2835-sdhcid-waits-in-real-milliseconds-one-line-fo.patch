@@ -18,8 +18,40 @@ got no answer and waited out its limit.
 
 A missing or broken card now gives one line that says what failed, a
 working card one line with its size and clock. A failed transfer returns
-EIO, not EINVAL. (redox-rpi #307)
+EIO, not EINVAL.
+
+The driver is in the initfs again, where its unit starts it: base 0156 took
+it out when only the Pi 3 was supported. (redox-rpi #307)
 ---
+diff --git a/Makefile b/Makefile
+index 6bb9f63..6b964b3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -53,8 +53,9 @@ endif
+ 
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
+ # what mounting the root filesystem needs. Left out: ACPI, PCI, NVMe, virtio,
+-# rtcd and hwd (nothing to find on the Pi), the old Arasan SD driver
+-# (bcm2835-sdhostd serves the card) and PS/2. GPIO, I2C, SPI, sound and USB
++# rtcd and hwd (nothing to find on the Pi) and PS/2. The card has two
++# drivers: bcm2835-sdhostd on the Pi 3 and bcm2835-sdhcid (EMMC2) on the
++# Pi 4 and 400; the one that does not fit the board exits. GPIO, I2C, SPI, sound and USB
+ # start from the root filesystem: their programs go to /usr/bin, their units
+ # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
+ # byte left out is free memory.
+@@ -66,10 +67,10 @@ ifeq ($(BOARD),raspi3bp)
+ 	# experiment sound (package startup-sound), from /usr/bin.
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+ 		40_ps2d.service 41_bcm2835-audiohwd.service
+-	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
++	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd \
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+-	BASE_BINS += bcm2835-sdhcid $(PI_ROOT_BINS)
++	BASE_BINS += $(PI_ROOT_BINS)
+ # redox-rpi#866: on the Pi 4 family hwd starts pcid (USB is behind PCIe).
+ # It is not in the initfs, so it starts from the root filesystem
+ # (init.d/00_hwd.service), before pcid-spawner.
 diff --git a/drivers/storage/bcm2835-sdhcid/src/main.rs b/drivers/storage/bcm2835-sdhcid/src/main.rs
 index e38449f..c1446ef 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/main.rs
