@@ -4,6 +4,18 @@ Date: Tue, 15 Dec 2026 16:53:24 +0000
 Subject: [PATCH] user scheme: a scheme that is removed answers its open calls
  with ENODEV
 
+When a service ended, its scheme was only taken out of the scheme table.
+Callers that waited for an answer waited forever, and a new call on an
+open file hung or failed with ESRCH, depending on its payload.
+
+Mark the scheme as dead when it is removed and answer every waiting call
+with ENODEV. Threads that wait for the service to provide a mapped page
+are woken, and their fault fails. Later calls return ENODEV at once. File
+descriptors sent with such a call are closed.
+
+redox-rpi #1212
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/context/memory.rs |  11 ++-
  src/scheme/mod.rs     |   6 +-
