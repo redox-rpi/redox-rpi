@@ -198,7 +198,7 @@ self-hosted runner with the label `homenode` (only that label, so not
 every job runs on GitHub's runners; set it to `off` to go back, for example
 while the runner is down. Pull requests from forks run on GitHub's runners
 only, after a maintainer approves them, and get the label `external`
-(`label-external.yml`, which never checks out their code). Who may merge
+(`label-external.yml`, twice a day; it never checks out their code). Who may merge
 what is in the [PMP, Merge rights](process/pmp.md#merge-rights).
 
 What the project requires from such a runner (the admins implement it):
