@@ -1,4 +1,4 @@
-From 0355801ec4d77a9bfd1faed664d65d9593549f04 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 7 Nov 2026 12:22:18 +0000
 Subject: [PATCH] ld.so: do not read the main program from disk a second time
@@ -12,14 +12,23 @@ memory and read only the rest of the file from disk.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/ld_so/linker.rs | 93 +++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 90 insertions(+), 3 deletions(-)
+ src/ld_so/file.rs   | 82 +++++++++++++++++++++++++++++++++++++++++++++
+ src/ld_so/linker.rs | 17 +++++++---
+ 2 files changed, 95 insertions(+), 4 deletions(-)
 
-diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
-index 77c96072..d0d77241 100644
---- a/src/ld_so/linker.rs
-+++ b/src/ld_so/linker.rs
-@@ -121,6 +121,89 @@ impl MmapFile {
+diff --git a/src/ld_so/file.rs b/src/ld_so/file.rs
+index 5ece9c65..2550294d 100644
+--- a/src/ld_so/file.rs
++++ b/src/ld_so/file.rs
+@@ -5,6 +5,7 @@ use alloc::{
+     collections::BTreeMap,
+     ffi::CString,
+     string::String,
++    vec::Vec,
+ };
+ 
+ use crate::{
+@@ -93,6 +94,87 @@ impl MmapFile {
          Ok(this)
      }
  
@@ -27,13 +36,11 @@ index 77c96072..d0d77241 100644
 +    /// `base`: copy its PT_LOAD file ranges from memory and read only the
 +    /// rest of the file (headers, section and symbol tables) from disk,
 +    /// instead of reading the whole program a second time.
-+    fn open_loaded(path: CStr, oflag: c_int, base: usize) -> core::result::Result<Self, Errno> {
-+        use object::read::elf::{FileHeader as _, ProgramHeader as _};
-+
-+        let fd = Sys::open(path, oflag, 0 /* mode */)?;
-+        let mut stat = crate::header::sys_stat::stat::default();
-+        Sys::fstat(fd, Out::from_mut(&mut stat))?;
-+        let size = usize::try_from(stat.st_size).expect("st_size should be a positive value");
++    pub fn from_fd_loaded(fd: i32, size: usize, base: usize) -> core::result::Result<Self, Errno> {
++        use object::{
++            elf,
++            read::elf::{FileHeader as _, ProgramHeader as _},
++        };
 +
 +        let anonymous = Self::anonymous(size.max(1))?;
 +        let ptr = anonymous.ptr;
@@ -77,7 +84,7 @@ index 77c96072..d0d77241 100644
 +        let mut done = 0;
 +        for &(offset, filesz, addr) in &loaded {
 +            unsafe {
-+                ptr::copy_nonoverlapping(
++                core::ptr::copy_nonoverlapping(
 +                    addr as *const u8,
 +                    ptr.cast::<u8>().add(offset),
 +                    filesz,
@@ -106,40 +113,55 @@ index 77c96072..d0d77241 100644
 +        Ok(())
 +    }
 +
-     fn anonymous(size: usize) -> core::result::Result<Self, Errno> {
+     pub fn anonymous(size: usize) -> core::result::Result<Self, Errno> {
          let ptr = unsafe {
              Sys::mmap(
-@@ -876,7 +959,7 @@ impl Linker {
-         }
+diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+index bd665a15..c2b740a9 100644
+--- a/src/ld_so/linker.rs
++++ b/src/ld_so/linker.rs
+@@ -746,7 +746,7 @@ impl Linker {
+         let file = self
+             .search_object("/lib/libc.so.6", None)
+             .ok()
+-            .and_then(|(s, f)| self.read_file(&s, f).ok());
++            .and_then(|(s, f)| self.read_file(&s, f, None).ok());
+         if let Some(data) = file.as_ref().map(|s| s.data())
+             && let Some(link) = self.me.link.as_mut()
+             && let Ok(elf) = ElfFile::parse(data)
+@@ -835,7 +835,7 @@ impl Linker {
  
-         let path = self.search_object(name, parent_runpath)?;
--        let file = self.read_file(&path)?;
-+        let file = self.read_file(&path, base_addr)?;
-         let data = file.data();
-         let (obj, tcb_master, elf) = DSO::new(
-             &path,
-@@ -999,7 +1082,7 @@ impl Linker {
+         let (path, stat) = self.search_object(name, parent_runpath)?;
+         let dev_ino = stat.dev_ino();
+-        let file = self.read_file(&path, stat)?;
++        let file = self.read_file(&path, stat, base_addr)?;
+ 
+         if let Some(obj) = self
+             .objects
+@@ -986,12 +986,21 @@ impl Linker {
          Err(DlError::NotFound)
      }
  
--    fn read_file(&self, path: &str) -> Result<MmapFile> {
-+    fn read_file(&self, path: &str, base_addr: Option<usize>) -> Result<MmapFile> {
+-    fn read_file(&self, path: &CString, stat: StatFile) -> Result<MmapFile> {
++    fn read_file(
++        &self,
++        path: &CString,
++        stat: StatFile,
++        base_addr: Option<usize>,
++    ) -> Result<MmapFile> {
          let debug = self.config.debug_flags.contains(DebugFlags::SEARCH);
  
-         let path_c = CString::new(path).map_err(|err| {
-@@ -1012,7 +1095,11 @@ impl Linker {
- 
          let file = {
-             let flags = fcntl::O_RDONLY | fcntl::O_CLOEXEC;
--            MmapFile::open(CStr::borrow(&path_c), flags).map_err(|err| {
+             let size = stat.size();
+-            MmapFile::from_fd(stat.into_fd(), size).map_err(|err| {
 +            match base_addr {
-+                Some(base) => MmapFile::open_loaded(CStr::borrow(&path_c), flags, base),
-+                None => MmapFile::open(CStr::borrow(&path_c), flags),
++                Some(base) => MmapFile::from_fd_loaded(stat.into_fd(), size, base),
++                None => MmapFile::from_fd(stat.into_fd(), size),
 +            }
 +            .map_err(|err| {
                  if debug {
-                     eprintln!("[ld.so]: failed to open '{}': {}", path, err)
+                     eprintln!("[ld.so]: failed to open {:?}: {}", CStr::borrow(path), err)
                  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

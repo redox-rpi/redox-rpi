@@ -33,9 +33,9 @@ the Pi.
 ## 1. Download the image
 
 Open the [releases page](https://github.com/redox-rpi/redox-rpi/releases)
-and download from the newest release (now v0.8.0):
+and download from the newest release (now v0.9.0):
 
-- `redox-rpi-v0.8.0-pi3bplus.img.xz`, the SD card image (about 70 MB,
+- `redox-rpi-v0.9.0-pi3bplus.img.xz`, the SD card image (about 70 MB,
   500 MB unpacked), and
 - `SHA256SUMS`, to check the download.
 
@@ -51,7 +51,7 @@ sha256sum -c --ignore-missing SHA256SUMS      # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS  # macOS
 ```
 
-It should print `redox-rpi-v0.8.0-pi3bplus.img.xz: OK`.
+It should print `redox-rpi-v0.9.0-pi3bplus.img.xz: OK`.
 
 ## 2. Write it to the SD card
 
@@ -64,7 +64,7 @@ Raspberry Pi OS and do nothing here. balenaEtcher works the same way.
 card. Writing to the wrong device erases that disk:
 
 ```sh
-xz -dc redox-rpi-v0.8.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
+xz -dc redox-rpi-v0.9.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
 ```
 
 On macOS the card is `/dev/rdiskN` (see `diskutil list`; unmount it first
@@ -241,9 +241,9 @@ or macOS, with `qemu-system-aarch64` and `mtools` installed:
 
 ```sh
 git clone https://github.com/redox-rpi/redox-rpi.git && cd redox-rpi
-xz -dk ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img.xz
-mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
-scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.8.0-pi3bplus.img
+xz -dk ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img.xz
+mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
+scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img
 ```
 
 The `mcopy` line takes the kernel, the system and the kernel command line

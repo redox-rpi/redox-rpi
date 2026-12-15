@@ -1,4 +1,4 @@
-From 68e7b532975e364298b2b2e914b94b97e2653546 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 13:27:36 +0100
 Subject: [PATCH] setitimer(ITIMER_REAL) and getitimer on Redox, on the alarm()
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 88 insertions(+), 23 deletions(-)
 
 diff --git a/src/header/unistd/alarm.rs b/src/header/unistd/alarm.rs
-index 2342f52..ed8fcd6 100644
+index 2342f523..ed8fcd64 100644
 --- a/src/header/unistd/alarm.rs
 +++ b/src/header/unistd/alarm.rs
 @@ -86,3 +86,45 @@ pub fn alarm_timespec(duration: timespec) -> c_uint {
@@ -69,7 +69,7 @@ index 2342f52..ed8fcd6 100644
 +    old
 +}
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 6ac9123..4c0216f 100644
+index 6ac91232..4c0216f5 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
 @@ -52,7 +52,7 @@ use super::{
@@ -82,7 +82,7 @@ index 6ac9123..4c0216f 100644
  mod getopt;
  mod getpass;
 diff --git a/src/platform/redox/signal.rs b/src/platform/redox/signal.rs
-index 7892ac1..214d73c 100644
+index 7892ac13..214d73cb 100644
 --- a/src/platform/redox/signal.rs
 +++ b/src/platform/redox/signal.rs
 @@ -13,7 +13,9 @@ use crate::{

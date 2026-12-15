@@ -1,4 +1,4 @@
-From ff29be2ea44682009b8f00e7cc9c5a1baef0e8ce Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Wed, 28 Oct 2026 20:53:21 +0100
 Subject: [PATCH] dwc2d: pick the network adapter by its link
@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 43 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index 7d54d63..7de1c28 100644
+index 7d54d63a..7de1c283 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -203,7 +203,8 @@ fn valid_mac(mac: &[u8; 6]) -> bool {
@@ -58,7 +58,7 @@ index 7d54d63..7de1c28 100644
  
  pub struct Lan78xx {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index b18633d..5a0bc4a 100644
+index b18633db..5a0bc4ab 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -370,33 +370,37 @@ fn enumerate(
@@ -125,7 +125,7 @@ index b18633d..5a0bc4a 100644
              }
              Err(err) if attempt < ATTEMPTS => {
 diff --git a/drivers/usb/dwc2d/src/rtl8152.rs b/drivers/usb/dwc2d/src/rtl8152.rs
-index 1f3e2a8..9c8ae8c 100644
+index 1f3e2a88..9c8ae8ce 100644
 --- a/drivers/usb/dwc2d/src/rtl8152.rs
 +++ b/drivers/usb/dwc2d/src/rtl8152.rs
 @@ -787,7 +787,8 @@ fn valid_mac(mac: &[u8; 6]) -> bool {

@@ -1,0 +1,33 @@
+From 0d95f445b54026e29196982fa69bf547637a7bf0 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 16:38:59 +0000
+Subject: [PATCH] sys: panic_test, a write of panic panics the kernel (test
+ only, redox-rpi #1116)
+
+---
+ src/scheme/sys/mod.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index d16049c..8e040d6 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -99,6 +99,15 @@ const FILES: &[(&str, Kind)] = &[
+         "update_time_offset",
+         Wr(crate::time::sys_update_time_offset),
+     ),
++    // Test only (redox-rpi #1116): a write of "panic" panics the kernel, to
++    // check that queued serial output and the panic message still come out.
++    (
++        "panic_test",
++        Wr(|arg, _token| match arg.trim_ascii() {
++            b"panic" => panic!("panic_test: requested from user space (redox-rpi #1116)"),
++            _ => Err(Error::new(EINVAL)),
++        }),
++    ),
+     (
+         "kstop",
+         Wr(|arg, token| unsafe {
+-- 
+2.53.0
+

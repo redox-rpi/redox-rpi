@@ -1,4 +1,4 @@
-From 7e8a0f66446f4626e6c4cdee0fee286ac04eb715 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 18:43:48 +0000
 Subject: [PATCH] redox-rt: a signal without a handler restarts the interrupted
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
-index 5d3a415..301be3b 100644
+index b84c2d75..ebda54b8 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
 @@ -166,7 +166,7 @@ unsafe fn inner(stack: &mut SigStack) {
@@ -40,27 +40,27 @@ index 5d3a415..301be3b 100644
 -    let shall_restart = sigaction.flags.contains(SigactionFlags::RESTART);
 +    let mut shall_restart = sigaction.flags.contains(SigactionFlags::RESTART);
      let sig = (stack.sig_num & 0x3f) as u8;
+     let si_signo = usize::from(sig);
  
-     let handler = match sigaction.kind {
-@@ -182,7 +182,12 @@ unsafe fn inner(stack: &mut SigStack) {
+@@ -183,7 +183,12 @@ unsafe fn inner(stack: &mut SigStack) {
          // _ if sigaction.flags.contains(SigactionFlags::IGNORED) => {
          //     panic!("ctl2 {:#x?} signal {}", os.control, stack.sig_num)
          // }
--        SigactionKind::Default if usize::from(sig) == SIGCONT => SignalHandler { handler: None },
+-        SigactionKind::Default if si_signo == SIGCONT => SignalHandler { handler: None },
 +        // Default SIGCONT only continues the process: no handler runs, so an
 +        // interrupted call is restarted as if SA_RESTART were set (redox-rpi #386).
-+        SigactionKind::Default if usize::from(sig) == SIGCONT => {
++        SigactionKind::Default if si_signo == SIGCONT => {
 +            shall_restart = true;
 +            SignalHandler { handler: None }
 +        }
          SigactionKind::Default => {
-             let _ = sys_call(
-                 current_proc_fd().as_raw_fd(),
+             #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+             {
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 237c4a3..8503b00 100644
+index eb7531e6..af6bc7ac 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
-@@ -37,7 +37,11 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
+@@ -39,7 +39,11 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
          if let Err(err) = res
              && err == Error::new(code)
          {
@@ -73,5 +73,5 @@ index 237c4a3..8503b00 100644
              }
              if restart && unsafe { (*rt_sigarea.arch.get()).last_sig_was_restart } {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
