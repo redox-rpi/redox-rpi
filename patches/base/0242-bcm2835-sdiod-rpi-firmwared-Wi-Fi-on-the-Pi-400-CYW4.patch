@@ -14,13 +14,13 @@ failed there.
 
 On the 3B+ `once` is no longer taken for a firmware variant.
 ---
- drivers/net/bcm2835-sdiod/src/host.rs |  38 ++++++-
+ drivers/net/bcm2835-sdiod/src/host.rs |  41 ++++++-
  drivers/net/bcm2835-sdiod/src/main.rs | 150 +++++++++++++++++++++-----
  drivers/rpi-firmwared/src/main.rs     |  27 ++++-
- 3 files changed, 180 insertions(+), 35 deletions(-)
+ 3 files changed, 183 insertions(+), 35 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
-index 0777aba4..6ef66c60 100644
+index 0777aba4..2663807e 100644
 --- a/drivers/net/bcm2835-sdiod/src/host.rs
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
 @@ -35,6 +35,7 @@ const TM_BLKCNT_EN: u32 = 1 << 1;
@@ -31,38 +31,28 @@ index 0777aba4..6ef66c60 100644
  
  const C0_HCTL_DWIDTH: u32 = 1 << 1;
  
-@@ -134,7 +135,29 @@ impl Host {
+@@ -134,7 +135,19 @@ impl Host {
              return Err("controller reset did not finish");
          }
          self.write(CONTROL1, self.read(CONTROL1) | C1_CLK_INTLEN | C1_TOUNIT_MAX);
 -        self.set_clock(freq)?;
-+        // Nothing is on its way after a reset, so start the clock without
-+        // waiting for an idle controller: on the Pi 400, whose firmware never
-+        // used this controller, it stayed busy here (Test 1078).
-+        let after_reset = self.read(STATUS);
-+        self.start_clock(freq)?;
-+        if after_reset & SR_INHIBIT != 0 {
-+            println!(
-+                "bcm2835-sdiod: controller busy after the reset (STATUS 0x{after_reset:08x}), \
-+                 with the clock on 0x{:08x}",
-+                self.read(STATUS)
-+            );
-+        }
-+        if !self.idle() {
-+            self.reset_lines();
-+            if !self.idle() {
-+                println!(
-+                    "bcm2835-sdiod: STATUS 0x{:08x} CONTROL1 0x{:08x}",
-+                    self.read(STATUS),
-+                    self.read(CONTROL1)
-+                );
-+                return Err("controller busy after its reset");
++        // MEASUREMENT for redox-rpi #1199, not for merging: what makes the
++        // controller idle after its reset on the Pi 400?
++        let lines_first = std::env::args().any(|a| a == "lines-first");
++        self.measure("after the reset");
++        for step in if lines_first { ["lines", "clock"] } else { ["clock", "lines"] } {
++            if step == "clock" {
++                self.start_clock(freq)?;
++                self.measure("with the clock on");
++            } else {
++                self.reset_lines();
++                self.measure("after a reset of the lines");
 +            }
 +        }
          // Report every flag in INTERRUPT, but raise no interrupt line: this
          // driver polls.
          self.write(IRPT_MASK, 0xffff_ffff);
-@@ -146,11 +169,18 @@ impl Host {
+@@ -146,11 +159,31 @@ impl Host {
      /// The controller reports spec version 3: SD clock = base / (2 * d),
      /// d with 10 bits.
      pub fn set_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
@@ -80,12 +70,25 @@ index 0777aba4..6ef66c60 100644
 +        wait_until(Duration::from_millis(100), || self.read(STATUS) & SR_INHIBIT == 0)
 +    }
 +
++    fn measure(&self, when: &str) {
++        let first = self.read(STATUS);
++        let start = Instant::now();
++        let idle = self.idle();
++        println!(
++            "bcm2835-sdiod: MEASURE {when}: STATUS 0x{first:08x}, {} after {} us, STATUS 0x{:08x}, CONTROL1 0x{:08x}",
++            if idle { "idle" } else { "still busy" },
++            start.elapsed().as_micros(),
++            self.read(STATUS),
++            self.read(CONTROL1)
++        );
++    }
++
 +    fn start_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
          self.write(CONTROL1, self.read(CONTROL1) & !C1_CLK_EN);
          let d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
          let divider = (d & 0xff) << 8 | (d >> 8 & 3) << 6;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index e0e2f0c9..a259f1d8 100644
+index e0e2f0c9..48f04077 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,12 +1,13 @@
@@ -182,7 +185,7 @@ index e0e2f0c9..a259f1d8 100644
      let mut variant = "minimal".to_string();
      let mut name = None;
 -    for arg in std::env::args().skip(1).filter(|a| a != "debug") {
-+    for arg in args.filter(|a| a != "debug" && a != "once") {
++    for arg in args.filter(|a| a != "debug" && a != "once" && a != "lines-first") {
          match arg.strip_prefix("fw=") {
              Some(n) => name = Some(n.to_string()),
              None => variant = arg,
