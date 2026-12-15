@@ -1,0 +1,4 @@
+name=Ri-li
+binary=/usr/bin/Ri_li
+icon=/usr/share/Ri-li/Ri-li-icon-48x48.png
+description=Toy train game: arrow keys steer, collect every wagon

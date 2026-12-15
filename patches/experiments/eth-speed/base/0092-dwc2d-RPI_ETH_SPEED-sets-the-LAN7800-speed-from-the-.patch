@@ -79,9 +79,9 @@ diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
 index b8022501..18029507 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -547,6 +547,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-     let boot_start = Instant::now();
-     let mut hc = Dwc2::new(base);
+@@ -577,6 +577,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     // than the 0xe04 that `new` needs.
+     let mut hc = unsafe { Dwc2::new(base) };
      println!("dwc2d: controller at {:#x}, core id {:#010x}", phys, hc.id());
 +    lan78xx::boot_speed();
  
