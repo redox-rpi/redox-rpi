@@ -85,6 +85,10 @@ Checks, in this order:
                 for the silent one and within the same limits (#1061); after
                 the name server is set back, an unknown name gives "Name
                 does not resolve" again
+  service-sleep #1218: sleeptest (experiment service-sleep, a test
+                experiment): a service that sleeps 1 ms in each read answers
+                200 reads, none later than 5 s. A lost wake-up leaves the
+                caller waiting. Skip without /usr/bin/sleeptest
   launcher-sopwith
                 #335, REQ-GFX-2: the launcher entry
                 /usr/share/ui/apps/70_sopwith names /usr/bin/sopwith and
@@ -94,10 +98,6 @@ Checks, in this order:
                 pthread_detach() leave at most 24 KB more kernel heap in
                 use (/scheme/sys/memory); each once kept its thread handle
                 (compiled with tcc; skip without the experiment tcc)
-  service-sleep #1218: sleeptest (experiment service-sleep, a test
-                experiment): a service that sleeps 1 ms in each read answers
-                200 reads, none later than 5 s. A lost wake-up leaves the
-                caller waiting. Skip without /usr/bin/sleeptest
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -1015,9 +1015,9 @@ def main():
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
+            ("service-sleep", lambda: check_service_sleep(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
-            ("service-sleep", lambda: check_service_sleep(sh, check)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
