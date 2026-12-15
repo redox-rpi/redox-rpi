@@ -8,85 +8,33 @@ CYW43456: chip ID 0x4345 as the CYW43455, revision 9, with firmware of its
 own. The BCM2711 has its pull-up settings in other registers, and the SD
 card has a controller of its own (redox-rpi #1199).
 
-The SD clock now starts right after the controller's reset, without waiting
-for an idle controller first: on the Pi 400 the first start after power-on
-failed there.
+After the reset of the controller the driver now also resets the command
+and data lines. On the Pi 400 the first reset after a boot leaves the
+controller busy with a command that nobody sent, and the first start of the
+chip failed there.
 
 On the 3B+ `once` is no longer taken for a firmware variant.
 ---
- drivers/net/bcm2835-sdiod/src/host.rs |  41 ++++++-
+ drivers/net/bcm2835-sdiod/src/host.rs |   4 +
  drivers/net/bcm2835-sdiod/src/main.rs | 150 +++++++++++++++++++++-----
  drivers/rpi-firmwared/src/main.rs     |  27 ++++-
- 3 files changed, 183 insertions(+), 35 deletions(-)
+ 3 files changed, 150 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
-index 0777aba4..2663807e 100644
+index 0777aba4..fe4f615d 100644
 --- a/drivers/net/bcm2835-sdiod/src/host.rs
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
-@@ -35,6 +35,7 @@ const TM_BLKCNT_EN: u32 = 1 << 1;
- 
- const SR_DAT_INHIBIT: u32 = 1 << 1;
- const SR_CMD_INHIBIT: u32 = 1 << 0;
-+const SR_INHIBIT: u32 = SR_CMD_INHIBIT | SR_DAT_INHIBIT;
- 
- const C0_HCTL_DWIDTH: u32 = 1 << 1;
- 
-@@ -134,7 +135,19 @@ impl Host {
+@@ -134,6 +134,10 @@ impl Host {
              return Err("controller reset did not finish");
          }
          self.write(CONTROL1, self.read(CONTROL1) | C1_CLK_INTLEN | C1_TOUNIT_MAX);
--        self.set_clock(freq)?;
-+        // MEASUREMENT for redox-rpi #1199, not for merging: what makes the
-+        // controller idle after its reset on the Pi 400?
-+        let lines_first = std::env::args().any(|a| a == "lines-first");
-+        self.measure("after the reset");
-+        for step in if lines_first { ["lines", "clock"] } else { ["clock", "lines"] } {
-+            if step == "clock" {
-+                self.start_clock(freq)?;
-+                self.measure("with the clock on");
-+            } else {
-+                self.reset_lines();
-+                self.measure("after a reset of the lines");
-+            }
-+        }
++        // On the Pi 400 the first reset after a boot leaves STATUS with a
++        // command on its way that nobody sent. Only a reset of the command
++        // line clears it, not time and not the SD clock (Test 1083).
++        self.reset_lines();
+         self.set_clock(freq)?;
          // Report every flag in INTERRUPT, but raise no interrupt line: this
          // driver polls.
-         self.write(IRPT_MASK, 0xffff_ffff);
-@@ -146,11 +159,31 @@ impl Host {
-     /// The controller reports spec version 3: SD clock = base / (2 * d),
-     /// d with 10 bits.
-     pub fn set_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
--        if !wait_until(Duration::from_millis(100), || {
--            self.read(STATUS) & (SR_CMD_INHIBIT | SR_DAT_INHIBIT) == 0
--        }) {
-+        if !self.idle() {
-             return Err("controller busy before clock change");
-         }
-+        self.start_clock(freq)
-+    }
-+
-+    /// Waits until no command and no data transfer is on its way.
-+    fn idle(&self) -> bool {
-+        wait_until(Duration::from_millis(100), || self.read(STATUS) & SR_INHIBIT == 0)
-+    }
-+
-+    fn measure(&self, when: &str) {
-+        let first = self.read(STATUS);
-+        let start = Instant::now();
-+        let idle = self.idle();
-+        println!(
-+            "bcm2835-sdiod: MEASURE {when}: STATUS 0x{first:08x}, {} after {} us, STATUS 0x{:08x}, CONTROL1 0x{:08x}",
-+            if idle { "idle" } else { "still busy" },
-+            start.elapsed().as_micros(),
-+            self.read(STATUS),
-+            self.read(CONTROL1)
-+        );
-+    }
-+
-+    fn start_clock(&mut self, freq: u32) -> Result<u32, &'static str> {
-         self.write(CONTROL1, self.read(CONTROL1) & !C1_CLK_EN);
-         let d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
-         let divider = (d & 0xff) << 8 | (d >> 8 & 3) << 6;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
 index e0e2f0c9..48f04077 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
