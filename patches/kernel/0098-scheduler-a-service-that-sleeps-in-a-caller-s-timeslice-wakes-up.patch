@@ -1,19 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 15 Dec 2026 17:00:00 +0000
-Subject: [PATCH] scheduler: a service that sleeps while it handles a request
+Subject: [PATCH] scheduler: a service that sleeps in a caller's timeslice
  wakes up (redox-rpi #1218)
 
 A scheme call switches directly from the caller to the service, which
 then runs in the caller's timeslice: the caller stays the scheduled
 context, the service is only the current one. When the service went to
-sleep with a wake time (nanosleep, futex or event timeout), the scheduler
-put only the wake time of the scheduled context into the run queue's
-timers. The service's own was lost, and it slept until the next request
-to it happened to switch there, or forever.
+sleep with a wake time (nanosleep, futex or event timeout) before the
+scheduler had picked it in its own right, the scheduler put only the wake
+time of the scheduled context into the run queue's timers. The service's
+own was lost, and it slept until the next request to it happened to
+switch there, or forever.
 
 Put the wake time of the current context into the timers too, also when
-the CPU switches straight back to the caller without the scheduler.
+the CPU switches straight back to the caller without the scheduler. Both
+places drop entries that will never wake anyone, as the first one does
+(redox-rpi #1129): a CPU may add entries here only.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -21,7 +24,7 @@ diff --git a/src/context/switch.rs b/src/context/switch.rs
 index 697ce98..dc367c1 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -629,6 +629,19 @@ fn select_next_context(
+@@ -629,6 +629,20 @@ fn select_next_context(
          }
      }
  
@@ -36,12 +39,13 @@ index 697ce98..dc367c1 100644
 +            wake,
 +            WeakContextRef(Arc::downgrade(ArcContextLockWriteGuard::rwlock(cur))),
 +        ));
++        contexts_data.prune_stale_timers(ArcContextLockWriteGuard::rwlock(cur));
 +    }
 +
      // A sleeper's wake time may come before the next periodic tick: let the
      // architecture fire its timer then, so the CPU schedules it on time.
      crate::arch::time::set_next_wakeup(contexts_data.timers.first().map(|(wake, _)| *wake));
-@@ -1194,6 +1207,21 @@ fn try_direct_switch_back(
+@@ -1194,6 +1208,22 @@ fn try_direct_switch_back(
          return false;
      }
  
@@ -57,6 +61,7 @@ index 697ce98..dc367c1 100644
 +                &prev_guard,
 +            ))),
 +        ));
++        run_queue.prune_stale_timers(ArcContextLockWriteGuard::rwlock(&prev_guard));
 +        crate::arch::time::set_next_wakeup(run_queue.timers.first().map(|(wake, _)| *wake));
 +    }
 +
