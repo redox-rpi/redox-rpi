@@ -64,6 +64,12 @@ Checks, in this order:
                 a payload of two pages EINVAL; procmgr lives (it once died
                 on the first; compiled with tcc; skip without the
                 experiment tcc)
+  big-call      #1202: a raw getsockopt on a Unix socket with a payload of
+                two or 17 whole pages. With READ it gets the answer; with
+                WRITE only the memory stays as it is; with neither, or when
+                the service writes more than 16 pages, it gets EFAULT; udsd
+                lives (it once died on the second; compiled with tcc; skip
+                without the experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -424,6 +430,34 @@ OLD_CALL_C = (
     "st=0;r=waitpid(p,&st,0);printf(\"OLD-CALL done ok=%d status=%x\\n\",r==p,st);return 0;}"
 )
 OLD_CALL_WANT = ["plain ok=1 status=300", "rodata ok=1", "write ok=1 status=55", "big r=-22", "done ok=1 status=300"]
+
+
+# Raw getsockopt(SO_SNDBUF) on a Unix socket with whole pages as payload: udsd
+# fills all of it. b(): bytes of the payload that changed. EFAULT is -14.
+BIG_CALL_C = (
+    "int socket(int,int,int);int getsockopt(int,int,int,void*,unsigned*);int printf(const char*,...);void*memset(void*,int,unsigned long);"
+    "long rawcall(long,const void*,long,long,const long*,long);"
+    "__asm__(\".globl rawcall;rawcall: mov x8,x5; .long 0xd4000001; ret\");"
+    "static char big[77824];static char*p;static int f;"
+    "int b(void){int i,n=0;for(i=0;i<69632;i++)n=n+(p[i]!=85);return n;}"
+    "void t(const char*w,long n,long fl){long m[3]={3,7,0};memset(p,85,69632);long r=rawcall(f,p,n*4096,fl|3,m,0x2300CA11);"
+    "printf(\"BIG-CALL %s r=%ld changed=%d\\n\",w,r,b());}"
+    "int main(void){int o=0;unsigned l=4;p=(char*)(((long)big+4095)&~4095L);f=socket(1,2,0);"
+    "t(\"read\",2,1024);t(\"write\",2,512);t(\"none\",2,0);t(\"write17\",17,512);"
+    "f=socket(1,2,0);int r=getsockopt(f,1,7,&o,&l);printf(\"BIG-CALL done r=%d\\n\",r);return 0;}"
+)
+BIG_CALL_WANT = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+                 "write17 r=-14 changed=0", "done r=0"]
+
+
+def check_big_call(sh, check, tcc):
+    if not tcc:
+        check("big-call", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{BIG_CALL_C}' > /tmp/regr-big-call.c; "
+                 "tcc -o /tmp/regr-big-call /tmp/regr-big-call.c && /tmp/regr-big-call", 60)
+    got = [l.strip()[len("BIG-CALL "):] for l in out if l.strip().startswith("BIG-CALL ")]
+    check("big-call", got == BIG_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
 
 def check_old_call(sh, check, tcc):
@@ -1037,6 +1071,7 @@ def main():
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("old-call", lambda: check_old_call(sh, check, tcc)),
+            ("big-call", lambda: check_big_call(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
