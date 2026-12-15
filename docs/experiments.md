@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: main after v0.8.0 (2026-12-09), 119 experiments.
+State: v0.9.0 (2026-12-13), 125 experiments.
 
 ## Legend
 
@@ -48,11 +48,11 @@ block of its own instead, as `quiet-boot` and `wifi` (#937) do.
 [`config/test-experiments.conf`](../config/test-experiments.conf);
 `--release` leaves it out or refuses it.
 
-## In the release v0.8.0
+## In the release v0.9.0
 
-The ten release options (`--release v0.8.0 --experiment ...`, see
-[releases/v0.8.0-checklist.md](releases/v0.8.0-checklist.md)), in build
-order:
+The twelve release options (`--release v0.9.0 --experiment ...`, see
+[releases/v0.9.0-checklist.md](releases/v0.9.0-checklist.md)), in build
+order; v0.8.0 had the first ten:
 
 | Experiment | Type | Needs | What it adds |
 |---|---|---|---|
@@ -66,6 +66,8 @@ order:
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | – | nothing any more: part of `sound`, kept as option |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
+| [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
+| [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg |
 
 A card built with `--release-netboot` and none of these has the text
 console, Ethernet, `ssh` and `pkg`, but no display driver, desktop, sound,
@@ -80,8 +82,11 @@ Wi-Fi or compiler.
 | [`quiet-boot`](../patches/experiments/quiet-boot/) | K B P | – | HDMI shows only the login, no boot messages |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
+| [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
+| [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
+| [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
 
 ### Pi 400 and V3D
 
@@ -144,12 +149,13 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | B | `dwc2d-netstats` `usb-hub-drop` | restarts a stuck USB controller |
+| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | – | – | no patches left: base `0234` restarts a stuck USB controller in every image (#835) |
 | [`usb-hub-drop`](../patches/experiments/usb-hub-drop/) | B | `dwc2d-netstats` | USB hub drop: diagnosis and recovery |
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
@@ -157,13 +163,13 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`futex-wait-lock`](../patches/experiments/futex-wait-lock/) | K | – | no lost futex wakeups (upstream backport) |
 | [`redoxfs-truncate`](../patches/experiments/redoxfs-truncate/) | F | – | frees all blocks of a removed file |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
+| [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |
@@ -180,6 +186,7 @@ Wi-Fi or compiler.
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
+| [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
 | [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check |
 | [`sigcont-restart`](../patches/experiments/sigcont-restart/) | P | `tcc` | fix is default; only the check |
 | [`waitpid-signal`](../patches/experiments/waitpid-signal/) | P | `tcc` | fix is default; only the check |

@@ -1,4 +1,4 @@
-From 140fa08f32d8208723280c47fe9bec605e395177 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 22 Nov 2026 16:52:39 +0000
 Subject: [PATCH] dwc2d: report ready without waiting for the network link
@@ -7,12 +7,13 @@ dhcpd starts when the adapter link file says up (redox-rpi #560), so the
 boot no longer waits for autonegotiation: 1.7 to 3 s on the Pi 3B+ with a
 cable, 10 s without one, also on images without a network stack
 (redox-rpi #536). Without an adapter, the 1 s look for late devices stays.
+
 ---
  drivers/usb/dwc2d/src/main.rs | 30 ++++++++----------------------
  1 file changed, 8 insertions(+), 22 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 8b51a71..a865ba0 100644
+index 8b51a71f..a865ba0b 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -456,11 +456,6 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
@@ -65,5 +66,5 @@ index 8b51a71..a865ba0 100644
      // The network stack keeps the address of the adapter it starts with.
      if let Some((adapter, _)) = net.adapters.iter().min_by_key(|(a, link)| a.rank(*link)) {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

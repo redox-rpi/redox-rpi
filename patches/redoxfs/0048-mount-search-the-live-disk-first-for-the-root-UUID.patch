@@ -1,0 +1,40 @@
+From ad4fbbeeb3da92c758a66e2ce67310d24c682a50 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 17:46:52 +0000
+Subject: [PATCH] mount: search the live disk first for the root UUID
+
+On a boot from the live disk, redoxfs --uuid opened every RedoxFS on the
+SD card before it reached disk.live: 4.3 s in QEMU raspi3b with a card,
+0.3 s on a Pi 3B+ (redox-rpi #1175). The live disk now comes first;
+other disks keep their order.
+---
+ src/bin/mount.rs | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/bin/mount.rs b/src/bin/mount.rs
+index d32da1c..b73c008 100644
+--- a/src/bin/mount.rs
++++ b/src/bin/mount.rs
+@@ -256,9 +256,19 @@ fn filesystem_by_uuid(
+ 
+     match fs::read_dir("/scheme") {
+         Ok(entries) => {
+-            for entry_res in entries {
+-                if let Ok(entry) = entry_res {
+-                    if let Some(disk) = entry.path().to_str() {
++            // The live disk first: on a boot from it the root is there, and
++            // opening every RedoxFS on an SD card before it costs seconds in
++            // QEMU and 0.3 s on a Pi 3B+ (redox-rpi #1175). Other disks keep
++            // their order.
++            let mut schemes: Vec<_> = entries
++                .filter_map(|entry_res| entry_res.ok())
++                .filter_map(|entry| entry.path().to_str().map(str::to_owned))
++                .collect();
++            schemes.sort_by_key(|disk| !disk.ends_with("/disk.live"));
++            for disk in schemes.iter() {
++                {
++                    let disk = disk.as_str();
++                    {
+                         if RedoxPath::from_absolute(disk)
+                             .unwrap_or(RedoxPath::from_absolute("/")?)
+                             .is_scheme_category("disk")
