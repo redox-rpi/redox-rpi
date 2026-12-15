@@ -443,12 +443,22 @@ EOF
 # then have a lock line. A new one needs no change here. The first three
 # keep their old order (it decides the order in the manifest). pkgutils
 # and netutils only when patches/<recipe>/ or an experiment has patches for
-# them (netutils, pkg-hold); otherwise the image takes the upstream binary.
+# them and this build asks for them from source (netutils, pkg-hold,
+# pkg-repo); otherwise the image takes the upstream binary, without our
+# patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
+asks_for_source() {
+    local exp
+    local -a confs=("$CONFIG" "$ROOT/config/raspi3bp-sdcard.toml")
+    for exp in "${experiments[@]}"; do confs+=("$ROOT/patches/experiments/$exp/config.toml"); done
+    grep -qsE "^$1 = \"source\"" "${confs[@]}"
+}
 recipes=(bootloader base relibc)
 while read -r name; do
     case " ${recipes[*]} redox kernel fdt experiments recipes u-boot " in *" $name "*) continue ;; esac
-    case "$name" in pkgutils|netutils) [ -z "$(patch_files "$name")" ] && continue ;; esac
+    case "$name" in pkgutils|netutils)
+        [ -n "$(patch_files "$name")" ] && asks_for_source "$name" || continue ;;
+    esac
     [ -d "$REDOX/recipes/core/$name" ] || { echo "$name: no recipe recipes/core/$name" >&2; exit 1; }
     recipes+=("$name")
 done < <(

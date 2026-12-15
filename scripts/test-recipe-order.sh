@@ -101,6 +101,16 @@ expect "one experiment, then another" "$TMP/order-test-b" --experiment order-tes
 rm -r "$W/patches/experiments/order-test-b"
 expect "an experiment this tree no longer has" "$TMP/none"
 
+# pkgutils: our patches only when the build asks for it from source. The
+# default image takes upstream's binary.
+pkgutils_patches() { grep -c "^patches = .*0001-pkg-a-flat-repository" "$CORE/pkgutils/recipe.toml" || true; }
+[ "$(pkgutils_patches)" = 0 ] && pass "pkgutils without our patches when it is a binary" ||
+    fail "pkgutils: our patches listed, but the image takes the binary"
+prepare --experiment pkg-hold || fail "pkg-hold: build-image.sh stopped"
+[ "$(pkgutils_patches)" = 1 ] && pass "pkgutils from source (pkg-hold) with our patches" ||
+    fail "pkgutils with pkg-hold: our patches are missing"
+expect "pkg-hold, then without it (pkgutils)" "$TMP/none"
+
 # The check stops a build with a broken recipe, and says what is wrong.
 list() {
     printf 'recipe\tuserutils\t%s\tstatic\n' "$(awk '$1 == "userutils" { print $2 }' "$W/config/upstream.lock")"
