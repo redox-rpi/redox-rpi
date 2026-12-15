@@ -92,6 +92,10 @@ address 0x37).
   ([#563](https://github.com/redox-rpi/redox-rpi/issues/563)).
 - Button and key lag while Orbital holds a window read
   ([#456](https://github.com/redox-rpi/redox-rpi/pull/456)).
+- iced apps (COSMIC Files, [`iced-demo`](../../tools/iced-demo/README.md))
+  draw on the CPU with tiny-skia: wgpu has no GPU backend here until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664). See
+  [Things to check for a port](../packages.md#things-to-check-for-a-port).
 - `orbterm` draws about 4 ms per output line (no glyph cache); a faster
   terminal is upstream work.
 
