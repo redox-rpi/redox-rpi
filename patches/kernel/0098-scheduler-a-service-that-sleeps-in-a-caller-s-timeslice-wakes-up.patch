@@ -39,7 +39,7 @@ index 697ce98..dc367c1 100644
 +            wake,
 +            WeakContextRef(Arc::downgrade(ArcContextLockWriteGuard::rwlock(cur))),
 +        ));
-+        contexts_data.prune_stale_timers(ArcContextLockWriteGuard::rwlock(cur));
++        contexts_data.prune_stale_timers(ArcContextLockWriteGuard::rwlock(cur), wake);
 +    }
 +
      // A sleeper's wake time may come before the next periodic tick: let the
@@ -61,7 +61,7 @@ index 697ce98..dc367c1 100644
 +                &prev_guard,
 +            ))),
 +        ));
-+        run_queue.prune_stale_timers(ArcContextLockWriteGuard::rwlock(&prev_guard));
++        run_queue.prune_stale_timers(ArcContextLockWriteGuard::rwlock(&prev_guard), wake);
 +        crate::arch::time::set_next_wakeup(run_queue.timers.first().map(|(wake, _)| *wake));
 +    }
 +
