@@ -93,8 +93,8 @@ pub fn find(dev: &mut (impl Read + Seek), name: &[u8; 11]) -> Result<Extent> {
     Ok(Extent { offset: place(first), size })
 }
 
-/// Writes `text` over the whole file, filled up with empty lines, and reads
-/// it back. A text that is too long loses its end.
+/// Writes `text` over the whole file and reads it back. The rest becomes
+/// spaces in one last line, so nobody has to cut empty lines off. A text that is too long loses its end.
 pub fn write(dev: &mut (impl Read + Write + Seek), at: &Extent, text: &str) -> Result<()> {
     let old = read_at(dev, at.offset, SECTOR)?;
     if !old.starts_with(MARK.as_bytes()) || !text.starts_with(MARK) {
@@ -105,7 +105,7 @@ pub fn write(dev: &mut (impl Read + Write + Seek), at: &Extent, text: &str) -> R
         end -= 1;
     }
     let mut data = text.as_bytes()[..end].to_vec();
-    data.resize(at.size, b'\n');
+    data.resize(at.size, b' ');
     for (i, part) in data.chunks(CHUNK).enumerate() {
         dev.seek(SeekFrom::Start(at.offset + (i * CHUNK) as u64))?;
         dev.write_all(part)?;
@@ -172,6 +172,17 @@ mod tests {
         let (a, b) = (at.offset as usize, at.offset as usize + at.size);
         assert!(new[..a] == old[..a] && new[b..] == old[b..] && new.len() == old.len());
         assert!(std::str::from_utf8(&new[a..b]).unwrap().starts_with(MARK));
+    }
+
+    #[test]
+    fn no_empty_lines_after_the_report() {
+        let mut dev = Cursor::new(disk());
+        let at = find(&mut dev, NAME).unwrap();
+        write(&mut dev, &at, &format!("{MARK}\nPASS  board\n")).unwrap();
+        let file = read_at(&mut dev, at.offset, at.size).unwrap();
+        let lines: Vec<_> = file.split(|b| *b == b'\n').collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].iter().all(|b| *b == b' '));
     }
 
     #[test]

@@ -8,7 +8,7 @@ Test only: no release has it.
 ```bash
 scripts/build-image.sh --release-netboot --experiment wifi --experiment bugreport \
     --experiment pi3b-test --no-test-experiments --log-server off
-python3 -c 'print("redox-rpi Pi 3B test report\n(no test has run yet)".ljust(512 * 1024, "\n"), end="")' > /tmp/PI3BTEST.TXT
+python3 -c 'print("redox-rpi Pi 3B test report\n(no test has run yet)".ljust(128 * 1024), end="")' > /tmp/PI3BTEST.TXT
 scripts/make-sdcard.sh --direct <harddrive.img> --card-root --boot-file /tmp/PI3BTEST.TXT --out <card.img>
 ```
 
