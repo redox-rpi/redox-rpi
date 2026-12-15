@@ -1107,6 +1107,66 @@ if [ -n "$pkg_only_packages" ] && [ "${1:-all}" = all ]; then
     pkg_only_vars=("${make_vars[@]/#FILESYSTEM_CONFIG=*/FILESYSTEM_CONFIG=$cook_config}")
     make "r.$pkg_only_packages" "${pkg_only_vars[@]}"
 fi
+# The manifest (also the copy inside the image, written before the cook)
+# lists the patches this build asked for. Stop if a package was made from a
+# source without them (#1041). Core recipes: the pinned commit plus exactly
+# our patches. Other recipes an experiment patches, many from a tarball:
+# its patches, the last ones applied, come off again in reverse order.
+check_cooked_sources() {
+    local name rel recipe src bad=0 was_dirty="$dirty" head tmp i file
+    local -a files
+    for name in kernel "${recipes[@]}"; do
+        recipe="$REDOX/recipes/core/$name" src="$REDOX/recipes/core/$name/source"
+        mapfile -t files < <(patch_files "$name"; extra_patch_files "core/$name")
+        if ! compgen -G "$recipe/target/aarch64-unknown-redox/stage*.toml" > /dev/null; then
+            [ ${#files[@]} -eq 0 ] || echo "recipes/core/$name: not built, its patches in the manifest are not in this image" >&2
+            continue
+        fi
+        if [ ! -d "$src/.git" ]; then
+            [ ${#files[@]} -eq 0 ] && continue
+            echo "recipes/core/$name: its package was not built from source, so without our patches" >&2
+            bad=1
+            continue
+        fi
+        head="$(git -C "$src" rev-parse HEAD)"
+        if [ "$head" != "$(pin "$name")" ]; then
+            echo "recipes/core/$name: built from commit $head, not $(pin "$name")" >&2
+            bad=1
+        fi
+        dirty=0
+        check_drift "$name" "$src" "${files[@]}"
+        # --allow-dirty: a source changed by hand was reported before the cook.
+        [ "$dirty" = 0 ] || [ "$was_dirty$allow_dirty" = 11 ] || bad=1
+    done
+    dirty="$was_dirty"
+    while read -r rel; do
+        pinned_core "$rel" && continue
+        recipe="$REDOX/recipes/$rel" src="$REDOX/recipes/$rel/source"
+        if ! compgen -G "$recipe/target/aarch64-unknown-redox/stage*.toml" > /dev/null; then
+            echo "recipes/$rel: not built, its patches in the manifest are not in this image" >&2
+            continue
+        fi
+        mapfile -t files < <(extra_patch_files "$rel")
+        tmp="$(mktemp -d)"
+        sed -n 's|^[-+][-+][-+] [ab]/\([^\t]*\).*|\1|p' "${files[@]}" | sort -u | while read -r file; do
+            [ -f "$src/$file" ] || continue
+            mkdir -p "$tmp/$(dirname "$file")"
+            cp "$src/$file" "$tmp/$file"
+        done
+        for ((i = ${#files[@]} - 1; i >= 0; i--)); do
+            patch -d "$tmp" -p1 -R -f -s < "${files[i]}" > /dev/null 2>&1 && continue
+            echo "recipes/$rel: ${files[i]#"$ROOT/patches/"} is not in the source its package was built from" >&2
+            bad=1
+            break
+        done
+        rm -rf "$tmp"
+    done < "$extra_list"
+    [ "$bad" = 0 ] || {
+        echo "the manifest lists patches or commits that are not in the packages: no manifest written (#1041)" >&2
+        exit 1
+    }
+}
+check_cooked_sources
 python3 "$ROOT/scripts/package-origins.py" stamp --config "$cook_config"
 
 # The full manifest next to the image: the build inputs, hashes of the main
