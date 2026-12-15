@@ -8,11 +8,8 @@ Test 522: the firmware reports EMMC2 at 100 MHz now and 500 MHz at most.
 The controller's capabilities say 100 MHz too. Dividing from the
 maximum made the SD clock five times too slow.
 ---
- drivers/storage/bcm2835-sdhcid/src/main.rs | 15 ++++++++-------
- 1 file changed, 8 insertions(+), 7 deletions(-)
-
 diff --git a/drivers/storage/bcm2835-sdhcid/src/main.rs b/drivers/storage/bcm2835-sdhcid/src/main.rs
-index fe5deee1..3ed8741d 100644
+index 60dfbde..816efd9 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/main.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/main.rs
 @@ -147,7 +147,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -56,6 +53,3 @@ index fe5deee1..3ed8741d 100644
              rate
          }
          None => {
--- 
-2.53.0
-

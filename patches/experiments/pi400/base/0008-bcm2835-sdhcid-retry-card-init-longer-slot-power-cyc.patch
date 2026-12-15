@@ -14,15 +14,11 @@ sdhcid gave up at once: no disk, no root.
 - rpi-firmwared keeps the slot off for 500 ms instead of 50 ms, and
   waits 100 ms after power on, so a card the boot chain used restarts.
 ---
- drivers/rpi-firmwared/src/main.rs            |  6 ++-
- drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 43 +++++++++++++++++---
- 2 files changed, 42 insertions(+), 7 deletions(-)
-
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 36538072..d512c6de 100644
+index c30bdde..51e990c 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -547,9 +547,11 @@ fn sd_power_on(mbox: &mut Mailbox) {
+@@ -604,9 +604,11 @@ fn sd_power_on(mbox: &mut Mailbox) {
      let mut cycle = || -> std::result::Result<(), String> {
          mbox.set_property(TAG_SET_GPIO_STATE, &[SD_VCC, 0])?;
          mbox.set_property(TAG_SET_GPIO_STATE, &[SD_IO_1V8, 0])?;
@@ -37,7 +33,7 @@ index 36538072..d512c6de 100644
      };
      match cycle() {
 diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
-index e91b499b..a3bd573a 100644
+index 07bf10c..d3c17b5 100644
 --- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 +++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
 @@ -225,7 +225,7 @@ pub struct SdHostCtrlRegs {
@@ -83,13 +79,13 @@ index e91b499b..a3bd573a 100644
 +            println!("EMMC: card init attempt {attempt}, present state 0x{status:08x}");
 +            wait_msec(100);
 +        }
-         if let Err(_) = self.sd_cmd(CMD_GO_IDLE, 0) {
+         if self.sd_cmd(CMD_GO_IDLE, 0).is_err() {
              println!("failed to go idle");
              return;
          }
 +        wait_msec(10);
  
-         if let Err(_) = self.sd_cmd(CMD_SEND_IF_COND, 0x0000_01aa) {
+         if self.sd_cmd(CMD_SEND_IF_COND, 0x0000_01aa).is_err() {
              println!("failed to send if cond");
 +            if attempt < 3 {
 +                continue 'op_cond;
@@ -99,7 +95,7 @@ index e91b499b..a3bd573a 100644
  
 @@ -372,10 +395,15 @@ impl SdHostCtrl {
                  }
-                 print!("\n");
+                 println!();
              } else {
 -                println!("ERROR: EMMC ACMD41 returned error");
 +                println!("ERROR: EMMC ACMD41 returned error (attempt {attempt})");
@@ -114,7 +110,7 @@ index e91b499b..a3bd573a 100644
  
          if (reg_val & ACMD41_CMD_COMPLETE) == 0 || cnt <= 0 {
              println!("ACMD41 TIMEOUT");
-@@ -605,13 +633,18 @@ impl SdHostCtrl {
+@@ -603,13 +631,18 @@ impl SdHostCtrl {
  
      pub unsafe fn sd_cmd(&mut self, mut code: u32, arg: u32) -> Result<u32> {
          if (code & CMD_NEED_APP) != 0 {
@@ -135,6 +131,3 @@ index e91b499b..a3bd573a 100644
                      code &= !CMD_NEED_APP;
                  }
              }
--- 
-2.53.0
-

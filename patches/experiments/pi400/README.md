@@ -41,10 +41,13 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
     `bcm2835-sdhcid` divides the SD clock from it.
   - `base/0007`: no `disk.mmc` disk without a usable card.
   - `base/0008`, `0009`: card init retries with a longer slot power cycle;
-    ACMD41 with HCS and 3.3 V only, polled for up to 2 s.
+    ACMD41 with HCS and 3.3 V only.
+  - `base/0032`: every wait has a limit (1 s for power up and for data),
+    and a missing or broken card gives one line and no disk.
 
-The root filesystem runs from RAM (`bootloader-live.efi`), as with network
-boot, because there is no EMMC2 driver yet (step f, #307).
+With network boot the root filesystem runs from RAM
+(`bootloader-live.efi`). The second partition of a card in the slot is
+mounted as `/scheme/data`.
 
 ## QEMU
 
