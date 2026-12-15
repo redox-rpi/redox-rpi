@@ -51,8 +51,9 @@ Checks, in this order:
                 the experiment sound the audio cases find no /scheme/audio
                 and only sleep). A case in KILL_TIME_FLAKY (none now) is
                 reported but does not fail the check
-  kill-heap     #1129: four rounds of 300 children blocked in pause(),
-                each ended with SIGKILL; from the first round's end to the
+  kill-heap     #1129: one process waits 5000 times with a time limit,
+                each wait ends early; then four rounds of 300 children
+                blocked in pause(), each ended with SIGKILL; from the first round's end to the
                 last one's the kernel heap in use (/scheme/sys/memory)
                 grows by at most 200 KB (the kernel once kept each killed
                 sleeper's memory; compiled with tcc; skip without the
@@ -378,6 +379,11 @@ KILL_HEAP_KILLS = 300  # per round
 # last one. Without the fix it is about 600 KB there; the most measured with
 # the fix is 113 KB (36 windows of three rounds, QEMU).
 KILL_HEAP_MAX_KB = 200
+# Before the rounds, one process waits with a time limit of 5 s again and
+# again, and each wait ends after 1 ms. Each leaves a wake time behind that
+# has not passed yet; this once kept the kernel from dropping the entries of
+# killed sleepers for long after (#1129).
+KILL_HEAP_WAITS = 5000
 # A SIGKILL can get lost while the child goes to sleep (#1201). Then the
 # parent sends it again after 1000 polls, counts it as lost, and gives up on
 # the child after 5000.
@@ -385,18 +391,24 @@ KILL_HEAP_C = (
     "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
     "int sscanf(const char*,const char*,...);int printf(const char*,...);"
     "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
-    "int lost,stuck;"
+    "int pipe(int*);long read(int,void*,unsigned long);long write(int,const void*,unsigned long);"
+    "struct P{int fd;short ev,re;};int poll(struct P*,unsigned long,int);"
+    "int lost,stuck,early;"
+    "void waits(int n){int s,p[2];char b=0;if(pipe(p))return;int k=fork();"
+    "if(k==0){for(int i=0;i<n;i++){usleep(1000);if(write(p[1],&b,1)!=1)break;}_exit(0);}"
+    "for(int i=0;i<n;i++){struct P f={p[0],1,0};if(poll(&f,1,5000)==1&&read(p[0],&b,1)==1)early++;}"
+    "waitpid(k,&s,0);}"
     "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
     "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
     "void one(void){int s,p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);"
     "for(int t=1;t<=5000;t++){if(waitpid(p,&s,1)==p)return;usleep(2000);"
     "if(t%1000==0){if(t==1000)lost++;kill(p,9);}}stuck++;}"
-    f"int main(void){{long u[{KILL_HEAP_ROUNDS}];"
+    f"int main(void){{long u[{KILL_HEAP_ROUNDS}];waits({KILL_HEAP_WAITS});"
     f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++){{for(int i=0;i<{KILL_HEAP_KILLS};i++)one();u[r]=used();}}"
-    f"printf(\"KILL-HEAP lost=%d stuck=%d used=\",lost,stuck);"
+    f"printf(\"KILL-HEAP waits=%d lost=%d stuck=%d used=\",early,lost,stuck);"
     f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++)printf(\"%ld,\",u[r]);printf(\"end\\n\");return 0;}}"
 )
-KILL_HEAP_RE = re.compile(r"KILL-HEAP lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
+KILL_HEAP_RE = re.compile(r"KILL-HEAP waits=(\d+) lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
 
 
 def check_kill_heap(sh, check, tcc):
@@ -409,16 +421,18 @@ def check_kill_heap(sh, check, tcc):
     if not m:
         check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
         return
-    lost, stuck = int(m.group(1)), int(m.group(2))
-    used = [int(x) for x in m.group(3).rstrip(",").split(",")]
+    waits, lost, stuck = (int(m.group(i)) for i in (1, 2, 3))
+    used = [int(x) for x in m.group(4).rstrip(",").split(",")]
     if used[0] < 0:
         check("kill-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
         return
     grew = used[-1] - used[0]
-    ok = len(used) == KILL_HEAP_ROUNDS and not stuck and grew <= KILL_HEAP_MAX_KB
+    ok = (len(used) == KILL_HEAP_ROUNDS and not stuck and grew <= KILL_HEAP_MAX_KB
+          and waits == KILL_HEAP_WAITS)
     check("kill-heap", ok, f"{KILL_HEAP_ROUNDS} rounds of {KILL_HEAP_KILLS} children killed in pause(): "
                            f"kernel heap in use {' -> '.join(map(str, used))} KB ({grew:+d} KB after the first round, "
                            f"limit {KILL_HEAP_MAX_KB}; #1129)"
+                           + (f"; only {waits} of {KILL_HEAP_WAITS} waits ended early" if waits != KILL_HEAP_WAITS else "")
                            + (f"; {lost} SIGKILL lost and sent again (#1201)" if lost else "")
                            + (f"; {stuck} children not ended" if stuck else ""), raw=out)
 
