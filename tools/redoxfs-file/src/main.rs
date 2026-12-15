@@ -7,17 +7,19 @@
 //!   redoxfs-file <file> mkfs <uuid> [<readme-file>]
 //!
 //! For get and put the RedoxFS partition is located through the GPT, and for
-//! `put` the target file must already exist; it is truncated and overwritten.
+//! `put` a missing target file is created with the local file's permission
+//! bits (without group/other write), so executables stay executable; an
+//! existing one is truncated and overwritten and keeps its mode.
 //! `mkfs` formats the whole file, so a fixed UUID lets Redox find the
 //! filesystem on any disk (`redoxfs --uuid`), optionally with a README.txt.
 
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use redoxfs::{Disk, FileSystem, Node, TreePtr, BLOCK_SIZE};
-use syscall::error::{Error, Result, EIO};
+use syscall::error::{Error, Result, EIO, ENOENT};
 
 const SECTOR_SIZE: u64 = 512;
 
@@ -205,8 +207,26 @@ fn main() {
         println!("read {} bytes from {target}", data.len());
     } else {
         let data = std::fs::read(local).unwrap_or_else(|e| fail(format!("failed to read {local}: {e}")));
+        let perm = std::fs::metadata(local)
+            .map(|m| (m.permissions().mode() & 0o755) as u16)
+            .unwrap_or(0o644);
         fs.tx(|tx| {
-            let node_ptr = find(tx)?;
+            // A missing file is created (the local file's mode without
+            // group/other write, owner root) in its parent directory, which
+            // must exist.
+            let node_ptr = match find(tx) {
+                Ok(ptr) => ptr,
+                Err(e) if e.errno == ENOENT => {
+                    let (dir, name) = target.trim_end_matches('/').rsplit_once('/').unwrap_or(("", target));
+                    let mut parent = TreePtr::root();
+                    for part in dir.split('/').filter(|s| !s.is_empty()) {
+                        parent = tx.find_node(parent, part)?.ptr();
+                    }
+                    tx.create_node(parent, name, Node::MODE_FILE | perm, now.as_secs(), now.subsec_nanos())?
+                        .ptr()
+                }
+                Err(e) => return Err(e),
+            };
             tx.truncate_node(node_ptr, 0, now.as_secs(), now.subsec_nanos())?;
             let written = tx.write_node(node_ptr, 0, &data, now.as_secs(), now.subsec_nanos())?;
             assert_eq!(written, data.len(), "short write");

@@ -28,12 +28,14 @@ With our firmware ([rpi-open-firmware](https://github.com/redox-rpi/rpi-open-fir
 
 | Step | Bar | When |
 |---|---|---|
-| drivers | 25 % | initfs drivers up (`45_bootstep-drivers`) |
+| kernel | 5 % | `rpi-boot-stub`, just before it starts the kernel (with `quiet`; the stub is default code) |
+| initfs | 15 % | as soon as `rpi-firmwared` runs in the initfs (`41_bootstep-initfs`, [`base/0005`](base/0005-quiet-boot-boot-step-initfs-as-soon-as-rpi-firmwared-runs.patch)) |
+| drivers | 25 % | initfs drivers up (`45_bootstep-drivers`), after `initfs` |
 | file system | 50 % | root file system mounted (`55_bootstep-rootfs`) |
 | services | 75 % | `00_base.target` (`01_bootstep-base`) |
 | login (last) | 100 % | before the first console; `fbcond@` waits for it (`29_bootstep-login`) |
 
-- **The interface:** `rpi-firmwared` sends the tag. A line `PCT [fail] [last] TEXT` written to `/scheme/rpi-firmware/bootstep` is one step, and `rpi-firmwared step …` does the same for init. It only sends with `QUIET` set.
+- **The interface:** `rpi-firmwared` sends the tag. A line `PCT [fail] [last] TEXT` written to `/scheme/rpi-firmware/bootstep` is one step, and `rpi-firmwared step …` does the same for init. It only sends with `QUIET` set. The file is not listed in `ls /scheme/rpi-firmware`, and its code, tag and Makefile line are blocks of their own, so the experiment applies together with `rpi-fb` and `clock-states` (#687, #999).
 - **Other firmware:** Broadcom's `start.elf`, QEMU and a firmware without HDMI do not draw the step. `rpi-firmwared` then logs one line and sends nothing more in this boot. The boot looks as without the steps.
 - **A boot that hangs:** inputd's fallback sends a last step `boot stopped` (red) first, then shows the log.
 - **No network step:** patch `0004` (#622) removed it. The network starts in the background after the boot (dhcpd on link-up), and the step showed on cards without network (rpi-open-firmware #56).
@@ -50,7 +52,7 @@ These are upstream Redox's keys, which the maintainer chose for step I5 (#517).
 
 ## The login screen (I5, #517)
 
-- **The hint.** getty prints `/etc/issue` above the login prompt ([`base/0003`](base/0003-getty-print-etc-issue-above-the-login-prompt-on-disp.patch)). This experiment installs `/etc/issue` with the line `Super+F1: boot messages` (`config.toml`), so the login says where the log is. The file is part of the image, so the line shows with or without `quiet`. getty prints it on the display consoles only; the serial console has no Super key. Known: the line shows twice above the prompt (#599, cosmetic).
+- **The hint.** This experiment installs `/etc/issue` with the line `Super+F1: boot messages` (`config.toml`); `login` prints `/etc/issue` above its prompt, so the login says where the log is. The file is part of the image, so the line shows with or without `quiet`, on the serial console too. An earlier getty patch printed it as well, so it showed twice (#599); it is gone.
 - **No black frame before the login (experiment `rpi-fb`).** With `QUIET` set, `rpi-fbd` does not clear a new framebuffer when the console sets its mode, and the first frame covers the whole screen. So the login replaces the firmware's picture in one go ([`rpi-fb/base/0074`](../rpi-fb/base/0074-rpi-fbd-under-QUIET-keep-the-firmware-s-picture-unti.patch)). `vesad` never clears at start, so images without `rpi-fb` need nothing.
 
 ## Limits

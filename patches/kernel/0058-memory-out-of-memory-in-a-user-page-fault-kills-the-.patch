@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 23 Nov 2026 19:32:28 +0000
+Subject: [PATCH] memory: out of memory in a user page fault kills the process,
+ not the kernel
+
+The page fault handler panicked with todo!("oom") when no frame was
+left for a user page (redox-rpi#644). Now it marks every thread of the
+faulting process as SIGKILLed, the way a kill through the proc scheme
+does, and ends the current thread. A usercopy inside a syscall fails
+with EFAULT and the thread exits when the syscall returns.
+
+A thread that is being SIGKILLed no longer blocks in a WaitCondition: a
+kill that came while the thread was running (e.g. spinning on the pipe
+lock the faulting thread held) left it blocked for good, so its process
+never ended and its memory stayed in use.
+---
+ src/memory/mod.rs          | 93 +++++++++++++++++++++-----------------
+ src/sync/wait_condition.rs | 10 ++++
+ 2 files changed, 61 insertions(+), 42 deletions(-)
+
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index f99eff08..f38032d8 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -20,7 +20,6 @@ use crate::{
+     context::{
+         self,
+         memory::{AccessMode, PfError},
+-        ContextLock,
+     },
+     kernel_executable_offsets::{__usercopy_end, __usercopy_start},
+     numa::{self, FreeListMask},
+@@ -1422,32 +1421,23 @@ pub fn page_fault_handler(
+ 
+     if address_is_user && (caused_by_user || is_usercopy) {
+         let mut token = unsafe { CleanLockToken::new() };
+-        loop {
+-            match context::memory::try_correcting_page_tables(faulting_page, mode, &mut token) {
+-                Ok(()) => return Ok(()),
+-                Err(PfError::Oom) => {
+-                    let Some(ctx_lock) = find_newest_killable_context(&mut token) else {
+-                        todo!("No more context to kill");
+-                    };
+-                    let mut ctx_guard = ctx_lock.write(token.token());
+-                    error!(
+-                        "OUT OF MEMORY! Killing PID {} {:?}",
+-                        ctx_guard.pid, ctx_guard.name
+-                    );
+-                    if context::is_current(&ctx_lock) {
+-                        drop(ctx_guard);
+-                        crate::syscall::exit_this_context(None, &mut token);
+-                        unreachable!();
+-                    } else {
+-                        ctx_guard.being_sigkilled = true;
+-                        ctx_guard.status = context::Status::Runnable;
+-                        drop(ctx_guard);
+-                        crate::syscall::exit_context(None, &mut token, ctx_lock);
+-                    }
++        match context::memory::try_correcting_page_tables(faulting_page, mode, &mut token) {
++            Ok(()) => return Ok(()),
++            Err(PfError::Oom) => {
++                // Out of memory: end the process that faulted, not the kernel
++                // (redox-rpi#644).
++                oom_kill_current_process(&mut token);
++                if caused_by_kernel {
++                    // A usercopy inside a syscall: the syscall fails with
++                    // EFAULT and the thread exits when it returns.
++                    stack.recover_and_efault();
++                    return Ok(());
+                 }
+-                Err(PfError::Segv | PfError::RecursionLimitExceeded) => break,
+-                Err(PfError::NonfatalInternalError) => todo!(),
++                // A fault in user mode holds no kernel references.
++                crate::syscall::exit_this_context(None, &mut token);
+             }
++            Err(PfError::Segv | PfError::RecursionLimitExceeded) => (),
++            Err(PfError::NonfatalInternalError) => todo!(),
+         }
+     }
+ 
+@@ -1458,26 +1448,45 @@ pub fn page_fault_handler(
+ 
+     Err(Segv)
+ }
+-
+-fn find_newest_killable_context(token: &mut CleanLockToken) -> Option<Arc<ContextLock>> {
+-    let mut newest_ctx = None;
+-    let mut newest_pid = 0;
+-    {
+-        let mut contexts_guard = context::contexts(token.downgrade());
+-        let (contexts_guard, mut token_lock) = contexts_guard.token_split();
+-        for ctx_lock in contexts_guard.iter() {
+-            let ctx_guard = ctx_lock.read(token_lock.token());
+-            if ctx_guard.being_sigkilled || ctx_guard.euid == 0 {
++/// Mark every thread of the current process as SIGKILLed, as a kill
++/// through the proc scheme does. The other threads exit when they next run;
++/// the caller ends the current thread. Allocates nothing.
++fn oom_kill_current_process(token: &mut CleanLockToken) {
++    let current = context::current();
++    let pid = {
++        let mut guard = current.write(token.token());
++        error!(
++            "OUT OF MEMORY: killing PID {} NAME {} on CPU #{}",
++            guard.pid,
++            guard.name,
++            crate::cpu_id()
++        );
++        guard.being_sigkilled = true;
++        guard.pid
++    };
++    crate::percpu::PercpuBlock::current()
++        .switch_internals
++        .being_sigkilled
++        .set(true);
++
++    let mut contexts_guard = context::contexts(token.downgrade());
++    let (contexts, mut token) = contexts_guard.token_split();
++    for context_ref in contexts.iter() {
++        let context_lock = &context_ref.0;
++        if Arc::ptr_eq(context_lock, &current) {
++            continue;
++        }
++        let cpu_id = {
++            let mut ctxt = context_lock.write(token.token());
++            if ctxt.pid != pid || ctxt.status.is_dead() || ctxt.being_sigkilled {
+                 continue;
+             }
+-            if ctx_guard.pid > newest_pid {
+-                newest_pid = ctx_guard.pid;
+-                drop(ctx_guard);
+-                newest_ctx = Some(ctx_lock.0.clone());
+-            }
+-        }
++            ctxt.status = context::Status::Runnable;
++            ctxt.being_sigkilled = true;
++            ctxt.cpu_id
++        };
++        context::wakeup_context(context_lock, cpu_id, &mut token.downgrade());
+     }
+-    newest_ctx
+ }
+ 
+ static THE_ZEROED_FRAME: SyncUnsafeCell<Option<(Frame, &'static PageInfo)>> =
+diff --git a/src/sync/wait_condition.rs b/src/sync/wait_condition.rs
+index f1f889ca..10eb83a2 100644
+--- a/src/sync/wait_condition.rs
++++ b/src/sync/wait_condition.rs
+@@ -80,6 +80,16 @@ impl WaitCondition {
+             let mut token = token.token();
+             {
+                 let context = current_context_ref.upgradeable_read(token.token());
++                // A thread that is being SIGKILLed (by the OOM killer, or a kill
++                // that came while it was not blocked) must not block again: it
++                // would never wake, and its process never ends (redox-rpi#644).
++                if context.being_sigkilled {
++                    crate::percpu::PercpuBlock::current()
++                        .switch_internals
++                        .being_sigkilled
++                        .set(true);
++                    return false;
++                }
+                 if let Some((control, pctl, _)) = context.sigcontrol()
+                     && control.currently_pending_unblocked(pctl) != 0
+                 {
+-- 
+2.54.0 (Apple Git-157)
+

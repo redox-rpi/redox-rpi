@@ -246,16 +246,48 @@ fn putc(b: u8) {
     }
 }
 
+/// False with `SERIAL=quiet` or `SERIAL=off` in `cmdline.txt` (redox-rpi
+/// #619): the stub then prints nothing but a panic and, with `quiet`, one
+/// milestone line before it starts the kernel.
+static VERBOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+fn verbose() -> bool {
+    VERBOSE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 macro_rules! println {
     ($($arg:tt)*) => {{
-        let _ = writeln!(Uart, $($arg)*);
+        if crate::verbose() {
+            let _ = writeln!(Uart, $($arg)*);
+        }
     }};
+}
+
+/// The firmware's system timer (BCM2835 ST_CLO, us since power-on).
+const ST_CLO: usize = 0x3F00_3004;
+
+fn time_us() -> u64 {
+    u64::from(unsafe { core::ptr::read_volatile(ST_CLO as *const u32) })
+}
+
+fn cntpct() -> u64 {
+    let count: u64;
+    unsafe { asm!("isb", "mrs {}, cntpct_el0", out(reg) count) };
+    count
+}
+
+/// The value of `SERIAL=` in the command line, if any.
+fn serial_level(bootargs: Option<&str>) -> Option<&str> {
+    bootargs?
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix("SERIAL="))
 }
 
 mod fb;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    VERBOSE.store(true, core::sync::atomic::Ordering::Relaxed);
     println!("rpi-boot-stub: {}", info);
     loop {
         unsafe { asm!("wfe") };
@@ -339,9 +371,18 @@ unsafe extern "C" fn stub_main(dtb_addr: u64) -> ! {
 }
 
 unsafe fn boot(dtb_addr: u64) -> ! {
-    println!("rpi-boot-stub: devicetree at {:#x}", dtb_addr);
     let fdt = unsafe { fdt::Fdt::from_ptr(dtb_addr as *const u8) }
-        .unwrap_or_else(|e| panic!("no valid devicetree: {:?}", e));
+        .unwrap_or_else(|e| panic!("no valid devicetree at {:#x}: {:?}", dtb_addr, e));
+    let serial = serial_level(
+        fdt.find_node("/chosen")
+            .and_then(|c| c.property("bootargs"))
+            .and_then(|p| p.as_str()),
+    );
+    if matches!(serial, Some("quiet") | Some("off")) {
+        VERBOSE.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+    let milestone = serial == Some("quiet");
+    println!("rpi-boot-stub: devicetree at {:#x}", dtb_addr);
     let fw_dtb_size = fdt.total_size() as u64;
     assert!(
         fw_dtb_size as usize <= DTB_MAX,
@@ -514,9 +555,11 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     // The one exception is "quiet", as in Linux: it becomes QUIET=1, and Redox
     // keeps its boot messages off the screen (issue #518). The serial console
     // still gets everything, and the stub itself prints only there.
+    let mut quiet = false;
     if let Some(bootargs) = bootargs {
         for word in bootargs.split_ascii_whitespace() {
             if word == "quiet" {
+                quiet = true;
                 println!("rpi-boot-stub: from the command line: quiet, QUIET=1");
                 let _ = writeln!(env, "QUIET=1");
                 continue;
@@ -531,6 +574,12 @@ unsafe fn boot(dtb_addr: u64) -> ! {
             }
         }
     }
+
+    // The kernel's milestones count from power-on: the firmware's timer
+    // here, and the ARM counter at the same moment (redox-rpi #619).
+    let (now_us, now_count) = (time_us(), cntpct());
+    let _ = writeln!(env, "BOOT_TIME_US={:x}", now_us);
+    let _ = writeln!(env, "BOOT_CNTPCT={:x}", now_count);
 
     unsafe {
         let args = &mut *addr_of_mut!(ARGS);
@@ -564,7 +613,17 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     }
 
     let ttbr = unsafe { build_page_tables(ram, kernel_base, kernel_size) };
+    // Quiet boot: the first of Redox's steps on our firmware's boot screen
+    // (rpi-open-firmware #43, redox-rpi #518). rpi-firmwared sends the
+    // later ones; between the kernel start and its first step the screen
+    // had nothing new for up to 3.5 s on the Zero 2 W.
+    if quiet && fb::boot_step(5, "kernel") {
+        println!("rpi-boot-stub: boot step \"kernel\" on the firmware's boot screen");
+    }
     println!("rpi-boot-stub: starting the kernel at {:#x}", entry);
+    if milestone {
+        let _ = writeln!(Uart, "[{:6} ms] redox: boot stub, starting the kernel", time_us() / 1000);
+    }
 
     unsafe {
         // The tables were written with the MMU and caches off: drop any stale

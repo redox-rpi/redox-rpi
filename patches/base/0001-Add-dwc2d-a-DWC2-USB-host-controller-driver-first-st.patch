@@ -1,8 +1,7 @@
-From 73e9d7949e59569436afe06cc073c24ba8f3b5fb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 25 Oct 2026 19:30:00 +0100
-Subject: [PATCH 01/16] Add dwc2d, a DWC2 USB host controller driver (first
- stage)
+Subject: [PATCH] Add dwc2d, a DWC2 USB host controller driver (first stage)
 
 Brings up the Synopsys DesignWare USB 2.0 controller of the Raspberry Pi
 in host mode with buffer DMA, resets the root port and enumerates the
@@ -28,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/40_dwc2d.service
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 9aaac3a..c10be2e 100644
+index df66fef6..b698cc5d 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -721,6 +721,17 @@ dependencies = [
+@@ -711,6 +711,17 @@ dependencies = [
   "linux-raw-sys 0.9.4",
  ]
  
@@ -50,20 +49,22 @@ index 9aaac3a..c10be2e 100644
  name = "e1000d"
  version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 67666be7..9066b557 100644
+index 202fd178..ecd23be9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -68,4 +68,5 @@ members = [
+@@ -69,6 +69,7 @@ members = [
+     "drivers/storage/virtio-fsd",
  
      "drivers/usb/xhcid",
 +    "drivers/usb/dwc2d",
      "drivers/usb/usbctl",
      "drivers/usb/usbhubd",
+ 
 diff --git a/Makefile b/Makefile
-index 6bdec71..6b454de 100644
+index 6399987d..cf0f048a 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -27,7 +27,7 @@ ifneq (,$(filter i586-unknown-redox i686-unknown-redox x86_64-unknown-redox,$(TA
+@@ -38,7 +38,7 @@ ifeq (,$(filter i586-unknown-redox i686-unknown-redox,$(TARGET)))
  endif
  
  ifeq ($(TARGET),aarch64-unknown-redox)
@@ -74,7 +75,7 @@ index 6bdec71..6b454de 100644
  # For testing/benchmarking only
 diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
 new file mode 100644
-index 0000000..bdc5f86
+index 00000000..bdc5f866
 --- /dev/null
 +++ b/drivers/usb/dwc2d/Cargo.toml
 @@ -0,0 +1,16 @@
@@ -96,7 +97,7 @@ index 0000000..bdc5f86
 +workspace = true
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
 new file mode 100644
-index 0000000..dc009ea
+index 00000000..dc009ead
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -0,0 +1,245 @@
@@ -347,7 +348,7 @@ index 0000000..dc009ea
 +}
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
 new file mode 100644
-index 0000000..6fe954b
+index 00000000..6fe954b0
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -0,0 +1,132 @@
@@ -485,7 +486,7 @@ index 0000000..6fe954b
 +}
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
 new file mode 100644
-index 0000000..cfe08ae
+index 00000000..cfe08ae9
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/regs.rs
 @@ -0,0 +1,100 @@
@@ -590,7 +591,7 @@ index 0000000..cfe08ae
 +pub const PID_DATA1: u32 = 2;
 +pub const PID_SETUP: u32 = 3;
 diff --git a/init.initfs.d/40_drivers.target b/init.initfs.d/40_drivers.target
-index 8ddb479..d9e2dab 100644
+index 8ddb4795..d9e2dab8 100644
 --- a/init.initfs.d/40_drivers.target
 +++ b/init.initfs.d/40_drivers.target
 @@ -5,6 +5,7 @@ requires_weak = [
@@ -603,7 +604,7 @@ index 8ddb479..d9e2dab 100644
  ]
 diff --git a/init.initfs.d/40_dwc2d.service b/init.initfs.d/40_dwc2d.service
 new file mode 100644
-index 0000000..e9e0ecf
+index 00000000..e9e0ecf0
 --- /dev/null
 +++ b/init.initfs.d/40_dwc2d.service
 @@ -0,0 +1,9 @@

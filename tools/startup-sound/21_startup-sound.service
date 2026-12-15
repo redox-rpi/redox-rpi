@@ -1,0 +1,8 @@
+[unit]
+description = "Saved volume and startup sound (off: write off to /etc/startup-sound, or /scheme/data/startup-sound with / in RAM)"
+requires_weak = ["20_audiod.service"]
+
+[service]
+cmd = "ion"
+args = ["/usr/lib/startup-sound.ion"]
+type = "oneshot_async"

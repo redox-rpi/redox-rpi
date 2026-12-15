@@ -23,6 +23,25 @@ permissions:
   contents: read
 
 jobs:
+  # Report only (#693): an experiment-only pull request that would close an
+  # issue gets a warning.
+  pr-refs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: experiment-only change says Fixes
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
+          scripts/check-pr-refs.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/body.md"
+
   gating:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
@@ -51,9 +70,12 @@ jobs:
                   bad += 1
           sys.exit(1 if bad else 0)
           PY
+      - name: experiments overview and needs files (#1018)
+        run: scripts/check-experiments.py
+
       - name: cargo test (tool crates with host tests)
         run: |
-          for crate in assistant cputop socdump timerd timesync welcome; do
+          for crate in assistant cputop diagread socdump timerd timesync welcome; do
               echo "::group::$crate"
               (cd "tools/$crate" && cargo test --quiet)
               echo "::endgroup::"
@@ -121,7 +143,7 @@ jobs:
           echo "" >> "$sum"
           echo "| Crate (host tests) | Line coverage |" >> "$sum"
           echo "|---|---|" >> "$sum"
-          for crate in assistant cputop socdump timerd timesync welcome; do
+          for crate in assistant cputop diagread socdump timerd timesync welcome; do
               cov="$(cd "tools/$crate" && cargo llvm-cov --quiet --summary-only 2>/dev/null | awk '/^TOTAL/ {print $10}')"
               echo "| $crate | ${cov:-n/a} |" >> "$sum"
           done

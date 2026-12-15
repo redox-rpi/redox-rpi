@@ -1,0 +1,99 @@
+From 9f94b82bae608e8dbe0dbeee698b5a58d5772fdd Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:43:44 +0000
+Subject: [PATCH] context: drop timer entries that will never wake anyone
+
+An entry leaves the run queue's timers only when its wake time has
+passed. A sleeper killed or woken early (by a signal) left its entry
+until then; for pause(), which sleeps i64::MAX seconds, forever. The
+entry of a killed sleeper also kept the context's allocation (about
+700 bytes) through its Weak. Each devsh session ends with such a kill.
+Whenever the set has doubled since the last look, keep only entries
+whose context still sleeps until that wake time (or is locked now)
+(redox-rpi #1129).
+---
+ src/context/mod.rs    | 39 +++++++++++++++++++++++++++++++++++++++
+ src/context/switch.rs |  1 +
+ 2 files changed, 40 insertions(+)
+
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index 161eefb3..372f2620 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -90,10 +90,16 @@ pub struct ContextQueueValue {
+     context_ref: WeakContextRef,
+ }
+ 
++/// `RunContextData::prune_stale_timers` looks at `timers` from this size on.
++const TIMERS_PRUNE_MIN: usize = 64;
++
+ #[derive(Debug)]
+ pub struct RunContextData {
+     queue: BTreeMap<ContextQueueKey, ContextQueueValue>,
+     timers: BTreeSet<(u128, WeakContextRef)>, // (wake, context)
++    /// Size of `timers` at which `prune_stale_timers` next looks for
++    /// entries that will never wake anyone.
++    timers_prune_at: usize,
+     v: u64,
+     total_weight: u64,
+     min_vtime: u64,
+@@ -104,11 +110,44 @@ impl RunContextData {
+         Self {
+             queue: BTreeMap::new(),
+             timers: BTreeSet::new(),
++            timers_prune_at: TIMERS_PRUNE_MIN,
+             v: 0,
+             total_weight: 0,
+             min_vtime: 0,
+         }
+     }
++    /// Drop the timer entries that will never wake anyone.
++    ///
++    /// An entry leaves `timers` only when its wake time has passed. A
++    /// sleeper that is killed or woken early (by a signal) leaves its entry
++    /// behind until then; for `pause()`, which sleeps `i64::MAX` seconds,
++    /// forever. The entry of a killed sleeper also keeps the context's
++    /// allocation (about 700 bytes) through its `Weak` (redox-rpi #1129).
++    /// An entry stays if its context still sleeps until that wake time,
++    /// is `prev` (locked by the caller) or cannot be locked now. Looking
++    /// only when `timers` has doubled since the last look keeps the cost
++    /// per insert constant.
++    pub fn prune_stale_timers(&mut self, prev: &Arc<ContextLock>) {
++        if self.timers.len() < self.timers_prune_at {
++            return;
++        }
++        self.timers.retain(|(wake, context)| {
++            let Some(context_lock) = context.upgrade() else {
++                return false;
++            };
++            if Arc::ptr_eq(&context_lock, prev) {
++                return true;
++            }
++            // SAFETY: as in `switch::select_next_context`, which takes
++            // other contexts' locks without a token: a try-lock that gives
++            // up when the lock is held cannot deadlock.
++            match unsafe { context_lock.try_write_arc() } {
++                Some(guard) => guard.wake == Some(*wake),
++                None => true,
++            }
++        });
++        self.timers_prune_at = (self.timers.len() * 2).max(TIMERS_PRUNE_MIN);
++    }
+     pub fn is_stealable(&self) -> bool {
+         !self.queue.is_empty()
+     }
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 48fadc70..4aa74960 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -559,6 +559,7 @@ fn select_next_context(
+             contexts_data
+                 .timers
+                 .insert((wake, WeakContextRef(Arc::downgrade(&prev_context_lock))));
++            contexts_data.prune_stale_timers(&prev_context_lock);
+         }
+     }
+ 
+-- 
+2.53.0
+

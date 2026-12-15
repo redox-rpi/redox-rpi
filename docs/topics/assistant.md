@@ -14,7 +14,12 @@ clock, disk and memory, files in the home folder, later Wi-Fi on and off.
 
 ## State
 
-Nothing on `main` yet; the branch `assistant` is ready for review (PR for #43). On a
+On `main` since 2026-11-07 as experiments, not in the default build: `assistant`
+(llama.cpp, `rinfer`, the `assistant` tool), `assistant-netboot` and
+`assistant-model` (PR [#204](https://github.com/redox-rpi/redox-rpi/pull/204),
+with the conversation cap of
+[#175](https://github.com/redox-rpi/redox-rpi/issues/175): at most 1024
+tokens, older exchanges dropped). On a
 network-booted Pi 3B+ the assistant answers with the Qwen3 0.6B model and
 its tools: 21 s to load, a saved system prompt loaded in 2 s, writing at
 about 2 tokens per second with 3 threads (#159). Pi tests #112, #126,
@@ -222,6 +227,10 @@ the prompt. This matters more for good answers than the choice of model.
 | 6 | Later: other models (FunctionGemma for the Zero 2 W); a Rust 1.58-bit kernel once a small BitNet model exists | open (kernel 1 to 2 weeks) |
 
 ## In progress
+
+Nothing: the topic has no active owner since 2026-11-08.
+
+## How it was built (2026-10-29 to 2026-11-07)
 
 Branch [`assistant`](https://github.com/redox-rpi/redox-rpi/tree/assistant),
 started 2026-10-29. Clone on the build server: `~/redox-rpi-assistant`,
@@ -465,8 +474,6 @@ git).
   without `sdot`, and the slow answer after a tool call. Pi test #51 (SD
   card, llama.cpp numbers) would show how far llama.cpp gets; it still
   waits for a card swap.
-- devshd stops accepting connections after a long, memory-heavy run
-  ([#129](https://github.com/redox-rpi/redox-rpi/issues/129)).
 - Move the SD-card recipe `qwen3-model` to the smaller model file.
 - A grammar mask while a tool call is written, and a test set of
   questions.

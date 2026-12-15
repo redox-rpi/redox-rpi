@@ -23,6 +23,21 @@ Checks, in this order:
                 parent only default-action signals (SIGWINCH, SIGURG)
                 returns the child with its exit status, never EINTR
                 (compiled with tcc; skip without the experiment tcc)
+  fs-heap       #1121: 20000 opens and closes of a file on /tmp leave at
+                most 256 KB more kernel heap in use (/scheme/sys/memory)
+                (compiled with tcc; skip without the experiment tcc)
+  fs-wake       #1123: while a second process writes 100 bytes every
+                0.3 s (redoxfs collects them and sleeps on its flush
+                timer), 40 opens of a file each answer within 500 ms; a
+                lost wakeup would make one wait for the 2 s timer or hang
+                (compiled with tcc; skip without the experiment tcc)
+  unix-socket   a stream socket bound to a file path (AF_UNIX): socket,
+                bind, listen, then a forked child connects and sends
+                "ping", the parent accepts, reads it and answers "pong"
+                (compiled with tcc; skip without the experiment tcc). The
+                relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
+                same way when it fails (#1110, fixed with the base bump
+                of #790)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -32,9 +47,15 @@ Checks, in this order:
                 end a process within 1 s, whether it sleeps, loops, is
                 blocked in read() or in a write to /scheme/audio, or has a
                 worker thread with SIGTERM blocked as SDL's threads have
-                (skip without the experiments kill-time and tcc). A case in
-                KILL_TIME_FLAKY (now "TERM audio", #660) is reported but
-                does not fail the check
+                (skip without the experiments kill-time and tcc; without
+                the experiment sound the audio cases find no /scheme/audio
+                and only sleep). A case in KILL_TIME_FLAKY (none now) is
+                reported but does not fail the check
+  kill-heap     #1129: 300 children blocked in pause() are each ended
+                with SIGKILL; the kernel heap in use (/scheme/sys/memory)
+                grows by at most 64 KB (the kernel once kept each killed
+                sleeper's memory; compiled with tcc; skip without the
+                experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -56,7 +77,10 @@ Checks, in this order:
                 dns-outside with --outside-name: it resolves (criterion 2);
                 dns-silent with --dead-dns as name server: "Try again"
                 within 10 s for a fully qualified name and within 15 s for
-                a short name with a local domain set (criterion 4); after
+                a short name with a local domain set (criterion 4); with an
+                IPv6 name server from the router also "Name does not
+                resolve" from that server, after at least 5 s of waiting
+                for the silent one and within the same limits (#1061); after
                 the name server is set back, an unknown name gives "Name
                 does not resolve" again
   launcher-sopwith
@@ -64,15 +88,42 @@ Checks, in this order:
                 /usr/share/ui/apps/70_sopwith names /usr/bin/sopwith and
                 an icon, and both files exist (skip without the experiment
                 orbital-apps)
+  detach-heap   #1131: 1000 threads that have ended before
+                pthread_detach() leave at most 24 KB more kernel heap in
+                use (/scheme/sys/memory); each once kept its thread handle
+                (compiled with tcc; skip without the experiment tcc)
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
-                length (no netutils 0002 and no experiment ifconfig-mac)
+                length (no netutils 0002 and no experiment ifconfig-mac);
+                fails when ifconfig skips eth0 (#1048)
   gamepad-console  #320: `gamepad-test --console` prints every event that
                 `gamepad-test --send` sends through inputd, and the last
                 line holds A with X, Y and RZ set (skip without
                 gamepad-test, experiment gamepad-test, or when it reports
                 no controllers handle or no --console: #455)
+  oom           #644, #662: oomtest (experiment oom-test, a test experiment)
+                in its three modes, touch, touch with 4 idle threads and
+                pipe: each ends by SIGKILL (exit status 137), not with exit
+                status 2 (an allocation failed in user space) and not with
+                a dead devsh. Afterwards no oomtest context is left and
+                `free` shows at most OOM_USED_KB more used memory than
+                before. QEMU's raspi3b has 1 GiB, the 3B+ about 600 MB free:
+                each mode takes 5-10 s on the 3B+ (Test 598). Skip without
+                /usr/bin/oomtest
+  oom-notice    #791: `oomnotice --text` (package oomnotice, comes with
+                rpi-desktop), started before the oom runs, prints
+                "oomtest was closed: not enough memory" once per run: it
+                waits on /scheme/proc/oom and wakes for each kill. Skip
+                without /usr/bin/oomtest or /usr/bin/oomnotice
+  bugreport     #759: `bugreport --no-upload <text>` (experiment bugreport
+                or bugreport-upload) writes one report file and prints its
+                path; the file has the text and every section (release,
+                board, kernel, uptime, memory, summary, network, processes,
+                kernel log), the release's BUILD_ID, at most 256 KiB, no
+                full MAC address, and not a canary line written to a file in
+                the home directory just before. Skip without
+                /usr/bin/bugreport
   tcp           #364, #92: --tcp-mib MiB from this host with nc, same
                 SHA-256 (pi-test.py's check); --tcp-host is this host as the
                 guest sees it (QEMU user networking: 10.0.2.2)
@@ -89,6 +140,9 @@ Checks, in this order:
                 caller reboots before anything else (regression-qemu.sh
                 ends QEMU; a Pi row reboots). Keys and audible sound stay a
                 person step (rc test)
+  end           #673: devsh still answers in a new session; the detail
+                gives `free` before the first check and now (not judged:
+                the RAM root keeps the files the checks wrote)
   serial        with --serial-log: no kernel panic, "panicked at",
                 "RELIBC PANIC", "UNHANDLED EXCEPTION" or "main loop stuck"
                 (#92, #151) in the whole log, and no pcid or rtcd (base 0030)
@@ -121,6 +175,10 @@ SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPT
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output kept per failed check (the last ones)
+OOM_MODES = ("", "-t 4", "pipe")
+OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
+OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
+FREE_RE = re.compile(r"^Mem:\s+(\d+)\s+(\d+)\s+(\d+)", re.M)  # total, used, free (KB)
 
 # One line of C (no #include, so ion's echo can write it): the parent waits
 # for child c (exits 7 after 3 s) while child s sends it SIGWINCH (28) and
@@ -135,6 +193,64 @@ WAITPID_C = (
     "printf(\"WAITPID-OK status=%d\\n\",(st>>8)&255);return 0;}"
 )
 
+# One line of C as WAITPID_C. Prints UNIX-OK, or UNIX-FAIL with the step
+# and errno (the child's step as its exit status: 2 socket, 3 connect,
+# 4 send, 5 recv). alarm() ends a hung accept() or recv().
+UNIX_C = (
+    "int socket(int,int,int);int bind(int,const void*,unsigned);int listen(int,int);"
+    "int accept(int,void*,unsigned*);int connect(int,const void*,unsigned);"
+    "long send(int,const void*,unsigned long,int);long recv(int,void*,unsigned long,int);"
+    "int unlink(const char*);int fork(void);int waitpid(int,int*,int);unsigned alarm(unsigned);"
+    "void _exit(int);int printf(const char*,...);int*__errno_location(void);"
+    "int fail(const char*s){printf(\"UNIX-FAIL %s errno=%d\\n\",s,*__errno_location());return 1;}"
+    "int main(void){alarm(20);const char*p=\"/tmp/regr-unix.sock\";char a[110];"
+    "for(int i=0;i<110;i++)a[i]=0;a[0]=1;for(int i=0;p[i];i++)a[2+i]=p[i];unlink(p);"
+    "int s=socket(1,1,0);if(s<0)return fail(\"socket\");if(bind(s,a,110)<0)return fail(\"bind\");"
+    "if(listen(s,1)<0)return fail(\"listen\");"
+    "int c=fork();if(c==0){int k=socket(1,1,0);if(k<0)_exit(2);if(connect(k,a,110)<0)_exit(3);"
+    "if(send(k,\"ping\",4,0)!=4)_exit(4);char b[8];if(recv(k,b,8,0)!=4||b[1]!=111)_exit(5);_exit(0);}"
+    "int t=accept(s,0,0);if(t<0)return fail(\"accept\");char b[8];"
+    "if(recv(t,b,8,0)!=4||b[1]!=105)return fail(\"recv\");if(send(t,\"pong\",4,0)!=4)return fail(\"send\");"
+    "int st=0;waitpid(c,&st,0);unlink(p);"
+    "if(st!=0){printf(\"UNIX-FAIL client step %d\\n\",(st>>8)&255);return 1;}"
+    "printf(\"UNIX-OK\\n\");return 0;}"
+)
+
+
+# One line of C (no #include): 20,000 opens and closes of a /tmp file, about
+# 40,000 requests to the root redoxfs, with the kernel heap in use read from
+# /scheme/sys/memory before and after. redoxfs 0039 left one kernel event per
+# request in a queue it never read (#1121): about 1 MB here.
+FS_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);int unlink(const char*);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "int main(void){const char*p=\"/tmp/regr-fs-heap\";void*f=fopen(p,\"w\");"
+    "if(!f){printf(\"FS-HEAP-FAIL create\\n\");return 1;}"
+    "fclose(f);long a=used();int n=0;for(int i=0;i<20000;i++){f=fopen(p,\"r\");if(!f)break;fclose(f);n++;}"
+    "long b=used();unlink(p);printf(\"FS-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+FS_HEAP_MAX_KB = 256  # kernel heap growth allowed (with the fix: under 20 KB)
+FS_HEAP_RE = re.compile(r"FS-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+FS_WAKE_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);int fflush(void*);"
+    "unsigned long fwrite(const void*,unsigned long,unsigned long,void*);int printf(const char*,...);"
+    "int fork(void);int usleep(unsigned);void _exit(int);int waitpid(int,int*,int);int unlink(const char*);"
+    "struct tv{long s;long u;};int gettimeofday(struct tv*,void*);"
+    "double now(void){struct tv t;gettimeofday(&t,0);return t.s+t.u/1e6;}"
+    "int main(void){const char*w=\"/tmp/regr-fs-wake-w\";const char*p=\"/tmp/regr-fs-wake-p\";"
+    "void*f=fopen(p,\"w\");if(!f){printf(\"FS-WAKE-FAIL create\\n\");return 1;}fclose(f);"
+    "int c=fork();if(c==0){void*g=fopen(w,\"w\");char b[100];for(int i=0;i<100;i++)b[i]=120;"
+    "for(int i=0;i<20;i++){fwrite(b,1,100,g);fflush(g);usleep(300000);}fclose(g);_exit(0);}"
+    "usleep(200000);double worst=0,sum=0;int n=0;"
+    "for(int i=0;i<40;i++){usleep(50000+(i*37%200)*1000);double a=now();void*h=fopen(p,\"r\");if(h)fclose(h);"
+    "double d=now()-a;sum+=d;if(d>worst)worst=d;n++;}"
+    "int st=0;waitpid(c,&st,0);unlink(w);unlink(p);"
+    "printf(\"FS-WAKE n=%d mean_us=%d worst_us=%d\\n\",n,(int)(sum/n*1e6),(int)(worst*1e6));return 0;}"
+)
+FS_WAKE_MAX_US = 500000  # worst open while redoxfs sleeps on its 2 s flush timer
+FS_WAKE_RE = re.compile(r"FS-WAKE n=(\d+) mean_us=(-?\d+) worst_us=(-?\d+)")
 
 def serial_text(path):
     with open(path, "rb") as f:
@@ -207,10 +323,90 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
+def check_fs_heap(sh, check, tcc):
+    if not tcc:
+        check("fs-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_HEAP_C}' > /tmp/regr-fs-heap.c; "
+                 "tcc -o /tmp/regr-fs-heap /tmp/regr-fs-heap.c && /tmp/regr-fs-heap", 180)
+    m = next((FS_HEAP_RE.search(l) for l in out if FS_HEAP_RE.search(l)), None)
+    if not m:
+        check("fs-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("fs-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 20000 and grew <= FS_HEAP_MAX_KB
+    check("fs-heap", ok, f"{n} opens and closes on /tmp: kernel heap in use {before} -> {after} KB "
+                         f"(+{grew} KB, limit {FS_HEAP_MAX_KB}; #1121)", raw=out)
+
+def check_fs_wake(sh, check, tcc):
+    if not tcc:
+        check("fs-wake", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_WAKE_C}' > /tmp/regr-fs-wake.c; "
+                 "tcc -o /tmp/regr-fs-wake /tmp/regr-fs-wake.c && /tmp/regr-fs-wake", 60)
+    m = next((FS_WAKE_RE.search(l) for l in out if FS_WAKE_RE.search(l)), None)
+    if not m:
+        check("fs-wake", False, "; ".join(out[-3:]) or "no output (redoxfs hung?)", raw=out)
+        return
+    n, mean, worst = (int(x) for x in m.groups())
+    ok = n == 40 and worst <= FS_WAKE_MAX_US
+    check("fs-wake", ok, f"{n} opens while a second process writes every 0.3 s: mean {mean // 1000} ms, "
+                         f"worst {worst // 1000} ms (limit {FS_WAKE_MAX_US // 1000} ms; #1123)", raw=out)
+
+
+def check_unix_socket(sh, check, tcc):
+    if not tcc:
+        check("unix-socket", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{UNIX_C}' > /tmp/regr-unix.c; "
+                 "tcc -o /tmp/regr-unix /tmp/regr-unix.c && /tmp/regr-unix", 120)
+    res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
+    detail = res or "; ".join(out[-3:])
+    check("unix-socket", res == "UNIX-OK", detail, raw=out)
+
+
+KILL_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);"
+    "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "int main(void){int n=0;for(int i=0;i<20;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);int s;waitpid(p,&s,0);}"
+    "long a=used();for(int i=0;i<300;i++){int p=fork();if(p==0){pause();_exit(0);}usleep(20000);"
+    "if(kill(p,9)==0)n++;int s;waitpid(p,&s,0);}long b=used();"
+    "printf(\"KILL-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+KILL_HEAP_MAX_KB = 64  # kernel heap growth allowed for 300 kills (without the fix: about 200 KB)
+KILL_HEAP_RE = re.compile(r"KILL-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+
+
+def check_kill_heap(sh, check, tcc):
+    if not tcc:
+        check("kill-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{KILL_HEAP_C}' > /tmp/regr-kill-heap.c; "
+                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 180)
+    m = next((KILL_HEAP_RE.search(l) for l in out if KILL_HEAP_RE.search(l)), None)
+    if not m:
+        check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("kill-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 300 and grew <= KILL_HEAP_MAX_KB
+    check("kill-heap", ok, f"{n} children killed in pause(): kernel heap in use {before} -> {after} KB "
+                           f"(+{grew} KB, limit {KILL_HEAP_MAX_KB}; #1129)", raw=out)
+
+
 # Cases of the kill-time check known to fail now and then, with the issue
 # that fixes them: still printed in the details, but they do not fail the
-# set. Remove an entry with its fix.
-KILL_TIME_FLAKY = {"TERM audio": "#660"}
+# set. Remove an entry with its fix. "TERM audio" (#660) was fixed by
+# relibc 0022 (#695).
+KILL_TIME_FLAKY = {}
 
 
 def kill_time_passed(out):
@@ -244,6 +440,7 @@ DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN nam
 DNS_UNKNOWN_S = 1    # REQ-NET-7 criterion 3
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
+DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -380,6 +577,12 @@ def check_dns(sh, check, args):
     # 4: a silent name server: "Try again" within 10 s (fully qualified)
     #    or 15 s (short, with a local domain set)
     if args.dead_dns:
+        # On a LAN with IPv6, a router advertisement can give a second name
+        # server (resolv/nameserver6, read-only) that the resolver asks after
+        # the silent one. Its answer ("Name does not resolve") within the
+        # limit passes too: the silent server must not hold the lookup
+        # (#1061).
+        ns6 = [l.strip() for l in sh.run("cat /scheme/netcfg/resolv/nameserver6") if ":" in l]
         sh.run(f"echo {args.dead_dns} > /scheme/netcfg/resolv/nameserver")
         if not orig_dom:
             sh.run("echo regr > /scheme/netcfg/resolv/domain")
@@ -390,8 +593,18 @@ def check_dns(sh, check, args):
             sh.run(f"echo {orig} > /scheme/netcfg/resolv/nameserver")
             if not orig_dom:
                 sh.run("echo > /scheme/netcfg/resolv/domain")
-        fqdn = says(out1, "Try again") and s1 <= DNS_DEAD_FQDN_S
-        short = says(out2, "Try again") and s2 <= DNS_DEAD_SHORT_S
+        def failed_fast(out, secs):
+            # "Name does not resolve" is a server's answer (no server: "Try
+            # again"). It counts only with an IPv6 name server present and
+            # after the wait for the silent one (5 s of its 6 s): then that
+            # second server answered, after the silent one was asked first.
+            return says(out, "Try again") or (
+                bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
+        fqdn = failed_fast(out1, s1) and s1 <= DNS_DEAD_FQDN_S
+        short = failed_fast(out2, s2) and s2 <= DNS_DEAD_SHORT_S
+        answer = lambda out: ("Try again" if says(out, "Try again") else
+                              "Name does not resolve" if says(out, "Name does not resolve") else
+                              "; ".join(out[:2])[:60])
         out3, _ = lookup(sh, f"nosuch-{tag}.invalid")
         # the name server and domain read back as before (an empty write
         # sets "no domain")
@@ -400,10 +613,10 @@ def check_dns(sh, check, args):
         restored = ns_now[:1] == [orig] and (dom_now[0] if dom_now else "") == orig_dom
         back = says(out3, "Name does not resolve") and restored
         check("dns-silent", fqdn and short and back,
-              f"silent name server {args.dead_dns}: fully qualified {s1:.1f} s "
-              + ("Try again" if says(out1, "Try again") else "; ".join(out1[:2])[:60])
-              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s "
-              + ("Try again" if says(out2, "Try again") else "; ".join(out2[:2])[:60])
+              f"silent name server {args.dead_dns}"
+              + (" (IPv6 name server from the router answers after it)" if ns6 else "")
+              + f": fully qualified {s1:.1f} s " + answer(out1)
+              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s " + answer(out2)
               + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
               + ("resolves again" if says(out3, "Name does not resolve") else "; ".join(out3[:2])[:80])
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
@@ -485,6 +698,41 @@ def check_sopwith(sh, check, args):
 MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
 
 
+DETACH_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);int usleep(unsigned);"
+    "int pthread_create(void**,const void*,void*(*)(void*),void*);int pthread_detach(void*);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "void*f(void*a){return a;}"
+    "int run(int k){int n=0;for(int i=0;i<k;i++){void*t;if(pthread_create(&t,0,f,0))continue;usleep(2000);"
+    "if(pthread_detach(t)==0)n++;}return n;}"
+    "int main(void){run(50);usleep(500000);long a=used();int n=run(1000);usleep(500000);long b=used();"
+    "printf(\"DETACH-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+DETACH_HEAP_MAX_KB = 24  # kernel heap growth allowed for 1000 threads (without the fix: about 70 KB)
+DETACH_HEAP_RE = re.compile(r"DETACH-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+
+
+def check_detach_heap(sh, check, tcc):
+    if not tcc:
+        check("detach-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{DETACH_HEAP_C}' > /tmp/regr-detach-heap.c; "
+                 "tcc -o /tmp/regr-detach-heap /tmp/regr-detach-heap.c -lpthread && /tmp/regr-detach-heap", 180)
+    m = next((DETACH_HEAP_RE.search(l) for l in out if DETACH_HEAP_RE.search(l)), None)
+    if not m:
+        check("detach-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("detach-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 1000 and grew <= DETACH_HEAP_MAX_KB
+    check("detach-heap", ok, f"{n} threads detached after they ended: kernel heap in use {before} -> {after} KB "
+                             f"(+{grew} KB, limit {DETACH_HEAP_MAX_KB}; #1131)", raw=out)
+
+
 def check_ifconfig_mac(sh, check, args):
     want = "".join(sh.run("cat /scheme/netcfg/ifaces/eth0/mac")).strip().replace("-", ":").lower()
     out = sh.run("ifconfig eth0")
@@ -492,6 +740,11 @@ def check_ifconfig_mac(sh, check, args):
     shown = [m.lower() for m in MAC.findall(text)]
     if want and want in shown:
         check("ifconfig-mac", True, f"ifconfig shows {want}, as netstack has it")
+        return
+    # #1048: with an IPv6 address next to the IPv4 one, ifconfig before
+    # netutils 0004 skipped eth0; that looked like the skip below.
+    if "Invalid IP address" in text or "not found" in text:
+        check("ifconfig-mac", False, "ifconfig skips eth0 (#1048): " + "; ".join(l.strip() for l in out[:2])[:120])
         return
     # netutils 0002 (and the experiment ifconfig-mac) print the netmask
     # dotted; without either, ifconfig still has upstream's placeholder.
@@ -530,6 +783,130 @@ def check_gamepad_console(sh, check, args):
     else:
         detail += f"; last: {last.split(':', 2)[-1].strip()[:100]}"
     check("gamepad-console", ok, detail)
+
+
+def free_kb(sh):
+    """(total, used, free) in KB from `free`, or None."""
+    m = FREE_RE.search("\n".join(sh.run("free", timeout=30)))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def oom_run(sh, mode):
+    """(ok, note) of one oomtest run: the kernel must end it with SIGKILL."""
+    out = sh.run(f"oomtest {mode}; echo OOM-RC $?", timeout=OOM_TIMEOUT)
+    text = "\n".join(out)
+    rc = re.search(r"OOM-RC (\d+)", text)
+    mib = re.findall(r"oomtest: (\d+) MiB", text)
+    reached = f" after {mib[-1]} MiB" if mib else ""
+    # ion says "Killed: out of memory" since #791, "ended by signal SIGKILL" before.
+    if (rc and rc.group(1) == "137") or "SIGKILL" in text or "Killed: out of memory" in text:
+        return True, f"SIGKILL{reached}"
+    if rc and rc.group(1) == "2":
+        return False, f"exit 2, an allocation failed in user space{reached}"
+    return False, (f"exit {rc.group(1)}" if rc else "no exit status (devsh lost?)") + reached
+
+
+BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
+                      "Summary of the kernel log", "Network", "Processes", "Previous boot", "Kernel log")
+# Both forms: aa:bb:cc:dd:ee:ff and aa-bb-cc-dd-ee-ff (netcfg has dashes, Test 680).
+FULL_MAC = re.compile(r"(?<![0-9a-fA-F:-])[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])")
+
+
+def check_bugreport(sh, check):
+    if not has(sh, "/usr/bin/bugreport"):
+        check("bugreport", None, "no /usr/bin/bugreport (experiment bugreport)")
+        return
+    token = f"BRCANARY{int(time.time())}"
+    sh.run(f"mkdir -p /home/root; echo {token} > /home/root/bugreport-canary.txt", timeout=30)
+    out = sh.run(f"env HOME=/home/root bugreport --no-upload regression set {token[:8]}", timeout=120)
+    path = next((l.split("Report written to ", 1)[1].strip() for l in out if "Report written to " in l), None)
+    if not path:
+        check("bugreport", False, "no \"Report written to\" line", raw=out)
+        return
+    text = "\n".join(sh.run(f"cat {path}", timeout=60))
+    size = next((int(l.split()[0]) for l in sh.run(f"wc -c < {path}", timeout=30) if l.strip().isdigit()), None)
+    release = "\n".join(sh.run("cat /etc/redox-rpi-release", timeout=30))
+    build = re.search(r'BUILD_ID="([^"]+)"', release)
+    missing = [t for t in BUGREPORT_SECTIONS if not re.search(rf"^== {re.escape(t)}\b", text, re.M)]
+    problems = []
+    if missing:
+        problems.append("missing sections: " + ", ".join(missing))
+    if "regression set BRCANARY" not in text:
+        problems.append("the text is not in it")
+    if build and build.group(1) not in text:
+        problems.append(f"no BUILD_ID {build.group(1)}")
+    if token in text:
+        problems.append("the canary from the home directory is in it")
+    macs = [m.group(0) for m in FULL_MAC.finditer(text)]
+    # The device half of each real MAC, in any form, must not be in it either.
+    for iface in sh.run("ls /scheme/netcfg/ifaces", timeout=30):
+        iface = iface.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", iface):
+            continue
+        real = "".join(sh.run(f"cat /scheme/netcfg/ifaces/{iface}/mac", timeout=30)).strip()
+        parts = re.split(r"[:-]", real.lower())
+        if len(parts) == 6 and parts[3:] != ["00", "00", "00"]:
+            tail = re.compile(r"[:-]".join(parts[2:]), re.I)
+            if tail.search(text):
+                macs.append(f"{':'.join(parts[:3])} ({iface})")
+    if macs:
+        problems.append(f"full MAC address {macs[0][:9]}...")
+    if size is None or size > 256 * 1024:
+        problems.append(f"size {size}")
+    sh.run(f"rm -f {path} /home/root/bugreport-canary.txt", timeout=30)
+    board = re.search(r"^== Board\n(.*)$", text, re.M)
+    detail = (f"{path.rsplit('/', 1)[-1]}, {size} bytes, board {board.group(1).strip() if board else '?'}; "
+              + ("; ".join(problems) if problems else "all sections, no home file, MACs cut"))
+    check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
+
+
+def check_oom(sh, check):
+    if not has(sh, "/usr/bin/oomtest"):
+        check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
+        return
+    notice = has(sh, "/usr/bin/oomnotice")
+    if notice:
+        sh.run("rm -f /tmp/regr-oomn.out /tmp/regr-oomn.err; "
+               "oomnotice --text > /tmp/regr-oomn.out ^> /tmp/regr-oomn.err &")
+        time.sleep(2)
+    before = free_kb(sh)
+    notes, ok = [], True
+    for mode in OOM_MODES:
+        good, note = oom_run(sh, mode)
+        ok &= good
+        notes.append(f"oomtest {mode or 'touch'}: {note}")
+    left = sum(l.strip() == "1" for l in sh.run("grep -c oomtest /scheme/sys/context", timeout=30))
+    after = free_kb(sh)
+    grew = after[1] - before[1] if before and after else None
+    ok &= not left and grew is not None and grew <= OOM_USED_KB
+    notes.append("no oomtest context left" if not left else "an oomtest context is left")
+    notes.append(f"used memory {grew:+d} KB" if grew is not None else "no `free` output")
+    check("oom", ok, "; ".join(notes))
+    if not notice:
+        check("oom-notice", None, "no /usr/bin/oomnotice (package oomnotice)")
+        return
+    time.sleep(2)
+    for pid in context_pids(sh, ["oomnotice"]).values():
+        sh.run(f"kill {pid}")
+    got = [l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30)
+           if "oomtest was closed: not enough memory" in l]
+    waiting = any("waiting on /scheme/proc/oom" in l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30))
+    detail = f"{len(got)} notices for {len(OOM_MODES)} runs" + ("" if waiting else ", no start line")
+    if len(got) != len(OOM_MODES):
+        detail += "; " + "; ".join(sh.run("cat /tmp/regr-oomn.err", timeout=30))[:120]
+    check("oom-notice", waiting and len(got) == len(OOM_MODES), detail)
+
+
+def check_end(check, args, first_free):
+    sh = pi_test.Shell(args.host, args.port)
+    try:
+        alive = any(l.strip() == "END-ALIVE" for l in sh.run("echo END-ALIVE", timeout=30))
+        now = free_kb(sh) if alive else None
+    finally:
+        sh.close()
+    mem = (f"used {first_free[1]} KB at the start, {now[1]} KB now" if first_free and now
+           else "no `free` output")
+    check("end", alive, ("devsh answers; " if alive else "devsh does not answer; ") + mem)
 
 
 def check_serial(check, args):
@@ -579,14 +956,19 @@ def main():
         return not args.only or name in args.only
 
     t0 = time.time()
+    first_free = None
     if want("basics"):
         check_basics(None, check, args)
     sh = pi_test.Shell(args.host, args.port)
     try:
         tcc = any(l.strip() == "yes" for l in sh.run("which tcc > /dev/null && echo yes || echo no"))
+        first_free = free_kb(sh)
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
+            ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
+            ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
+            ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
@@ -595,11 +977,15 @@ def main():
                                                              for l in out) == 3
                                              and not any("FAIL" in l for l in out))),
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
+            ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
+            ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
+            ("bugreport", lambda: check_bugreport(sh, check)),
+            ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave
             # no output in both QEMU runs (2026-11-12), so nothing follows it.
             ("tcp", lambda: pi_test.check_tcp(sh, check, args.tcp_host or pi_test.local_ip(sh), args.tcp_mib)),
@@ -622,6 +1008,11 @@ def main():
             check("sopwith", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
         finally:
             sh.close()
+    if want("end"):
+        try:
+            check_end(check, args, first_free)
+        except Exception as e:
+            check("end", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
     if args.serial_log and want("serial"):
         check_serial(check, args)
 

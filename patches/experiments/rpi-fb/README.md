@@ -8,6 +8,39 @@ only inheriting the boot framebuffer.
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment rpi-fb
 ```
 
+- The display driver chosen at boot ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)):
+  the image has `rpi-fbd` and `vc4d` (package `vc4d`,
+  [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only `vc4d`
+  and its screenshot tool `vc4shot`, from the same vc4d commit as package
+  `ddc`). `rpi-fbd` is the default. To try `vc4d`, add
+  `DISPLAY_DRIVER=vc4d` to `cmdline.txt` (on the card's first partition,
+  or next to the image on the boot server) or to the boot environment
+  (`e` in the Redox bootloader)
+  and reboot; remove it (or set `DISPLAY_DRIVER=rpi-fb`) to go back.
+  `rpi-fbd` reads the key from the environment or the firmware's command
+  line ([`0076`](base/0076-rpi-fbd-off-when-DISPLAY_DRIVER-vc4d-is-chosen-at-boot.patch))
+  and stays off for `vc4d`; `vesad` shows the boot framebuffer until
+  `vc4d` starts (`/usr/lib/init.d/15_vc4d.service`, with `VC4D_OPT_IN=1`,
+  so it ends at once when it is not chosen). `ddcd` ends when `vc4d` is
+  chosen, since `vc4d` then serves `/scheme/ddc`. An unknown value means
+  `rpi-fbd`, with a log line. No switch at run time: fbcond, Orbital and
+  the boot log hold the display.
+- DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
+  package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
+  pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),
+  GPL-2.0-only) brings `ddcd`, the `ddc` tool and `ddcd`'s init service.
+  `ddcd` serves `/scheme/ddc` as vc4d does (RFC 0008: address 0x37 only,
+  root and the group `display`), so `ddc detect` works after boot and the
+  monitor app and the hot key service work next to `rpi-fbd`. It ends at
+  once when `/scheme/ddc` is already there (vc4d). The firmware still
+  reads the EDID on the same bus (on a hot plug, and when `rpi-fbd` asks):
+  `ddcd` opens the bus only at the first open of `/scheme/ddc`, waits
+  while another transfer runs and tries a failed transfer twice more. On
+  the Pi 4/400 the first open takes the bus from the firmware's auto-i2c
+  engine. The image's `config.toml` adds the group `display` (with
+  `user`) and `ddc` to the user's schemes in `/etc/login_schemes.toml`;
+  `pkg install ddc` alone starts `ddcd`, but only root may use it then.
+  `DDCD=off` keeps it from starting.
 - [`0060`](base/0060-rpi-firmwared-raw-property-file-for-other-drivers.patch):
   `rpi-firmwared` gets a `property` file (root only, not listed): a driver
   writes a whole property message, reads back the firmware's answer. So
@@ -73,7 +106,7 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   the Pi can show it; QEMU still passes the DMA test and the bench.
 - [`0073`](base/0073-rpi-fbd-screenshots-on-request-fbshot.patch)
   (branch `pi400-fbshot`): screenshots on request. `fbshot [file.ppm]`
-  (`config.toml`; it runs `/scheme/initfs/bin/rpi-fbd shot`) asks the
+  (a copy of `rpi-fbd` in `/usr/bin`, see `0075`) asks the
   running `rpi-fbd` for the buffer on screen as a PPM file (default
   `/tmp/fbshot.ppm`) and prints one line: size, the share of the most
   common colour and the number of colours. The Pi 400 and QEMU's `raspi4b`
@@ -92,6 +125,11 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   cleared when the console sets its mode, and the first frame covers the
   whole screen, so the login replaces the firmware picture without a black
   frame. See [experiment `quiet-boot`](../quiet-boot/README.md).
+- [`0075`](base/0075-rpi-fbd-fbshot-as-a-copy-in-the-root-filesystem.patch)
+  (#883): `fbshot` is a copy of `rpi-fbd` in `/usr/bin`. It used to be a
+  script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
+  since base 0150 the initfs gives its file data back once the root
+  filesystem runs, so that path is gone after boot.
 
 ## What `rpi-fbd` does
 

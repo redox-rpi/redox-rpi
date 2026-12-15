@@ -1,7 +1,7 @@
-From 33d8070ccd2a2c6d96742f6a606d405667fb3467 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 10:53:09 +0100
-Subject: [PATCH 2/2] aarch64: reset the Raspberry Pi 3 through the BCM2835
+Subject: [PATCH] aarch64: reset the Raspberry Pi 3 through the BCM2835
  watchdog
 
 The Pi 3 firmware has no PSCI, so SYSTEM_RESET was never available and
@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/arch/aarch64/device/bcm2835_wdt.rs b/src/arch/aarch64/device/bcm2835_wdt.rs
 new file mode 100644
-index 0000000..ef8d8b8
+index 00000000..ef8d8b8e
 --- /dev/null
 +++ b/src/arch/aarch64/device/bcm2835_wdt.rs
 @@ -0,0 +1,55 @@
@@ -77,7 +77,7 @@ index 0000000..ef8d8b8
 +    }
 +}
 diff --git a/src/arch/aarch64/device/mod.rs b/src/arch/aarch64/device/mod.rs
-index cdaf24f..4b6fd41 100644
+index cdaf24f6..4b6fd415 100644
 --- a/src/arch/aarch64/device/mod.rs
 +++ b/src/arch/aarch64/device/mod.rs
 @@ -1,5 +1,6 @@
@@ -96,7 +96,7 @@ index cdaf24f..4b6fd41 100644
          cpu::init_topology(fdt);
          info!("IRQCHIP INIT");
 diff --git a/src/arch/aarch64/stop.rs b/src/arch/aarch64/stop.rs
-index 2678d75..42b9cb2 100644
+index 2678d755..42b9cb20 100644
 --- a/src/arch/aarch64/stop.rs
 +++ b/src/arch/aarch64/stop.rs
 @@ -1,4 +1,7 @@
