@@ -1,0 +1,9 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# egui-demo (#1217): an egui window on OpenGL ES 2.0. Linked dynamically:
+# it loads Mesa's libEGL at run time.
+[build]
+template = "custom"
+script = """
+DYNAMIC_INIT
+cookbook_cargo
+"""

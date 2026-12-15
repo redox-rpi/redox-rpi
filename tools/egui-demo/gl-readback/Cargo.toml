@@ -1,0 +1,16 @@
+[package]
+name = "gl-readback"
+description = "OpenGL ES off-screen and a read back into an Orbital window's pixels"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# The versions wgpu-hal 28 uses, so that its GL backend can use `Readback`.
+glow = "0.16"
+khronos-egl = { version = "6", features = ["dynamic", "1_5"], optional = true }
+
+[features]
+default = ["egl"]
+# `Offscreen`: an EGL context of its own. wgpu-hal has one already.
+egl = ["dep:khronos-egl"]

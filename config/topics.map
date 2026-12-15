@@ -86,6 +86,8 @@ tools/desktop-runas/*                   graphics
 tools/rpi-games/*                       graphics
 tools/iced-demo/*                       graphics
 patches/experiments/iced-demo/*         graphics
+tools/egui-demo/*                       graphics
+patches/experiments/egui-demo/*         graphics
 patches/experiments/orbital/*           graphics
 patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics

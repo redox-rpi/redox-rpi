@@ -1,0 +1,4 @@
+# Experiment egui-demo (#1217): an egui window drawn with OpenGL ES 2.0.
+
+[packages]
+egui-demo = "source"

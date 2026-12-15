@@ -1,0 +1,14 @@
+[package]
+name = "egui-demo"
+description = "A small egui window drawn with OpenGL ES 2.0 (button, text field, slider)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# 0.33 is the last egui with glow 0.16, the version of wgpu 28.
+egui = { version = "=0.33.3", default-features = false, features = ["default_fonts"] }
+egui_glow = { version = "=0.33.3", default-features = false }
+glow = "0.16"
+orbclient = "0.4.6"
+gl-readback = { path = "gl-readback" }
