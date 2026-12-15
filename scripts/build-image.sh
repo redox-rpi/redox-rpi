@@ -100,6 +100,7 @@ FDT="$UPSTREAM/fdt-crate"
 KERNEL_RECIPE="$REDOX/recipes/core/kernel"
 LOCK="$ROOT/config/upstream.lock"
 MANIFESTS="$ROOT/build/manifests"
+. "$ROOT/scripts/build-id.sh"
 
 CONFIG_NAME=minimal
 CONFIG="$ROOT/config/raspi3bp.toml"
@@ -737,29 +738,6 @@ if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
     exit 1
 fi
 
-# Build ID: the redox-rpi version, a short hash of the experiments and whether
-# the build has unrecorded changes. Shown above the login prompt and in
-# /etc/redox-rpi-release. The same set of experiments, in any order, gives the
-# same hash; their names are in the manifest and on the line below the ID.
-version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)}"
-build_id="$version"
-exp_list=""
-if [ "${#experiments[@]}" -gt 0 ]; then
-    exp_list="$(for exp in "${experiments[@]}"; do
-        if is_pkg_only "$exp"; then echo "$exp(pkg)"; else echo "$exp"; fi
-    done | sort -u | paste -sd ' ' -)"
-    build_id="$build_id+x$(printf '%s\n' $exp_list | sha256sum | cut -c1-4)"
-fi
-dirty_sum=""
-if [ "$dirty" = 1 ]; then
-    dirty_sum="$(sha256sum < "$drift_report" | cut -c1-12)"
-    build_id="$build_id-dirty.$dirty_sum"
-fi
-build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# A release or candidate name goes in front of the build ID on the console.
-title="$build_id"
-[ -n "$release" ] && title="$release ($build_id)"
-
 # Experiment configs may name the build server as @BUILD_SERVER@ (pkg-repo,
 # pkg-persist): filled in from REDOX_BUILD_SERVER (scripts/lab-env.sh, the
 # admins' lab.env on the build server) and recorded in the manifest, so the
@@ -815,6 +793,31 @@ if [ -n "$log_server" ]; then
     [[ "$log_server" =~ ^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$ ]] ||
         { echo "log server is not host[:port]: $log_server" >&2; exit 1; }
 fi
+
+# Build ID: the redox-rpi version, a short hash of the experiments, one of the
+# other options that change the image (scripts/build-id.sh, #1191) and whether
+# the build has unrecorded changes. Shown above the login prompt and in
+# /etc/redox-rpi-release. The same set of experiments, in any order, gives the
+# same hash; their names are in the manifest and on the line below the ID.
+version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)}"
+build_id="$version"
+exp_list=""
+if [ "${#experiments[@]}" -gt 0 ]; then
+    exp_list="$(for exp in "${experiments[@]}"; do
+        if is_pkg_only "$exp"; then echo "$exp(pkg)"; else echo "$exp"; fi
+    done | sort -u | paste -sd ' ' -)"
+    build_id="$build_id+x$(printf '%s\n' $exp_list | sha256sum | cut -c1-4)"
+fi
+build_id="$build_id$(build_options_part "$keymap" "$log_server" "$build_server")"
+dirty_sum=""
+if [ "$dirty" = 1 ]; then
+    dirty_sum="$(sha256sum < "$drift_report" | cut -c1-12)"
+    build_id="$build_id-dirty.$dirty_sum"
+fi
+build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# A release or candidate name goes in front of the build ID on the console.
+title="$build_id"
+[ -n "$release" ] && title="$release ($build_id)"
 
 # Manifest: everything that decides what is in the image.
 manifest_head="$(mktemp)"
@@ -1326,12 +1329,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
 fi
 
 mkdir -p "$MANIFESTS"
-manifest="$MANIFESTS/$image_name-$build_id.toml"
+# A release or candidate name is in the file name, as it is not in the build
+# ID; a manifest of another image is never replaced (#1191).
+image_hash="$(sha256sum < "$image" | cut -d' ' -f1)"
+manifest="$(manifest_file "$MANIFESTS" "$image_name-$build_id${release:+-$release}" "$image_hash")"
 {
     cat "$manifest_head"
     echo
     echo "[outputs]"
-    echo "\"harddrive.img\" = \"$(sha256sum < "$image" | cut -d' ' -f1)\""
+    echo "\"harddrive.img\" = \"$image_hash\""
     for out in kernel:usr/lib/boot/kernel relibc:usr/lib/libc.so \
                bootloader:usr/lib/boot/bootloader.efi bootloader:usr/lib/boot/bootloader-live.efi; do
         file="$(stage_file "${out%%:*}" "${out#*:}")"
