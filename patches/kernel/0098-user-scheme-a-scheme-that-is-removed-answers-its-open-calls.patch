@@ -1,0 +1,302 @@
+From 21e750ee1da52d6edb8d7d05fde0c6c0529e3605 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 16:53:24 +0000
+Subject: [PATCH] user scheme: a scheme that is removed answers its open calls
+ with ENODEV
+
+---
+ src/context/memory.rs |  11 ++-
+ src/scheme/mod.rs     |   6 +-
+ src/scheme/user.rs    | 162 +++++++++++++++++++++++++++++++++++-------
+ 3 files changed, 148 insertions(+), 31 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 3e5b4d7..94eb47c 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -3280,9 +3280,14 @@ impl<'a> PageFaultCtx<'a> {
+                 .map_err(|_| PfError::Segv)?;
+ 
+             let context_lock = Arc::clone(&*crate::context::current());
+-            context_lock
+-                .write(token.token())
+-                .hard_block(HardBlockedReason::AwaitingMmap { file_ref });
++            {
++                let mut context = context_lock.write(token.token());
++                // Checked under the lock that `fail_all` takes to wake this thread.
++                if user_inner.is_dead() {
++                    return Err(PfError::Segv);
++                }
++                context.hard_block(HardBlockedReason::AwaitingMmap { file_ref });
++            }
+ 
+             super::switch(token);
+ 
+diff --git a/src/scheme/mod.rs b/src/scheme/mod.rs
+index 5393164..3a183d1 100644
+--- a/src/scheme/mod.rs
++++ b/src/scheme/mod.rs
+@@ -279,9 +279,11 @@ impl SchemeList {
+ 
+         assert!(scheme.is_some());
+         if let Some(Handle::Scheme(KernelSchemes::User(user))) = scheme
+-            && let Some(user) = Arc::into_inner(user.inner)
+         {
+-            user.into_drop(token);
++            user.inner.fail_all(token);
++            if let Some(user) = Arc::into_inner(user.inner) {
++                user.into_drop(token);
++            }
+         }
+     }
+ }
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index 0414fb4..85b9de0 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -6,6 +6,7 @@ use core::{
+     mem::{self, size_of, ManuallyDrop},
+     num::NonZeroUsize,
+     ops::DerefMut,
++    sync::atomic::{AtomicBool, Ordering},
+ };
+ use slab::Slab;
+ use syscall::{
+@@ -47,6 +48,10 @@ pub struct UserInner {
+ 
+     // TODO: custom packed radix tree data structure
+     states: Mutex<L1, Slab<State>>,
++
++    /// The scheme is removed and nobody answers calls any more. Set under the lock of `states`, see
++    /// `fail_all`.
++    dead: AtomicBool,
+ }
+ 
+ enum State {
+@@ -180,6 +185,7 @@ impl UserInner {
+             context,
+             todo: WaitQueue::new(),
+             states: Mutex::new(Slab::with_capacity(32)),
++            dead: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -249,18 +255,29 @@ impl UserInner {
+                 }
+                 context.block("UserInner::call");
+             }
+-            {
++            let refused = {
+                 let mut states = self.states.lock(token.token());
+-                states[sqe.tag as usize] = State::Waiting {
+-                    context: Arc::downgrade(&current_context),
+-                    fds,
+-                    canceling: false,
+-
+-                    // This is the part that the scheme handler will deallocate when responding. It
+-                    // starts as empty, so the caller can unmap it (optimal for TLB), but is populated
+-                    // the caller is interrupted by SIGKILL.
+-                    callee_responsible: PageSpan::empty(),
+-                };
++                if self.is_dead() {
++                    states.remove(sqe.tag as usize);
++                    Some(fds)
++                } else {
++                    states[sqe.tag as usize] = State::Waiting {
++                        context: Arc::downgrade(&current_context),
++                        fds,
++                        canceling: false,
++
++                        // This is the part that the scheme handler will deallocate when responding.
++                        // It starts as empty, so the caller can unmap it (optimal for TLB), but is
++                        // populated the caller is interrupted by SIGKILL.
++                        callee_responsible: PageSpan::empty(),
++                    };
++                    None
++                }
++            };
++            if let Some(fds) = refused {
++                current_context.write(token.token()).unblock_no_ipi();
++                close_fds(fds, token);
++                return Err(Error::new(ENODEV));
+             }
+             self.todo.send(sqe, token);
+ 
+@@ -567,10 +584,15 @@ impl UserInner {
+                         // Will bail below this code
+                         Arc::clone(&cur_space_lock)
+                     } else {
+-                        Arc::clone(ctx.read(token.token()).addr_space()?)
++                        Arc::clone(
++                            ctx.read(token.token())
++                                .addr_space()
++                                .map_err(|_| Error::new(ENODEV))?,
++                        )
+                     }
+                 }
+-                None => return Err(Error::new(ESRCH)),
++                // The scheme's process is gone, as if the scheme was already removed.
++                None => return Err(Error::new(ENODEV)),
+             }
+         };
+ 
+@@ -829,6 +851,10 @@ impl UserInner {
+         let tag = self.next_id(token)?;
+         {
+             let mut states = self.states.lock(token.token());
++            if self.is_dead() {
++                states.remove(tag as usize);
++                return Err(Error::new(ENODEV));
++            }
+             states[tag as usize] = State::Fmap(Arc::downgrade(&context::current()));
+         }
+ 
+@@ -986,8 +1012,20 @@ impl UserInner {
+         }
+         Ok(())
+     }
+-    fn respond(&self, tag: u32, mut response: Response, token: &mut CleanLockToken) -> Result<()> {
+-        let to_close: Vec<FileDescription>;
++    fn respond(&self, tag: u32, response: Response, token: &mut CleanLockToken) -> Result<()> {
++        self.respond_in(tag, response, AddrSpace::current, token)
++    }
++
++    /// Answer a call. `scheme_space` is the address space of the scheme.
++    fn respond_in(
++        &self,
++        tag: u32,
++        mut response: Response,
++        scheme_space: impl FnOnce() -> Result<Arc<AddrSpaceWrapper>>,
++        token: &mut CleanLockToken,
++    ) -> Result<()> {
++        let to_close: Vec<Arc<LockedFileDescription>>;
++        let mut unmapped = Ok(());
+ 
+         {
+             let mut states_lock = self.states.lock(token.token());
+@@ -1032,11 +1070,7 @@ impl UserInner {
+                             *response_fds = Some(fds);
+                             to_close = Vec::new();
+                         } else {
+-                            to_close = fds
+-                                .into_iter()
+-                                .filter_map(|f| Arc::try_unwrap(f).ok())
+-                                .map(RwLock::into_inner)
+-                                .collect();
++                            to_close = fds;
+                         }
+ 
+                         match context.upgrade() {
+@@ -1053,9 +1087,9 @@ impl UserInner {
+ 
+                         if !callee_responsible.is_empty() {
+                             let unpin = true;
+-                            let res =
+-                                AddrSpace::current()?.munmap(callee_responsible, unpin, token)?;
+-                            handle_notify_files(res, token);
++                            unmapped = scheme_space()
++                                .and_then(|space| space.munmap(callee_responsible, unpin, token))
++                                .map(|res| handle_notify_files(res, token));
+                         }
+                     }
+                 },
+@@ -1064,10 +1098,78 @@ impl UserInner {
+             }
+         }
+ 
+-        for fd in to_close {
+-            let _ = fd.try_close(token);
++        close_fds(to_close, token);
++        unmapped
++    }
++
++    /// Whether the scheme is removed, see `fail_all`.
++    pub fn is_dead(&self) -> bool {
++        self.dead.load(Ordering::Acquire)
++    }
++
++    /// The scheme is removed, usually because its process ended. Nobody answers the calls that are
++    /// still open, and their callers hold references to this object, so they would wait forever
++    /// (redox-rpi #1212): answer them all with ENODEV. A call that comes later gets ENODEV at once.
++    pub fn fail_all(&self, token: &mut CleanLockToken) {
++        let mut calls = Vec::new();
++        let mut page_faults = Vec::new();
++        {
++            let mut states = self.states.lock(token.token());
++            // Under the lock: a call is either in the list below, or sees the flag.
++            self.dead.store(true, Ordering::Release);
++
++            for (tag, state) in states.iter() {
++                match state {
++                    State::Waiting { .. } => calls.push(tag as u32),
++                    State::Fmap(context) => page_faults.push((tag, Weak::clone(context))),
++                    State::Responded(_) | State::Placeholder => (),
++                }
++            }
++            for (tag, _) in page_faults.iter() {
++                states.remove(*tag);
++            }
++        }
++
++        // Usually gone. A process that removes its scheme and lives on still has the payload of
++        // callers that were killed.
++        let scheme_space = self
++            .context
++            .upgrade()
++            .and_then(|context| context.read(token.token()).addr_space().ok().cloned());
++
++        for tag in calls {
++            // An error only says that the call is answered already, or that there was no payload to
++            // unmap.
++            let _ = self.respond_in(
++                tag,
++                Response::Regular(Err(Error::new(ENODEV)), 0, false),
++                || scheme_space.clone().ok_or(Error::new(ENODEV)),
++                token,
++            );
++        }
++        if let Some(space) = scheme_space.and_then(Arc::into_inner) {
++            space.into_drop(token);
++        }
++
++        // These wake without a page, so the fault fails. A thread that does not sleep yet sees
++        // `is_dead` before it does.
++        for context_lock in page_faults.into_iter().filter_map(|(_, c)| c.upgrade()) {
++            let woken = {
++                let mut context = context_lock.write(token.token());
++                if let Status::HardBlocked {
++                    reason: HardBlockedReason::AwaitingMmap { .. },
++                } = context.status
++                {
++                    context.status = Status::Runnable;
++                    Some(context.cpu_id)
++                } else {
++                    None
++                }
++            };
++            if let Some(cpu_id) = woken {
++                wakeup_context(&context_lock, cpu_id, &mut token.downgrade());
++            }
+         }
+-        Ok(())
+     }
+ 
+     pub fn fevent(&self, flags: EventFlags, token: &mut CleanLockToken) -> Result<EventFlags> {
+@@ -1331,6 +1433,14 @@ impl UserInner {
+         self.todo.condition.into_drop(token);
+     }
+ }
++
++/// Close file descriptors that were sent with a call and not taken by the scheme.
++fn close_fds(fds: Vec<Arc<LockedFileDescription>>, token: &mut CleanLockToken) {
++    for fd in fds.into_iter().filter_map(|fd| Arc::try_unwrap(fd).ok()) {
++        let _ = fd.into_inner().try_close(token);
++    }
++}
++
+ /// What happens to an answer in the payload of a call whose caller did not set
+ /// `CallFlags::READ`.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-- 
+2.53.0
+
