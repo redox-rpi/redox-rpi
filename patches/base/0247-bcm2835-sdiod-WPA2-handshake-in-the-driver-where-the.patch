@@ -16,13 +16,13 @@ The layout of wsec_key is the one of OpenBSD's bwfm(4).
  Cargo.lock                                  |   2 +
  drivers/net/bcm2835-sdiod/Cargo.toml        |   2 +
  drivers/net/bcm2835-sdiod/src/main.rs       |   1 +
- drivers/net/bcm2835-sdiod/src/netif.rs      |  76 +++-
+ drivers/net/bcm2835-sdiod/src/netif.rs      | 129 ++++++-
  drivers/net/bcm2835-sdiod/src/scan.rs       |  44 ++-
  drivers/net/bcm2835-sdiod/src/sdpcm.rs      |  13 +-
  drivers/net/bcm2835-sdiod/src/station.rs    | 130 ++++++-
  drivers/net/bcm2835-sdiod/src/supplicant.rs | 406 ++++++++++++++++++++
- drivers/net/bcm2835-sdiod/src/wifi.rs       | 131 ++++++-
- 9 files changed, 757 insertions(+), 48 deletions(-)
+ drivers/net/bcm2835-sdiod/src/wifi.rs       | 135 ++++++-
+ 9 files changed, 814 insertions(+), 48 deletions(-)
  create mode 100644 drivers/net/bcm2835-sdiod/src/supplicant.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -64,7 +64,7 @@ index a259f1d8..502a32ab 100644
  mod wifictl;
  
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 0896cccc..99c5afac 100644
+index 0896cccc..cf6237ea 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -46,6 +46,7 @@ use syscall::{Error, Result, EINVAL, EIO};
@@ -250,6 +250,63 @@ index 0896cccc..99c5afac 100644
          let rx_then = wlan.rx_frames;
          self.state = State::Joined { settings, since: Instant::now(), rx_then, checked: false };
          if self.iface.register() {
+@@ -705,3 +765,56 @@ impl Driver {
+         };
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{bus::Bus, host::Host, wifi::Control};
++
++    /// A radio with one frame received. Its registers are plain memory, so
++    /// every command fails, which does not matter here.
++    fn wlan(ours: bool) -> Wlan {
++        let regs = Box::leak(Box::new([0u32; 1024]));
++        // SAFETY: the memory is larger than the register block and stays.
++        let bus = Bus::new(unsafe { Host::new(regs.as_mut_ptr(), 100_000_000) });
++        let mut control = Control::at(0);
++        control.rx.push_back(vec![1; 60]);
++        let supplicant = ours.then(|| Supplicant::new(b"12345678", b"net", [2; 6]).unwrap());
++        let radio = Some(Powered { bus, control, mac: [2; 6] });
++        Wlan { radio, mac: [2; 6], ssid: vec![], rx_frames: 0, tx_frames: 0, tx_errors: 0, link: false, supplicant, lost: None }
++    }
++
++    /// What the network stack gets to see.
++    fn seen(w: &mut Wlan) -> (usize, bool) {
++        (w.available_for_read(), w.read_packet(&mut [0; 2000]).unwrap().is_some())
++    }
++
++    #[test]
++    fn nothing_goes_up_without_a_link() {
++        let mut w = wlan(true);
++        assert_eq!(seen(&mut w), (0, false));
++        w.link = true;
++        assert_eq!(seen(&mut w), (1, true));
++    }
++
++    /// Frames from before a link down are not for the next link. Only with
++    /// our own supplicant does the driver have to join again.
++    #[test]
++    fn link_down_and_leave() {
++        for ours in [true, false] {
++            let mut w = wlan(ours);
++            w.link = true;
++            let link = |flags| event::Event { kind: event::E_LINK, flags, status: 0, reason: 2, addr: [2; 6], data: vec![] };
++            w.radio.as_mut().unwrap().control.put_back_events(vec![link(0), link(event::LINK_UP)]);
++            w.poll();
++            assert!(w.radio.as_ref().unwrap().control.rx.is_empty());
++            assert_eq!(w.lost.is_some(), ours);
++
++            let mut w = wlan(ours);
++            w.link = true;
++            w.leave();
++            w.link = true;
++            assert_eq!(seen(&mut w), (0, false));
++        }
++    }
++}
 diff --git a/drivers/net/bcm2835-sdiod/src/scan.rs b/drivers/net/bcm2835-sdiod/src/scan.rs
 index c7bd08cb..b93a221d 100644
 --- a/drivers/net/bcm2835-sdiod/src/scan.rs
@@ -1006,7 +1063,7 @@ index 00000000..a2886551
 +    }
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/wifi.rs b/drivers/net/bcm2835-sdiod/src/wifi.rs
-index ed5f3359..4a72c7a3 100644
+index ed5f3359..45d22382 100644
 --- a/drivers/net/bcm2835-sdiod/src/wifi.rs
 +++ b/drivers/net/bcm2835-sdiod/src/wifi.rs
 @@ -11,11 +11,14 @@ use std::thread;
@@ -1061,7 +1118,7 @@ index ed5f3359..4a72c7a3 100644
 +        Self::at(chip.sdio.base)
 +    }
 +
-+    fn at(sdio_base: u32) -> Self {
++    pub(crate) fn at(sdio_base: u32) -> Self {
          Control {
 -            sdio_base: chip.sdio.base,
 +            sdio_base,
@@ -1094,7 +1151,7 @@ index ed5f3359..4a72c7a3 100644
      }
  
      pub fn get_var_u32(&mut self, bus: &mut Bus, name: &str) -> Result<u32, CmdError> {
-@@ -264,13 +288,21 @@ impl Control {
+@@ -264,13 +288,25 @@ impl Control {
  
      pub fn command(&mut self, bus: &mut Bus, cmd: u32, set: bool, data: &[u8]) -> Result<Vec<u8>, CmdError> {
          self.id = self.id.wrapping_add(1);
@@ -1102,6 +1159,10 @@ index ed5f3359..4a72c7a3 100644
 +        self.reply = None;
 +        let result = self.exchange(bus, cmd, set, data);
 +        self.waiting = None;
++        // Left if the bus failed after the reply came; it can have a key.
++        if let Some(Ok(reply)) = self.reply.take() {
++            drop(Zeroizing::new(reply));
++        }
 +        result
 +    }
 +
@@ -1118,7 +1179,7 @@ index ed5f3359..4a72c7a3 100644
              }
              if Instant::now() > deadline {
                  return Err(CmdError::Bus(format!("no reply to command {cmd}")));
-@@ -301,7 +333,7 @@ impl Control {
+@@ -301,7 +337,7 @@ impl Control {
      fn send_now(&mut self, bus: &mut Bus, channel: u8, build: impl FnOnce(u8) -> Vec<u8>) -> Result<(), String> {
          let mut frame = build(self.seq);
          self.seq = self.seq.wrapping_add(1);
@@ -1127,7 +1188,7 @@ index ed5f3359..4a72c7a3 100644
              bus.host.cmd53(2, F2_ADDR, Data::Write(&frame), None)
          } else {
              frame.resize(frame.len().next_multiple_of(F2_BLOCK as usize), 0);
-@@ -309,7 +341,22 @@ impl Control {
+@@ -309,7 +345,22 @@ impl Control {
                  return Err(format!("frame of {} bytes on channel {channel}", frame.len()));
              }
              bus.host.cmd53(2, F2_ADDR, Data::Write(&frame), Some(F2_BLOCK))
@@ -1150,7 +1211,7 @@ index ed5f3359..4a72c7a3 100644
      }
  
      /// Sends an Ethernet frame on the data channel, or queues it while the
-@@ -392,10 +439,14 @@ impl Control {
+@@ -392,10 +443,14 @@ impl Control {
          if status & I_HMB_FRAME_IND == 0 {
              return Ok(true);
          }
@@ -1166,7 +1227,7 @@ index ed5f3359..4a72c7a3 100644
                  continue;
              }
              self.max_seq = parsed.max_seq;
-@@ -429,11 +480,12 @@ impl Control {
+@@ -429,11 +484,12 @@ impl Control {
              match parsed.channel {
                  sdpcm::CHANNEL_CONTROL => {
                      let reply = sdpcm::parse_reply(parsed.payload)?;
@@ -1184,7 +1245,7 @@ index ed5f3359..4a72c7a3 100644
                  }
                  sdpcm::CHANNEL_EVENT => match event::ether_frame(parsed.payload) {
                      Ok(ether) => match event::parse(ether) {
-@@ -444,6 +496,11 @@ impl Control {
+@@ -444,6 +500,11 @@ impl Control {
                      Err(e) => println!("bcm2835-sdiod: event channel: {e}"),
                  },
                  sdpcm::CHANNEL_DATA => match event::ether_frame(parsed.payload) {
@@ -1196,7 +1257,7 @@ index ed5f3359..4a72c7a3 100644
                      Ok(ether) if self.rx.len() < RX_QUEUE => self.rx.push_back(ether.to_vec()),
                      Ok(_) => self.rx_dropped += 1,
                      Err(e) => println!("bcm2835-sdiod: data channel: {e}"),
-@@ -456,7 +513,10 @@ impl Control {
+@@ -456,7 +517,10 @@ impl Control {
  
      /// Reads one frame from function 2, or `None` when there is none.
      fn read_frame(&mut self, bus: &mut Bus) -> Result<Option<Vec<u8>>, String> {
@@ -1208,7 +1269,7 @@ index ed5f3359..4a72c7a3 100644
          bus.host.cmd53(2, F2_ADDR, Data::Read(&mut frame), None)?;
          if frame[..4] == [0; 4] {
              return Ok(None);
-@@ -509,3 +569,44 @@ pub fn log_event(e: &Event) {
+@@ -509,3 +573,44 @@ pub fn log_event(e: &Event) {
          e.flags
      );
  }
