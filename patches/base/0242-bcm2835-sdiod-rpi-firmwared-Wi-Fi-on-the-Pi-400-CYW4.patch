@@ -11,11 +11,13 @@ card has a controller of its own (redox-rpi #1199).
 The SD clock now starts right after the controller's reset, without waiting
 for an idle controller first: on the Pi 400 the first start after power-on
 failed there.
+
+On the 3B+ `once` is no longer taken for a firmware variant.
 ---
- drivers/net/bcm2835-sdiod/src/host.rs |  38 +++++++-
- drivers/net/bcm2835-sdiod/src/main.rs | 124 +++++++++++++++++++++-----
- drivers/rpi-firmwared/src/main.rs     |  27 +++++-
- 3 files changed, 159 insertions(+), 30 deletions(-)
+ drivers/net/bcm2835-sdiod/src/host.rs |  38 ++++++-
+ drivers/net/bcm2835-sdiod/src/main.rs | 150 +++++++++++++++++++++-----
+ drivers/rpi-firmwared/src/main.rs     |  27 ++++-
+ 3 files changed, 180 insertions(+), 35 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
 index 0777aba4..6ef66c60 100644
@@ -83,7 +85,7 @@ index 0777aba4..6ef66c60 100644
          let d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
          let divider = (d & 0xff) << 8 | (d >> 8 & 3) << 6;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index e0e2f0c9..d6225523 100644
+index e0e2f0c9..a259f1d8 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,12 +1,13 @@
@@ -166,10 +168,34 @@ index e0e2f0c9..d6225523 100644
  }
  
  /// Firmware, NVRAM and regulatory data for a chip.
-@@ -160,6 +169,17 @@ fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
+@@ -148,18 +157,36 @@ struct Files {
+     label: String,
+ }
+ 
+-/// Picks the files as Raspberry Pi OS does: by chip ID and revision, the
+-/// board's own file first (`<name>.raspberrypi,model-zero-2-w.<ext>`),
+-/// else the plain one. `fw=<name>` on the command line overrides the name.
+-fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
++/// From the command line: the CYW43455's firmware variant and the name
++/// after `fw=`. `debug` and `once` are for other parts of the driver.
++fn firmware_args(args: impl Iterator<Item = String>) -> (String, Option<String>) {
+     let mut variant = "minimal".to_string();
+     let mut name = None;
+-    for arg in std::env::args().skip(1).filter(|a| a != "debug") {
++    for arg in args.filter(|a| a != "debug" && a != "once") {
+         match arg.strip_prefix("fw=") {
+             Some(n) => name = Some(n.to_string()),
              None => variant = arg,
          }
      }
++    (variant, name)
++}
++
++/// Picks the files as Raspberry Pi OS does: by chip ID and revision, the
++/// board's own file first (`<name>.raspberrypi,model-zero-2-w.<ext>`),
++/// else the plain one. `fw=<name>` on the command line overrides the name.
++fn files(board: Board, id: u16, rev: u32) -> Result<Files, String> {
++    let (variant, name) = firmware_args(std::env::args().skip(1));
 +    if id == CHIP_43455 && rev == REV_43456 && name.is_none() {
 +        // Raspberry Pi OS links the Pi 400's own names to these. The
 +        // firmware has next to no regulatory data of its own.
@@ -184,7 +210,7 @@ index e0e2f0c9..d6225523 100644
      if id == CHIP_43455 && name.is_none() {
          return Ok(Files {
              firmware: format!("{FIRMWARE_DIR}/cyfmac43455-sdio-{variant}.bin"),
-@@ -297,7 +317,7 @@ impl Hw {
+@@ -297,7 +324,7 @@ impl Hw {
                  // The clock manager sits 2 MiB below EMMC (0x7e101000).
                  cm: match board {
                      Board::Zero2W => Some(map(emmc_phys - 0x1f_f000, 0x1000)?),
@@ -193,7 +219,7 @@ index e0e2f0c9..d6225523 100644
                  },
              });
          }
-@@ -310,7 +330,7 @@ impl Hw {
+@@ -310,7 +337,7 @@ impl Hw {
          }
  
          match board {
@@ -202,7 +228,7 @@ index e0e2f0c9..d6225523 100644
              Board::Zero2W => {
                  if let Some(cm) = m.cm {
                      // SAFETY: `cm` is the clock manager page mapped above,
-@@ -326,7 +346,10 @@ impl Hw {
+@@ -326,7 +353,10 @@ impl Hw {
          for pin in 34..=39 {
              gpio.set_function(pin, GPFSEL_ALT3);
          }
@@ -214,7 +240,7 @@ index e0e2f0c9..d6225523 100644
          println!(
              "bcm2835-sdiod: GPFSEL3 0x{:08x} GPFSEL4 0x{:08x} GPFSEL5 0x{:08x}",
              gpio.read(0x0c),
-@@ -444,10 +467,29 @@ impl Hw {
+@@ -444,10 +474,29 @@ impl Hw {
              Err(e) if files.clm_needed => return Err(format!("{}: {e}", files.clm)),
              Err(_) => println!("bcm2835-sdiod: no {}, using the firmware's own regulatory data", files.clm),
          }
@@ -244,7 +270,7 @@ index e0e2f0c9..d6225523 100644
          station::up(&mut control, &mut bus)?;
          let networks = station::scan(&mut control, &mut bus)?;
          station::print_networks(&networks);
-@@ -458,7 +500,7 @@ impl Hw {
+@@ -458,7 +507,7 @@ impl Hw {
      /// from reset again.
      pub fn power_down(&mut self) {
          match self.board {
@@ -253,7 +279,7 @@ index e0e2f0c9..d6225523 100644
                  if let Err(err) = fs::write("/scheme/rpi-firmware/wifi_power", "0") {
                      println!("bcm2835-sdiod: wifi_power 0: {err}");
                  }
-@@ -479,6 +521,7 @@ impl Hw {
+@@ -479,6 +528,7 @@ impl Hw {
  fn board_names(fdt: &Fdt, board: Board) -> Vec<String> {
      let mut names = vec![match board {
          Board::Zero2W => "zero2w".to_string(),
@@ -261,7 +287,7 @@ index e0e2f0c9..d6225523 100644
          _ => "raspi3bp".to_string(),
      }];
      names.extend(fdt.root().compatible().all().map(str::to_string));
-@@ -611,6 +654,12 @@ unsafe fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
+@@ -611,6 +661,12 @@ unsafe fn sleep_clock(gpio: &Gpio, cm: *mut ()) {
      }
  }
  
@@ -274,7 +300,7 @@ index e0e2f0c9..d6225523 100644
  /// The EMMC clock from rpi-firmwared, a line "emmc <rate> <max>".
  fn emmc_clock() -> u32 {
      let rate = fs::read_to_string("/scheme/rpi-firmware/clocks").ok().and_then(|text| {
-@@ -758,6 +807,15 @@ impl Gpio {
+@@ -758,6 +814,15 @@ impl Gpio {
          self.write(offset, self.read(offset) & !(7 << shift) | function << shift);
      }
  
@@ -290,7 +316,7 @@ index e0e2f0c9..d6225523 100644
      /// Pull-up on the GPIO 32-53 pins in `mask` (bit 0 = GPIO 32): set
      /// GPPUD, clock it into the pins with GPPUDCLK1, then clear both.
      fn pull_up(&self, mask: u32) {
-@@ -772,3 +830,25 @@ impl Gpio {
+@@ -772,3 +837,34 @@ impl Gpio {
          self.write(GPPUDCLK1, 0);
      }
  }
@@ -305,6 +331,15 @@ index e0e2f0c9..d6225523 100644
 +        assert!(board_from(["raspberrypi,model-zero-2-w", "brcm,bcm2837"].into_iter()) == Board::Zero2W);
 +        assert!(board_from(["raspberrypi,3-model-b-plus", "brcm,bcm2837"].into_iter()) == Board::Pi3BPlus);
 +        assert!(board_from(["something,else"].into_iter()) == Board::Pi3BPlus);
++    }
++
++    #[test]
++    fn firmware_from_the_command_line() {
++        let args = |a: &[&str]| firmware_args(a.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter());
++        assert_eq!(args(&[]), ("minimal".into(), None));
++        assert_eq!(args(&["once", "debug"]), ("minimal".into(), None));
++        assert_eq!(args(&["standard", "once"]), ("standard".into(), None));
++        assert_eq!(args(&["fw=x", "once"]), ("minimal".into(), Some("x".into())));
 +    }
 +
 +    #[test]
