@@ -181,7 +181,7 @@ commits in `config/upstream.lock`.
     wake in between was lost (hangs in `thread::park`, `pthread_cond_*`).
   - Reproduce: relibc-tests patch `0005` (`pthread/cond_stress`), 3 of 21
     runs in QEMU `-smp 4`.
-- **Futex wake lost after a fork, kernel** (kernel patch `0094`,
+- **Futex wake lost after a fork, kernel** (kernel patch `0095`,
   [#1196](https://github.com/redox-rpi/redox-rpi/issues/1196); upstream kernel
   [issue 217](https://gitlab.redox-os.org/redox-os/kernel/-/issues/217)).
   - Where: `src/syscall/futex.rs`.
