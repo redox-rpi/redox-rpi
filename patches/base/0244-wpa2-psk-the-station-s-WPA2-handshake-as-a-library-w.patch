@@ -8,18 +8,18 @@ For Wi-Fi firmware without a supplicant, such as the Pi 400's CYW43456
 (redox-rpi #1203): EAPOL frames go in, answers and keys come out. WPA2-PSK
 with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
 ---
- Cargo.lock                                 | 295 +++++++-
+ Cargo.lock                                 | 295 ++++++-
  Cargo.toml                                 |   1 +
  drivers/net/wpa2-psk/Cargo.toml            |  15 +
  drivers/net/wpa2-psk/src/crypto.rs         | 145 ++++
- drivers/net/wpa2-psk/src/frame.rs          | 176 +++++
- drivers/net/wpa2-psk/src/lib.rs            | 395 ++++++++++
- drivers/net/wpa2-psk/src/tests.rs          | 821 +++++++++++++++++++++
+ drivers/net/wpa2-psk/src/frame.rs          | 176 ++++
+ drivers/net/wpa2-psk/src/lib.rs            | 395 +++++++++
+ drivers/net/wpa2-psk/src/tests.rs          | 917 +++++++++++++++++++++
  drivers/net/wpa2-psk/tests/access-point.py | 113 +++
  drivers/net/wpa2-psk/tests/freed-memory.rs | 139 ++++
  drivers/net/wpa2-psk/tests/handshakes.rs   |  77 ++
- drivers/net/wpa2-psk/tests/handshakes.txt  | 265 +++++++
- 11 files changed, 2435 insertions(+), 7 deletions(-)
+ drivers/net/wpa2-psk/tests/handshakes.txt  | 265 ++++++
+ 11 files changed, 2531 insertions(+), 7 deletions(-)
  create mode 100644 drivers/net/wpa2-psk/Cargo.toml
  create mode 100644 drivers/net/wpa2-psk/src/crypto.rs
  create mode 100644 drivers/net/wpa2-psk/src/frame.rs
@@ -1304,10 +1304,10 @@ index 00000000..4c5b9db3
 +}
 diff --git a/drivers/net/wpa2-psk/src/tests.rs b/drivers/net/wpa2-psk/src/tests.rs
 new file mode 100644
-index 00000000..30a45ff8
+index 00000000..bf62b377
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/src/tests.rs
-@@ -0,0 +1,821 @@
+@@ -0,0 +1,917 @@
 +//! Published vectors, and what an attacker or a bad link can do to a
 +//! handshake. Whole handshakes against a separate implementation are in
 +//! tests/handshakes.rs.
@@ -2080,6 +2080,102 @@ index 00000000..30a45ff8
 +            Outcome::Failed(Failed::BadKeyData)
 +        );
 +    }
++}
++
++/// What an access point may do next to a connection, in any order.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Step {
++    Message3,
++    Group,
++    /// A frame from before, as it was.
++    Replay,
++    /// A frame from before with a high replay counter and one bit changed.
++    Changed,
++}
++
++/// 20,000 connections with renewals, repetitions, replays and changed frames
++/// in random order (by the Quality review of #1206). No key may come out
++/// twice, and both sides always have the same ones.
++#[test]
++fn random_connections_set_no_key_twice() {
++    let mut choice = Numbers(0x5eed_1206);
++    let (mut joins, mut renewals, mut repeats_with_a_new_key) = (0, 0, 0);
++    for _ in 0..20_000 {
++        let (mut station, mut ap, mut numbers) = (station(), Ap::new(), Numbers(choice.next() | 1));
++        choice.fill(&mut ap.anonce);
++        let (mut pairwise, mut group) = (vec![], vec![]);
++        let mut old: Vec<Vec<u8>> = vec![];
++        let (mut byte, mut index) = (1u8, 1u8);
++        for _ in 0..choice.below(40) + 5 {
++            let connected = station.connected();
++            let protected = connected || choice.below(5) != 0;
++            let step = match choice.below(8) {
++                0 | 1 => {
++                    // Message 1, now and then with the ANonce from before.
++                    if choice.below(2) == 0 {
++                        choice.fill(&mut ap.anonce);
++                    }
++                    let m1 = ap.message_1();
++                    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, protected)));
++                    continue;
++                }
++                2..=4 if ap.ptk.is_some() => Step::Message3,
++                5 if connected => Step::Group,
++                6 if !old.is_empty() => Step::Replay,
++                7 if !old.is_empty() => Step::Changed,
++                _ => continue,
++            };
++            let honest = matches!(step, Step::Message3 | Step::Group);
++            if honest && choice.below(3) == 0 {
++                byte += 1;
++                index = 3 - index;
++            }
++            let frame = match step {
++                Step::Message3 => ap.message_3(&m3_data(index, byte)),
++                Step::Group => ap.group_message_1(&gtk(index, byte)),
++                Step::Replay => old[choice.below(old.len())].clone(),
++                Step::Changed => {
++                    let mut frame = old[choice.below(old.len())].clone();
++                    frame[9] = 0x7f;
++                    let at = choice.below(frame.len());
++                    frame[at] ^= 1 << choice.below(8);
++                    frame
++                }
++            };
++            let outcome = give(&mut station, &mut numbers, &frame, protected);
++            let actions = match outcome {
++                Outcome::Do(actions) => actions,
++                Outcome::Ignored(_) => {
++                    old.extend(honest.then_some(frame));
++                    continue;
++                }
++                Outcome::Failed(_) => panic!("{outcome:?} after {step:?}"),
++            };
++            assert!(honest, "{step:?} was accepted");
++            old.push(frame);
++            let tk = ap.ptk.as_ref().unwrap().tk.0;
++            let mut renewed = false;
++            for action in actions {
++                match action {
++                    Action::SetPairwise(key) => {
++                        assert!(!pairwise.contains(key.bytes()), "pairwise key twice");
++                        pairwise.push(*key.bytes());
++                        renewed = true;
++                        *(if connected { &mut renewals } else { &mut joins }) += 1;
++                    }
++                    Action::SetGroup { key, .. } => {
++                        assert!(!group.contains(key.bytes()), "group key twice");
++                        group.push(*key.bytes());
++                        repeats_with_a_new_key += u32::from(step == Step::Message3 && !renewed);
++                    }
++                    Action::Send(_) => {}
++                }
++            }
++            assert_eq!(pairwise.last(), Some(&tk), "different pairwise keys");
++            assert_eq!(group.last(), Some(&[byte; 16]), "different group keys");
++        }
++    }
++    assert!(joins > 10_000 && renewals > 10_000 && repeats_with_a_new_key > 1_000);
 +}
 +
 +// Random numbers and secrets
