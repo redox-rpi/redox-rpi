@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
-#                          [--experiment <name>]...
+#                          [--experiment <name>]... [--pkg-only <name>]...
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--allow-dirty] [--recipes-only]
@@ -28,6 +28,12 @@
 #                 outside core), its config.toml (packages, files) if it has
 #                 one, and its recipes/<path>/recipe.toml (at any depth),
 #                 which replace the upstream recipes/<path>/recipe.toml
+#   --pkg-only    like --experiment (patches, recipes, needs), but its
+#                 config.toml does not go into the image: its packages are
+#                 only built into the local repository, for
+#                 scripts/publish-pkg-repo.sh, and its files are left out.
+#                 For packages a card installs later with pkg (#1134). Shown
+#                 as <name>(pkg) in the experiment list
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
 #                 and as release in the manifest (docs/release-process.md);
@@ -60,6 +66,12 @@
 #         and its manifest in build/manifests/
 
 set -euo pipefail
+
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
 # recipes/**/recipe.toml: experiment recipes at any depth (wip/dev/lang/tcc).
 shopt -s globstar
 
@@ -74,6 +86,7 @@ MANIFESTS="$ROOT/build/manifests"
 CONFIG_NAME=minimal
 CONFIG="$ROOT/config/raspi3bp.toml"
 experiments=()
+pkg_only=()
 allow_dirty=0
 release=""
 log_server="${LOG_SERVER:-}"
@@ -99,6 +112,11 @@ while [ $# -gt 0 ]; do
             [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
             experiments+=("$2")
             shift 2 ;;
+        --pkg-only)
+            [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
+            experiments+=("$2")
+            pkg_only+=("$2")
+            shift 2 ;;
         --release)
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
             release="$2"
@@ -120,6 +138,12 @@ fi
 has_experiment() {
     local exp
     for exp in "${experiments[@]}"; do [ "$exp" = "$1" ] && return 0; done
+    return 1
+}
+
+is_pkg_only() {
+    local exp
+    for exp in "${pkg_only[@]}"; do [ "$exp" = "$1" ] && return 0; done
     return 1
 }
 
@@ -283,11 +307,18 @@ mkdir -p "$UPSTREAM"
 # The build system and recipe collection, at the pinned commit.
 redox_rev="$(pin redox)"
 if [ ! -d "$REDOX" ]; then
-    git clone -q --depth 1 https://gitlab.redox-os.org/redox-os/redox.git "$REDOX"
+    git clone -q --depth 1 https://gitlab.redox-os.org/redox-os/redox.git "$REDOX" || {
+        echo "cloning redox from gitlab.redox-os.org failed or stalled (#1079)" >&2
+        rm -rf "$REDOX"
+        exit 1
+    }
 fi
 if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q -- recipes/core
-    git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev"
+    git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev" || {
+        echo "fetching redox $redox_rev from gitlab.redox-os.org failed or stalled (#1079)" >&2
+        exit 1
+    }
     git -C "$REDOX" checkout -q "$redox_rev"
 fi
 
@@ -456,8 +487,14 @@ for name in "${recipes[@]}"; do
     git -C "$REDOX" checkout -q -- "recipes/core/$name"
     drop_copied_patches "recipes/core/$name"
     prepare_recipe "$name"
-    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" \
-        "$REDOX/recipes/core/$name/recipe.toml"
+    # Our pin replaces an upstream recipe's own rev, and its own patches go
+    # with it: they were made for that rev (uutils: tag 0.11.0 and
+    # redox.patch; upstream's later recipe for 0.13.0 has none). A patch we
+    # still need goes into patches/<recipe>/.
+    recipe_toml="$REDOX/recipes/core/$name/recipe.toml"
+    awk '/^\[/ { s = ($0 == "[source]") } s && /^rev = / { next } s && /^patches = \[/ { p = 1 } p { if (/\]/) p = 0; next } { print }' \
+        "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
+    sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" "$recipe_toml"
 done
 
 # Recipes in config/static-recipes.conf are linked statically: their build
@@ -475,6 +512,10 @@ for name in "${recipes[@]}"; do
             sed -i 's/^template = "cargo"$/template = "custom"\nscript = """\ncookbook_cargo\n"""/' "$recipe/recipe.toml"
         else
             sed -i '/^DYNAMIC_INIT$/d' "$recipe/recipe.toml"
+            # uutils links the system libonig as a shared library, and the
+            # sysroot has no libonig.a: without this, onig_sys builds its
+            # bundled copy and links it statically.
+            sed -i '/^export RUSTONIG_DYNAMIC_LIBONIG=1$/d' "$recipe/recipe.toml"
         fi
         if grep -q 'DYNAMIC_INIT\|^template = "cargo"' "$recipe/recipe.toml"; then
             echo "$name: cannot make the recipe static (config/static-recipes.conf)" >&2
@@ -647,7 +688,9 @@ version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)
 build_id="$version"
 exp_list=""
 if [ "${#experiments[@]}" -gt 0 ]; then
-    exp_list="$(printf '%s\n' "${experiments[@]}" | sort -u | paste -sd ' ' -)"
+    exp_list="$(for exp in "${experiments[@]}"; do
+        if is_pkg_only "$exp"; then echo "$exp(pkg)"; else echo "$exp"; fi
+    done | sort -u | paste -sd ' ' -)"
     build_id="$build_id+x$(printf '%s\n' $exp_list | sha256sum | cut -c1-4)"
 fi
 dirty_sum=""
@@ -733,6 +776,12 @@ manifest_head="$(mktemp)"
     printf 'experiments = ['
     for exp in "${experiments[@]}"; do printf ' "%s",' "$exp"; done
     echo ' ]'
+    if [ ${#pkg_only[@]} -gt 0 ]; then
+        # Of these, applied for their packages only, not on the image.
+        printf 'pkg_only = ['
+        for exp in "${pkg_only[@]}"; do printf ' "%s",' "$exp"; done
+        echo ' ]'
+    fi
     echo
     echo "[upstream]"
     awk '!/^#/ && NF == 2 { printf "%s = \"%s\"\n", $1, $2 }' "$LOCK"
@@ -801,6 +850,7 @@ EOF
 # says why it is not in the image configs).
 fs_config="$CONFIG"
 exp_configs=()
+pkg_only_configs=()
 [ "$CONFIG_NAME" = zero2w ] || exp_configs+=("$ROOT/config/raspi3bp-http-client.toml")
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
@@ -811,7 +861,11 @@ for exp in "${experiments[@]}"; do
             "$conf" > "$ROOT/build/experiments/$exp.toml"
         conf="$ROOT/build/experiments/$exp.toml"
     fi
-    exp_configs+=("$conf")
+    if is_pkg_only "$exp"; then
+        pkg_only_configs+=("$conf")
+    else
+        exp_configs+=("$conf")
+    fi
 done
 if [ -n "$log_server" ]; then
     # logsink with the server; each board sends under its own name, the
@@ -839,6 +893,28 @@ if [ ${#exp_configs[@]} -gt 0 ]; then
         printf ' "%s",' "$CONFIG" "${exp_configs[@]}"
         echo ' ]'
     } > "$fs_config"
+fi
+# --pkg-only: a second config, the image's plus the pkg-only experiments,
+# gives their packages their build rules ("source") when they are built
+# after the image. The package checks below use it too, so the packages of
+# both stay recorded with one rule.
+cook_config="$fs_config"
+pkg_only_packages=""
+if [ ${#pkg_only_configs[@]} -gt 0 ]; then
+    cook_config="$ROOT/build/pkg-only-$CONFIG_NAME.toml"
+    {
+        echo "# Generated by scripts/build-image.sh (--pkg-only)"
+        printf 'include = ['
+        printf ' "%s",' "$fs_config" "${pkg_only_configs[@]}"
+        echo ' ]'
+    } > "$cook_config"
+    pkg_only_packages="$(python3 -c '
+import sys, tomllib
+names = set()
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        names.update(tomllib.load(f).get("packages", {}))
+print(",".join(sorted(names)))' "${pkg_only_configs[@]}")"
 fi
 
 cd "$REDOX"
@@ -955,7 +1031,7 @@ for exp in "${experiments[@]}"; do
         exp_applied+=(--applied "$exp:$(dirname "$rel")")
     done
 done
-python3 "$ROOT/scripts/package-origins.py" check --config "$fs_config" "${exp_touched[@]}"
+python3 "$ROOT/scripts/package-origins.py" check --config "$cook_config" "${exp_touched[@]}"
 
 # make only rebuilds packages when repo.tag is older than what it tracks,
 # which does not include our patches. The cookbook itself skips unchanged
@@ -1009,12 +1085,39 @@ if [ "${1:-all}" = all ]; then
     touch "$repo_tag"
 fi
 make "${1:-all}" "${make_vars[@]}"
-python3 "$ROOT/scripts/package-origins.py" stamp --config "$fs_config"
+if [ -n "$pkg_only_packages" ] && [ "${1:-all}" = all ]; then
+    echo "building the --pkg-only packages (not in the image): $pkg_only_packages"
+    pkg_only_vars=("${make_vars[@]/#FILESYSTEM_CONFIG=*/FILESYSTEM_CONFIG=$cook_config}")
+    make "r.$pkg_only_packages" "${pkg_only_vars[@]}"
+fi
+python3 "$ROOT/scripts/package-origins.py" stamp --config "$cook_config"
 
 # The full manifest next to the image: the build inputs, hashes of the main
 # outputs and the packages the image was installed from.
 image="$REDOX/build/aarch64/$CONFIG_NAME/harddrive.img"
 [ -f "$image" ] || exit 0
+
+# A network-boot image must fit the RAM layout of scripts/netboot.sh (#979):
+# U-Boot unpacks it into the 256 MiB from 256 MiB on (128 MiB on the Zero 2 W),
+# and the live bootloader then copies its RedoxFS into the RAM after it. A
+# larger image does not boot, even with redox_gz_addr raised: the copy
+# overwrites the image and the bootloader stops with a setup panic
+# (docs/netboot.md, Limits).
+case "$CONFIG_NAME" in
+    minimal|release-netboot) netboot_max_mib=256 ;;
+    zero2w) netboot_max_mib=128 ;;
+    *) netboot_max_mib="" ;;
+esac
+if [ -n "$netboot_max_mib" ]; then
+    image_bytes="$(wc -c < "$image")"
+    if [ "$image_bytes" -gt $((netboot_max_mib << 20)) ]; then
+        echo "error: the network-boot image is $((image_bytes >> 20)) MiB, more than the $netboot_max_mib MiB" \
+            "a network boot can load (#979, docs/netboot.md, Limits). A config or experiment raises" \
+            "filesystem_size; keep it at $netboot_max_mib or less. Image: $image" >&2
+        exit 1
+    fi
+fi
+
 stage_file() {
     find "$REDOX/recipes/core/$1/target" -path "*/stage/$2" 2>/dev/null | head -1
 }

@@ -1,4 +1,4 @@
-From c77d7a551d2b83041e231cf24ed05ca1da78873b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 11 Nov 2026 19:35:53 +0000
 Subject: [PATCH] dwc2d: wait with a yield loop, never with nanosleep
@@ -333,5 +333,5 @@ index 54d6f806..c958f5d2 100644
      Ok((mac, link))
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
