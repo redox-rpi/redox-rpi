@@ -92,6 +92,13 @@ Checks, in this order:
                 pthread_detach() leave at most 24 KB more kernel heap in
                 use (/scheme/sys/memory); each once kept its thread handle
                 (compiled with tcc; skip without the experiment tcc)
+  futex-fork    #1196: a thread waiting on a semaphore is woken within 2 s,
+                5 of 5 times, when another thread has called fork() (also
+                with exec) in between; so is a waiter in the forked child at
+                the same address, and one in another process through
+                MAP_SHARED and shm_open() memory. The wake-up after a fork
+                was once lost (compiled with tcc; skip without the
+                experiment tcc)
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -733,6 +740,59 @@ def check_detach_heap(sh, check, tcc):
                              f"(+{grew} KB, limit {DETACH_HEAP_MAX_KB}; #1131)", raw=out)
 
 
+FUTEX_FORK_H = ("<pthread.h>", "<semaphore.h>", "<stdio.h>", "<sys/mman.h>", "<sys/wait.h>", "<time.h>",
+                "<unistd.h>", "<fcntl.h>")
+FUTEX_FORK_C = (
+    "static sem_t own;static char*me;"
+    "static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}"
+    "static int take(sem_t*s){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);t.tv_sec+=3;"
+    "double a=now();int r=sem_timedwait(s,&t);return r==0&&now()-a<2;}"
+    "static void*waiter(void*a){return take(a)?a:0;}"
+    # A thread waits, this one forks (mode 1), also with exec (2), then posts.
+    "static int priv(int mode){pthread_t t;void*r=0;int p=0;sem_init(&own,0,0);"
+    "pthread_create(&t,0,waiter,&own);usleep(200000);"
+    "if(mode){p=fork();if(p==0){if(mode==2)execl(me,me,\"x\",(char*)0);sleep(1);_exit(0);}}"
+    "usleep(200000);sem_post(&own);pthread_join(t,&r);if(p>0)waitpid(p,0,0);return r!=0;}"
+    # The child of a fork has the same semaphore at the same address, where
+    # a thread of the parent waits too: each is woken by its own process.
+    "static int child(void){pthread_t t;void*r=0;int st=1;sem_init(&own,0,0);"
+    "pthread_create(&t,0,waiter,&own);usleep(200000);int p=fork();"
+    "if(p==0)_exit(priv(0)?0:1);waitpid(p,&st,0);sem_post(&own);pthread_join(t,&r);return st==0&&r!=0;}"
+    # Two processes, one shared page: anonymous, and shm_open mapped by each.
+    "static int shared(int file){int fd=-1,st=1;const char*n=\"/regr-futex\";"
+    "if(file){fd=shm_open(n,O_RDWR|O_CREAT,0600);if(fd<0||ftruncate(fd,4096))return 0;}"
+    "int fl=MAP_SHARED|(file?0:MAP_ANONYMOUS);sem_t*s=mmap(0,4096,PROT_READ|PROT_WRITE,fl,fd,0);"
+    "if(s==MAP_FAILED)return 0;sem_init(s,1,0);int p=fork();if(p==0){if(file){"
+    "mmap(0,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);fd=shm_open(n,O_RDWR,0600);"
+    "s=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);if(s==MAP_FAILED)_exit(2);}"
+    "_exit(take(s)?0:1);}usleep(400000);sem_post(s);waitpid(p,&st,0);munmap(s,4096);"
+    "if(file){close(fd);shm_unlink(n);}return st==0;}"
+    "int main(int c,char**v){if(c>1){sleep(1);return 0;}me=v[0];int n[6]={0};for(int i=0;i<5;i++){"
+    "for(int m=0;m<3;m++)n[m]+=priv(m);n[3]+=child();n[4]+=shared(0);n[5]+=shared(1);}"
+    "printf(\"FUTEX-FORK none=%d fork=%d exec=%d child=%d shared=%d shm=%d\\n\",n[0],n[1],n[2],n[3],n[4],n[5]);"
+    "return 0;}"
+)
+FUTEX_FORK_RE = re.compile(r"FUTEX-FORK none=(\d) fork=(\d) exec=(\d) child=(\d) shared=(\d) shm=(\d)")
+
+
+def check_futex_fork(sh, check, tcc):
+    if not tcc:
+        check("futex-fork", None, "no tcc in the image (experiment tcc)")
+        return
+    src = "/tmp/regr-futex-fork.c"
+    sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
+    out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
+                 f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
+    m = next((FUTEX_FORK_RE.search(l) for l in out if FUTEX_FORK_RE.search(l)), None)
+    if not m:
+        check("futex-fork", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    names = ("no fork", "fork", "fork and exec", "in the child too", "shared memory", "shm_open")
+    check("futex-fork", all(n == "5" for n in m.groups()),
+          "waiters woken in time, of 5: " + ", ".join(f"{w} {n}" for w, n in zip(names, m.groups()))
+          + " (#1196)", raw=out)
+
+
 def check_ifconfig_mac(sh, check, args):
     want = "".join(sh.run("cat /scheme/netcfg/ifaces/eth0/mac")).strip().replace("-", ":").lower()
     out = sh.run("ifconfig eth0")
@@ -982,6 +1042,7 @@ def main():
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
+            ("futex-fork", lambda: check_futex_fork(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
