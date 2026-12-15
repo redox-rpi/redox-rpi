@@ -1,0 +1,638 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 12:08:31 +0000
+Subject: [PATCH] randd: seed from the RNG200 of the Pi 4 and 400
+
+randd knew only the generator of the BCM2835 family. On the BCM2711 it
+started from 32 zero bytes, so the random numbers could be predicted
+(redox-rpi #1204). Start sequence, warm-up, FIFO count and the failure bits
+as in Linux's iproc-rng200, with one reset after a failure. The register
+logic of both generators is in a module of its own with unit tests.
+---
+ randd/Cargo.toml          |   2 +-
+ randd/src/hardware_rng.rs | 417 ++++++++++++++++++++++++++++++++++++++
+ randd/src/main.rs         | 136 ++++++-------
+ 3 files changed, 480 insertions(+), 75 deletions(-)
+ create mode 100644 randd/src/hardware_rng.rs
+
+diff --git a/randd/Cargo.toml b/randd/Cargo.toml
+index 47e52c74..38f451da 100644
+--- a/randd/Cargo.toml
++++ b/randd/Cargo.toml
+@@ -18,7 +18,7 @@ scheme-utils = { path = "../scheme-utils" }
+ raw-cpuid = "11.0.1"
+ 
+ [target.'cfg(target_arch = "aarch64")'.dependencies]
+-# The BCM2835 hardware RNG on the Raspberry Pi (redox-rpi #618).
++# The hardware RNG on the Raspberry Pi (redox-rpi #618, #1204).
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ common = { path = "../drivers/common" }
+ 
+diff --git a/randd/src/hardware_rng.rs b/randd/src/hardware_rng.rs
+new file mode 100644
+index 00000000..775854bd
+--- /dev/null
++++ b/randd/src/hardware_rng.rs
+@@ -0,0 +1,417 @@
++//! The hardware random number generators of the Raspberry Pi, and how to get
++//! a seed out of them. The registers and start sequences are those of Linux's
++//! bcm2835-rng and iproc-rng200 drivers. Nothing in here touches the hardware
++//! itself, so it can be tested on any computer.
++
++use std::time::{Duration, Instant};
++
++/// The registers of a generator, by byte offset.
++pub trait Registers {
++    fn read(&self, offset: usize) -> u32;
++    fn write(&self, offset: usize, value: u32);
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Generator {
++    /// Raspberry Pi 1 to 3 and Zero 2 W.
++    Bcm2835,
++    /// Raspberry Pi 4 and 400.
++    Bcm2711,
++}
++
++/// The generators and their names in the devicetree.
++pub const GENERATORS: [(&str, Generator); 2] = [
++    ("brcm,bcm2835-rng", Generator::Bcm2835),
++    ("brcm,bcm2711-rng200", Generator::Bcm2711),
++];
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Failure {
++    /// Nothing, or not enough, within the time.
++    NoNumbers,
++    /// A stuck generator repeats itself.
++    Repeats(u32),
++    /// The generator's own tests fail, also after a reset.
++    Unhealthy,
++}
++
++mod bcm2835 {
++    use super::Registers;
++
++    const CTRL: usize = 0x00;
++    const STATUS: usize = 0x04;
++    const DATA: usize = 0x08;
++    const INT_MASK: usize = 0x10;
++    /// CTRL: the generator runs.
++    const CTRL_RBGEN: u32 = 0x1;
++    /// STATUS on start: the first numbers the generator throws away.
++    const WARMUP_COUNT: u32 = 0x40000;
++    /// INT_MASK: no interrupt; randd polls.
++    const INT_OFF: u32 = 0x1;
++
++    pub fn start(regs: &impl Registers) {
++        regs.write(INT_MASK, regs.read(INT_MASK) | INT_OFF);
++        // The firmware may have started it already.
++        if regs.read(CTRL) & CTRL_RBGEN == 0 {
++            regs.write(STATUS, WARMUP_COUNT);
++            regs.write(CTRL, CTRL_RBGEN);
++        }
++    }
++
++    pub fn next(regs: &impl Registers) -> Option<u32> {
++        // The top byte of STATUS: words ready in the FIFO.
++        (regs.read(STATUS) >> 24 != 0).then(|| regs.read(DATA))
++    }
++}
++
++mod bcm2711 {
++    use super::Registers;
++
++    pub const CTRL: usize = 0x00;
++    pub const RNG_SOFT_RESET: usize = 0x04;
++    pub const RBG_SOFT_RESET: usize = 0x08;
++    pub const TOTAL_BIT_COUNT: usize = 0x0c;
++    const TOTAL_BIT_COUNT_THRESHOLD: usize = 0x10;
++    pub const INT_STATUS: usize = 0x18;
++    pub const FIFO_DATA: usize = 0x20;
++    pub const FIFO_COUNT: usize = 0x24;
++    /// CTRL: the generator runs, if any of these is set.
++    pub const CTRL_RBGEN: u32 = 0x1fff;
++    /// CTRL: one sample per microsecond.
++    const CTRL_DIV_1_MHZ: u32 = 3 << 13;
++    /// The first numbers the generator throws away.
++    const WARMUP_BITS: u32 = 0x40000;
++    /// TOTAL_BIT_COUNT: above this the warm-up is over.
++    const WARM: u32 = 16;
++    /// INT_STATUS: the generator has locked itself, or its output failed the
++    /// statistical tests.
++    const FAILED: u32 = 1 << 31 | 1 << 5;
++    const FIFO_COUNT_MASK: u32 = 0xff;
++
++    pub fn start(regs: &impl Registers) {
++        // The firmware may have started it already.
++        if regs.read(CTRL) & CTRL_RBGEN != 0 {
++            return;
++        }
++        regs.write(TOTAL_BIT_COUNT_THRESHOLD, WARMUP_BITS);
++        regs.write(FIFO_COUNT, 2 << 8);
++        regs.write(CTRL, CTRL_DIV_1_MHZ | CTRL_RBGEN);
++    }
++
++    pub fn failed(regs: &impl Registers) -> bool {
++        regs.read(INT_STATUS) & FAILED != 0
++    }
++
++    pub fn restart(regs: &impl Registers) {
++        regs.write(CTRL, regs.read(CTRL) & !CTRL_RBGEN);
++        regs.write(INT_STATUS, !0);
++        regs.write(RBG_SOFT_RESET, regs.read(RBG_SOFT_RESET) | 1);
++        regs.write(RNG_SOFT_RESET, regs.read(RNG_SOFT_RESET) | 1);
++        regs.write(RNG_SOFT_RESET, regs.read(RNG_SOFT_RESET) & !1);
++        regs.write(RBG_SOFT_RESET, regs.read(RBG_SOFT_RESET) & !1);
++        start(regs);
++    }
++
++    pub fn next(regs: &impl Registers) -> Option<u32> {
++        let ready =
++            regs.read(TOTAL_BIT_COUNT) > WARM && regs.read(FIFO_COUNT) & FIFO_COUNT_MASK != 0;
++        ready.then(|| regs.read(FIFO_DATA))
++    }
++}
++
++/// Fills `seed` (whole 32-bit words) from the generator. On a failure `seed`
++/// stays as it was.
++pub fn fill(
++    generator: Generator,
++    regs: &impl Registers,
++    seed: &mut [u8],
++    timeout: Duration,
++) -> Result<(), Failure> {
++    let start = Instant::now();
++    match generator {
++        Generator::Bcm2835 => bcm2835::start(regs),
++        Generator::Bcm2711 => bcm2711::start(regs),
++    }
++    let mut restarted = false;
++    let mut words = Vec::with_capacity(seed.len() / 4);
++    while words.len() < seed.len() / 4 {
++        if generator == Generator::Bcm2711 && bcm2711::failed(regs) {
++            if restarted {
++                return Err(Failure::Unhealthy);
++            }
++            restarted = true;
++            words.clear();
++            bcm2711::restart(regs);
++        }
++        let word = match generator {
++            Generator::Bcm2835 => bcm2835::next(regs),
++            Generator::Bcm2711 => bcm2711::next(regs),
++        };
++        if let Some(word) = word {
++            words.push(word);
++        } else if start.elapsed() > timeout {
++            return Err(Failure::NoNumbers);
++        } else {
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++    // The last words may have come with a failure.
++    if generator == Generator::Bcm2711 && bcm2711::failed(regs) {
++        return Err(Failure::Unhealthy);
++    }
++    if words.windows(2).all(|w| w[0] == w[1]) {
++        return Err(Failure::Repeats(words[0]));
++    }
++    for (chunk, word) in seed.chunks_exact_mut(4).zip(&words) {
++        chunk.copy_from_slice(&word.to_le_bytes());
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use std::cell::RefCell;
++
++    use super::bcm2711::*;
++    use super::*;
++
++    const SHORT: Duration = Duration::from_millis(30);
++
++    /// An RNG200 as far as the driver sees it.
++    #[derive(Default)]
++    struct Rng200 {
++        /// Runs from the start, as after the Raspberry Pi firmware.
++        ctrl: u32,
++        int_status: u32,
++        /// INT_STATUS after that many numbers.
++        fails_after: Option<(u32, u32)>,
++        /// A reset clears the failure for good.
++        reset_helps: bool,
++        /// Reads of TOTAL_BIT_COUNT until the warm-up is over.
++        warm_up: u32,
++        /// Every number is the same.
++        stuck: bool,
++        bits: u32,
++        numbers: u32,
++        resets: u32,
++        starts: u32,
++    }
++
++    impl Registers for RefCell<Rng200> {
++        fn read(&self, offset: usize) -> u32 {
++            let mut rng = self.borrow_mut();
++            let runs = rng.ctrl & CTRL_RBGEN != 0;
++            match offset {
++                CTRL => rng.ctrl,
++                INT_STATUS => rng.int_status,
++                TOTAL_BIT_COUNT if runs => {
++                    rng.warm_up = rng.warm_up.saturating_sub(1);
++                    if rng.warm_up == 0 {
++                        rng.bits += 32;
++                    }
++                    rng.bits
++                }
++                // The threshold is in the same register.
++                FIFO_COUNT => 2 << 8 | (runs && rng.bits > 16) as u32,
++                FIFO_DATA => {
++                    assert!(runs && rng.bits > 16, "read before the warm-up was over");
++                    rng.numbers += 1;
++                    if let Some((after, status)) = rng.fails_after {
++                        if rng.numbers >= after {
++                            rng.int_status = status;
++                        }
++                    }
++                    if rng.stuck {
++                        7
++                    } else {
++                        rng.numbers
++                    }
++                }
++                _ => 0,
++            }
++        }
++
++        fn write(&self, offset: usize, value: u32) {
++            let mut rng = self.borrow_mut();
++            match offset {
++                CTRL => {
++                    rng.starts += (value & CTRL_RBGEN != 0) as u32;
++                    rng.ctrl = value;
++                }
++                INT_STATUS => rng.int_status &= !value,
++                RNG_SOFT_RESET if value & 1 == 1 => {
++                    rng.resets += 1;
++                    rng.bits = 0;
++                    if rng.reset_helps {
++                        rng.fails_after = None;
++                    }
++                }
++                _ => {}
++            }
++        }
++    }
++
++    fn seed(rng: Rng200) -> (Result<(), Failure>, [u8; 32], Rng200) {
++        let rng = RefCell::new(rng);
++        let mut seed = [0; 32];
++        let result = fill(Generator::Bcm2711, &rng, &mut seed, SHORT);
++        (result, seed, rng.into_inner())
++    }
++
++    fn numbers(from: u32) -> [u8; 32] {
++        std::array::from_fn(|i| (from + i as u32 / 4).to_le_bytes()[i % 4])
++    }
++
++    #[test]
++    fn bcm2711_started_by_the_firmware() {
++        let (result, seed, rng) = seed(Rng200 {
++            ctrl: 1,
++            ..Default::default()
++        });
++        assert_eq!((result, seed), (Ok(()), numbers(1)));
++        assert_eq!((rng.starts, rng.resets), (0, 0));
++    }
++
++    #[test]
++    fn bcm2711_started_here() {
++        let (result, seed, rng) = seed(Rng200 {
++            warm_up: 5,
++            ..Default::default()
++        });
++        assert_eq!((result, seed), (Ok(()), numbers(1)));
++        assert_eq!((rng.starts, rng.resets), (1, 0));
++        assert_eq!(rng.ctrl, 0x7fff);
++    }
++
++    #[test]
++    fn bcm2711_failure_that_a_reset_cures() {
++        for status in [1 << 31, 1 << 5] {
++            let fails_after = Some((3, status));
++            let (result, seed, rng) = seed(Rng200 {
++                ctrl: 1,
++                fails_after,
++                reset_helps: true,
++                ..Default::default()
++            });
++            // The numbers before the reset do not count.
++            assert_eq!((result, seed), (Ok(()), numbers(4)));
++            assert_eq!((rng.starts, rng.resets), (1, 1));
++        }
++    }
++
++    #[test]
++    fn bcm2711_failure_that_stays() {
++        // The eighth number is the last one, here after the one reset.
++        for after in [1, 3, 8] {
++            let fails_after = Some((after, 1 << 31));
++            let (result, seed, rng) = seed(Rng200 {
++                ctrl: 1,
++                fails_after,
++                ..Default::default()
++            });
++            assert_eq!((result, seed), (Err(Failure::Unhealthy), [0; 32]));
++            assert!(rng.resets <= 1);
++        }
++    }
++
++    #[test]
++    fn bcm2711_without_numbers() {
++        let (result, seed, _) = seed(Rng200 {
++            warm_up: u32::MAX,
++            ..Default::default()
++        });
++        assert_eq!((result, seed), (Err(Failure::NoNumbers), [0; 32]));
++    }
++
++    #[test]
++    fn bcm2711_that_repeats() {
++        let (result, seed, _) = seed(Rng200 {
++            ctrl: 1,
++            stuck: true,
++            ..Default::default()
++        });
++        assert_eq!((result, seed), (Err(Failure::Repeats(7)), [0; 32]));
++    }
++
++    /// Registers that all read the same: no device behind them.
++    struct Same(u32);
++
++    impl Registers for Same {
++        fn read(&self, _: usize) -> u32 {
++            self.0
++        }
++
++        fn write(&self, _: usize, _: u32) {}
++    }
++
++    #[test]
++    fn nothing_there() {
++        for (_, generator) in GENERATORS {
++            for value in [0, !0] {
++                let mut seed = [0; 32];
++                let start = Instant::now();
++                assert!(fill(generator, &Same(value), &mut seed, SHORT).is_err());
++                assert_eq!(seed, [0; 32]);
++                assert!(start.elapsed() < Duration::from_secs(1));
++            }
++        }
++    }
++
++    /// The generator of the Pi 3: STATUS counts down the warm-up, then has the
++    /// number of words in its top byte.
++    #[derive(Default)]
++    struct Bcm2835 {
++        ctrl: u32,
++        warm_up: u32,
++        numbers: u32,
++        starts: u32,
++    }
++
++    impl Registers for RefCell<Bcm2835> {
++        fn read(&self, offset: usize) -> u32 {
++            let mut rng = self.borrow_mut();
++            match offset {
++                0x00 => rng.ctrl,
++                0x04 if rng.warm_up > 0 => {
++                    rng.warm_up -= 1;
++                    rng.warm_up
++                }
++                0x04 => 1 << 24,
++                0x08 => {
++                    rng.numbers += 1;
++                    rng.numbers
++                }
++                _ => 0,
++            }
++        }
++
++        fn write(&self, offset: usize, value: u32) {
++            let mut rng = self.borrow_mut();
++            match offset {
++                0x00 => {
++                    rng.ctrl = value;
++                    rng.starts += 1;
++                }
++                0x04 => {
++                    assert_eq!(value, 0x40000);
++                    rng.warm_up = 5;
++                }
++                _ => assert_eq!((offset, value), (0x10, 1)),
++            }
++        }
++    }
++
++    #[test]
++    fn bcm2835_as_before() {
++        for (ctrl, starts) in [(1, 0), (0, 1)] {
++            let rng = RefCell::new(Bcm2835 {
++                ctrl,
++                ..Default::default()
++            });
++            let mut seed = [0; 32];
++            assert_eq!(fill(Generator::Bcm2835, &rng, &mut seed, SHORT), Ok(()));
++            assert_eq!(seed, numbers(1));
++            assert_eq!(rng.into_inner().starts, starts);
++        }
++    }
++}
+diff --git a/randd/src/main.rs b/randd/src/main.rs
+index 2e23317e..b9700611 100644
+--- a/randd/src/main.rs
++++ b/randd/src/main.rs
+@@ -12,6 +12,9 @@ use syscall::flag::{EventFlags, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
+ use syscall::schemev2::NewFdFlags;
+ use syscall::{Error, Result, EACCES, EBADF, EEXIST, ENOENT, EPERM, MODE_CHR};
+ 
++#[cfg(any(target_arch = "aarch64", test))]
++mod hardware_rng;
++
+ // Create an RNG Seed to create initial seed from the rdrand intel instruction
+ #[rustfmt::skip]
+ use rand_core::SeedableRng;
+@@ -74,7 +77,7 @@ fn create_rdrand_seed() -> [u8; SEED_BYTES] {
+             have_seeded = !failure;
+         }
+         if !have_seeded {
+-            have_seeded = bcm2835_rng::fill(&mut rng);
++            have_seeded = hardware_seed(&mut rng);
+         }
+     } // TODO integrate alternative entropy sources
+     if !have_seeded {
+@@ -83,36 +86,25 @@ fn create_rdrand_seed() -> [u8; SEED_BYTES] {
+     rng
+ }
+ 
+-/// The hardware random number generator of the BCM2835 family (Raspberry Pi
+-/// 1 to 3, Zero 2 W), `brcm,bcm2835-rng` in the devicetree. The registers
+-/// and the start sequence are those of Linux's bcm2835-rng driver.
++/// Finds the hardware random number generator of a Raspberry Pi in the
++/// devicetree and fills `seed` from it. False where there is none or it gives
++/// nothing usable.
+ #[cfg(target_arch = "aarch64")]
+-mod bcm2835_rng {
++fn hardware_seed(seed: &mut [u8]) -> bool {
+     use std::ptr::{read_volatile, write_volatile};
+-    use std::time::{Duration, Instant};
+ 
+     use fdt::Fdt;
++    use hardware_rng::{Failure, Generator, Registers, GENERATORS};
+ 
+-    const CTRL: usize = 0x00;
+-    const STATUS: usize = 0x04;
+-    const DATA: usize = 0x08;
+-    const INT_MASK: usize = 0x10;
+-    /// CTRL: the generator runs.
+-    const CTRL_RBGEN: u32 = 0x1;
+-    /// STATUS on start: the first numbers the generator throws away.
+-    const WARMUP_COUNT: u32 = 0x40000;
+-    /// INT_MASK: no interrupt; randd polls.
+-    const INT_OFF: u32 = 0x1;
+     /// How long to wait for the seed, warm-up included.
+-    const TIMEOUT: Duration = Duration::from_secs(2);
+-
+-    /// The CPU physical address of the generator, if the devicetree has one.
+-    fn phys(fdt: &Fdt) -> Option<usize> {
+-        let bus = fdt
+-            .find_compatible(&["brcm,bcm2835-rng"])?
+-            .reg()?
+-            .next()?
+-            .starting_address as usize;
++    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
++
++    /// The generator and its CPU physical address, if the devicetree has one.
++    fn find(fdt: &Fdt) -> Option<(Generator, usize)> {
++        let (generator, node) = GENERATORS.iter().find_map(|(name, generator)| {
++            Some((*generator, fdt.find_compatible(&[name])?))
++        })?;
++        let bus = node.reg()?.next()?.starting_address as usize;
+         let cpu = fdt
+             .find_node("/soc")
+             .and_then(|soc| soc.ranges())
+@@ -120,63 +112,59 @@ mod bcm2835_rng {
+                 ranges.find(|r| r.child_bus_address <= bus && bus - r.child_bus_address < r.size)
+             })
+             .map_or(bus, |r| r.parent_bus_address + (bus - r.child_bus_address));
+-        Some(cpu)
++        Some((generator, cpu))
+     }
+ 
+-    /// Fills `seed` from the generator. False where there is none or it
+-    /// gives nothing usable.
+-    pub fn fill(seed: &mut [u8]) -> bool {
+-        let dtb = std::fs::read("/scheme/kernel.dtb").unwrap_or_default();
+-        let Some(phys) = Fdt::new(&dtb).ok().and_then(|fdt| phys(&fdt)) else {
+-            return false;
+-        };
+-        common::init();
+-        let regs = match unsafe {
+-            common::physmap(phys, 4096, common::Prot::RW, common::MemoryType::DeviceMemory)
+-        } {
+-            Ok(regs) => regs as *mut u32,
+-            Err(err) => {
+-                println!("randd: cannot map the hardware RNG at {phys:#x}: {err}");
+-                return false;
+-            }
+-        };
+-        let reg = |offset: usize| unsafe { regs.add(offset / 4) };
+-        unsafe {
+-            write_volatile(reg(INT_MASK), read_volatile(reg(INT_MASK)) | INT_OFF);
+-            // The firmware may have started it already.
+-            if read_volatile(reg(CTRL)) & CTRL_RBGEN == 0 {
+-                write_volatile(reg(STATUS), WARMUP_COUNT);
+-                write_volatile(reg(CTRL), CTRL_RBGEN);
+-            }
++    struct Mapped(*mut u32);
++
++    impl Registers for Mapped {
++        fn read(&self, offset: usize) -> u32 {
++            // SAFETY: the page at `self.0` is mapped as device memory for
++            // good, and every offset is that of a 32-bit register in it.
++            unsafe { read_volatile(self.0.add(offset / 4)) }
+         }
+-        let start = Instant::now();
+-        let mut words = Vec::with_capacity(seed.len() / 4);
+-        while words.len() < seed.len() / 4 {
+-            // The top byte of STATUS: words ready in the FIFO.
+-            if unsafe { read_volatile(reg(STATUS)) } >> 24 == 0 {
+-                if start.elapsed() > TIMEOUT {
+-                    println!("randd: the hardware RNG at {phys:#x} gave no numbers");
+-                    return false;
+-                }
+-                std::thread::sleep(Duration::from_millis(1));
+-                continue;
+-            }
+-            words.push(unsafe { read_volatile(reg(DATA)) });
++
++        fn write(&self, offset: usize, value: u32) {
++            // SAFETY: as in `read`.
++            unsafe { write_volatile(self.0.add(offset / 4), value) }
+         }
+-        // A stuck generator repeats itself.
+-        if words.windows(2).all(|w| w[0] == w[1]) {
+-            println!("randd: the hardware RNG at {phys:#x} repeats {:#x}", words[0]);
++    }
++
++    let start = std::time::Instant::now();
++    let dtb = std::fs::read("/scheme/kernel.dtb").unwrap_or_default();
++    let Some((generator, phys)) = Fdt::new(&dtb).ok().and_then(|fdt| find(&fdt)) else {
++        return false;
++    };
++    common::init();
++    // SAFETY: the devicetree says that the generator's registers are there,
++    // and nobody else uses them.
++    let regs = match unsafe {
++        common::physmap(phys & !0xfff, 4096, common::Prot::RW, common::MemoryType::DeviceMemory)
++    } {
++        // SAFETY: the offset is below the size of the page.
++        Ok(page) => Mapped(unsafe { page.cast::<u8>().add(phys & 0xfff) }.cast()),
++        Err(err) => {
++            println!("randd: cannot map the hardware RNG at {phys:#x}: {err}");
+             return false;
+         }
+-        for (chunk, word) in seed.chunks_exact_mut(4).zip(&words) {
+-            chunk.copy_from_slice(&word.to_le_bytes());
++    };
++    match hardware_rng::fill(generator, &regs, seed, TIMEOUT) {
++        Ok(()) => {
++            println!(
++                "randd: seeded from the hardware RNG at {phys:#x} ({} ms)",
++                start.elapsed().as_millis()
++            );
++            return true;
++        }
++        Err(Failure::NoNumbers) => println!("randd: the hardware RNG at {phys:#x} gave no numbers"),
++        Err(Failure::Repeats(word)) => {
++            println!("randd: the hardware RNG at {phys:#x} repeats {word:#x}")
++        }
++        Err(Failure::Unhealthy) => {
++            println!("randd: the hardware RNG at {phys:#x} fails its own tests")
+         }
+-        println!(
+-            "randd: seeded from the hardware RNG at {phys:#x} ({} ms)",
+-            start.elapsed().as_millis()
+-        );
+-        true
+     }
++    false
+ }
+ 
+ /// Contains information about an open file
+-- 
+2.53.0
+
