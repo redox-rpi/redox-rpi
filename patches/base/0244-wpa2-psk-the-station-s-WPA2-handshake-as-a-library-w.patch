@@ -13,18 +13,20 @@ with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
  drivers/net/wpa2-psk/Cargo.toml            |  15 +
  drivers/net/wpa2-psk/src/crypto.rs         | 145 ++++
  drivers/net/wpa2-psk/src/frame.rs          | 176 +++++
- drivers/net/wpa2-psk/src/lib.rs            | 356 ++++++++++
- drivers/net/wpa2-psk/src/tests.rs          | 761 +++++++++++++++++++++
+ drivers/net/wpa2-psk/src/lib.rs            | 395 ++++++++++
+ drivers/net/wpa2-psk/src/tests.rs          | 821 +++++++++++++++++++++
  drivers/net/wpa2-psk/tests/access-point.py | 113 +++
- drivers/net/wpa2-psk/tests/handshakes.rs   |  77 +++
+ drivers/net/wpa2-psk/tests/freed-memory.rs | 139 ++++
+ drivers/net/wpa2-psk/tests/handshakes.rs   |  77 ++
  drivers/net/wpa2-psk/tests/handshakes.txt  | 265 +++++++
- 10 files changed, 2197 insertions(+), 7 deletions(-)
+ 11 files changed, 2435 insertions(+), 7 deletions(-)
  create mode 100644 drivers/net/wpa2-psk/Cargo.toml
  create mode 100644 drivers/net/wpa2-psk/src/crypto.rs
  create mode 100644 drivers/net/wpa2-psk/src/frame.rs
  create mode 100644 drivers/net/wpa2-psk/src/lib.rs
  create mode 100644 drivers/net/wpa2-psk/src/tests.rs
  create mode 100644 drivers/net/wpa2-psk/tests/access-point.py
+ create mode 100644 drivers/net/wpa2-psk/tests/freed-memory.rs
  create mode 100644 drivers/net/wpa2-psk/tests/handshakes.rs
  create mode 100644 drivers/net/wpa2-psk/tests/handshakes.txt
 
@@ -568,7 +570,7 @@ index 00000000..49c90bdf
 +workspace = true
 diff --git a/drivers/net/wpa2-psk/src/crypto.rs b/drivers/net/wpa2-psk/src/crypto.rs
 new file mode 100644
-index 00000000..6f38db37
+index 00000000..12116eb7
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/src/crypto.rs
 @@ -0,0 +1,145 @@
@@ -636,6 +638,7 @@ index 00000000..6f38db37
 +impl Pmk {
 +    /// Slow on purpose (8192 rounds of HMAC), so do it once per network. None unless the passphrase has 8 to 63 printable ASCII
 +    /// characters and the name 1 to 32 bytes.
++    /// A key of 64 hex digits in place of a passphrase is not supported.
 +    pub fn from_passphrase(passphrase: &[u8], ssid: &[u8]) -> Option<Pmk> {
 +        let printable = passphrase.iter().all(|c| (0x20..=0x7e).contains(c));
 +        if !(8..=63).contains(&passphrase.len()) || !printable || !(1..=32).contains(&ssid.len()) {
@@ -686,12 +689,11 @@ index 00000000..6f38db37
 +pub fn prf<const N: usize>(key: &[u8], label: &[u8], data: &[u8]) -> Secret<N> {
 +    let mut out = Secret([0; N]);
 +    for (i, chunk) in out.0.chunks_mut(20).enumerate() {
-+        let block = Zeroizing::new(<[u8; 20]>::from(
-+            hmac_sha1(key, &[label, &[0], data, &[i as u8]])
-+                .finalize()
-+                .into_bytes(),
-+        ));
++        let mut block = hmac_sha1(key, &[label, &[0], data, &[i as u8]])
++            .finalize()
++            .into_bytes();
 +        chunk.copy_from_slice(&block[..chunk.len()]);
++        block.as_mut_slice().zeroize();
 +    }
 +    out
 +}
@@ -901,10 +903,10 @@ index 00000000..3d080ae0
 +}
 diff --git a/drivers/net/wpa2-psk/src/lib.rs b/drivers/net/wpa2-psk/src/lib.rs
 new file mode 100644
-index 00000000..457f568a
+index 00000000..4c5b9db3
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/src/lib.rs
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,395 @@
 +//! The station's side of WPA2-PSK with CCMP: the 4-way handshake and the
 +//! group key handshake of IEEE 802.11, for Wi-Fi firmware without a
 +//! supplicant of its own (redox-rpi #1203).
@@ -943,8 +945,8 @@ index 00000000..457f568a
 +/// A MAC address.
 +pub type Mac = [u8; 6];
 +
-+/// The RSN element the station sends in its association request and again in
-+/// message 2: CCMP for both keys, PSK, no capabilities.
++/// The usual RSN element of a station: CCMP for both keys, PSK, no
++/// capabilities.
 +pub const STATION_RSN: [u8; 22] = [
 +    0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0,
 +];
@@ -954,9 +956,10 @@ index 00000000..457f568a
 +pub struct NoRandom;
 +
 +/// A CCMP key for the driver to set. It is wiped when dropped, and `{:?}`
-+/// does not show it.
++/// does not show it. It has a place of its own in memory, so that moving an
++/// [`Action`] around leaves no copy behind.
 +#[derive(Debug, PartialEq, Eq)]
-+pub struct Key(Secret<16>);
++pub struct Key(Box<Secret<16>>);
 +
 +impl Key {
 +    pub fn bytes(&self) -> &[u8; 16] {
@@ -998,6 +1001,7 @@ index 00000000..457f568a
 +
 +/// Why the handshake must end. The frame came from somebody who knows the
 +/// passphrase, but must not be accepted: the driver has to leave the network.
++/// Until [`Station::associated`] every other frame gets the same answer.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum Failed {
 +    /// The encrypted part cannot be opened or read.
@@ -1032,11 +1036,14 @@ index 00000000..457f568a
 +    station: Mac,
 +    /// The RSN element from the access point's beacon or probe response.
 +    ap_rsn: Vec<u8>,
++    /// The RSN element the station sent in its association request.
++    own_rsn: Vec<u8>,
 +    /// Of the handshake under way. It stays the same until message 3 came.
 +    snonce: Option<[u8; 32]>,
 +    /// The replay counter of the last frame with a right MIC.
 +    replay: Option<u64>,
 +    installed: Option<Installed>,
++    failed: Option<Failed>,
 +    /// The group keys handed out, by index, to know a repeated one.
 +    group: [Option<Secret<16>>; 4],
 +}
@@ -1052,17 +1059,21 @@ index 00000000..457f568a
 +
 +impl Station {
 +    /// `ap_rsn` is the whole RSN element from the beacon, with its first two
-+    /// bytes. A `Station` is for one association: after a new one, call
-+    /// [`Station::associated`].
-+    pub fn new(pmk: Pmk, ap: Mac, station: Mac, ap_rsn: &[u8]) -> Station {
++    /// bytes. `own_rsn` is the one in the association request, byte for byte
++    /// ([`STATION_RSN`], if the driver has the choice): the access point
++    /// compares it with message 2 and refuses another one. After a new
++    /// association, call [`Station::associated`].
++    pub fn new(pmk: Pmk, ap: Mac, station: Mac, ap_rsn: &[u8], own_rsn: &[u8]) -> Station {
 +        Station {
 +            pmk,
 +            ap,
 +            station,
 +            ap_rsn: ap_rsn.to_vec(),
++            own_rsn: own_rsn.to_vec(),
 +            snonce: None,
 +            replay: None,
 +            installed: None,
++            failed: None,
 +            group: Default::default(),
 +        }
 +    }
@@ -1071,12 +1082,19 @@ index 00000000..457f568a
 +    /// the network. The replay counter starts again too, as the access
 +    /// point's does; old frames do not fit any more, because the next
 +    /// handshake has a new SNonce.
-+    pub fn associated(&mut self, ap: Mac, ap_rsn: &[u8]) {
++    ///
++    /// Call this before the first EAPOL frame of the new association goes to
++    /// [`Station::receive`]. A driver that gets message 1 before the news of
++    /// the association has to hold it back; otherwise the answer to it is
++    /// forgotten here, and message 3 does not fit.
++    pub fn associated(&mut self, ap: Mac, ap_rsn: &[u8], own_rsn: &[u8]) {
 +        self.ap = ap;
 +        self.ap_rsn = ap_rsn.to_vec();
++        self.own_rsn = own_rsn.to_vec();
 +        self.snonce = None;
 +        self.replay = None;
 +        self.installed = None;
++        self.failed = None;
 +        self.group = Default::default();
 +    }
 +
@@ -1086,7 +1104,9 @@ index 00000000..457f568a
 +    }
 +
 +    /// Takes one EAPOL frame from the access point: the bytes after the
-+    /// EtherType 0x888e. `protected` says whether it came encrypted. `random`
++    /// EtherType 0x888e. `protected` says whether it came encrypted with the
++    /// pairwise key; one under the group key can be from any station, so it
++    /// does not count. `random`
 +    /// fills a buffer with numbers nobody can guess, or says that it cannot.
 +    pub fn receive(
 +        &mut self,
@@ -1094,6 +1114,9 @@ index 00000000..457f568a
 +        protected: bool,
 +        random: &mut dyn FnMut(&mut [u8]) -> Result<(), NoRandom>,
 +    ) -> Outcome {
++        if let Some(failed) = self.failed {
++            return Outcome::Failed(failed);
++        }
 +        let Some(frame) = KeyFrame::parse(bytes) else {
 +            return Outcome::Ignored(Ignored::Malformed);
 +        };
@@ -1111,7 +1134,14 @@ index 00000000..457f568a
 +        };
 +        match result {
 +            Ok(actions) => Outcome::Do(actions),
-+            Err(outcome) => outcome,
++            Err(outcome) => {
++                if let Outcome::Failed(failed) = outcome {
++                    self.failed = Some(failed);
++                    self.installed = None;
++                    self.snonce = None;
++                }
++                outcome
++            }
 +        }
 +    }
 +
@@ -1143,7 +1173,7 @@ index 00000000..457f568a
 +            info,
 +            frame.replay,
 +            &snonce,
-+            &STATION_RSN,
++            &self.own_rsn,
 +            &ptk.kck,
 +        ))])
 +    }
@@ -1154,13 +1184,18 @@ index 00000000..457f568a
 +            return Err(Outcome::Ignored(Ignored::Unexpected));
 +        }
 +        // Message 4 got lost and the access point asks again. It may have no
-+        // key yet, so this one may come unprotected; nothing is set from it.
++        // key yet, so this one may come unprotected. The pairwise key stays;
++        // the group key may be a new one by now.
 +        if let Some(installed) = self.installed.as_ref().filter(|i| i.anonce == frame.nonce) {
-+            if !frame.mic_ok(&installed.kck) {
-+                return Err(Outcome::Ignored(Ignored::BadMic));
++            if frame.mic_ok(&installed.kck) {
++                self.replay = Some(frame.replay);
++                let (index, key) = self.open_message_3(frame, &installed.kek)?;
++                let mut actions = vec![Action::Send(message_4(frame, &installed.kck))];
++                actions.extend(self.set_group(index, key, frame.rsc));
++                return Ok(actions);
 +            }
-+            self.replay = Some(frame.replay);
-+            return Ok(vec![Action::Send(message_4(frame, &installed.kck))]);
++            // Not a repetition: a new handshake with the old ANonce. Its
++            // SNonce is new, so its key is too.
 +        }
 +        if self.installed.is_some() && !protected {
 +            return Err(Outcome::Ignored(Ignored::Unprotected));
@@ -1174,18 +1209,11 @@ index 00000000..457f568a
 +        }
 +        self.replay = Some(frame.replay);
 +
-+        let data = KeyData::open(frame, &ptk.kek).ok_or(Outcome::Failed(Failed::BadKeyData))?;
-+        if data.rsn() != Some(&self.ap_rsn[..]) {
-+            return Err(Outcome::Failed(Failed::RsnMismatch));
-+        }
-+        let (index, key) = data
-+            .group_key()
-+            .ok_or(Outcome::Failed(Failed::NoGroupKey))?;
-+
++        let (index, key) = self.open_message_3(frame, &ptk.kek)?;
 +        let Ptk { kck, kek, tk } = ptk;
 +        let mut actions = vec![
 +            Action::Send(message_4(frame, &kck)),
-+            Action::SetPairwise(Key(tk)),
++            Action::SetPairwise(Key(Box::new(tk))),
 +        ];
 +        actions.extend(self.set_group(index, key, frame.rsc));
 +        self.installed = Some(Installed {
@@ -1195,6 +1223,19 @@ index 00000000..457f568a
 +        });
 +        self.snonce = None;
 +        Ok(actions)
++    }
++
++    /// The group key and its index from a message 3 whose MIC is right.
++    fn open_message_3(
++        &self,
++        frame: &KeyFrame,
++        kek: &Secret<16>,
++    ) -> Result<(u8, Secret<16>), Outcome> {
++        let data = KeyData::open(frame, kek).ok_or(Outcome::Failed(Failed::BadKeyData))?;
++        if data.rsn() != Some(&self.ap_rsn[..]) {
++            return Err(Outcome::Failed(Failed::RsnMismatch));
++        }
++        data.group_key().ok_or(Outcome::Failed(Failed::NoGroupKey))
 +    }
 +
 +    fn group_message_1(
@@ -1242,7 +1283,7 @@ index 00000000..457f568a
 +        self.group[index as usize] = Some(key.clone());
 +        Some(Action::SetGroup {
 +            index,
-+            key: Key(key),
++            key: Key(Box::new(key)),
 +            rsc,
 +        })
 +    }
@@ -1263,10 +1304,10 @@ index 00000000..457f568a
 +}
 diff --git a/drivers/net/wpa2-psk/src/tests.rs b/drivers/net/wpa2-psk/src/tests.rs
 new file mode 100644
-index 00000000..d9d38145
+index 00000000..30a45ff8
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/src/tests.rs
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,821 @@
 +//! Published vectors, and what an attacker or a bad link can do to a
 +//! handshake. Whole handshakes against a separate implementation are in
 +//! tests/handshakes.rs.
@@ -1293,7 +1334,7 @@ index 00000000..d9d38145
 +}
 +
 +fn station() -> Station {
-+    Station::new(pmk(), AP, OWN, &STATION_RSN)
++    Station::new(pmk(), AP, OWN, &STATION_RSN, &STATION_RSN)
 +}
 +
 +/// Simple random numbers, the same in every run.
@@ -1588,6 +1629,66 @@ index 00000000..d9d38145
 +}
 +
 +#[test]
++fn repeated_message_3_with_a_new_group_key() {
++    // Message 4 got lost, and the access point renewed its group key before
++    // it asked again: without the new one no broadcast would come through.
++    for protected in [true, false] {
++        let (mut station, mut ap, mut numbers, _) = joined();
++        let again = ap.message_3(&m3_data(2, 0xbb));
++        let outcome = give(&mut station, &mut numbers, &again, protected);
++        assert_eq!(keys(&outcome), (false, Some(2)));
++        let again = ap.message_3(&m3_data(2, 0xbb));
++        sent(give(&mut station, &mut numbers, &again, protected));
++    }
++}
++
++#[test]
++fn renewal_with_the_same_anonce() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let old = ap.ptk.as_ref().unwrap().tk.clone();
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, true)));
++    let m3 = ap.message_3(&m3_data(2, 0xbb));
++    let outcome = give(&mut station, &mut numbers, &m3, true);
++    assert_eq!(keys(&outcome), (true, Some(2)));
++    assert!(old != ap.ptk.as_ref().unwrap().tk);
++}
++
++#[test]
++fn nothing_goes_on_after_a_failure() {
++    let (mut station, mut ap, mut numbers) = half();
++    let bad = ap.message_3(&gtk(1, 0xaa));
++    let failed = Outcome::Failed(Failed::RsnMismatch);
++    assert_eq!(give(&mut station, &mut numbers, &bad, false), failed);
++    let good = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(give(&mut station, &mut numbers, &good, false), failed);
++    assert!(!station.connected());
++
++    // A connected station is not connected any more.
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let bad = ap.group_message_1(&gtk(0, 0xbb));
++    assert_eq!(
++        give(&mut station, &mut numbers, &bad, true),
++        Outcome::Failed(Failed::NoGroupKey)
++    );
++    assert!(!station.connected());
++    // A new association starts over.
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
++    let m1 = Ap::new().message_1();
++    sent(give(&mut station, &mut numbers, &m1, false));
++}
++
++#[test]
++fn message_2_has_the_element_of_the_association_request() {
++    let mut own = STATION_RSN;
++    own[20] = 0x0c;
++    let mut station = Station::new(pmk(), AP, OWN, &STATION_RSN, &own);
++    let m1 = Ap::new().message_1();
++    let m2 = sent(give(&mut station, &mut Numbers(99), &m1, false));
++    assert_eq!(m2[99..], own);
++}
++
++#[test]
 +fn repeated_message_3_after_a_new_message_1() {
 +    let (mut station, mut ap, mut numbers, _) = joined();
 +    // An attacker who can make the link look protected sends message 1
@@ -1685,7 +1786,7 @@ index 00000000..d9d38145
 +        (false, Some(2))
 +    );
 +
-+    station.associated(AP, &STATION_RSN);
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
 +    assert!(!station.connected());
 +    // Frames of the old connection: there is no handshake they belong to.
 +    assert_eq!(
@@ -1717,7 +1818,7 @@ index 00000000..d9d38145
 +fn rejoin_in_the_middle_of_a_handshake() {
 +    let (mut station, mut ap, mut numbers) = half();
 +    let old_m3 = ap.message_3(&m3_data(1, 0xaa));
-+    station.associated(AP, &STATION_RSN);
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
 +    let m1 = Ap::new().message_1();
 +    sent(give(&mut station, &mut numbers, &m1, false));
 +    // It belongs to the SNonce of the connection before.
@@ -2147,9 +2248,154 @@ index 00000000..803adbb0
 +
 +
 +main()
+diff --git a/drivers/net/wpa2-psk/tests/freed-memory.rs b/drivers/net/wpa2-psk/tests/freed-memory.rs
+new file mode 100644
+index 00000000..0fe5ae86
+--- /dev/null
++++ b/drivers/net/wpa2-psk/tests/freed-memory.rs
+@@ -0,0 +1,139 @@
++//! No key may stay behind in memory that is given back. An allocator looks
++//! through every block that is freed for the keys in handshakes.txt. Alone in
++//! its file, because the allocator is for the whole program.
++
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::sync::atomic::Ordering::SeqCst;
++use std::sync::atomic::{AtomicU64, AtomicUsize};
++
++use wpa2_psk::{Action, Outcome, Pmk, Station, STATION_RSN};
++
++/// The keys to look for, each in two halves.
++static KEYS: [[AtomicU64; 2]; 64] = [const { [const { AtomicU64::new(0) }; 2] }; 64];
++static COUNT: AtomicUsize = AtomicUsize::new(0);
++static FOUND: AtomicUsize = AtomicUsize::new(0);
++
++struct Search;
++
++/// # Safety
++/// `block` must point to `size` bytes that can be read.
++unsafe fn search(block: *const u8, size: usize) {
++    let count = COUNT.load(SeqCst);
++    if count == 0 || size < 16 {
++        return;
++    }
++    for at in 0..=size - 16 {
++        // SAFETY: `at` + 16 is within the block.
++        let halves = unsafe { block.add(at).cast::<[u64; 2]>().read_unaligned() };
++        for key in &KEYS[..count] {
++            if key[0].load(SeqCst) == halves[0] && key[1].load(SeqCst) == halves[1] {
++                FOUND.fetch_add(1, SeqCst);
++            }
++        }
++    }
++}
++
++// SAFETY: the system's allocator does the work. Blocks start as zeros, so
++// `search` reads no uninitialised memory. `realloc` is the default one, which
++// goes through `alloc` and `dealloc`.
++unsafe impl GlobalAlloc for Search {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        // SAFETY: the caller's promise about `layout` is passed on.
++        unsafe { System.alloc_zeroed(layout) }
++    }
++
++    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
++        // SAFETY: the block is still whole; then it goes back where it came
++        // from.
++        unsafe {
++            search(block, layout.size());
++            System.dealloc(block, layout);
++        }
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Search = Search;
++
++fn unhex(s: &str) -> Vec<u8> {
++    (0..s.len())
++        .step_by(2)
++        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
++        .collect()
++}
++
++/// A frame to give to a station, and what it needs for that.
++struct Step {
++    case: usize,
++    snonce: Vec<u8>,
++    frame: Vec<u8>,
++}
++
++#[test]
++fn no_key_in_freed_memory() {
++    let mut stations = vec![];
++    let mut steps = vec![];
++    let mut keys = vec![];
++    let (mut passphrase, mut ssid, mut snonce) = (vec![], vec![], vec![]);
++    let (mut ap, mut own) = ([0; 6], [0; 6]);
++    for line in include_str!("handshakes.txt").lines() {
++        let Some((kind, value)) = line.split_once(' ').filter(|(kind, _)| *kind != "#") else {
++            continue;
++        };
++        match kind {
++            "passphrase" => passphrase = unhex(value),
++            "ssid" => ssid = unhex(value),
++            "ap" => ap = unhex(value).try_into().unwrap(),
++            "station" => own = unhex(value).try_into().unwrap(),
++            "rsn" => {
++                let pmk = Pmk::from_passphrase(&passphrase, &ssid).unwrap();
++                stations.push(Station::new(pmk, ap, own, &unhex(value), &STATION_RSN));
++            }
++            "snonce" => snonce = unhex(value),
++            "receive" => steps.push(Step {
++                case: stations.len() - 1,
++                snonce: snonce.clone(),
++                frame: unhex(value),
++            }),
++            "pairwise" => keys.push(unhex(value)),
++            "group" => keys.push(unhex(value.split(' ').nth(1).unwrap())),
++            _ => {}
++        }
++    }
++    for (place, key) in KEYS.iter().zip(&keys) {
++        place[0].store(u64::from_ne_bytes(key[..8].try_into().unwrap()), SeqCst);
++        place[1].store(u64::from_ne_bytes(key[8..].try_into().unwrap()), SeqCst);
++    }
++    assert!(keys.len() <= KEYS.len());
++    COUNT.store(keys.len(), SeqCst);
++
++    // The search works: this copy is freed without being wiped.
++    drop(keys[0].clone());
++    assert_eq!(FOUND.swap(0, SeqCst), 1);
++
++    let mut set = 0;
++    for step in &steps {
++        let station = &mut stations[step.case];
++        let protected = station.connected();
++        let outcome = station.receive(&step.frame, protected, &mut |out| {
++            out.copy_from_slice(&step.snonce);
++            Ok(())
++        });
++        let Outcome::Do(actions) = outcome else {
++            panic!("{outcome:?}")
++        };
++        // As a driver does it: one action after the other is taken out.
++        for action in actions {
++            match action {
++                Action::SetPairwise(key) | Action::SetGroup { key, .. } => {
++                    assert!(keys.iter().any(|k| k[..] == key.bytes()[..]));
++                    set += 1;
++                }
++                Action::Send(_) => {}
++            }
++        }
++    }
++    assert_eq!(set, keys.len());
++    drop(stations);
++    assert_eq!(FOUND.load(SeqCst), 0, "freed blocks with a key in them");
++}
 diff --git a/drivers/net/wpa2-psk/tests/handshakes.rs b/drivers/net/wpa2-psk/tests/handshakes.rs
 new file mode 100644
-index 00000000..09a352c3
+index 00000000..26e7638f
 --- /dev/null
 +++ b/drivers/net/wpa2-psk/tests/handshakes.rs
 @@ -0,0 +1,77 @@
@@ -2157,7 +2403,7 @@ index 00000000..09a352c3
 +//! separately and with other crypto: every answer and every key has to be the
 +//! one it expects.
 +
-+use wpa2_psk::{Action, Outcome, Pmk, Station};
++use wpa2_psk::{Action, Outcome, Pmk, Station, STATION_RSN};
 +
 +fn unhex(s: &str) -> Vec<u8> {
 +    assert!(s.len().is_multiple_of(2));
@@ -2192,7 +2438,7 @@ index 00000000..09a352c3
 +            "rsn" => {
 +                cases += 1;
 +                let pmk = Pmk::from_passphrase(&passphrase, &ssid).unwrap();
-+                station = Some(Station::new(pmk, ap, own, &unhex(value)));
++                station = Some(Station::new(pmk, ap, own, &unhex(value), &STATION_RSN));
 +            }
 +            "snonce" => snonce = unhex(value),
 +            "receive" => {
