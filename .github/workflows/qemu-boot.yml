@@ -26,7 +26,9 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -45,7 +47,9 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -106,6 +110,11 @@ jobs:
             scripts/build-image.sh --recipes-only --no-test-experiments \
               "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
           done
+
+      # What one build does to the recipes must not change the next one
+      # (#1041). In a copy of the tree, no cooking.
+      - name: Recipes after a build with an experiment, then without
+        run: scripts/test-recipe-order.sh
 
       # Pull requests: whether the patches still apply to the newest upstream,
       # report only (a few seconds). The kernel build and boot on the newest
