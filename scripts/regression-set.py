@@ -743,16 +743,18 @@ def check_detach_heap(sh, check, tcc):
 FUTEX_FORK_H = ("<pthread.h>", "<semaphore.h>", "<stdio.h>", "<sys/mman.h>", "<sys/wait.h>", "<time.h>",
                 "<unistd.h>", "<fcntl.h>")
 FUTEX_FORK_C = (
-    "static sem_t own;static char*me;"
+    "static sem_t own;static volatile int pid;static char*me;"
     "static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}"
     "static int take(sem_t*s){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);t.tv_sec+=3;"
     "double a=now();int r=sem_timedwait(s,&t);return r==0&&now()-a<2;}"
     "static void*waiter(void*a){return take(a)?a:0;}"
     # A thread waits, this one forks (mode 1), also with exec (2), then posts.
-    "static int priv(int mode){pthread_t t;void*r=0;int p=0;sem_init(&own,0,0);"
+    # `pid` lies in the page of `own`: writing it copies the page before exec
+    # gives up the child's share.
+    "static int priv(int mode){pthread_t t;void*r=0;pid=0;sem_init(&own,0,0);"
     "pthread_create(&t,0,waiter,&own);usleep(200000);"
-    "if(mode){p=fork();if(p==0){if(mode==2)execl(me,me,\"x\",(char*)0);sleep(1);_exit(0);}}"
-    "usleep(200000);sem_post(&own);pthread_join(t,&r);if(p>0)waitpid(p,0,0);return r!=0;}"
+    "if(mode){pid=fork();if(pid==0){if(mode==2)execl(me,me,\"x\",(char*)0);sleep(1);_exit(0);}}"
+    "usleep(200000);sem_post(&own);pthread_join(t,&r);if(pid>0)waitpid(pid,0,0);return r!=0;}"
     # The child of a fork has the same semaphore at the same address, where
     # a thread of the parent waits too: each is woken by its own process.
     "static int child(void){pthread_t t;void*r=0;int st=1;sem_init(&own,0,0);"
