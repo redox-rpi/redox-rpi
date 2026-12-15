@@ -82,6 +82,7 @@ Wi-Fi or compiler.
 | [`quiet-boot`](../patches/experiments/quiet-boot/) | K B P | – | HDMI shows only the login, no boot messages |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
+| [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
