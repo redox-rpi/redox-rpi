@@ -36,7 +36,7 @@ index 0777aba4..fe4f615d 100644
          // Report every flag in INTERRUPT, but raise no interrupt line: this
          // driver polls.
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index e0e2f0c9..48f04077 100644
+index e0e2f0c9..a259f1d8 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,12 +1,13 @@
@@ -133,7 +133,7 @@ index e0e2f0c9..48f04077 100644
      let mut variant = "minimal".to_string();
      let mut name = None;
 -    for arg in std::env::args().skip(1).filter(|a| a != "debug") {
-+    for arg in args.filter(|a| a != "debug" && a != "once" && a != "lines-first") {
++    for arg in args.filter(|a| a != "debug" && a != "once") {
          match arg.strip_prefix("fw=") {
              Some(n) => name = Some(n.to_string()),
              None => variant = arg,
