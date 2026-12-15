@@ -13,7 +13,7 @@ mon=$ROOT/images/qemu-monitor-egui.sock
 shot=$ROOT/images/egui-demo.ppm
 log=$ROOT/images/qemu-test.log
 rm -f "$mon" "$shot" "${shot%.ppm}-input.ppm" "$log"
-# Screen pixels: the window opens at 112,88 on the 640x480 screen.
+# Screen pixels; the window opens at 100,100.
 click() { echo "pointer-bench 0.3 --screen 640 480 --drag $1 $2 --radius 0; sleep 3"; }
 wait_for() {
     for _ in $(seq 600); do
@@ -48,11 +48,11 @@ PY
     --run "sleep 25; echo LOGIN-NOW; sleep 15" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
-    --run "egui-demo 480x320 > /tmp/egui.log ^> /tmp/egui.err &" \
+    --run "egui-demo 480x320 100 100 > /tmp/egui.log ^> /tmp/egui.err &" \
     --run "sleep 30; echo SHOT-START; sleep 6" \
     --run "pointer-bench --type hello; sleep 2" \
-    --run "$(click 147 159)" \
-    --run "$(click 200 202)" \
+    --run "$(click 135 171)" \
+    --run "$(click 188 214)" \
     --run "echo SHOT-INPUT; sleep 6" \
     --run "ps | grep egui-demo; sleep 10; ps | grep egui-demo" \
     --run "cat /tmp/egui.log; tail -20 /tmp/egui.err" \

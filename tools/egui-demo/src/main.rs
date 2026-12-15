@@ -1,7 +1,8 @@
 //! egui-demo (#1217): a small egui window in Orbital, drawn with OpenGL ES
 //! 2.0, the version the GPU of the Pi 3 family has.
 //!
-//!   egui-demo [WIDTHxHEIGHT]                 the window, default 640x480
+//!   egui-demo [WIDTHxHEIGHT [X Y]]           the window, default 640x480, and
+//!                                            where it opens
 //!   egui-demo --bench [WIDTHxHEIGHT ...]     times per frame, then ends
 //!
 //! Mesa's software renderer offers OpenGL ES 3.1; egui would then use other
@@ -24,12 +25,15 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let bench = args.first().is_some_and(|a| a == "--bench");
-    let sizes: Result<Vec<_>, String> = args.iter().skip(usize::from(bench)).map(|a| size(a)).collect();
+    let sizes: Result<Vec<_>, String> =
+        args.iter().skip(usize::from(bench)).filter(|a| a.contains('x')).map(|a| size(a)).collect();
+    let at: Vec<i32> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    let at = if let [x, y] = at[..] { (x, y) } else { (-1, -1) };
     let result = sizes.and_then(|sizes| {
         if bench {
             run_bench(if sizes.is_empty() { &[(640, 480), (1280, 720)] } else { &sizes })
         } else {
-            run_window(*sizes.first().unwrap_or(&(640, 480)))
+            run_window(*sizes.first().unwrap_or(&(640, 480)), at)
         }
     });
     match result {
@@ -142,8 +146,8 @@ fn input(size: (u32, u32), start: Instant) -> egui::RawInput {
     }
 }
 
-fn open<const N: usize>((w, h): (u32, u32), flags: &[WindowFlag; N]) -> Result<Window, String> {
-    Window::new_flags(-1, -1, w, h, "egui demo", flags).ok_or_else(|| "cannot open an Orbital window".into())
+fn open<const N: usize>((w, h): (u32, u32), (x, y): (i32, i32), flags: &[WindowFlag; N]) -> Result<Window, String> {
+    Window::new_flags(x, y, w, h, "egui demo", flags).ok_or_else(|| "cannot open an Orbital window".into())
 }
 
 /// The window's pixels as numbers.
@@ -153,8 +157,8 @@ fn pixels(window: &mut Window) -> &mut [u32] {
     unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<u32>(), data.len()) }
 }
 
-fn run_window(size: (u32, u32)) -> Result<(), String> {
-    let mut window = open(size, &[WindowFlag::Async, WindowFlag::Resizable])?;
+fn run_window(size: (u32, u32), at: (i32, i32)) -> Result<(), String> {
+    let mut window = open(size, at, &[WindowFlag::Async, WindowFlag::Resizable])?;
     let mut gl = Gl::new(size)?;
     let mut readback = Readback::new(&gl.target.gl);
     let ctx = egui::Context::default();
@@ -292,7 +296,7 @@ impl Input {
 fn run_bench(sizes: &[(u32, u32)]) -> Result<(), String> {
     let mut gl = Gl::new(sizes[0])?;
     for &(w, h) in sizes {
-        let mut window = open((w, h), &[WindowFlag::Async])?;
+        let mut window = open((w, h), (-1, -1), &[WindowFlag::Async])?;
         gl.target.resize(w, h)?;
         let mut pictures = Vec::new();
         for mut readback in [Readback::new(&gl.target.gl), Readback::plain()] {
