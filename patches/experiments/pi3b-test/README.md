@@ -21,9 +21,10 @@ to the card and read back, USB devices, eth0 (link, address, ping, name
 lookup), 300 program starts, the Wi-Fi chip and its firmware, the join, the
 address of wlan0; then, with the Ethernet cable out, the router over Wi-Fi
 (`wlan0-router`: does Wi-Fi carry packets), the internet behind it
-(`wlan0-internet`: a router can keep a device out), a download with a
-checksum and a second join; last the panic and crash lines of the
-log. Every test has a time limit and gives one PASS, FAIL or SKIP line.
+(`wlan0-internet`: a ping or port 443 is enough; a router can keep a device
+out, or want a start page accepted first), a download with a checksum and a
+second join; last the panic and crash lines of the log. Every test has a time
+limit and gives one PASS, FAIL or SKIP line.
 
 It asks for the cable once. If the cable stays in for two minutes, it
 switches eth0 off in `/etc/net/config.toml` and puts the file back later.

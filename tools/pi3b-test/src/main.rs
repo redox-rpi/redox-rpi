@@ -42,6 +42,7 @@ const SD_FILE: &str = "/home/root/pi3b-test.bin";
 const SD_MIB: usize = 32;
 const PING: &str = "9.9.9.9";
 const HOST: &str = "redox-os.org";
+const DOWNLOAD_HOST: &str = "github.com";
 const DOWNLOAD: &str = "https://github.com/redox-rpi/pkg/releases/download/v0.9.0/coreutils.pkgar";
 const DOWNLOAD_SHA256: &str = "1e8bfe47f15d5565e00f85102b1721a50f1746492d220bf68b75e77d751f739e";
 const STARTS: usize = 300;
@@ -108,7 +109,7 @@ fn main() {
     // Three questions apart: does Wi-Fi carry packets, does the router let
     // this device out, does a longer transfer arrive whole (Test 1072).
     run.when(alone, "wlan0-router", 60, wifi_router);
-    let out = run.when(alone, "wlan0-internet", 45, wifi_internet);
+    let out = run.when(alone, "wlan0-internet", 110, wifi_internet);
     run.when(out, "wlan0-download", 200, download);
     run.when(alone, "wifi-rejoin", 240, wifi_rejoin);
     if let Some(before) = before {
@@ -532,10 +533,31 @@ fn wifi_router() -> Outcome {
     }
 }
 
+/// Some networks drop pings, some let only web traffic out, some want a start
+/// page accepted first. A ping or the download's port is enough for a PASS.
 fn wifi_internet() -> Outcome {
-    match answers(PING, 5) {
-        0 => failed("Wi-Fi works up to the router, no internet behind it"),
-        n => pass(format!("{PING} answers {n} of 5 pings")),
+    let pings = answers(PING, 5);
+    if pings > 0 {
+        return internet(pings, None, None);
+    }
+    let web = |scheme: &str| {
+        let url = format!("{scheme}://{DOWNLOAD_HOST}/");
+        command("curl", &["-sSI", "--connect-timeout", "15", "--max-time", "25", "-o", "/dev/null", &url], 30).0
+    };
+    let https = web("https");
+    let http = if https == Some(0) { None } else { web("http") };
+    internet(0, https, http)
+}
+
+/// From the answered pings and curl's exit status for port 443 and port 80.
+fn internet(pings: u32, https: Option<i32>, http: Option<i32>) -> Outcome {
+    const NO_NAME: Option<i32> = Some(6);
+    match (pings, https, http) {
+        (1.., _, _) => pass(format!("{PING} answers {pings} of 5 pings")),
+        (_, Some(0), _) => pass(format!("no ping answer, but {DOWNLOAD_HOST} port 443 does")),
+        (_, _, Some(0)) => failed("router works, only port 80 answers: a start page to accept?"),
+        (_, NO_NAME, _) => failed("router works, no ping answer and no name lookup behind it"),
+        _ => failed("router works, no internet behind it (ping, ports 443 and 80)"),
     }
 }
 
@@ -724,6 +746,18 @@ mod tests {
         assert_eq!(value("state=joined\nnetwork=a=b\n", "network").as_deref(), Some("a=b"));
         assert!(wifi_wanted("[interface.wlan0]\nwifi = \"on\"\n"));
         assert!(!wifi_wanted("# wifi = \"on\"\nwifi = \"off\"\n"));
+    }
+
+    #[test]
+    fn internet_behind_the_router() {
+        let passes = |p, https, http| internet(p, https, http).0 == Verdict::Pass;
+        assert!(passes(1, None, None));
+        assert!(passes(0, Some(0), None));
+        assert!(!passes(0, Some(28), Some(0)));
+        assert!(!passes(0, Some(6), Some(6)));
+        assert!(!passes(0, None, None));
+        assert!(internet(0, Some(28), Some(0)).1.contains("start page"));
+        assert!(internet(0, Some(6), Some(6)).1.contains("name lookup"));
     }
 
     #[test]
