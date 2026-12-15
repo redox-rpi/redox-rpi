@@ -1,0 +1,13 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# iced-demo (#1180): a small iced app with the tiny-skia software renderer,
+# plus its launcher entry and icon. Linked dynamically, as cosmic-files.
+[build]
+template = "custom"
+script = """
+DYNAMIC_INIT
+cookbook_cargo
+
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps" "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi"
+cp "${COOKBOOK_SOURCE}/launcher-entry" "${COOKBOOK_STAGE}/usr/share/ui/apps/76_iced-demo"
+cp "${COOKBOOK_SOURCE}/icon.png" "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi/iced-demo.png"
+"""
