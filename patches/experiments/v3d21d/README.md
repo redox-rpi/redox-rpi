@@ -15,8 +15,13 @@ V3D 2.1 has no MMU, so the daemon keeps the rules of Linux's vc4 driver:
 - every bin control list, shader record and uniform stream goes through
   the checker, and the daemon builds the render control list itself.
 
-Each job logs the V3D clock (`CM_V3DCTL`, `CM_V3DDIV`, the firmware's V3D
-and core clock), `V3D_ERRSTAT` per stage and the bin and render times.
+Each client's file logs one summary line when it is closed: jobs run,
+bin and render min/median/max, what woke the daemon, jobs with a phase of
+2 ms or more and the slowest one with the V3D clock (`CM_V3DCTL`,
+`CM_V3DDIV`, the firmware's V3D and core clock), the `V3D_ERRSTAT` values
+and the refused calls by errno. A line per job or per refused call
+(`v3d21d --debug`, or `V3D21D_DEBUG` set) is debug only: on the serial
+console it delays the daemon more than the job takes (Pi test 987).
 Without V3D (QEMU) the daemon checks jobs but does not run them.
 
 vc4d is GPL-2.0-only and lives in its own repository; experiment
