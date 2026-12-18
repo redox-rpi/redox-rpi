@@ -1,0 +1,25 @@
+# rpi-games (#1019): the games of the redox-rpi desktop as one package, apart
+# from rpi-desktop so that the desktop install stays small (Ri-li alone is
+# about 135 MB). On a card with the desktop: `pkg install rpi-games`.
+# files/ holds the launcher entries; the games and their SDL libraries are
+# built in experiment orbital-apps.
+[build]
+template = "custom"
+script = """
+cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
+chmod 644 "${COOKBOOK_STAGE}/usr/share/ui/apps/"*
+"""
+
+[package]
+description = "Games for the redox-rpi desktop: Sopwith and Ri-li with their launcher entries"
+# Published together with this package
+# (scripts/publish-pkg-repo.sh --closure rpi-games).
+dependencies = [
+    "sopwith",
+    "sdl2",
+    "ri-li",
+    "sdl1",
+    "sdl1-mixer",
+    "libmodplug1",
+    "zlib",
+]

@@ -1,0 +1,155 @@
+From 182a16419e1e73839bdca6351cd02d54cae69d00 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 05:37:52 +0000
+Subject: [PATCH] memory: /scheme/sys/memory shows what the kernel holds (#795)
+
+/scheme/sys/memory (0066) had the kernel heap, kernel stacks and user
+page tables, but not the rest of the used frames outside processes.
+New lines:
+
+- UserFrames: frames mapped by at least one process, each counted once
+  (a scan of the page infos for a reference count).
+- UserDma: RAM pages a process maps that the kernel owns, such as DMA
+  buffers (part of UserPhys, which also has device registers).
+- Kernel: used frames that no process maps.
+- KernelOther: Kernel minus the heap, kernel stacks, user page tables
+  and UserDma: kernel page tables, kernel buffers, and frames nothing
+  frees any more. A leak outside processes shows up here.
+
+KernelStacks no longer adds kfx: it is on the kernel heap, so it was
+counted twice.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/memory/mod.rs         | 18 ++++++++++++++++++
+ src/scheme/sys/context.rs |  9 ++++++++-
+ src/scheme/sys/memory.rs  | 24 +++++++++++++++++++++---
+ 3 files changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index bfceb13..29f0bd0 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -71,6 +71,24 @@ pub fn used_frames() -> usize {
+         .map(|e| e.free_list_inner.lock().used_frames)
+         .sum()
+ }
++/// Frames mapped by at least one process, each counted once: those with a
++/// reference count. The kernel's own frames (heap, stacks, page tables, DMA
++/// buffers) are marked used without one. Only the first frame of a
++/// multi-frame allocation is marked, but user pages are single frames, so
++/// this does not miss any. Read without a lock, so it can be off by the
++/// frames that change while it runs.
++pub fn user_frames() -> usize {
++    sections()
++        .iter()
++        .map(|section| {
++            section
++                .frames
++                .iter()
++                .filter(|info| info.refcount().is_some())
++                .count()
++        })
++        .sum()
++}
+ pub fn total_frames() -> usize {
+     // TODO: Include bump allocator static pages?
+     sections().iter().map(|section| section.frames.len()).sum()
+diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
+index 4bc9e34..c489ddb 100644
+--- a/src/scheme/sys/context.rs
++++ b/src/scheme/sys/context.rs
+@@ -23,6 +23,8 @@ pub struct Usage {
+     pub shared: usize,
+     /// Mapped physical memory with no page frame of its own, such as device registers.
+     pub phys: usize,
++    /// Of `phys`: RAM pages the kernel owns but a process maps, such as DMA buffers.
++    pub dma: usize,
+     /// Page tables of the user half.
+     pub tables: usize,
+     /// Size of all grants except physical ones (the old PRIVATE + SHARED).
+@@ -67,7 +69,12 @@ unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage) {
+         match get_page_info(Frame::containing(phys)).and_then(|info| info.refcount()) {
+             Some(RefCount::One) => usage.private += PAGE_SIZE,
+             Some(_) => usage.shared += PAGE_SIZE,
+-            None => usage.phys += PAGE_SIZE,
++            None => {
++                usage.phys += PAGE_SIZE;
++                if get_page_info(Frame::containing(phys)).is_some() {
++                    usage.dma += PAGE_SIZE;
++                }
++            }
+         }
+     }
+ }
+diff --git a/src/scheme/sys/memory.rs b/src/scheme/sys/memory.rs
+index 6105f57..8daf5ed 100644
+--- a/src/scheme/sys/memory.rs
++++ b/src/scheme/sys/memory.rs
+@@ -4,7 +4,7 @@ use super::context::{usage, Usage};
+ use crate::{
+     allocator::Allocator,
+     context::contexts,
+-    memory::{free_frames, total_frames, used_frames, PAGE_SIZE},
++    memory::{free_frames, total_frames, used_frames, user_frames, PAGE_SIZE},
+     sync::CleanLockToken,
+     syscall::error::Result,
+ };
+@@ -20,7 +20,8 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+         let (contexts, mut token) = contexts.token_split();
+         for context_ref in contexts.iter() {
+             let context = context_ref.read(token.token());
+-            kernel_stacks += context.kfx.len() + context.kstack.len();
++            // kfx is on the kernel heap, so only the stack itself counts here.
++            kernel_stacks += context.kstack.len();
+             let addr_space = context.addr_space().cloned();
+             drop(context);
+             let Ok(addr_space) = addr_space else {
+@@ -38,11 +39,20 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+             sum.private += one.private;
+             sum.shared += one.shared;
+             sum.phys += one.phys;
++            sum.dma += one.dma;
+             sum.tables += one.tables;
+             sum.virt += one.virt;
+         }
+     }
+     let (heap_size, heap_used) = Allocator::stats();
++    let used = used_frames() * PAGE_SIZE;
++    let user = user_frames() * PAGE_SIZE;
++    // Used frames no process maps: what the kernel holds.
++    let kernel = used.saturating_sub(user);
++    // The part of that not explained by the lines above: kernel page tables,
++    // kernel buffers, and frames nothing frees any more.
++    let kernel_other =
++        kernel.saturating_sub(heap_size + kernel_stacks + sum.tables + sum.dma);
+     let kb = |bytes: usize| bytes / 1024;
+     let text = format!(
+         "MemTotal: {} kB\n\
+@@ -56,7 +66,11 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+          UserShared: {} kB\n\
+          UserPhys: {} kB\n\
+          UserVirtual: {} kB\n\
+-         AddressSpaces: {}\n",
++         AddressSpaces: {}\n\
++         UserFrames: {} kB\n\
++         UserDma: {} kB\n\
++         Kernel: {} kB\n\
++         KernelOther: {} kB\n",
+         kb(total_frames() * PAGE_SIZE),
+         kb(used_frames() * PAGE_SIZE),
+         kb(free_frames() * PAGE_SIZE),
+@@ -69,6 +83,10 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+         kb(sum.phys),
+         kb(sum.virt),
+         processes,
++        kb(user),
++        kb(sum.dma),
++        kb(kernel),
++        kb(kernel_other),
+     );
+     Ok(text.into_bytes())
+ }
+-- 
+2.53.0
+
