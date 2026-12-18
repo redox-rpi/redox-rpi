@@ -1,0 +1,16 @@
+diff --git a/src/loaders.c b/src/loaders.c
+index ab30bea..fb02896 100644
+--- a/src/loaders.c
++++ b/src/loaders.c
+@@ -449,6 +449,11 @@ SDL_Surface* CurrentBkgd(void)
+ 
+ void FreeBothBkgds(void)
+ {
++  /* LoadBothBkgds uses the loaded image for both when it has the window
++     and the full screen size already: free it only once. */
++  if (fullscr_bkgd == win_bkgd)
++    fullscr_bkgd = NULL;
++
+   if (win_bkgd)
+     SDL_FreeSurface(win_bkgd);
+   win_bkgd = NULL;
