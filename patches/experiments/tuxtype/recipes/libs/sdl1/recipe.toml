@@ -4,10 +4,14 @@
 # that opens the full screen at the current size asked for 0x0 and got
 # "Invalid width or height"), and SDL_FULLSCREEN opens a window without
 # border at the top left corner, as Orbital has no full screen mode.
+# orbital-text-input.patch: Orbital sends the character of a key press as a
+# TextInput event before the key event, whose character is 0, and the
+# driver ignored TextInput. keysym.unicode was 0 for every key, so Tux
+# Typing counted every key in a lesson as a mistake (Pi test 829).
 [source]
 git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
 rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
-patches = ["orbital-fullscreen.patch"]
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch"]
 
 [build]
 template = "configure"
