@@ -1,0 +1,333 @@
+From 6d19f1b4ac3d469fc8e83b1e1c4b19ca35c51cf3 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:42:43 +0000
+Subject: [PATCH] setlocale: "" reads LC_ALL, LC_* and LANG; UTF-8 names
+ without a file (redox-rpi #1246)
+
+setlocale(category, "") took the C locale whatever the environment
+said. It now takes the name from LC_ALL, then LC_<category>, then LANG,
+then "C", as POSIX describes; newlocale(mask, "") reads LC_ALL and LANG.
+
+A name without a locale file in LOCPATH failed, so setlocale(LC_ALL,
+"de_DE.UTF-8") returned NULL. A UTF-8 name (codeset UTF-8 or utf8, no
+'/', at most 64 bytes) now gives the C locale's data under its own
+name, as musl does: relibc's character functions use UTF-8 anyway, and
+programs that check the result for UTF-8 or pass it to gettext work.
+Other names without a file still fail.
+
+setlocale(LC_ALL, ...) now sets the name of every category, loads all
+of them before changing any (on failure nothing changes), and for mixed
+categories returns "LC_COLLATE=...;LC_CTYPE=...;...", which it accepts
+back.
+
+Test: tests/locale/setlocale-env.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/locale/mod.rs     | 147 ++++++++++++++++++++++++++++++-----
+ tests/Makefile.tests.mk      |   1 +
+ tests/locale/setlocale-env.c | 102 ++++++++++++++++++++++++
+ 3 files changed, 232 insertions(+), 18 deletions(-)
+ create mode 100644 tests/locale/setlocale-env.c
+
+diff --git a/src/header/locale/mod.rs b/src/header/locale/mod.rs
+index 0d310b86..3e34b78c 100644
+--- a/src/header/locale/mod.rs
++++ b/src/header/locale/mod.rs
+@@ -2,8 +2,8 @@
+ //!
+ //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/locale.h.html>.
+ 
+-use alloc::{boxed::Box, ffi::CString, string::String};
+-use core::{ptr, str::FromStr};
++use alloc::{boxed::Box, ffi::CString, string::String, vec::Vec};
++use core::{ptr, slice, str::FromStr};
+ 
+ use crate::{
+     c_str::CStr,
+@@ -75,23 +75,135 @@ pub unsafe extern "C" fn setlocale(category: c_int, locale: *const c_char) -> *m
+ 
+     let name = unsafe { CStr::from_ptr(locale).to_str().unwrap_or("C") };
+ 
+-    let locale_file = if name.is_empty() || name == "C" || name == "POSIX" {
+-        // TODO: name == "" should read from LANG env
+-        Ok(LocaleData::posix())
++    let categories: &[(c_int, &core::ffi::CStr)] = if category == LC_ALL {
++        &CATEGORIES
+     } else {
+-        load_locale_file(name)
++        match CATEGORIES.iter().find(|c| c.0 == category) {
++            Some(c) => slice::from_ref(c),
++            None => return ptr::null_mut(),
++        }
+     };
+ 
+-    match locale_file {
+-        Ok(loc_ptr) => {
+-            global.data.copy_category(&loc_ptr, category);
+-            let Some(name) = global.set_name(category, CString::from_str(name).unwrap()) else {
+-                return ptr::null_mut();
+-            };
+-            name.as_ptr().cast_mut()
++    // Load every category first: if one fails, nothing changes (POSIX).
++    let mut loaded = Vec::with_capacity(categories.len());
++    for &(cat, var) in categories {
++        let cat_name = if name.is_empty() {
++            name_from_env(Some(var))
++        } else if category == LC_ALL && name.contains(';') {
++            match composite_part(name, var) {
++                Some(n) => n,
++                None => return ptr::null_mut(),
++            }
++        } else {
++            String::from(name)
++        };
++        match load_locale(&cat_name) {
++            Ok(data) => loaded.push((cat, cat_name, data)),
++            Err(_) => return ptr::null_mut(),
++        }
++    }
++    for (cat, cat_name, data) in loaded {
++        global.data.copy_category(&data, cat);
++        global.set_name(cat, CString::from_str(&cat_name).unwrap());
++    }
++    let all = all_name(global);
++    global.set_name(LC_ALL, all);
++
++    match global.get_name(category) {
++        Some(name) => name.as_ptr().cast_mut(),
++        None => ptr::null_mut(),
++    }
++}
++
++/// The categories setlocale() sets one by one, with their environment variables.
++const CATEGORIES: [(c_int, &core::ffi::CStr); 6] = [
++    (LC_COLLATE, c"LC_COLLATE"),
++    (LC_CTYPE, c"LC_CTYPE"),
++    (LC_MESSAGES, c"LC_MESSAGES"),
++    (LC_MONETARY, c"LC_MONETARY"),
++    (LC_NUMERIC, c"LC_NUMERIC"),
++    (LC_TIME, c"LC_TIME"),
++];
++
++fn env_name(var: &core::ffi::CStr) -> Option<String> {
++    let value = stdlib::getenv_cstr(var)?;
++    let value = value.to_str().ok()?;
++    if value.is_empty() {
++        None
++    } else {
++        Some(String::from(value))
++    }
++}
++
++/// The locale name "" stands for: LC_ALL, then the category's own variable,
++/// then LANG, then "C" (POSIX, Internationalization Variables).
++fn name_from_env(var: Option<&core::ffi::CStr>) -> String {
++    env_name(c"LC_ALL")
++        .or_else(|| var.and_then(env_name))
++        .or_else(|| env_name(c"LANG"))
++        .unwrap_or_else(|| String::from("C"))
++}
++
++/// A name like de_DE.UTF-8 or C.utf8: its codeset is UTF-8, which is what
++/// relibc's character functions use anyway.
++fn is_utf8_name(name: &str) -> bool {
++    if name.len() > 64 || name.contains(['/', ';', '=']) {
++        return false;
++    }
++    let Some((_, rest)) = name.split_once('.') else {
++        return false;
++    };
++    let codeset = rest.split('@').next().unwrap_or("");
++    codeset.eq_ignore_ascii_case("UTF-8") || codeset.eq_ignore_ascii_case("utf8")
++}
++
++/// Loads a locale by name: C and POSIX, else a locale file in LOCPATH. A
++/// UTF-8 locale without a file behaves like C but keeps its name, as in
++/// musl, so programs that check setlocale()'s result for UTF-8 work.
++pub(crate) fn load_locale(name: &str) -> Result<Box<LocaleData>, Errno> {
++    if name == "C" || name == "POSIX" {
++        return Ok(LocaleData::posix());
++    }
++    match load_locale_file(name) {
++        Ok(data) => Ok(data),
++        Err(_) if is_utf8_name(name) => Ok(LocaleData::new(
++            CString::from_str(name).unwrap(),
++            PosixLocaleDef::default(),
++        )),
++        Err(err) => Err(err),
++    }
++}
++
++/// The name of one category in a name that setlocale(LC_ALL, NULL) returned
++/// for mixed categories: "LC_COLLATE=C;LC_CTYPE=de_DE.UTF-8;...".
++fn composite_part(name: &str, var: &core::ffi::CStr) -> Option<String> {
++    let var = var.to_str().ok()?;
++    name.split(';').find_map(|part| {
++        let (key, value) = part.split_once('=')?;
++        (key == var && !value.is_empty()).then(|| String::from(value))
++    })
++}
++
++/// LC_ALL's name: the name all categories share, or a composite name that
++/// setlocale(LC_ALL, ...) accepts back.
++fn all_name(global: &GlobalLocaleData) -> CString {
++    let names: Vec<&CString> = CATEGORIES
++        .iter()
++        .filter_map(|&(cat, _)| global.get_name(cat))
++        .collect();
++    if names.iter().all(|n| *n == names[0]) {
++        return names[0].clone();
++    }
++    let mut composite = String::new();
++    for (&(_, var), name) in CATEGORIES.iter().zip(names) {
++        if !composite.is_empty() {
++            composite.push(';');
+         }
+-        Err(_) => ptr::null_mut(),
++        composite.push_str(var.to_str().unwrap_or(""));
++        composite.push('=');
++        composite.push_str(&name.to_string_lossy());
+     }
++    CString::from_str(&composite).unwrap()
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/uselocale.html>.
+@@ -123,11 +235,10 @@ pub unsafe extern "C" fn newlocale(mask: c_int, locale: *const c_char, base: loc
+         .to_string_lossy()
+         .into_owned();
+     let name = name.as_str();
+-    let mut new_locale = if name.is_empty() || name == "C" || name == "POSIX" {
+-        // TODO: name == "" should read from LANG env
+-        Ok(LocaleData::posix())
++    let mut new_locale = if name.is_empty() {
++        load_locale(&name_from_env(None))
+     } else {
+-        load_locale_file(name)
++        load_locale(name)
+     };
+     if base != LC_GLOBAL_LOCALE {
+         // borrowing here
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 0bfe0473..037d691e 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -237,6 +237,7 @@ VARIED_NAMES=\
+ 	link/dl-iterate-phdr \
+ 	limits \
+ 	limits_cpp \
++	locale/setlocale-env \
+ 	poll/poll \
+ 	pthread/timedwait \
+ 	pty/forkpty \
+diff --git a/tests/locale/setlocale-env.c b/tests/locale/setlocale-env.c
+new file mode 100644
+index 00000000..35c8306a
+--- /dev/null
++++ b/tests/locale/setlocale-env.c
+@@ -0,0 +1,102 @@
++/*
++ * setlocale(category, "") takes the name from LC_ALL, then LC_<category>,
++ * then LANG (POSIX). A UTF-8 locale without a locale file behaves like C
++ * but keeps its name, and LC_ALL with mixed categories gives a name that
++ * setlocale accepts back (redox-rpi #1246).
++ */
++#include <locale.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int failed = 0;
++
++static void expect(const char *what, const char *got, const char *want)
++{
++    if (got == NULL && want == NULL) {
++        printf("ok %s: NULL\n", what);
++    } else if (got == NULL || want == NULL || strcmp(got, want) != 0) {
++        printf("FAIL %s: got %s, want %s\n", what, got ? got : "NULL",
++               want ? want : "NULL");
++        failed = 1;
++    } else {
++        printf("ok %s: \"%s\"\n", what, got);
++    }
++}
++
++static void clear_env(void)
++{
++    static const char *vars[] = { "LC_ALL", "LC_COLLATE", "LC_CTYPE",
++        "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LANG" };
++    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++)
++        unsetenv(vars[i]);
++}
++
++int main(void)
++{
++    char saved[256];
++
++    /* No locale files: only the built-in locales and UTF-8 names. */
++    setenv("LOCPATH", "/nonexistent-locales", 1);
++
++    clear_env();
++    expect("no variables", setlocale(LC_ALL, ""), "C");
++
++    setenv("LANG", "de_DE.UTF-8", 1);
++    expect("LANG", setlocale(LC_ALL, ""), "de_DE.UTF-8");
++    expect("LC_CTYPE after LC_ALL", setlocale(LC_CTYPE, NULL), "de_DE.UTF-8");
++    expect("LC_MESSAGES after LC_ALL", setlocale(LC_MESSAGES, NULL),
++           "de_DE.UTF-8");
++    expect("decimal point stays C", localeconv()->decimal_point, ".");
++
++    setenv("LC_MESSAGES", "en_US.utf8", 1);
++    expect("LC_MESSAGES over LANG", setlocale(LC_MESSAGES, ""), "en_US.utf8");
++    expect("LC_CTYPE keeps LANG", setlocale(LC_CTYPE, NULL), "de_DE.UTF-8");
++
++    /* Mixed categories: LC_ALL's name must be accepted back. */
++    const char *all = setlocale(LC_ALL, NULL);
++    if (all == NULL || strlen(all) >= sizeof(saved)) {
++        printf("FAIL mixed LC_ALL name: %s\n", all ? "too long" : "NULL");
++        return 1;
++    }
++    strcpy(saved, all);
++    printf("mixed LC_ALL name: \"%s\"\n", saved);
++    expect("set C", setlocale(LC_ALL, "C"), "C");
++    expect("mixed name back", setlocale(LC_ALL, saved), saved);
++    expect("LC_MESSAGES from mixed name", setlocale(LC_MESSAGES, NULL),
++           "en_US.utf8");
++    expect("LC_TIME from mixed name", setlocale(LC_TIME, NULL),
++           "de_DE.UTF-8");
++
++    /* LC_ALL in the environment wins over everything. */
++    setenv("LC_ALL", "C.UTF-8", 1);
++    expect("LC_ALL variable", setlocale(LC_ALL, ""), "C.UTF-8");
++    expect("LC_MESSAGES under LC_ALL", setlocale(LC_MESSAGES, ""), "C.UTF-8");
++
++    /* Unknown names fail and change nothing. */
++    expect("unknown name", setlocale(LC_ALL, "xx_YY"), NULL);
++    expect("unknown latin1 name", setlocale(LC_ALL, "de_DE.ISO-8859-1"), NULL);
++    expect("name with a slash", setlocale(LC_ALL, "../x.UTF-8"), NULL);
++    expect("unchanged after failures", setlocale(LC_ALL, NULL), "C.UTF-8");
++    clear_env();
++    setenv("LANG", "xx_YY", 1);
++    expect("unknown LANG", setlocale(LC_ALL, ""), NULL);
++    expect("unchanged after unknown LANG", setlocale(LC_ALL, NULL), "C.UTF-8");
++
++    expect("explicit name", setlocale(LC_ALL, "POSIX"), "POSIX");
++    expect("back to C", setlocale(LC_ALL, "C"), "C");
++
++    /* newlocale("") follows the environment too. */
++    clear_env();
++    setenv("LANG", "fr_FR.UTF-8", 1);
++    locale_t loc = newlocale(LC_ALL_MASK, "", (locale_t)0);
++    if (loc == (locale_t)0) {
++        printf("FAIL newlocale(\"\"): NULL\n");
++        failed = 1;
++    } else {
++        printf("ok newlocale(\"\")\n");
++        freelocale(loc);
++    }
++
++    return failed;
++}
+-- 
+2.53.0
+
