@@ -109,6 +109,9 @@ cat >> "${COOKBOOK_STAGE}/etc/tuxpaint/tuxpaint.conf" <<'CONF'
 fullscreen=yes
 native=yes
 noprint=yes
+# SDL 1.2 on Orbital has no colour cursors: Tux Paint's own cursors are
+# drawn in software and leave copies on the screen.
+nofancycursors=yes
 CONF
 # The package brings its launcher entry and starts in German, as
 # tuxtype-de does for Tux Typing.
@@ -122,6 +125,9 @@ APP
 cat > "${COOKBOOK_STAGE}/usr/bin/tuxpaint-de" <<'WRAP'
 #!/usr/bin/ion
 # Tux Paint in German; arguments go through (none from the launcher).
+# relibc's setlocale knows only C, so gettext takes the language from
+# LANG (Tux Paint sets only LANGUAGE, which gettext ignores in C).
+export LANG=de_DE.UTF-8
 if test $len(@args) -gt 1
     tuxpaint --lang deutsch @args[1..]
 else
