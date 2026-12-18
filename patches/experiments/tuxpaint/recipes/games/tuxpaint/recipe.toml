@@ -83,10 +83,13 @@ MAKEVARS=(
     # The Makefile sets its own CFLAGS and LDFLAGS; ARCH_CFLAGS reaches the
     # program and the Magic plugins, so the sysroot's headers come through it.
     # TRUE and FALSE usually come with SDL_Pango, which is left out.
-    ARCH_CFLAGS="${CPPFLAGS} -DTRUE=1 -DFALSE=0"
+    # relibc has no fmemopen and open_memstream: Tux Paint's own
+    # alternative goes through a temporary file, as on macOS and Windows.
+    ARCH_CFLAGS="${CPPFLAGS} -DTRUE=1 -DFALSE=0 -Dfmemopen_alternative"
     LDFLAGS="${LDFLAGS}"
     DESTDIR="${COOKBOOK_STAGE}"
-    SDL_LIBS="${LIBS_SDL}"
+    # Set here, SDL_LIBS replaces the Makefile's whole list, mixer included.
+    SDL_LIBS="${LIBS_SDL} ${LIBS_MIXER}"
     SDL_MIXER_LIB="${LIBS_MIXER}"
     PAPER_LIB="-L${PWD}/stub -lpaper -lintl -liconv"
     SVG_LIB=
