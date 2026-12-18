@@ -380,7 +380,8 @@ KILL_HEAP_KILLS = 300  # per round
 # the fix is 113 KB (36 windows of three rounds, QEMU).
 KILL_HEAP_MAX_KB = 200
 # Before the rounds, one thread waits on a semaphore with a time limit of
-# 5 s again and again, and a second thread ends each wait after 1 ms. Each leaves a wake time behind that
+# 5 s again and again, and a second thread ends each wait after 1 ms.
+# clock_gettime(1): CLOCK_REALTIME on Redox, the clock of sem_timedwait. Each leaves a wake time behind that
 # has not passed yet; this once kept the kernel from dropping the entries of
 # killed sleepers for long after (#1129).
 KILL_HEAP_WAITS = 5000
@@ -396,7 +397,7 @@ KILL_HEAP_C = (
     "int lost,stuck,early;long sem[16];"
     "void*poster(void*a){for(long i=0;i<(long)a;i++){usleep(1000);sem_post(sem);}return 0;}"
     "void waits(int n){void*t;sem_init(sem,0,0);if(pthread_create(&t,0,poster,(void*)(long)n))return;"
-    "for(int i=0;i<n;i++){long a[2];clock_gettime(0,a);a[0]+=5;if(sem_timedwait(sem,a)==0)early++;}"
+    "for(int i=0;i<n;i++){long a[2];clock_gettime(1,a);a[0]+=5;if(sem_timedwait(sem,a)==0)early++;}"
     "pthread_join(t,0);}"
     "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
     "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
