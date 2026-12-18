@@ -1,0 +1,93 @@
+# Tux Paint 0.9.24 (#1228): a drawing program for children, GPL-2.0.
+# The last version on SDL 1.2: it uses the SDL 1.2 of experiment tuxtype
+# (Orbital driver with full screen and typed characters, #1238) and needs
+# only SDL_image, SDL_ttf, SDL_mixer, libpng, zlib and fribidi. 0.9.25 and
+# later need SDL 2 with SDL2_Pango, Pango, cairo and libimagequant.
+# Left out: SDL_Pango (text in complex scripts), SVG stamps (librsvg) and
+# printing: a stub libpaper (A4) lets postscript_print.c build.
+[source]
+git = "https://git.code.sf.net/p/tuxpaint/tuxpaint"
+rev = "90871308ef9dfe9ae89190b2af1c1f252653923a"
+
+[build]
+template = "custom"
+dependencies = [
+    "sdl1",
+    "sdl1-image",
+    "sdl1-mixer",
+    "sdl1-ttf",
+    "libmodplug1",
+    "liborbital",
+    "libpng",
+    "libjpeg",
+    "freetype2",
+    "fribidi",
+    "zlib",
+    "libogg",
+    "libvorbis",
+    "gettext",
+    "libiconv",
+]
+dev-dependencies = [
+    "host:gperf",
+]
+script = """
+DYNAMIC_INIT
+rsync -a --delete "${COOKBOOK_SOURCE}/" ./
+# A stub libpaper: printing is left out (no printers on Redox), but
+# postscript_print.c and the --papersize option need its interface.
+mkdir -p stub
+cat > stub/paper.h <<'H'
+#ifndef PAPER_H
+#define PAPER_H
+struct paper { const char *name; double w, h; };
+int paperinit(void);
+int paperdone(void);
+const char *systempapername(void);
+const char *defaultpapername(void);
+const struct paper *paperinfo(const char *name);
+const struct paper *paperfirst(void);
+const struct paper *papernext(const struct paper *p);
+const char *papername(const struct paper *p);
+double paperpswidth(const struct paper *p);
+double paperpsheight(const struct paper *p);
+#endif
+H
+cat > stub/paper.c <<'C'
+#include <stddef.h>
+#include "paper.h"
+static const struct paper a4 = { "a4", 595.0, 842.0 };
+int paperinit(void) { return 0; }
+int paperdone(void) { return 0; }
+const char *systempapername(void) { return "a4"; }
+const char *defaultpapername(void) { return "a4"; }
+const struct paper *paperinfo(const char *name) { (void)name; return &a4; }
+const struct paper *paperfirst(void) { return &a4; }
+const struct paper *papernext(const struct paper *p) { (void)p; return NULL; }
+const char *papername(const struct paper *p) { return p->name; }
+double paperpswidth(const struct paper *p) { return p->w; }
+double paperpsheight(const struct paper *p) { return p->h; }
+C
+"${CC}" ${CFLAGS} -c stub/paper.c -o stub/paper.o
+"${AR}" rcs stub/libpaper.a stub/paper.o
+export CPPFLAGS="${CPPFLAGS} -I${PWD}/stub -I${COOKBOOK_SYSROOT}/include/SDL -I${COOKBOOK_SYSROOT}/include/freetype2"
+# Shared SDL libraries need their own libraries named on the link line.
+LIBS_SDL="-lSDL_image -lSDL_ttf -lSDL -lorbital -lfreetype -lpng -ljpeg -lz -lpthread -lm"
+LIBS_MIXER="-lSDL_mixer -lmodplug -lstdc++ -lvorbisfile -lvorbis -logg"
+MAKEVARS=(
+    CC="${CC}"
+    PKG_CONFIG="${PKG_CONFIG:-pkg-config}"
+    GPERF="${COOKBOOK_HOST_SYSROOT}/bin/gperf"
+    PREFIX=/usr
+    DESTDIR="${COOKBOOK_STAGE}"
+    SDL_LIBS="${LIBS_SDL}"
+    SDL_MIXER_LIB="${LIBS_MIXER}"
+    PAPER_LIB="-L${PWD}/stub -lpaper -lintl -liconv"
+    SVG_LIB=
+    SDL_PANGO_LIB=
+)
+"${COOKBOOK_MAKE}" -j"${COOKBOOK_MAKE_JOBS}" "${MAKEVARS[@]}" tuxpaint translations magic-plugins
+"${COOKBOOK_MAKE}" "${MAKEVARS[@]}" install-bin install-data install-magic-plugins \
+    install-gettext install-im install-default-config install-icon \
+    install-example-stamps install-example-starters install-example-templates
+"""

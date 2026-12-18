@@ -15,11 +15,12 @@ patches = ["orbital-fullscreen.patch", "orbital-text-input.patch"]
 
 [build]
 template = "configure"
+# Upstream builds with --disable-loadso; Tux Paint (#1228) loads its Magic
+# tools with SDL_LoadObject, so this build keeps it.
 dependencies = [
     "liborbital"
 ]
 configure = [
-    "--disable-loadso",
     "--disable-pulseaudio",
     "--disable-video-x11",
     "--enable-clock_gettime",
