@@ -1,4 +1,4 @@
-From 6d19f1b4ac3d469fc8e83b1e1c4b19ca35c51cf3 Mon Sep 17 00:00:00 2001
+From ad5e5f445312bbda5434be61f3f64a03de9f5c6b Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 11:42:43 +0000
 Subject: [PATCH] setlocale: "" reads LC_ALL, LC_* and LANG; UTF-8 names
@@ -20,16 +20,47 @@ of them before changing any (on failure nothing changes), and for mixed
 categories returns "LC_COLLATE=...;LC_CTYPE=...;...", which it accepts
 back.
 
+copy_category() now also copies the byte copies of the LC_NUMERIC and
+LC_MONETARY strings (b_decimal_point, ...), which strtod() reads; before,
+only setlocale(LC_ALL, ...) replaced them, by copying the whole locale.
+
 Test: tests/locale/setlocale-env.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ src/header/locale/data.rs    |   8 ++
  src/header/locale/mod.rs     | 147 ++++++++++++++++++++++++++++++-----
  tests/Makefile.tests.mk      |   1 +
  tests/locale/setlocale-env.c | 102 ++++++++++++++++++++++++
- 3 files changed, 232 insertions(+), 18 deletions(-)
+ 4 files changed, 240 insertions(+), 18 deletions(-)
  create mode 100644 tests/locale/setlocale-env.c
 
+diff --git a/src/header/locale/data.rs b/src/header/locale/data.rs
+index 297ea844..03f37449 100644
+--- a/src/header/locale/data.rs
++++ b/src/header/locale/data.rs
+@@ -177,6 +177,8 @@ impl LocaleData {
+             LC_NUMERIC => {
+                 self.decimal_point = other.decimal_point.clone();
+                 self.thousands_sep = other.thousands_sep.clone();
++                self.b_decimal_point = other.b_decimal_point.clone();
++                self.b_thousands_sep = other.b_thousands_sep.clone();
+                 self.grouping = other.grouping.clone();
+                 self.lconv.frac_digits = other.lconv.frac_digits;
+             }
+@@ -188,6 +190,12 @@ impl LocaleData {
+                 self.mon_grouping = other.mon_grouping.clone();
+                 self.positive_sign = other.positive_sign.clone();
+                 self.negative_sign = other.negative_sign.clone();
++                self.b_int_curr_symbol = other.b_int_curr_symbol.clone();
++                self.b_currency_symbol = other.b_currency_symbol.clone();
++                self.b_mon_decimal_point = other.b_mon_decimal_point.clone();
++                self.b_mon_thousands_sep = other.b_mon_thousands_sep.clone();
++                self.b_positive_sign = other.b_positive_sign.clone();
++                self.b_negative_sign = other.b_negative_sign.clone();
+                 self.lconv.int_frac_digits = other.lconv.int_frac_digits;
+                 self.lconv.p_cs_precedes = other.lconv.p_cs_precedes;
+                 self.lconv.p_sep_by_space = other.lconv.p_sep_by_space;
 diff --git a/src/header/locale/mod.rs b/src/header/locale/mod.rs
 index 0d310b86..3e34b78c 100644
 --- a/src/header/locale/mod.rs
