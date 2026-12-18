@@ -19,7 +19,7 @@ log=$ROOT/images/qemu-test.log
 rm -f "$mon" "$log" "$ROOT"/images/tuxpaint.ppm*
 wait_for() {
     for _ in $(seq 900); do
-        tr -d "\r" < "$log" 2>/dev/null | grep -aq "^$1" && return 0
+        tr -d "\r" 2>/dev/null < "$log" | grep -aq "^$1" && return 0
         sleep 1
     done
 }
