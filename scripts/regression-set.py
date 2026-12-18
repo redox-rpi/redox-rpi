@@ -51,8 +51,8 @@ Checks, in this order:
                 the experiment sound the audio cases find no /scheme/audio
                 and only sleep). A case in KILL_TIME_FLAKY (none now) is
                 reported but does not fail the check
-  kill-heap     #1129: one process waits 5000 times with a time limit,
-                each wait ends early; then four rounds of 300 children
+  kill-heap     #1129: one thread waits 5000 times on a semaphore with
+                a time limit, and another ends each wait early; then four rounds of 300 children
                 blocked in pause(), each ended with SIGKILL; from the first round's end to the
                 last one's the kernel heap in use (/scheme/sys/memory)
                 grows by at most 200 KB (the kernel once kept each killed
@@ -379,8 +379,8 @@ KILL_HEAP_KILLS = 300  # per round
 # last one. Without the fix it is about 600 KB there; the most measured with
 # the fix is 113 KB (36 windows of three rounds, QEMU).
 KILL_HEAP_MAX_KB = 200
-# Before the rounds, one process waits with a time limit of 5 s again and
-# again, and each wait ends after 1 ms. Each leaves a wake time behind that
+# Before the rounds, one thread waits on a semaphore with a time limit of
+# 5 s again and again, and a second thread ends each wait after 1 ms. Each leaves a wake time behind that
 # has not passed yet; this once kept the kernel from dropping the entries of
 # killed sleepers for long after (#1129).
 KILL_HEAP_WAITS = 5000
@@ -391,13 +391,13 @@ KILL_HEAP_C = (
     "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
     "int sscanf(const char*,const char*,...);int printf(const char*,...);"
     "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
-    "int pipe(int*);long read(int,void*,unsigned long);long write(int,const void*,unsigned long);"
-    "struct P{int fd;short ev,re;};int poll(struct P*,unsigned long,int);"
-    "int lost,stuck,early;"
-    "void waits(int n){int s,p[2];char b=0;if(pipe(p))return;int k=fork();"
-    "if(k==0){for(int i=0;i<n;i++){usleep(1000);if(write(p[1],&b,1)!=1)break;}_exit(0);}"
-    "for(int i=0;i<n;i++){struct P f={p[0],1,0};if(poll(&f,1,5000)==1&&read(p[0],&b,1)==1)early++;}"
-    "waitpid(k,&s,0);}"
+    "int sem_init(void*,int,unsigned);int sem_post(void*);int sem_timedwait(void*,const long*);"
+    "int clock_gettime(int,long*);int pthread_create(void**,void*,void*(*)(void*),void*);int pthread_join(void*,void**);"
+    "int lost,stuck,early;long sem[16];"
+    "void*poster(void*a){for(long i=0;i<(long)a;i++){usleep(1000);sem_post(sem);}return 0;}"
+    "void waits(int n){void*t;sem_init(sem,0,0);if(pthread_create(&t,0,poster,(void*)(long)n))return;"
+    "for(int i=0;i<n;i++){long a[2];clock_gettime(0,a);a[0]+=5;if(sem_timedwait(sem,a)==0)early++;}"
+    "pthread_join(t,0);}"
     "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
     "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
     "void one(void){int s,p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);"
