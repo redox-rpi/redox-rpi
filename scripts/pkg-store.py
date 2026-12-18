@@ -223,20 +223,42 @@ def fetch_sources(config, entries):
     cookbook fetched it and cooked again). So run the cookbook's own fetch
     first: a no-op for a source that is in place, a clone or reset plus the
     patches otherwise. A binary package (source.pkgar) needs no source.
-    Returns the names whose package can be put back; a failed fetch leaves
-    the recipe to the cookbook.
+    Returns the names whose package can be put back.
+
+    The cookbook's fetch resets a source with `git reset --hard`, which
+    keeps the files our patches created, so the patches can fail ("The next
+    patch would create the file ..."). That left a reset, unpatched source,
+    and the cookbook then cooked it as it was (#1235). So after a failed
+    fetch the source and target/ are removed and the fetch runs once more on
+    a fresh clone; if that fails too, the recipe is left to the cookbook
+    without a source, which it clones and patches when it cooks.
     """
     need = []
+    paths = {}
     for name, path, entry in entries:
+        paths[name] = path
         with tarfile.open(entry) as tar:
             binary = any(m.name.lstrip("./") == "source.pkgar" for m in tar.getmembers())
         if not binary:
             need.append(name)
     ok = {name for name, _, _ in entries} - set(need)
+
+    def fetch(name):
+        return subprocess.run(["./target/release/repo", "fetch", f"--filesystem={config}",
+                               "--repo-binary", name], capture_output=True, text=True,
+                              env={**os.environ, "CI": "1"})
+
     for name in need:
-        out = subprocess.run(["./target/release/repo", "fetch", f"--filesystem={config}",
-                              "--repo-binary", name], capture_output=True, text=True,
-                             env={**os.environ, "CI": "1"})
+        out = fetch(name)
+        if out.returncode != 0:
+            recipe = paths[name]
+            source = os.path.join(recipe, "source")
+            if not os.path.islink(source):
+                print(f"pkg-store: fetch of {name} failed, its source is removed and fetched again",
+                      file=sys.stderr)
+                shutil.rmtree(source, ignore_errors=True)
+                shutil.rmtree(os.path.join(recipe, "target"), ignore_errors=True)
+                out = fetch(name)
         if out.returncode == 0:
             ok.add(name)
         else:

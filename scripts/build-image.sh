@@ -299,6 +299,7 @@ recipe_patch_name() {
 }
 
 dirty=0
+dirty_names=()
 drift_report="$(mktemp)"
 trap 'rm -f "$drift_report"' EXIT
 
@@ -331,6 +332,7 @@ check_drift() {
     if [ -n "$diff" ]; then
         echo "$label: source differs from its commit plus patches" >&2
         { echo "### $label ($src)"; echo "$diff"; } >> "$drift_report"
+        dirty_names+=("$src")
         dirty=1
     fi
 }
@@ -737,6 +739,19 @@ fi
 if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
     echo "Commit the changes (direct edits in a recipe source as a patch), or" >&2
     echo "pass --allow-dirty to build anyway and record them in the manifest." >&2
+    if [ "${#dirty_names[@]}" -gt 0 ]; then
+        # Nobody edited it by hand: a patch run that failed half-way (an
+        # interrupted cook, or a reset that kept files our patches created)
+        # left the source half-patched (#1235). Never reset or clean it in
+        # place; remove it, so the next build clones and patches it again.
+        echo "If nobody edited them by hand, a patch run that failed half-way left them (#1235):" >&2
+        for src in "${dirty_names[@]}"; do
+            case "$src" in
+                "$REDOX"/recipes/*) echo "  rm -rf ${src%/source}/source ${src%/source}/target" >&2 ;;
+            esac
+        done
+        echo "  then build again." >&2
+    fi
     exit 1
 fi
 
