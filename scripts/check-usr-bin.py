@@ -20,7 +20,7 @@ Usage:
 Default allowlist: c_rehash (needs perl, which the image does not ship).
 Needs: readelf (binutils), and for --image: FUSE + scripts/mount-image.sh.
 """
-import argparse, os, re, subprocess, sys, tempfile
+import argparse, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -103,20 +103,31 @@ def main():
     if args.root:
         rows = analyse(args.root)
     else:
-        mnt = tempfile.mkdtemp(prefix="usrbin-")
+        # mount-image.sh is a read-write (editing) FUSE mount and redoxfs
+        # rewrites the image on unmount, so never mount the original: work on
+        # a private copy and throw it away. This also leaves a read-only
+        # release image untouched (#1231; rc2/rc3 image-integrity note).
+        work = tempfile.mkdtemp(prefix="usrbin-")
+        copy = os.path.join(work, "image.img")
+        shutil.copyfile(args.image, copy)
+        mnt = os.path.join(work, "mnt")
+        os.mkdir(mnt)
         mount = os.path.join(HERE, "mount-image.sh")
-        cmd = [mount, args.image, mnt] + (["--part", args.part] if args.part else [])
+        cmd = [mount, copy, mnt] + (["--part", args.part] if args.part else [])
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             # a bare RedoxFS network-boot image has no partition table
-            r = subprocess.run([mount, args.image, mnt], capture_output=True, text=True)
+            r = subprocess.run([mount, copy, mnt], capture_output=True, text=True)
         if not os.path.isdir(os.path.join(mnt, "usr/bin")):
             sys.stderr.write("could not mount %s\n%s\n" % (args.image, r.stderr))
+            subprocess.run([mount, "--unmount", mnt], capture_output=True, text=True)
+            shutil.rmtree(work, ignore_errors=True)
             return 2
         try:
             rows = analyse(mnt)
         finally:
             subprocess.run([mount, "--unmount", mnt], capture_output=True, text=True)
+            shutil.rmtree(work, ignore_errors=True)
 
     works = [r for r in rows if r[2] == "ok"]
     fails = [r for r in rows if r[2] == "FAIL"]
