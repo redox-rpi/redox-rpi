@@ -80,6 +80,10 @@ MAKEVARS=(
     # host:gperf lands in the recipe's toolchain folder, next to build.
     GPERF="$(command -v gperf || echo "${COOKBOOK_BUILD}/../toolchain/usr/bin/gperf")"
     PREFIX=/usr
+    # The Makefile sets its own CFLAGS and LDFLAGS; ARCH_CFLAGS reaches the
+    # program and the Magic plugins, so the sysroot's headers come through it.
+    ARCH_CFLAGS="${CPPFLAGS}"
+    LDFLAGS="${LDFLAGS}"
     DESTDIR="${COOKBOOK_STAGE}"
     SDL_LIBS="${LIBS_SDL}"
     SDL_MIXER_LIB="${LIBS_MIXER}"
