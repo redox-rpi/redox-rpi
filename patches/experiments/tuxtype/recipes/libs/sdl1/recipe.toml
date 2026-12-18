@@ -1,0 +1,25 @@
+# Upstream's recipes/libs/sdl1 for Tux Typing (#920), pinned, with
+# orbital-fullscreen.patch: the Orbital video driver reports the display
+# size (SDL_GetVideoInfo's current_w and current_h were 0, so a program
+# that opens the full screen at the current size asked for 0x0 and got
+# "Invalid width or height"), and SDL_FULLSCREEN opens a window without
+# border at the top left corner, as Orbital has no full screen mode.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
+rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
+patches = ["orbital-fullscreen.patch"]
+
+[build]
+template = "configure"
+dependencies = [
+    "liborbital"
+]
+configure = [
+    "--disable-loadso",
+    "--disable-pulseaudio",
+    "--disable-video-x11",
+    "--enable-clock_gettime",
+    "--enable-pthread-sem",
+    "--enable-redoxaudio",
+    "--enable-video-orbital",
+]
