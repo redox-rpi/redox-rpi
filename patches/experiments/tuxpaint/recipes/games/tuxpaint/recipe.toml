@@ -95,6 +95,8 @@ MAKEVARS=(
     SVG_LIB=
     SDL_PANGO_LIB=
 )
+# trans/ is made by another rule; with -j msgfmt can come first.
+mkdir -p trans
 "${COOKBOOK_MAKE}" -j"${COOKBOOK_MAKE_JOBS}" "${MAKEVARS[@]}" tuxpaint translations magic-plugins
 "${COOKBOOK_MAKE}" "${MAKEVARS[@]}" install-bin install-data install-magic-plugins \
     install-gettext install-im install-default-config install-icon \
