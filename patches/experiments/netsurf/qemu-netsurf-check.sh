@@ -5,6 +5,9 @@
 # 2. starts a second netsurf-fb with an https page and takes a screenshot
 #    (images/netsurf.ppm.2);
 # 3. prints both logs and checks that NetSurf still runs and did not panic.
+# The window is 600x400: QEMU's display is 640x480, and a NetSurf window
+# larger than the display crashes SDL 1.2's Orbital driver (it draws past
+# the smaller window Orbital gives it). NetSurf's default is 800x600.
 # Build with the desktop experiments (../desktop/README.md) and netsurf.
 # Usage: qemu-netsurf-check.sh [image] [https URL]
 set -uo pipefail
@@ -38,9 +41,9 @@ shot() {
     --run "echo '<html><head><title>Local test</title></head><body><h1>NetSurf local page</h1><p>Hallo <b>Redox</b> on the Pi.</p><ul><li>one</li><li>two</li></ul></body></html>' > /tmp/ns-test.html" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
-    --run "netsurf-fb file:///tmp/ns-test.html &> /tmp/ns-local.log &" \
+    --run "netsurf-fb -w 600 -h 400 file:///tmp/ns-test.html &> /tmp/ns-local.log &" \
     --run "sleep 90; echo SHOT-LOCAL; sleep 10" \
-    --run "netsurf-fb $url &> /tmp/ns-https.log &" \
+    --run "netsurf-fb -w 600 -h 400 $url &> /tmp/ns-https.log &" \
     --run "sleep 180; echo SHOT-HTTPS; sleep 10" \
     --run "echo LOCAL-LOG; cat /tmp/ns-local.log | tail -30" \
     --run "echo HTTPS-LOG; cat /tmp/ns-https.log | tail -40" \
@@ -58,6 +61,11 @@ if grep -qa "RELIBC PANIC" <<< "$out"; then
 else
     echo "PASS: no relibc panic"
 fi
-check "netsurf-fb still runs" "/usr/bin/netsurf-fb"
+if grep -qa "EXCEPTION RAISED.*netsurf-fb" <<< "$out"; then
+    echo "FAIL: netsurf-fb did not crash"; failed=1
+else
+    echo "PASS: netsurf-fb did not crash"
+fi
+check "netsurf-fb still runs" "^ *[0-9]+ .*netsurf-fb"
 ls -la "$ROOT"/images/netsurf.ppm* 2>/dev/null
 exit $failed
