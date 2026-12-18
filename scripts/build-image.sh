@@ -1047,14 +1047,6 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
         grep -v '^[[:space:]]*#' "$file" | grep -q '^DYNAMIC_INIT$\|^template = "cargo"' && continue
         rm -rf "recipes/other/$(basename "$(dirname "$file")")/target"
     done
-    # make builds the sysroot with `repo clean-target relibc` and `repo cook
-    # relibc`: the cookbook then resets relibc's source with `git reset
-    # --hard`, which keeps the files our patches created, and the patches
-    # fail ("The next patch would create the file ...", #1235). Remove its
-    # source and target here, so cook clones it again, and keep the package
-    # store from fetching and patching it first.
-    rm -rf recipes/core/relibc/source recipes/core/relibc/target
-    store_skip=(--skip relibc)
     # static_clean removed their target/: remove the sources we patch, as
     # above, or cook trips over the files our patches created.
     for name in kernel "${recipes[@]}"; do
@@ -1063,6 +1055,17 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
     while read -r rel; do
         [ -n "$rel" ] && { reset_source "recipes/$rel" || true; }
     done < "$extra_list"
+fi
+# make builds the sysroot when it is missing (just removed above, or left
+# out by a build that stopped) with `repo clean-target relibc` and `repo
+# cook relibc`: the cookbook then resets relibc's source with `git reset
+# --hard`, which keeps the files our patches created, and the patches fail
+# ("The next patch would create the file ...", #1235). Remove its source
+# and target first, so cook clones it again, and keep the package store
+# from fetching and patching it before make does.
+if [ ! -d "$sysroot" ]; then
+    rm -rf recipes/core/relibc/source recipes/core/relibc/target
+    store_skip=(--skip relibc)
 fi
 mkdir -p "$(dirname "$sysroot_stamp")"
 echo "$sysroot_relibc" > "$sysroot_stamp"
