@@ -62,7 +62,10 @@ diffutils = {}
 uutils-grep = {}
 # bash and sed for shell scripts: the bash package brings /usr/bin/sh, so
 # `#!/bin/sh` scripts such as wcurl run (#1231). With ncursesw, readline and
-# terminfo, about 13 MB. Ion stays the login shell.
+# terminfo, about 9.5 MB in the image. Ion stays the login shell.
+# ncursesw also has clear and reset, and sed has usr/lib/charset.alias; the
+# installer keeps those of coreutils and diffutils, which came first.
+# config/console-prune.txt leaves bash and sed out of the console image.
 bash = {}
 sed = {}
 # curl comes from config/raspi3bp-http-client.toml, which
