@@ -907,7 +907,7 @@ def check_cp_times(sh, check):
         rc = next((l.split("RC=", 1)[1].strip() for l in
                    sh.run(f"cp {mode} /tmp/regr-cpt/src /tmp/regr-cpt/{name} ^> /tmp/regr-cpt/err; echo RC=$?", 60)
                    if "RC=" in l), "?")
-        err = " ".join(l.strip() for l in sh.run(f"cat /tmp/regr-cpt/err") if l.strip())
+        err = " ".join(l.strip() for l in sh.run("cat /tmp/regr-cpt/err") if l.strip())
         exists = has(sh, f"/tmp/regr-cpt/{name}")
         m = mtime(name) if exists else None
         if exists and m == src and rc == "0":
