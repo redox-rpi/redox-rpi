@@ -82,7 +82,8 @@ MAKEVARS=(
     PREFIX=/usr
     # The Makefile sets its own CFLAGS and LDFLAGS; ARCH_CFLAGS reaches the
     # program and the Magic plugins, so the sysroot's headers come through it.
-    ARCH_CFLAGS="${CPPFLAGS}"
+    # TRUE and FALSE usually come with SDL_Pango, which is left out.
+    ARCH_CFLAGS="${CPPFLAGS} -DTRUE=1 -DFALSE=0"
     LDFLAGS="${LDFLAGS}"
     DESTDIR="${COOKBOOK_STAGE}"
     SDL_LIBS="${LIBS_SDL}"
