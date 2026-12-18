@@ -45,9 +45,9 @@ shot() {
     --run "echo '<html><head><title>Local test</title></head><body><h1>NetSurf local page</h1><p>Hallo <b>Redox</b> on the Pi.</p><ul><li>one</li><li>two</li></ul></body></html>' > /tmp/ns-test.html" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
-    --run "ion -c 'netsurf-fb -w 600 -h 400 /tmp/ns-test.html &> /tmp/ns-local.log; echo EXIT \$? >> /tmp/ns-local.log' &" \
+    --run "ion -c 'netsurf-fb /tmp/ns-test.html &> /tmp/ns-local.log; echo EXIT \$? >> /tmp/ns-local.log' &" \
     --run "sleep 90; echo SHOT-LOCAL; sleep 10" \
-    --run "netsurf-fb -w 600 -h 400 $url &> /tmp/ns-https.log &" \
+    --run "netsurf-fb $url &> /tmp/ns-https.log &" \
     --run "sleep 180; echo SHOT-HTTPS; sleep 10" \
     --run "ion -c 'netsurf-fb -w 400 -h 300 /tmp/ns-test.html &> /tmp/ns-local2.log; echo EXIT \$? >> /tmp/ns-local2.log' &" \
     --run "sleep 60; echo SHOT-LOCAL2; sleep 10" \
