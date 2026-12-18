@@ -276,7 +276,7 @@ def restore(args):
         key = keys.key(name)
         path = keys.paths.get(name)
         entry = os.path.join(args.store, name, f"{key}.tar")
-        if key is None or path is None:
+        if key is None or path is None or name in args.skip:
             cook.append(name)
             continue
         tdir = target_dir(path)
@@ -413,6 +413,8 @@ def main():
     r.add_argument("--store", required=True)
     r.add_argument("--config", required=True)
     r.add_argument("--log", required=True)
+    r.add_argument("--skip", action="append", default=[],
+                   help="leave this recipe to the cookbook (repeatable)")
     e = sub.add_parser("export")
     e.add_argument("--store", required=True)
     e.add_argument("--config", required=True)

@@ -1031,6 +1031,7 @@ make_vars=(
 sysroot="prefix/aarch64-unknown-redox/sysroot"
 sysroot_stamp="prefix/aarch64-unknown-redox/.redox-rpi-sysroot-relibc"
 sysroot_relibc="$(pin relibc) $(cat recipes/core/relibc/.redox-rpi-patches)"
+store_skip=()
 if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_relibc" ]; then
     echo "relibc differs from the prefix sysroot's: rebuilding the sysroot and static recipes" >&2
     CI="${CI:-1}" make static_clean "${make_vars[@]}"
@@ -1050,8 +1051,10 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
     # relibc`: the cookbook then resets relibc's source with `git reset
     # --hard`, which keeps the files our patches created, and the patches
     # fail ("The next patch would create the file ...", #1235). Remove its
-    # source and target here, so cook clones it again.
+    # source and target here, so cook clones it again, and keep the package
+    # store from fetching and patching it first.
     rm -rf recipes/core/relibc/source recipes/core/relibc/target
+    store_skip=(--skip relibc)
     # static_clean removed their target/: remove the sources we patch, as
     # above, or cook trips over the files our patches created.
     for name in kernel "${recipes[@]}"; do
@@ -1210,7 +1213,8 @@ fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
-    python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log"
+    python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
+        "${store_skip[@]}"
 fi
 if [ "${1:-all}" = all ]; then
     make "$repo_tag" "${make_vars[@]}"
