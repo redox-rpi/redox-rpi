@@ -35,16 +35,21 @@ shot() {
     shot "screendump $ROOT/images/netsurf.ppm"
     wait_for SHOT-HTTPS
     shot "screendump $ROOT/images/netsurf.ppm.2"
+    wait_for SHOT-LOCAL2
+    shot "screendump $ROOT/images/netsurf.ppm.3"
 ) &
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 1200 --monitor "$mon" --usb-net \
     --run "sleep 30" \
     --run "echo '<html><head><title>Local test</title></head><body><h1>NetSurf local page</h1><p>Hallo <b>Redox</b> on the Pi.</p><ul><li>one</li><li>two</li></ul></body></html>' > /tmp/ns-test.html" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
-    --run "netsurf-fb -w 600 -h 400 file:///tmp/ns-test.html &> /tmp/ns-local.log &" \
+    --run "ion -c 'netsurf-fb -w 600 -h 400 file:///tmp/ns-test.html &> /tmp/ns-local.log; echo EXIT \$? >> /tmp/ns-local.log' &" \
     --run "sleep 90; echo SHOT-LOCAL; sleep 10" \
     --run "netsurf-fb -w 600 -h 400 $url &> /tmp/ns-https.log &" \
     --run "sleep 180; echo SHOT-HTTPS; sleep 10" \
+    --run "ion -c 'netsurf-fb -w 400 -h 300 file:///tmp/ns-test.html &> /tmp/ns-local2.log; echo EXIT \$? >> /tmp/ns-local2.log' &" \
+    --run "sleep 60; echo SHOT-LOCAL2; sleep 10" \
+    --run "echo LOCAL2-LOG; cat /tmp/ns-local2.log | tail -30" \
     --run "echo LOCAL-LOG; cat /tmp/ns-local.log | tail -30" \
     --run "echo HTTPS-LOG; cat /tmp/ns-https.log | tail -40" \
     --run "ps | grep netsurf" \
