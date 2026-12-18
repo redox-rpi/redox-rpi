@@ -1,0 +1,105 @@
+diff --git a/src/convert_utf.c b/src/convert_utf.c
+index 7cca33b..f6b1ac1 100644
+--- a/src/convert_utf.c
++++ b/src/convert_utf.c
+@@ -36,6 +36,95 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ 
+ /* GNU iconv()-based implementation:   */
+ 
++#ifdef __redox__
++/* On Redox, GNU libiconv cannot convert to or from "wchar_t": the result
++   stayed empty, so keyboard.lst gave no keys and every lesson character
++   was missing (Pi test 829). wchar_t is UCS-4 there, so decode and encode
++   UTF-8 directly. */
++static size_t utf8_decode(wchar_t* out, size_t out_len, const char* in)
++{
++  const unsigned char* s = (const unsigned char*)in;
++  size_t n = 0;
++
++  while (*s && n + 1 < out_len)
++  {
++    unsigned long c = *s++;
++    int more = 0;
++
++    if (c >= 0xF0 && c < 0xF8) { c &= 0x07; more = 3; }
++    else if (c >= 0xE0) { c &= 0x0F; more = 2; }
++    else if (c >= 0xC0) { c &= 0x1F; more = 1; }
++    else if (c >= 0x80) { continue; } /* stray continuation byte */
++
++    while (more > 0 && (*s & 0xC0) == 0x80)
++    {
++      c = (c << 6) | (*s++ & 0x3F);
++      more--;
++    }
++    if (more == 0)
++      out[n++] = (wchar_t)c;
++  }
++  out[n] = 0;
++  return n;
++}
++
++static size_t utf8_encode(char* out, size_t out_len, const wchar_t* in)
++{
++  size_t n = 0;
++
++  for (; *in; in++)
++  {
++    unsigned long c = (unsigned long)*in;
++    int len = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
++
++    if (n + len + 1 > out_len)
++      break;
++    if (len == 1)
++      out[n++] = (char)c;
++    else
++    {
++      static const unsigned char lead[] = {0, 0, 0xC0, 0xE0, 0xF0};
++      int i;
++      out[n] = (char)(lead[len] | (c >> (6 * (len - 1))));
++      for (i = 1; i < len; i++)
++        out[n + i] = (char)(0x80 | ((c >> (6 * (len - 1 - i))) & 0x3F));
++      n += len;
++    }
++  }
++  out[n] = 0;
++  return n;
++}
++
++int ConvertFromUTF8(wchar_t* wide_word, const char* UTF8_word, int max_length)
++{
++  wchar_t temp_wchar[UTF_BUF_LENGTH];
++
++  if (max_length > UTF_BUF_LENGTH)
++  {
++    fprintf(stderr, "ConvertFromUTF8() - error - requested string length %d exceeds buffer length %d\n",
++            max_length, UTF_BUF_LENGTH);
++    return 0;
++  }
++  utf8_decode(temp_wchar, UTF_BUF_LENGTH, UTF8_word);
++  wcsncpy(wide_word, temp_wchar, max_length);
++  return wcslen(wide_word);
++}
++
++int ConvertToUTF8(const wchar_t* wide_word, char* UTF8_word, int max_length)
++{
++  char temp_UTF8[UTF_BUF_LENGTH];
++
++  if (max_length > UTF_BUF_LENGTH)
++  {
++    fprintf(stderr, "ConvertToUTF8() - error - requested string length %d exceeds buffer length %d\n",
++            max_length, UTF_BUF_LENGTH);
++    return 0;
++  }
++  utf8_encode(temp_UTF8, UTF_BUF_LENGTH, wide_word);
++  strncpy(UTF8_word, temp_UTF8, max_length);
++  return strlen(UTF8_word);
++}
++#else
+ int ConvertFromUTF8(wchar_t* wide_word, const char* UTF8_word, int max_length)
+ {
+   wchar_t temp_wchar[UTF_BUF_LENGTH];
+@@ -123,3 +212,4 @@ int ConvertToUTF8(const wchar_t* wide_word, char* UTF8_word, int max_length)
+ 
+   return strlen(UTF8_word);
+ }
++#endif

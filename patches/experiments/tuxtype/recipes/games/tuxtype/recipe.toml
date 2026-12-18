@@ -10,7 +10,11 @@ shallow_clone = true
 # window and the full screen size, both point to it, and leaving the
 # lesson menu freed it twice: a crash in QEMU, with the same call chain
 # as the crash in Pi test 829.
-patches = ["free-bkgd-once.patch"]
+# convert-utf8-direct.patch (Pi test 829): GNU libiconv on Redox gave
+# nothing for "wchar_t", so keyboard.lst loaded no keys, the on-screen
+# keyboard stayed blank and lesson characters were not found. On Redox
+# tuxtype now decodes and encodes UTF-8 itself (wchar_t is UCS-4).
+patches = ["free-bkgd-once.patch", "convert-utf8-direct.patch"]
 script = """
 DYNAMIC_INIT
 # $(LTLIBINTL) is libtool syntax (-R for the run path), but tuxtype links
