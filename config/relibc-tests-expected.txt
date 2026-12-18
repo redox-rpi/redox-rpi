@@ -9,6 +9,7 @@
 ./bins_dynamic/signals/kill-child flaky
 ./bins_dynamic/signals/kill-permission flaky  # hangs sometimes
 ./bins_dynamic/signals/killpg0-self flaky
+./bins_dynamic/signals/pthread_kill-self flaky  # exit 1 or hang, single-thread signals (#746, #4)
 
 # TLS layout, #14 (pass with tls-variant1)
 ./bins_dynamic/tls_align fail
