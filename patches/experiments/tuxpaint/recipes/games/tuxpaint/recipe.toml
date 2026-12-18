@@ -101,4 +101,32 @@ mkdir -p trans
 "${COOKBOOK_MAKE}" "${MAKEVARS[@]}" install-bin install-data install-magic-plugins \
     install-gettext install-im install-default-config install-icon \
     install-example-stamps install-example-starters install-example-templates
+# Settings for everyone (/etc/tuxpaint/tuxpaint.conf, which ~/.tuxpaintrc
+# overrides): the whole screen at its own size, and no print button.
+cat >> "${COOKBOOK_STAGE}/etc/tuxpaint/tuxpaint.conf" <<'CONF'
+
+# Redox (#1228): full screen at the display's size, no printing.
+fullscreen=yes
+native=yes
+noprint=yes
+CONF
+# The package brings its launcher entry and starts in German, as
+# tuxtype-de does for Tux Typing.
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/73_tuxpaint" <<'APP'
+name=Tux Paint
+binary=/usr/bin/tuxpaint-de
+icon=/usr/share/pixmaps/tuxpaint.png
+description=Drawing program for children
+APP
+cat > "${COOKBOOK_STAGE}/usr/bin/tuxpaint-de" <<'WRAP'
+#!/usr/bin/ion
+# Tux Paint in German; arguments go through (none from the launcher).
+if test $len(@args) -gt 1
+    tuxpaint --lang deutsch @args[1..]
+else
+    tuxpaint --lang deutsch
+end
+WRAP
+chmod 755 "${COOKBOOK_STAGE}/usr/bin/tuxpaint-de"
 """
