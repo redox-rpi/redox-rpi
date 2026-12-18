@@ -14,27 +14,36 @@
 Redox is developed and tested on x86_64 Linux, and its prebuilt cross
 toolchains target that host. Use it for full image builds.
 
-## Add files to a card image
+## Look into or add files to a card image
 
-To add or change files in a card image without building it again, mount
-its RedoxFS, as `make mount` does in the upstream Redox build:
+To look into a card image, or to add or change files without building it
+again, mount its RedoxFS, as `make mount` does in the upstream Redox build:
 
 ```sh
-scripts/mount-image.sh build/sdcard-direct.img   # mounts on build/mount
+scripts/mount-image.sh build/sdcard-direct.img           # read-only, on build/mount
+scripts/mount-image.sh --unmount
+
+scripts/mount-image.sh build/sdcard-direct.img --write   # changes go into the image
 cp my-program build/mount/usr/bin/
-scripts/mount-image.sh --unmount                 # before writing the card
+scripts/mount-image.sh --unmount                         # before writing the card
 ```
 
+Without `--write` the script mounts a temporary copy of the partition, so
+the image stays byte for byte the same; changes in such a mount are
+dropped at `--unmount` (#1239). `redoxfs` writes to whatever it mounts,
+even when nothing is changed, so a read-write mount of a release image
+breaks its `SHA256SUMS`.
+
 `make mount` and `make unmount` in the top folder do the same
-(`IMAGE=`, `PART=`, `MOUNT_DIR=`). With no image the script takes the
+(`IMAGE=`, `PART=`, `MOUNT_DIR=`, `WRITE=1` for `--write`). With no image the script takes the
 most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
 It mounts the first RedoxFS partition: the root filesystem of a
 `--card-root` or `--local` card and of `harddrive.img`, the data partition
 of a network-boot or `--direct` card. `--part 3` mounts the data partition
 of a `--card-root` card.
 
-- Unmount before the image is written to a card or used again:
-  `--unmount` waits until `redoxfs` has written everything.
+- After `--write`, unmount before the image is written to a card or used
+  again: `--unmount` waits until `redoxfs` has written everything.
 - New files belong to root (uid 0). For the Redox user, `chown 1000:1000`.
 - It needs the `redoxfs` of the fstools, built by an image build in the
   same clone (else set `REDOXFS`), and FUSE.

@@ -1,0 +1,62 @@
+From 1258d8032610ac7020515ed3d993969350f1f7f3 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 18 Dec 2026 06:40:18 +0000
+Subject: [PATCH] netstack: send IP packets of at most 1400 bytes (redox-rpi
+ #1030)
+
+Over some Wi-Fi networks frames larger than about 1470 bytes are lost
+without an error. A TCP connection then hangs as soon as it sends a full
+segment, such as the first message of a TLS handshake. Smaller segments
+pass everywhere. Received packets are not limited.
+---
+ netstack/src/router/mod.rs | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
+index 6b1b9e78..38efc6c4 100644
+--- a/netstack/src/router/mod.rs
++++ b/netstack/src/router/mod.rs
+@@ -89,6 +89,15 @@ impl Router {
+ 
+     pub const MTU: usize = 1486;
+ 
++    /// The largest IP packet netstack sends, and so the TCP segment size it
++    /// offers (40 bytes less). Some networks pass less than 1500 bytes and
++    /// do not say so: over the lab Wi-Fi, frames up to 1470 bytes left the
++    /// Pi and larger ones were lost without a trace, so a download stopped
++    /// in the TLS handshake (redox-rpi #1030, Tests 1101 to 1109). 1400 is
++    /// what many large sites use for the same reason. Received packets may
++    /// still be up to MTU.
++    pub const SEND_MTU: usize = 1400;
++
+     pub fn can_recv(&self) -> bool {
+         let mut can_recv = false;
+         for dev in self.devices.borrow().iter() {
+@@ -302,7 +311,7 @@ impl Device for Router {
+     fn capabilities(&self) -> smoltcp::phy::DeviceCapabilities {
+         let mut caps = DeviceCapabilities::default();
+         caps.medium = Medium::Ip;
+-        caps.max_transmission_unit = Router::MTU;
++        caps.max_transmission_unit = Router::SEND_MTU;
+         caps.max_burst_size = Some(Smolnetd::SOCKET_BUFFER_SIZE);
+         caps
+     }
+@@ -346,6 +355,15 @@ impl<'a> smoltcp::phy::RxToken for RxToken<'a> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn tcp_segments_fit_into_1400_byte_packets() {
++        let devices = Rc::new(RefCell::new(DeviceList::default()));
++        let routes = Rc::new(RefCell::new(RouteTable::default()));
++        let router = Router::new(devices, routes);
++        assert_eq!(router.capabilities().max_transmission_unit, 1400);
++        assert!(Router::SEND_MTU <= Router::MTU);
++    }
++
+     #[test]
+     fn no_route_once_a_minute() {
+         let mut n = NoRoute::default();
+-- 
+2.53.0
+
