@@ -1,0 +1,38 @@
+diff --git a/src/alphabet.c b/src/alphabet.c
+index 18fc7ad..868bcf1 100644
+--- a/src/alphabet.c
++++ b/src/alphabet.c
+@@ -146,11 +146,13 @@ int LoadKeyboard(void)
+     do
+     {
+       int fscanf_result = fscanf( f, "%[^\n]\n", str);
++      if (k < 3) fprintf(stderr, "DBG line [%s] r=%d\n", str, fscanf_result);
+       
+       if (fscanf_result == EOF)
+         break;
+       /* Convert to wcs from UTF-8, if needed; */
+       ConvertFromUTF8(wide_str, str, 255);
++      if (k < 3) fprintf(stderr, "DBG wide %x %x %x len %d wcstol %ld\n", (unsigned)wide_str[0], (unsigned)wide_str[1], (unsigned)wide_str[2], (int)wcslen(wide_str), wcstol(&wide_str[0], NULL, 0));
+ 
+       /* Line must have 3 chars (if more, rest are ignored) */
+       /* Format is: FINGER|Char  e.g   "3|d"                */
+@@ -221,6 +223,7 @@ int LoadKeyboard(void)
+     } while (!feof(f));
+ 
+     fclose(f);
++    fprintf(stderr, "DBG LoadKeyboard %s: %d keys, first %x %x %x\n", fn, k, (unsigned)keyboard_list[0].unicode_value, (unsigned)keyboard_list[1].unicode_value, (unsigned)keyboard_list[2].unicode_value);
+     LOG("Leaving LoadKeyboard()\n");
+     return 1;
+   }
+diff --git a/src/practice.c b/src/practice.c
+index 49c825f..9efd68d 100644
+--- a/src/practice.c
++++ b/src/practice.c
+@@ -1674,6 +1674,7 @@ void set_hand(int cursor,int cur_phrase)
+     {
+ 			
+ 			int key = GetIndex(phrases[cur_phrase][cursor]);
++			fprintf(stderr, "DBG set_hand char %x key %d\n", (unsigned)phrases[cur_phrase][cursor], key);
+ 			int fing = GetFinger(key);
+ 			int shift = GetShift(key);
+ 			keypress1 = GetKeypress1(key);
