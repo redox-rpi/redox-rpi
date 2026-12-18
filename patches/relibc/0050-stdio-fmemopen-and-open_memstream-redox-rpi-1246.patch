@@ -1,0 +1,642 @@
+From b7463fc3f7b5cfb7cdff2e0c2c823e07d5319dd2 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:08:41 +0000
+Subject: [PATCH] stdio: fmemopen and open_memstream (redox-rpi #1246)
+
+Both POSIX 2008 functions were missing; Tux Paint fell back to a
+temporary file for its PNG text chunks (redox-rpi #1228).
+
+A FILE gets an optional memory backend (stdio/memstream.rs). When it is
+set, the stream's reads, writes, fseek and ftell use the buffer instead
+of the file descriptor, which is -1 and is not closed. Writes go straight
+into the buffer.
+
+- fmemopen(buf, size, mode): modes r, w, a with +. The data ends at size
+  (r), 0 (w) or the first null byte (a); a null byte follows written data
+  while there is room; writing past size fails with ENOSPC; seeks stay
+  within 0..size. With buf NULL the stream owns a zeroed buffer that
+  fclose() frees.
+- open_memstream(bufp, sizep): write-only, grows with realloc, keeps a
+  null byte after the data, fills a seek past the end with null bytes.
+  *bufp and *sizep (the smaller of position and length) follow every
+  write and seek, so they are current after fflush() and fclose(); the
+  caller frees the buffer.
+
+Tests: tests/stdio/fmemopen and tests/stdio/open_memstream; both also
+pass with glibc.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/stdio/default.rs   |   2 +
+ src/header/stdio/helpers.rs   |   1 +
+ src/header/stdio/memstream.rs | 264 ++++++++++++++++++++++++++++++++++
+ src/header/stdio/mod.rs       |  63 +++++++-
+ tests/Makefile.tests.mk       |   2 +
+ tests/stdio/fmemopen.c        |  85 +++++++++++
+ tests/stdio/open_memstream.c  |  57 ++++++++
+ 7 files changed, 468 insertions(+), 6 deletions(-)
+ create mode 100644 src/header/stdio/memstream.rs
+ create mode 100644 tests/stdio/fmemopen.c
+ create mode 100644 tests/stdio/open_memstream.c
+
+diff --git a/src/header/stdio/default.rs b/src/header/stdio/default.rs
+index ea3b18c5..07fc99a8 100644
+--- a/src/header/stdio/default.rs
++++ b/src/header/stdio/default.rs
+@@ -31,6 +31,8 @@ impl GlobalFile {
+             pid: None,
+ 
+             orientation: 0,
++
++            mem: None,
+         }))
+     }
+     pub const fn get(&self) -> *mut FILE {
+diff --git a/src/header/stdio/helpers.rs b/src/header/stdio/helpers.rs
+index fd6ffdcf..47287ab1 100644
+--- a/src/header/stdio/helpers.rs
++++ b/src/header/stdio/helpers.rs
+@@ -96,5 +96,6 @@ pub fn _fdopen(fd: c_int, mode: CStr) -> Result<Box<FILE>, Errno> {
+         writer: super::FileInnerWriter::Buf(writer),
+         pid: None,
+         orientation: 0,
++        mem: None,
+     }))
+ }
+diff --git a/src/header/stdio/memstream.rs b/src/header/stdio/memstream.rs
+new file mode 100644
+index 00000000..e8e3da09
+--- /dev/null
++++ b/src/header/stdio/memstream.rs
+@@ -0,0 +1,264 @@
++//! Streams on a memory buffer: fmemopen() and open_memstream() (redox-rpi
++//! #1246). A FILE with `mem` set reads and writes this buffer instead of a
++//! file descriptor; its descriptor is -1 and is never closed.
++
++use alloc::{boxed::Box, vec, vec::Vec};
++use core::{cmp, ptr};
++
++use crate::{
++    c_str::CStr,
++    fs::File,
++    header::{
++        errno::{EBADF, EINVAL, ENOMEM, ENOSPC},
++        pthread, stdlib,
++    },
++    io,
++    platform::{
++        self,
++        types::{c_char, c_int, c_void, off_t, size_t},
++    },
++};
++
++use super::{Buffer, F_NORD, F_NOWR, FILE, FileInnerWriter, SEEK_CUR, SEEK_END, SEEK_SET};
++
++enum Kind {
++    /// fmemopen(): a buffer of fixed size; `owned` if fmemopen allocated it.
++    Fixed {
++        buf: *mut u8,
++        size: usize,
++        _owned: Option<Box<[u8]>>,
++    },
++    /// open_memstream(): grows with realloc; the caller frees it.
++    Dynamic {
++        bufp: *mut *mut c_char,
++        sizep: *mut size_t,
++        buf: *mut u8,
++        cap: usize,
++    },
++}
++
++pub(crate) struct MemFile {
++    kind: Kind,
++    pos: usize,
++    /// End of the data: reads stop here, SEEK_END counts from here.
++    end: usize,
++    readable: bool,
++    writable: bool,
++    append: bool,
++}
++
++fn fail(code: c_int) -> io::Error {
++    platform::ERRNO.set(code);
++    io::Error::from_raw_os_error(code)
++}
++
++impl MemFile {
++    fn buf(&self) -> *mut u8 {
++        match self.kind {
++            Kind::Fixed { buf, .. } | Kind::Dynamic { buf, .. } => buf,
++        }
++    }
++
++    /// open_memstream: *bufp and *sizep follow every write and seek, so they
++    /// are current after fflush() and fclose().
++    fn publish(&self) {
++        if let Kind::Dynamic {
++            bufp, sizep, buf, ..
++        } = self.kind
++        {
++            unsafe {
++                *bufp = buf.cast();
++                *sizep = cmp::min(self.pos, self.end);
++            }
++        }
++    }
++
++    pub(crate) fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
++        if !self.readable {
++            return Err(fail(EBADF));
++        }
++        if self.pos >= self.end {
++            return Ok(0);
++        }
++        let n = cmp::min(out.len(), self.end - self.pos);
++        unsafe { ptr::copy_nonoverlapping(self.buf().add(self.pos), out.as_mut_ptr(), n) };
++        self.pos += n;
++        Ok(n)
++    }
++
++    pub(crate) fn write(&mut self, data: &[u8]) -> io::Result<usize> {
++        if !self.writable {
++            return Err(fail(EBADF));
++        }
++        if self.append {
++            self.pos = self.end;
++        }
++        match &mut self.kind {
++            Kind::Fixed { buf, size, .. } => {
++                let n = cmp::min(data.len(), size.saturating_sub(self.pos));
++                if n == 0 && !data.is_empty() {
++                    return Err(fail(ENOSPC));
++                }
++                unsafe { ptr::copy_nonoverlapping(data.as_ptr(), buf.add(self.pos), n) };
++                self.pos += n;
++                if self.pos > self.end {
++                    self.end = self.pos;
++                    // A null byte after the data if there is room, as glibc.
++                    if self.end < *size {
++                        unsafe { *buf.add(self.end) = 0 };
++                    }
++                }
++                Ok(n)
++            }
++            Kind::Dynamic { buf, cap, .. } => {
++                let Some(need) = self.pos.checked_add(data.len()).and_then(|n| n.checked_add(1))
++                else {
++                    return Err(fail(ENOMEM));
++                };
++                if need > *cap {
++                    let new_cap = cmp::max(need, cap.saturating_mul(2));
++                    let new_buf = unsafe { stdlib::realloc((*buf).cast(), new_cap) }.cast::<u8>();
++                    if new_buf.is_null() {
++                        return Err(fail(ENOMEM));
++                    }
++                    *buf = new_buf;
++                    *cap = new_cap;
++                }
++                // A seek past the end leaves a gap of null bytes.
++                if self.pos > self.end {
++                    unsafe { ptr::write_bytes(buf.add(self.end), 0, self.pos - self.end) };
++                }
++                unsafe { ptr::copy_nonoverlapping(data.as_ptr(), buf.add(self.pos), data.len()) };
++                self.pos += data.len();
++                if self.pos > self.end {
++                    self.end = self.pos;
++                }
++                unsafe { *buf.add(self.end) = 0 };
++                self.publish();
++                Ok(data.len())
++            }
++        }
++    }
++
++    pub(crate) fn tell(&self) -> off_t {
++        self.pos as off_t
++    }
++
++    /// The new position, or an errno value.
++    pub(crate) fn seek(&mut self, off: off_t, whence: c_int) -> Result<off_t, c_int> {
++        let base = match whence {
++            SEEK_SET => 0,
++            SEEK_CUR => self.pos,
++            SEEK_END => self.end,
++            _ => return Err(EINVAL),
++        };
++        let new = (base as i128) + i128::from(off);
++        let limit = match self.kind {
++            Kind::Fixed { size, .. } => size as i128,
++            Kind::Dynamic { .. } => isize::MAX as i128,
++        };
++        if new < 0 || new > limit {
++            return Err(EINVAL);
++        }
++        self.pos = new as usize;
++        self.publish();
++        Ok(new as off_t)
++    }
++}
++
++impl FILE {
++    fn new_mem(mem: MemFile) -> *mut FILE {
++        const MUTEX_ATTR: pthread::RlctMutexAttr = pthread::RlctMutexAttr {
++            ty: pthread::PTHREAD_MUTEX_RECURSIVE,
++            ..pthread::RlctMutexAttr::default_const()
++        };
++        let mut flags = 0;
++        if !mem.readable {
++            flags |= F_NORD;
++        }
++        if !mem.writable {
++            flags |= F_NOWR;
++        }
++        Box::into_raw(Box::new(FILE {
++            lock: pthread::RlctMutex::new(&MUTEX_ATTR).unwrap(),
++            file: File {
++                fd: -1,
++                reference: true,
++            },
++            flags,
++            read_buf: Buffer::Owned(None),
++            read_pos: 0,
++            read_size: 0,
++            unget: Vec::new(),
++            writer: FileInnerWriter::Unbuffered(File {
++                fd: -1,
++                reference: true,
++            }),
++            pid: None,
++            orientation: 0,
++            mem: Some(Box::new(mem)),
++        }))
++    }
++}
++
++pub(crate) unsafe fn fmemopen(buf: *mut c_void, size: size_t, mode: CStr) -> *mut FILE {
++    let first = mode.first();
++    if size == 0 || !(first == b'r' || first == b'w' || first == b'a') {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    }
++    let plus = mode.contains(b'+');
++    let (buf, owned) = if buf.is_null() {
++        let mut owned = vec![0u8; size].into_boxed_slice();
++        (owned.as_mut_ptr(), Some(owned))
++    } else {
++        (buf.cast::<u8>(), None)
++    };
++    let end = match first {
++        b'r' => size,
++        b'w' => {
++            unsafe { *buf = 0 };
++            0
++        }
++        _ => (0..size).find(|&i| unsafe { *buf.add(i) } == 0).unwrap_or(size),
++    };
++    FILE::new_mem(MemFile {
++        kind: Kind::Fixed {
++            buf,
++            size,
++            _owned: owned,
++        },
++        pos: if first == b'a' { end } else { 0 },
++        end,
++        readable: first == b'r' || plus,
++        writable: first != b'r' || plus,
++        append: first == b'a',
++    })
++}
++
++pub(crate) unsafe fn open_memstream(bufp: *mut *mut c_char, sizep: *mut size_t) -> *mut FILE {
++    if bufp.is_null() || sizep.is_null() {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    }
++    let buf = unsafe { stdlib::calloc(1, 1) }.cast::<u8>();
++    if buf.is_null() {
++        platform::ERRNO.set(ENOMEM);
++        return ptr::null_mut();
++    }
++    let mem = MemFile {
++        kind: Kind::Dynamic {
++            bufp,
++            sizep,
++            buf,
++            cap: 1,
++        },
++        pos: 0,
++        end: 0,
++        readable: false,
++        writable: true,
++        append: false,
++    };
++    mem.publish();
++    FILE::new_mem(mem)
++}
+diff --git a/src/header/stdio/mod.rs b/src/header/stdio/mod.rs
+index be24b9b5..413e2cb5 100644
+--- a/src/header/stdio/mod.rs
++++ b/src/header/stdio/mod.rs
+@@ -51,6 +51,7 @@ mod getdelim;
+ 
+ mod ext;
+ mod helpers;
++mod memstream;
+ pub mod printf;
+ pub mod reader;
+ pub mod scanf;
+@@ -245,6 +246,9 @@ pub struct FILE {
+ 
+     // wchar support
+     pub(crate) orientation: c_int,
++
++    // fmemopen() and open_memstream(): the buffer instead of `file`
++    mem: Option<Box<memstream::MemFile>>,
+ }
+ 
+ impl Read for FILE {
+@@ -258,7 +262,10 @@ impl Read for FILE {
+         }
+ 
+         if self.is_unbuffered() {
+-            let n = self.file.read(out)?;
++            let n = match &mut self.mem {
++                Some(mem) => mem.read(out)?,
++                None => self.file.read(out)?,
++            };
+             self.consume(n);
+             return Ok(n);
+         }
+@@ -284,7 +291,11 @@ impl BufRead for FILE {
+             *vec = vec![0; BUFSIZ_USIZE];
+         }
+         if self.read_pos == self.read_size {
+-            self.read_size = match self.file.read(&mut self.read_buf) {
++            let result = match &mut self.mem {
++                Some(mem) => mem.read(&mut self.read_buf),
++                None => self.file.read(&mut self.read_buf),
++            };
++            self.read_size = match result {
+                 Ok(0) => {
+                     self.flags |= F_EOF;
+                     0
+@@ -306,7 +317,11 @@ impl BufRead for FILE {
+ 
+ impl Write for FILE {
+     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+-        match self.writer.write(buf) {
++        let result = match &mut self.mem {
++            Some(mem) => mem.write(buf),
++            None => self.writer.write(buf),
++        };
++        match result {
+             Ok(n) => Ok(n),
+             Err(err) => {
+                 self.flags |= F_ERR;
+@@ -315,6 +330,10 @@ impl Write for FILE {
+         }
+     }
+     fn flush(&mut self) -> io::Result<()> {
++        if self.mem.is_some() {
++            // Memory streams write through; nothing is buffered.
++            return Ok(());
++        }
+         match self.writer.flush() {
+             Ok(()) => Ok(()),
+             Err(err) => {
+@@ -502,7 +521,8 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
+ 
+     let mut r = stream.flush().is_err();
+     // TODO: better error handling
+-    let close = Sys::close(*stream.file).map(|()| 0).or_minus_one_errno() == -1;
++    let close = stream.mem.is_none()
++        && Sys::close(*stream.file).map(|()| 0).or_minus_one_errno() == -1;
+     r = r || close;
+ 
+     if stream.flags & constants::F_PERM == 0 {
+@@ -517,6 +537,29 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
+     c_int::from(r)
+ }
+ 
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fmemopen.html>.
++///
++/// Open a stream on the memory buffer `buf` of `size` bytes; with `buf` NULL,
++/// on a buffer that fclose() frees.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn fmemopen(
++    buf: *mut c_void,
++    size: size_t,
++    mode: *const c_char,
++) -> *mut FILE {
++    unsafe { memstream::fmemopen(buf, size, CStr::from_ptr(mode)) }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/open_memstream.html>.
++///
++/// Open a stream for writing into a growing buffer; `*bufp` and `*sizep` give
++/// the buffer and the size written after fflush() and fclose(). The caller
++/// frees `*bufp`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn open_memstream(bufp: *mut *mut c_char, sizep: *mut size_t) -> *mut FILE {
++    unsafe { memstream::open_memstream(bufp, sizep) }
++}
++
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fdopen.html>.
+ ///
+ /// Open a file from a file descriptor
+@@ -901,7 +944,12 @@ pub unsafe fn fseek_locked(stream: &mut FILE, mut off: off_t, whence: c_int) ->
+         return -1;
+     }
+ 
+-    if Sys::lseek(*stream.file, off, whence).or_minus_one_errno() < 0 {
++    if let Some(mem) = &mut stream.mem {
++        if let Err(code) = mem.seek(off, whence) {
++            platform::ERRNO.set(code);
++            return -1;
++        }
++    } else if Sys::lseek(*stream.file, off, whence).or_minus_one_errno() < 0 {
+         return -1;
+     }
+ 
+@@ -938,7 +986,10 @@ pub unsafe extern "C" fn ftello(stream: *mut FILE) -> off_t {
+ }
+ 
+ pub unsafe extern "C" fn ftell_locked(stream: &mut FILE) -> off_t {
+-    let pos = Sys::lseek(*stream.file, 0, SEEK_CUR).or_minus_one_errno();
++    let pos = match &stream.mem {
++        Some(mem) => mem.tell(),
++        None => Sys::lseek(*stream.file, 0, SEEK_CUR).or_minus_one_errno(),
++    };
+     if pos < 0 {
+         return -1;
+     }
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 0bfe0473..e5c1587e 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -296,6 +296,8 @@ VARIED_NAMES=\
+ 	signals/sigset-9 \
+ 	signals/stackoverflow \
+ 	stdio/ctermid \
++	stdio/fmemopen \
++	stdio/open_memstream \
+ 	stdio/tempnam \
+ 	stdio/tmpnam \
+ 	stdlib/bsearch \
+diff --git a/tests/stdio/fmemopen.c b/tests/stdio/fmemopen.c
+new file mode 100644
+index 00000000..aed475c1
+--- /dev/null
++++ b/tests/stdio/fmemopen.c
+@@ -0,0 +1,85 @@
++/*
++ * fmemopen(): a stream on a memory buffer (POSIX 2008, redox-rpi #1246).
++ * Tux Paint reads PNG text chunks through it.
++ */
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++int main(void)
++{
++    char buf[16];
++    char line[32];
++    FILE *f;
++
++    /* Read: the whole buffer is the data, then EOF. */
++    memcpy(buf, "one\ntwo\n", 9);
++    f = fmemopen(buf, 8, "r");
++    CHECK(f != NULL, "errno %d", errno);
++    CHECK(fgets(line, sizeof(line), f) && strcmp(line, "one\n") == 0, "got %s", line);
++    CHECK(fgetc(f) == 't', "second line");
++    CHECK(ungetc('t', f) == 't', "ungetc");
++    CHECK(fgets(line, sizeof(line), f) && strcmp(line, "two\n") == 0, "got %s", line);
++    CHECK(fgetc(f) == EOF && feof(f), "EOF at the end");
++    CHECK(fseek(f, -4, SEEK_END) == 0 && ftell(f) == 4, "ftell %ld", ftell(f));
++    CHECK(fread(line, 1, 4, f) == 4 && memcmp(line, "two\n", 4) == 0, "fread after fseek");
++    CHECK(fseek(f, 9, SEEK_SET) != 0 && errno == EINVAL, "seek past the size");
++    CHECK(fputc('x', f) == EOF, "no writing in mode r");
++    CHECK(fileno(f) == -1, "fileno %d", fileno(f));
++    CHECK(fclose(f) == 0, "fclose");
++
++    /* Write: data ends with a null byte while there is room. */
++    memset(buf, 'X', sizeof(buf));
++    f = fmemopen(buf, sizeof(buf), "w");
++    CHECK(f != NULL, "errno %d", errno);
++    CHECK(fprintf(f, "%d-%s", 42, "ab") == 5, "fprintf");
++    CHECK(fflush(f) == 0 && strcmp(buf, "42-ab") == 0, "buf %.16s", buf);
++    CHECK(ftell(f) == 5, "ftell %ld", ftell(f));
++    CHECK(fseek(f, 0, SEEK_SET) == 0 && fputs("7", f) >= 0 && fflush(f) == 0, "rewrite");
++    CHECK(strcmp(buf, "72-ab") == 0, "buf %.16s", buf);
++    CHECK(fseek(f, 0, SEEK_END) == 0 && ftell(f) == 5, "SEEK_END %ld", ftell(f));
++    /* Writing past the size fails, at the latest when flushed. */
++    size_t w = fwrite("0123456789abcdef", 1, 16, f);
++    CHECK(w < 16 || fflush(f) != 0, "16 bytes fit after 5 in 16");
++    CHECK(memcmp(buf, "72-ab", 5) == 0, "buf %.16s", buf);
++    fclose(f);
++
++    /* w+: write, seek back, read it again. */
++    f = fmemopen(buf, sizeof(buf), "w+");
++    CHECK(f != NULL, "errno %d", errno);
++    fputs("hello", f);
++    rewind(f);
++    CHECK(fgets(line, sizeof(line), f) && strcmp(line, "hello") == 0, "got %s", line);
++    fclose(f);
++
++    /* a: starts at the first null byte. */
++    strcpy(buf, "abc");
++    f = fmemopen(buf, sizeof(buf), "a");
++    CHECK(f != NULL && ftell(f) == 3, "append position");
++    fputs("de", f);
++    fclose(f);
++    CHECK(strcmp(buf, "abcde") == 0, "buf %s", buf);
++
++    /* NULL buffer: fmemopen allocates it. */
++    f = fmemopen(NULL, 64, "w+");
++    CHECK(f != NULL, "errno %d", errno);
++    fprintf(f, "%s %d", "tux", 7);
++    rewind(f);
++    int n = 0;
++    CHECK(fscanf(f, "%31s %d", line, &n) == 2 && strcmp(line, "tux") == 0 && n == 7,
++          "fscanf %s %d", line, n);
++    fclose(f);
++
++    /* Bad arguments. */
++    errno = 0;
++    CHECK(fmemopen(buf, 4, "q") == NULL && errno == EINVAL, "bad mode");
++
++    return failed;
++}
+diff --git a/tests/stdio/open_memstream.c b/tests/stdio/open_memstream.c
+new file mode 100644
+index 00000000..b1157a88
+--- /dev/null
++++ b/tests/stdio/open_memstream.c
+@@ -0,0 +1,57 @@
++/*
++ * open_memstream(): a write stream into a growing buffer (POSIX 2008,
++ * redox-rpi #1246). Tux Paint writes PNG text chunks through it.
++ */
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++int main(void)
++{
++    char *buf = NULL;
++    size_t size = 99;
++    FILE *f = open_memstream(&buf, &size);
++
++    CHECK(f != NULL, "errno %d", errno);
++    CHECK(fflush(f) == 0 && buf != NULL && size == 0 && buf[0] == '\0', "empty: size %zu", size);
++
++    fprintf(f, "hello %s", "world");
++    CHECK(fflush(f) == 0 && size == 11 && strcmp(buf, "hello world") == 0, "size %zu buf %s", size, buf);
++
++    /* Grow well past any first allocation. */
++    for (int i = 0; i < 1000; i++)
++        fprintf(f, "%03d,", i);
++    CHECK(fflush(f) == 0 && size == 11 + 4000, "size %zu", size);
++    CHECK(memcmp(buf + 11, "000,001,", 8) == 0 && memcmp(buf + size - 4, "999,", 4) == 0, "content");
++    CHECK(buf[size] == '\0', "null byte after the data");
++    CHECK(ftell(f) == (long)size, "ftell %ld", ftell(f));
++
++    /* Seek back: size is the position; the data after it stays. */
++    CHECK(fseek(f, 5, SEEK_SET) == 0 && fflush(f) == 0 && size == 5, "size after seek %zu", size);
++    fputc('!', f);
++    CHECK(fflush(f) == 0 && size == 6 && memcmp(buf, "hello!world", 11) == 0, "buf %.11s", buf);
++
++    CHECK(fileno(f) == -1, "fileno %d", fileno(f));
++    CHECK(fclose(f) == 0, "fclose");
++    CHECK(size == 6 && buf[size] == '\0', "after fclose size %zu", size);
++    free(buf);
++
++    /* Seek past the end of a fresh stream: the gap is null bytes. */
++    buf = NULL;
++    f = open_memstream(&buf, &size);
++    CHECK(f != NULL, "errno %d", errno);
++    fputs("ab", f);
++    CHECK(fseek(f, 5, SEEK_SET) == 0 && fputc('Z', f) == 'Z' && fclose(f) == 0, "write after gap");
++    CHECK(size == 6 && memcmp(buf, "ab\0\0\0Z", 7) == 0, "size %zu", size);
++    free(buf);
++
++    return failed;
++}
+-- 
+2.53.0
+
