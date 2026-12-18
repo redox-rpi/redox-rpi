@@ -25,14 +25,22 @@ index 18fc7ad..868bcf1 100644
      return 1;
    }
 diff --git a/src/practice.c b/src/practice.c
-index 49c825f..9efd68d 100644
+index 49c825f..24a3a6a 100644
 --- a/src/practice.c
 +++ b/src/practice.c
-@@ -1674,6 +1674,7 @@ void set_hand(int cursor,int cur_phrase)
+@@ -386,6 +386,7 @@ int Phrases(wchar_t* pphrase )
+       if (event.type == SDL_KEYDOWN)
+       {
+         key = GetIndex((wchar_t)event.key.keysym.unicode);
++        fprintf(stderr, "DBG keydown sym %d unicode %x want %x cursor %d state %d\n", (int)event.key.keysym.sym, (unsigned)event.key.keysym.unicode, (unsigned)phrases[cur_phrase][cursor], cursor, state);
+         shift_pressed = event.key.keysym.mod&KMOD_SHIFT;
+         tmp = -1;
+ 
+@@ -1674,6 +1675,7 @@ void set_hand(int cursor,int cur_phrase)
      {
  			
  			int key = GetIndex(phrases[cur_phrase][cursor]);
-+			fprintf(stderr, "DBG set_hand char %x key %d\n", (unsigned)phrases[cur_phrase][cursor], key);
++			fprintf(stderr, "DBG set_hand char %x key %d cursor %d\n", (unsigned)phrases[cur_phrase][cursor], key, cursor);
  			int fing = GetFinger(key);
  			int shift = GetShift(key);
  			keypress1 = GetKeypress1(key);
