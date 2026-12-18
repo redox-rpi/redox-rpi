@@ -77,7 +77,8 @@ LIBS_MIXER="-lSDL_mixer -lmodplug -lstdc++ -lvorbisfile -lvorbis -logg"
 MAKEVARS=(
     CC="${CC}"
     PKG_CONFIG="${PKG_CONFIG:-pkg-config}"
-    GPERF="${COOKBOOK_HOST_SYSROOT}/bin/gperf"
+    # host:gperf lands in the recipe's toolchain folder, next to build.
+    GPERF="$(command -v gperf || echo "${COOKBOOK_BUILD}/../toolchain/usr/bin/gperf")"
     PREFIX=/usr
     DESTDIR="${COOKBOOK_STAGE}"
     SDL_LIBS="${LIBS_SDL}"
