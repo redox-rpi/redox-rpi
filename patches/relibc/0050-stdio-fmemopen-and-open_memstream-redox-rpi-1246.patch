@@ -1,4 +1,4 @@
-From b7463fc3f7b5cfb7cdff2e0c2c823e07d5319dd2 Mon Sep 17 00:00:00 2001
+From ebf8f74c865c5bd7bdeae88978013e51cae2ee3a Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 12:08:41 +0000
 Subject: [PATCH] stdio: fmemopen and open_memstream (redox-rpi #1246)
@@ -20,7 +20,8 @@ into the buffer.
   null byte after the data, fills a seek past the end with null bytes.
   *bufp and *sizep (the smaller of position and length) follow every
   write and seek, so they are current after fflush() and fclose(); the
-  caller frees the buffer.
+  caller frees the buffer. fclose() puts a null byte at *sizep, also
+  after a seek back, as glibc does.
 
 Tests: tests/stdio/fmemopen and tests/stdio/open_memstream; both also
 pass with glibc.
@@ -29,12 +30,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/header/stdio/default.rs   |   2 +
  src/header/stdio/helpers.rs   |   1 +
- src/header/stdio/memstream.rs | 264 ++++++++++++++++++++++++++++++++++
- src/header/stdio/mod.rs       |  63 +++++++-
+ src/header/stdio/memstream.rs | 273 ++++++++++++++++++++++++++++++++++
+ src/header/stdio/mod.rs       |  68 ++++++++-
  tests/Makefile.tests.mk       |   2 +
  tests/stdio/fmemopen.c        |  85 +++++++++++
- tests/stdio/open_memstream.c  |  57 ++++++++
- 7 files changed, 468 insertions(+), 6 deletions(-)
+ tests/stdio/open_memstream.c  |  57 +++++++
+ 7 files changed, 482 insertions(+), 6 deletions(-)
  create mode 100644 src/header/stdio/memstream.rs
  create mode 100644 tests/stdio/fmemopen.c
  create mode 100644 tests/stdio/open_memstream.c
@@ -65,10 +66,10 @@ index fd6ffdcf..47287ab1 100644
  }
 diff --git a/src/header/stdio/memstream.rs b/src/header/stdio/memstream.rs
 new file mode 100644
-index 00000000..e8e3da09
+index 00000000..502f224b
 --- /dev/null
 +++ b/src/header/stdio/memstream.rs
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,273 @@
 +//! Streams on a memory buffer: fmemopen() and open_memstream() (redox-rpi
 +//! #1246). A FILE with `mem` set reads and writes this buffer instead of a
 +//! file descriptor; its descriptor is -1 and is never closed.
@@ -211,6 +212,15 @@ index 00000000..e8e3da09
 +        }
 +    }
 +
++    /// fclose(): open_memstream's buffer ends with a null byte at *sizep,
++    /// also after a seek back, as in glibc.
++    pub(crate) fn close(&mut self) {
++        if let Kind::Dynamic { buf, .. } = self.kind {
++            unsafe { *buf.add(cmp::min(self.pos, self.end)) = 0 };
++            self.publish();
++        }
++    }
++
 +    pub(crate) fn tell(&self) -> off_t {
 +        self.pos as off_t
 +    }
@@ -334,7 +344,7 @@ index 00000000..e8e3da09
 +    FILE::new_mem(mem)
 +}
 diff --git a/src/header/stdio/mod.rs b/src/header/stdio/mod.rs
-index be24b9b5..413e2cb5 100644
+index be24b9b5..250dd2e7 100644
 --- a/src/header/stdio/mod.rs
 +++ b/src/header/stdio/mod.rs
 @@ -51,6 +51,7 @@ mod getdelim;
@@ -404,17 +414,22 @@ index be24b9b5..413e2cb5 100644
          match self.writer.flush() {
              Ok(()) => Ok(()),
              Err(err) => {
-@@ -502,7 +521,8 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
+@@ -502,7 +521,13 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
  
      let mut r = stream.flush().is_err();
      // TODO: better error handling
 -    let close = Sys::close(*stream.file).map(|()| 0).or_minus_one_errno() == -1;
-+    let close = stream.mem.is_none()
-+        && Sys::close(*stream.file).map(|()| 0).or_minus_one_errno() == -1;
++    let close = match &mut stream.mem {
++        Some(mem) => {
++            mem.close();
++            false
++        }
++        None => Sys::close(*stream.file).map(|()| 0).or_minus_one_errno() == -1,
++    };
      r = r || close;
  
      if stream.flags & constants::F_PERM == 0 {
-@@ -517,6 +537,29 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
+@@ -517,6 +542,29 @@ pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
      c_int::from(r)
  }
  
@@ -444,7 +459,7 @@ index be24b9b5..413e2cb5 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fdopen.html>.
  ///
  /// Open a file from a file descriptor
-@@ -901,7 +944,12 @@ pub unsafe fn fseek_locked(stream: &mut FILE, mut off: off_t, whence: c_int) ->
+@@ -901,7 +949,12 @@ pub unsafe fn fseek_locked(stream: &mut FILE, mut off: off_t, whence: c_int) ->
          return -1;
      }
  
@@ -458,7 +473,7 @@ index be24b9b5..413e2cb5 100644
          return -1;
      }
  
-@@ -938,7 +986,10 @@ pub unsafe extern "C" fn ftello(stream: *mut FILE) -> off_t {
+@@ -938,7 +991,10 @@ pub unsafe extern "C" fn ftello(stream: *mut FILE) -> off_t {
  }
  
  pub unsafe extern "C" fn ftell_locked(stream: &mut FILE) -> off_t {
@@ -576,7 +591,7 @@ index 00000000..aed475c1
 +}
 diff --git a/tests/stdio/open_memstream.c b/tests/stdio/open_memstream.c
 new file mode 100644
-index 00000000..b1157a88
+index 00000000..ac0b079e
 --- /dev/null
 +++ b/tests/stdio/open_memstream.c
 @@ -0,0 +1,57 @@
@@ -623,7 +638,7 @@ index 00000000..b1157a88
 +
 +    CHECK(fileno(f) == -1, "fileno %d", fileno(f));
 +    CHECK(fclose(f) == 0, "fclose");
-+    CHECK(size == 6 && buf[size] == '\0', "after fclose size %zu", size);
++    CHECK(size == 6 && strcmp(buf, "hello!") == 0, "after fclose size %zu buf %.11s", size, buf);
 +    free(buf);
 +
 +    /* Seek past the end of a fresh stream: the gap is null bytes. */
