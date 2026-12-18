@@ -373,16 +373,18 @@ check_drift fdt "$FDT" "${fdt_patches[@]}"
 # `make c.<name>`) has no source_info.toml: cook then resets its source with
 # `git reset --hard` and applies the patches again. That keeps untracked
 # files, so a file one of our patches created is still there and the patch
-# fails with "file already exists" (#447). Reset such a source to its commit
-# here, untracked files included (ignored ones such as target/ stay); cook
-# checks out the pinned commit and patches it, so there is nothing to compare.
-# Returns 1 when it reset the source, 0 when cook keeps the source as it is.
+# fails with "file already exists" (#447). Remove such a source here; cook
+# clones it again at the pinned commit and patches it, so there is nothing
+# to compare. Not reset to its commit: a cook that takes the source as it
+# is (the cookbook does when it does not check the source) then built an
+# unpatched source, and a recipe that shares it (wifi's `same_as` base) did
+# not find the files our patches add (#1235).
+# Returns 1 when it removed the source, 0 when cook keeps the source as it is.
 reset_source() {
     local recipe="$1"
     [ -d "$recipe/source/.git" ] || return 0
     [ -f "$recipe/target/aarch64-unknown-redox/source_info.toml" ] && return 0
-    git -C "$recipe/source" reset -q --hard
-    git -C "$recipe/source" clean -fdq
+    rm -rf "$recipe/source"
     return 1
 }
 
@@ -1029,7 +1031,13 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
         grep -v '^[[:space:]]*#' "$file" | grep -q '^DYNAMIC_INIT$\|^template = "cargo"' && continue
         rm -rf "recipes/other/$(basename "$(dirname "$file")")/target"
     done
-    # static_clean removed their target/: reset the sources we patch, as
+    # make builds the sysroot with `repo clean-target relibc` and `repo cook
+    # relibc`: the cookbook then resets relibc's source with `git reset
+    # --hard`, which keeps the files our patches created, and the patches
+    # fail ("The next patch would create the file ...", #1235). Remove its
+    # source and target here, so cook clones it again.
+    rm -rf recipes/core/relibc/source recipes/core/relibc/target
+    # static_clean removed their target/: remove the sources we patch, as
     # above, or cook trips over the files our patches created.
     for name in kernel "${recipes[@]}"; do
         reset_source "recipes/core/$name" || true
@@ -1047,17 +1055,29 @@ echo "$sysroot_relibc" > "$sysroot_stamp"
 # the new patch fail with "already exists" (#734). reset_source above covers
 # only recipes whose target/ is gone. Here every recipe with a git source
 # gets a stamp of its patch list (names, contents, script) as the cookbook
-# sees it; when the stamp changed since the last build, its source goes back
-# to its commit without untracked files and its source_info.toml goes, so
-# the cookbook applies the patches again to a clean tree. A recipe without a
-# stamp yet (the first build with this check) only gets its stamp: its
-# untracked files may be the ones its current patches made.
+# sees it; when the stamp changed since the last build, its source and
+# target/ are removed, so the cookbook clones and patches it again when it
+# cooks it. Not reset in place (#1235): when this build does not cook the
+# recipe, the reset source stayed unpatched under the new stamp; the next
+# build then cooked it as it was, or a recipe that shares it with `same_as`
+# (wifi on base) missed the files our patches add. Those recipes lose their
+# target/ too, so they are built again from the new source. A recipe
+# without a stamp yet (the first build with this check) only gets its
+# stamp: its untracked files may be the ones its current patches made.
 python3 - <<'PY'
-import glob, hashlib, json, os, subprocess, tomllib
+import glob, hashlib, json, os, shutil, tomllib
+# Recipes whose source/ is a link into another recipe's (`same_as`).
+shared = {}
+for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
+    recipe = os.path.dirname(toml)
+    link = os.path.join(recipe, "source")
+    if os.path.islink(link):
+        target = os.path.normpath(os.path.join(recipe, os.readlink(link)))
+        shared.setdefault(os.path.dirname(target), []).append(recipe)
 for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
     recipe = os.path.dirname(toml)
     source = os.path.join(recipe, "source")
-    if not os.path.isdir(os.path.join(source, ".git")):
+    if os.path.islink(source) or not os.path.isdir(os.path.join(source, ".git")):
         continue
     try:
         src = tomllib.load(open(toml, "rb")).get("source", {})
@@ -1077,13 +1097,18 @@ for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
     except OSError:
         old = None
     if old is not None and old != ident:
-        subprocess.run(["git", "-C", source, "reset", "-q", "--hard"], check=False)
-        subprocess.run(["git", "-C", source, "clean", "-fdq"], check=False)
-        try:
-            os.remove(os.path.join(recipe, "target/aarch64-unknown-redox/source_info.toml"))
-        except OSError:
-            pass
-        print(f"{recipe}: patch set changed since the last build, source reset for a clean patch")
+        shutil.rmtree(source, ignore_errors=True)
+        shutil.rmtree(os.path.join(recipe, "target"), ignore_errors=True)
+        for user in shared.get(recipe, []):
+            shutil.rmtree(os.path.join(user, "target"), ignore_errors=True)
+            for ext in ("pkgar", "toml"):
+                try:
+                    os.remove(f"repo/aarch64-unknown-redox/{os.path.basename(user)}.{ext}")
+                except OSError:
+                    pass
+        users = ", ".join(shared.get(recipe, []))
+        print(f"{recipe}: patch set changed since the last build, source removed for a clean patch"
+              + (f" (also the build of {users})" if users else ""))
     with open(stamp, "w") as f:
         f.write(ident + "\n")
 PY
