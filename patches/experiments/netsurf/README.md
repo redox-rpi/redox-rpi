@@ -51,10 +51,12 @@ panic or a crash.
 Limits:
 
 - **Window larger than the display:** NetSurf opens an 800x600 window by
-  default (`-w`, `-h` change it). On QEMU's 640x480 display that crashes in
-  SDL 1.2's Orbital driver, which draws past the smaller window Orbital
-  gives it. The check uses 600x400. A Pi display (1920x1080) is large
-  enough.
+  default (`-w`, `-h` change it). Orbital fits it into a smaller display
+  (QEMU's 640x480, the lab 3B+'s 656x416 in pi-tests Test 1113), and the
+  upstream SDL 1.2 Orbital driver then draws past the smaller window: a
+  crash. PR #1245 fixes the driver in experiment `tuxtype`'s sdl1 recipe;
+  with it NetSurf draws into a buffer and follows Orbital's resize to the
+  window size. Without it the check uses 600x400.
 - The relibc panic of the upstream package in November
   (`pthread_getspecific`, `RefCell already borrowed`) did not occur with
   this build.
