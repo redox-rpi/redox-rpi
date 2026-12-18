@@ -1,0 +1,213 @@
+From bcd88dd32267350c0416c2c64006b24c5ee87743 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 13 Dec 2026 18:57:53 +0000
+Subject: [PATCH] clock_gettime: read the clock from the kernel's time page,
+ without a syscall
+
+CLOCK_MONOTONIC and CLOCK_REALTIME on aarch64 map /scheme/sys/time once
+and then read CNTPCT_EL0 and the page under its sequence counter. Other
+clocks, other architectures, an older kernel or any failure keep the
+syscall. redox-rpi#1140
+---
+ src/platform/redox/libredox.rs  |   4 +
+ src/platform/redox/mod.rs       |   1 +
+ src/platform/redox/time_page.rs | 160 ++++++++++++++++++++++++++++++++
+ 3 files changed, 165 insertions(+)
+ create mode 100644 src/platform/redox/time_page.rs
+
+diff --git a/src/platform/redox/libredox.rs b/src/platform/redox/libredox.rs
+index 776379d9..c8cd044b 100644
+--- a/src/platform/redox/libredox.rs
++++ b/src/platform/redox/libredox.rs
+@@ -229,6 +229,10 @@ pub fn futimens(fd: usize, times: Option<&[timespec; 2]>) -> Result<()> {
+     Ok(())
+ }
+ pub fn clock_gettime(clock: usize, mut tp: Out<timespec>) -> Result<()> {
++    if let Some(redox_tp) = super::time_page::clock_gettime(clock) {
++        tp.write((&redox_tp).into());
++        return Ok(());
++    }
+     let mut redox_tp = syscall::TimeSpec::default();
+     syscall::clock_gettime(clock, &mut redox_tp)?;
+     tp.write((&redox_tp).into());
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index ab065dc5..87b89229 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -84,6 +84,7 @@ mod ptrace;
+ pub mod ring;
+ pub(crate) mod signal;
+ mod socket;
++mod time_page;
+ mod timer;
+ 
+ static mut BRK_CUR: *mut c_void = ptr::null_mut();
+diff --git a/src/platform/redox/time_page.rs b/src/platform/redox/time_page.rs
+new file mode 100644
+index 00000000..244f8df8
+--- /dev/null
++++ b/src/platform/redox/time_page.rs
+@@ -0,0 +1,160 @@
++//! `clock_gettime` without a syscall, from the kernel's time page (#1140).
++//!
++//! The kernel lets every process map `/scheme/sys/time` read only. The page
++//! says which hardware counter to read and how to turn its value into
++//! nanoseconds; a sequence counter tells readers to retry while the kernel
++//! updates the realtime base (`clock_settime`). Only `CLOCK_MONOTONIC` and
++//! `CLOCK_REALTIME` use it, and only on aarch64 (`CNTPCT_EL0`); everything
++//! else, and any failure, keeps the syscall.
++
++use core::{
++    ptr,
++    sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering, fence},
++};
++
++/// Layout version 1, as the kernel writes it.
++#[repr(C)]
++struct TimePage {
++    seq: AtomicU32,
++    version: AtomicU32,
++    counter: AtomicU32,
++    shift: AtomicU32,
++    freq: AtomicU64,
++    mult: AtomicU64,
++    realtime_base: AtomicU64,
++}
++
++const VERSION: u32 = 1;
++/// aarch64 `CNTPCT_EL0`
++const COUNTER_CNTPCT: u32 = 1;
++const PAGE_SIZE: usize = 4096;
++
++const UNTRIED: u8 = 0;
++const READY: u8 = 1;
++const UNAVAILABLE: u8 = 2;
++
++static STATE: AtomicU8 = AtomicU8::new(UNTRIED);
++static PAGE: AtomicPtr<TimePage> = AtomicPtr::new(ptr::null_mut());
++
++const NANOS_PER_SEC: u64 = 1_000_000_000;
++
++/// The clock's time, or `None` if the caller must use the syscall.
++pub fn clock_gettime(clock: usize) -> Option<syscall::TimeSpec> {
++    let realtime = match clock {
++        syscall::CLOCK_MONOTONIC => false,
++        syscall::CLOCK_REALTIME => true,
++        _ => return None,
++    };
++    let page = page()?;
++    loop {
++        let seq = page.seq.load(Ordering::Acquire);
++        if seq & 1 != 0 {
++            core::hint::spin_loop();
++            continue;
++        }
++        let ticks = counter();
++        let mult = page.mult.load(Ordering::Relaxed);
++        let shift = page.shift.load(Ordering::Relaxed);
++        let base = if realtime {
++            page.realtime_base.load(Ordering::Relaxed)
++        } else {
++            0
++        };
++        fence(Ordering::Acquire);
++        if page.seq.load(Ordering::Relaxed) != seq {
++            continue;
++        }
++        // The same formula as the kernel's monotonic(), so both agree.
++        let ns = (((ticks as u128) * (mult as u128)) >> shift) as u64;
++        let ns = ns.wrapping_add(base);
++        return Some(syscall::TimeSpec {
++            tv_sec: (ns / NANOS_PER_SEC) as i64,
++            tv_nsec: (ns % NANOS_PER_SEC) as i32,
++        });
++    }
++}
++
++#[cfg(target_arch = "aarch64")]
++#[inline(always)]
++fn counter() -> u64 {
++    let ticks: u64;
++    // isb: do not read the counter ahead of the loads before it.
++    unsafe {
++        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) ticks, options(nomem, nostack));
++    }
++    ticks
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++fn counter() -> u64 {
++    0
++}
++
++fn page() -> Option<&'static TimePage> {
++    match STATE.load(Ordering::Acquire) {
++        // SAFETY: READY is only stored after PAGE holds a mapped page, which
++        // is never unmapped.
++        READY => return Some(unsafe { &*PAGE.load(Ordering::Acquire) }),
++        UNAVAILABLE => return None,
++        _ => {}
++    }
++    match map_page() {
++        Some(mapped) => {
++            let page = match PAGE.compare_exchange(
++                ptr::null_mut(),
++                mapped,
++                Ordering::AcqRel,
++                Ordering::Acquire,
++            ) {
++                Ok(_) => mapped,
++                Err(other) => {
++                    // Another thread mapped it first: keep one mapping.
++                    let _ = unsafe { syscall::funmap(mapped as usize, PAGE_SIZE) };
++                    other
++                }
++            };
++            STATE.store(READY, Ordering::Release);
++            Some(unsafe { &*page })
++        }
++        None => {
++            STATE.store(UNAVAILABLE, Ordering::Release);
++            None
++        }
++    }
++}
++
++#[cfg(target_arch = "aarch64")]
++fn map_page() -> Option<*mut TimePage> {
++    use crate::{fs::File, header::fcntl};
++
++    let file = File::open(
++        c"/scheme/sys/time".into(),
++        fcntl::O_RDONLY | fcntl::O_CLOEXEC,
++    )
++    .ok()?;
++    let map = syscall::data::Map {
++        offset: 0,
++        size: PAGE_SIZE,
++        flags: syscall::MapFlags::MAP_SHARED | syscall::MapFlags::PROT_READ,
++        address: 0,
++    };
++    let addr = unsafe { syscall::fmap(*file as usize, &map) }.ok()?;
++    let page = addr as *mut TimePage;
++    // SAFETY: the kernel mapped one readable page here.
++    let usable = unsafe {
++        (*page).version.load(Ordering::Acquire) == VERSION
++            && (*page).counter.load(Ordering::Relaxed) == COUNTER_CNTPCT
++            && (*page).mult.load(Ordering::Relaxed) != 0
++            && (*page).shift.load(Ordering::Relaxed) < 64
++    };
++    if !usable {
++        let _ = unsafe { syscall::funmap(addr, PAGE_SIZE) };
++        return None;
++    }
++    Some(page)
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++fn map_page() -> Option<*mut TimePage> {
++    None
++}
+-- 
+2.53.0
+

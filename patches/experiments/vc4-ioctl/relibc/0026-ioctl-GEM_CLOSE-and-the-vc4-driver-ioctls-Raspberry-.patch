@@ -396,7 +396,7 @@ index 0000000..963d3ea
 +const _: () = assert!(size_of::<drm_vc4_mmap_bo>() == 16);
 +const _: () = assert!(size_of::<drm_vc4_get_param>() == 16);
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 7d22e69..64fa170 100644
+index 3701be2..46f3e23 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
 @@ -1,6 +1,6 @@
@@ -404,10 +404,10 @@ index 7d22e69..64fa170 100644
  
 -use redox_ioctl::{IoctlData, drm::*};
 +use redox_ioctl::{IoctlData, drm::*, vc4};
- use syscall::flag::{F_SETFD, O_RDWR};
+ use redox_protocols::protocol::F_SETFD;
+ use syscall::flag::O_RDWR;
  
- use crate::{
-@@ -124,10 +124,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+@@ -125,10 +125,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
          0x00 => unsafe { dev.read_write_ioctl::<drm_version>(buf, VERSION) },
          0x01 => unsafe { dev.read_write_ioctl::<drm_unique>(buf, GET_UNIQUE) },
          0x07 => unsafe { dev.read_write_ioctl::<drm_set_version>(buf, SET_VERSION) },
@@ -430,5 +430,5 @@ index 7d22e69..64fa170 100644
          0xA1 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_GET_CRTC) },
          0xA2 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_SET_CRTC) },
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

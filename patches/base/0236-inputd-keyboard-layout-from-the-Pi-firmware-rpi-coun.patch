@@ -1,0 +1,90 @@
+From 957c9e636c4792261589778986b87a89fc975b98 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 17:36:50 +0000
+Subject: [PATCH] inputd: keyboard layout from the Pi firmware rpi-country-code
+ (#821)
+
+The Pi 400 keyboard sends HID country code 0; its country is in the
+devicetree, /chosen rpi-country-code, set by the firmware, as Raspberry
+Pi OS reads it. inputd --keymap-boot takes it after KEYMAP= on the
+command line and after /etc/keymap, so a layout the user set is kept:
+1 gb, 2 azerty, 4 us, 5 de, 6 it. It logs the value when it gets that
+far, also when no layout matches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/inputd/src/main.rs | 35 +++++++++++++++++++++++++++++++++--
+ init.d/05_keymap.service   |  2 +-
+ 2 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index 58e0dbd..bf593d6 100644
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -825,7 +825,8 @@ inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keyma
+                : set the keyboard mapping from KEYMAP= in the environment or
+                  on the kernel command line (on a Raspberry Pi: cmdline.txt
+                  on the card's FAT partition), else from file (default
+-                 /etc/keymap); nothing if neither names one
++                 /etc/keymap), else from the firmware's rpi-country-code
++                 (Pi 400); nothing if none names one
+    --keymap    : print the active keyboard mapping
+    --keymaps   : list available keyboard mappings
+ "#;
+@@ -860,6 +861,35 @@ fn keymap_from_command_line() -> Option<(String, &'static str)> {
+     Some((name.to_owned(), "the command line"))
+ }
+ 
++/// The layout the Raspberry Pi firmware names in the devicetree's `/chosen
++/// rpi-country-code`: on the Pi 400 the country of its built-in keyboard
++/// (#821). The values are those of Raspberry Pi OS (piwiz): 1 UK, 2 French,
++/// 4 US, 5 German, 6 Italian; others have no layout here. Logs the value
++/// when the property is there.
++fn keymap_from_firmware() -> Option<(String, String)> {
++    let dtb = std::fs::read("/scheme/kernel.dtb").ok()?;
++    let fdt = fdt::Fdt::new(&dtb).ok()?;
++    let value = fdt.find_node("/chosen")?.property("rpi-country-code")?.value;
++    // One byte, or one 32-bit big-endian cell.
++    let code = match value {
++        [a, b, c, d] => u32::from_be_bytes([*a, *b, *c, *d]),
++        [first, ..] => u32::from(*first),
++        [] => return None,
++    };
++    let name = match code {
++        1 => "gb",
++        2 => "azerty",
++        4 => "us",
++        5 => "de",
++        6 => "it",
++        _ => {
++            println!("inputd: rpi-country-code {code}, no keyboard layout for it");
++            return None;
++        }
++    };
++    Some((name.to_owned(), format!("the firmware (rpi-country-code {code})")))
++}
++
+ /// The control handle for the client modes (-A, -K, --keymap). Only root
+ /// may open it; anyone else gets an error and exit status 1, not a panic
+ /// (redox-rpi#974: `inputd -A` as `user` panicked into the stack guard).
+@@ -898,7 +928,8 @@ fn main() {
+                     let file = args.next().unwrap_or_else(|| "/etc/keymap".to_owned());
+                     let found = keymap_from_command_line()
+                         .map(|(name, from)| (name, from.to_owned()))
+-                        .or_else(|| keymap_from_file(&file).map(|name| (name, file)));
++                        .or_else(|| keymap_from_file(&file).map(|name| (name, file)))
++                        .or_else(keymap_from_firmware);
+                     let Some((name, from)) = found else {
+                         std::process::exit(0);
+                     };
+diff --git a/init.d/05_keymap.service b/init.d/05_keymap.service
+index beebaf5..c9c808d 100644
+--- a/init.d/05_keymap.service
++++ b/init.d/05_keymap.service
+@@ -1,5 +1,5 @@
+ [unit]
+-description = "Keyboard layout: KEYMAP= in cmdline.txt, else /etc/keymap"
++description = "Keyboard layout: KEYMAP= in cmdline.txt, else /etc/keymap, else the firmware"
+ 
+ [service]
+ cmd = "inputd"

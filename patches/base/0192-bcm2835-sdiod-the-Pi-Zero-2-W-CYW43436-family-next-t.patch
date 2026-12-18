@@ -1,8 +1,8 @@
-From b5b80850bd0408934eb4473507d062f4a9a5c084 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 11:37:07 +0000
-Subject: [PATCH 192/204] bcm2835-sdiod: the Pi Zero 2 W (CYW43436 family) next
- to the Pi 3B+
+Subject: [PATCH] bcm2835-sdiod: the Pi Zero 2 W (CYW43436 family) next to the
+ Pi 3B+
 
 Board from the devicetree. On the Zero 2 W WL_REG_ON is GPIO 41 and the
 chip gets its 32.768 kHz sleep clock from GPCLK2 on GPIO 43. Chips with an
@@ -11,6 +11,7 @@ Firmware and NVRAM by chip ID and revision as Raspberry Pi OS does,
 fw=<name> overrides; the CLM file is optional for those chips. The driver
 asks the firmware whether it has its own supplicant (sup_wpa). wlan0
 reports its link state (up after the join, then from link events).
+
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml   |   2 +-
  drivers/net/bcm2835-sdiod/src/chip.rs  | 150 ++++++++++++++---
@@ -20,7 +21,7 @@ reports its link state (up after the join, then from link events).
  5 files changed, 349 insertions(+), 53 deletions(-)
 
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
-index b6b16cf..d54b7df 100644
+index b6b16cf2..d54b7dfa 100644
 --- a/drivers/net/bcm2835-sdiod/Cargo.toml
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -1,6 +1,6 @@
@@ -32,7 +33,7 @@ index b6b16cf..d54b7df 100644
  edition = "2021"
  
 diff --git a/drivers/net/bcm2835-sdiod/src/chip.rs b/drivers/net/bcm2835-sdiod/src/chip.rs
-index bf2d8fd..7fcd923 100644
+index bf2d8fd4..7fcd923d 100644
 --- a/drivers/net/bcm2835-sdiod/src/chip.rs
 +++ b/drivers/net/bcm2835-sdiod/src/chip.rs
 @@ -1,11 +1,18 @@
@@ -232,7 +233,7 @@ index bf2d8fd..7fcd923 100644
      let cap = bus.read32(cr4.base + ARMCR4_CAP)?;
      let banks = (cap & 0xf) + (cap >> 4 & 0xf);
 diff --git a/drivers/net/bcm2835-sdiod/src/erom.rs b/drivers/net/bcm2835-sdiod/src/erom.rs
-index 0d11227..cdfe067 100644
+index 0d11227c..cdfe067f 100644
 --- a/drivers/net/bcm2835-sdiod/src/erom.rs
 +++ b/drivers/net/bcm2835-sdiod/src/erom.rs
 @@ -23,6 +23,10 @@ pub const CORE_CHIPCOMMON: u16 = 0x800;
@@ -247,7 +248,7 @@ index 0d11227..cdfe067 100644
  /// Broadcom's designer code. ARM's (0x43b) entries are bus components.
  const DESIGNER_BROADCOM: u32 = 0x4bf;
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index 0f3bf64..616e2b1 100644
+index 0f3bf646..616e2b1d 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -1,9 +1,13 @@
@@ -544,7 +545,7 @@ index 0f3bf64..616e2b1 100644
  fn emmc_clock() -> u32 {
      let rate = fs::read_to_string("/scheme/rpi-firmware/clocks").ok().and_then(|text| {
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 1078b54..db1d951 100644
+index 1078b547..db1d951e 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -31,6 +31,10 @@ struct Wlan {
@@ -601,5 +602,5 @@ index 1078b54..db1d951 100644
          println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
          let mut logged = (0, 0);
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

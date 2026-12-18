@@ -1,4 +1,4 @@
-From 9037b77ac4849f73ff7de3556cd09655107aeb52 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 16:19:31 +0000
 Subject: [PATCH] dwc2d: notice a device leaving the root port while polls run
@@ -78,5 +78,5 @@ index 5574e170..d49d9cbd 100644
                  changes.removed.push(address);
              }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

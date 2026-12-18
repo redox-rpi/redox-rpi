@@ -68,8 +68,8 @@ scripts/build-image.sh [--sdcard] --experiment ldso-diagnostics \
 ## Build ID
 
 ```text
-v0.1.0-alpha-61-g90ef0ee+xd025-dirty.0f3e9a1b2c4d
-└─ git describe ───────┘└exp┘└─ unrecorded changes
+v0.1.0-alpha-61-g90ef0ee+xd025+o41c7-dirty.0f3e9a1b2c4d
+└─ git describe ───────┘└exp┘└opt┘└─ unrecorded changes
 ```
 
 - `+x` and four hex digits: a hash of the experiments, sorted, so the same
@@ -77,6 +77,12 @@ v0.1.0-alpha-61-g90ef0ee+xd025-dirty.0f3e9a1b2c4d
   out. Which experiments they are is in the manifest, in
   `EXPERIMENTS` in `/etc/redox-rpi-release`, and on the line below the build
   ID above the login prompt.
+- `+o` and four hex digits: a hash of the other options that change the
+  image: the keyboard layout (`--keymap`), and whether a log server and a
+  build server are set. Only whether, not which address: build IDs are
+  public. A build without any of them has no such part. The values are in the
+  manifest. Older images do not have this part, whatever their options
+  ([#1191](https://github.com/redox-rpi/redox-rpi/issues/1191)).
 - `-dirty.` and a hash: only with `--allow-dirty`.
 
 It is shown above the login prompt and in `/etc/redox-rpi-release`.
@@ -91,8 +97,10 @@ only in the file name:
 - `RELEASE="v0.3.0-rc2"` in `/etc/redox-rpi-release`, next to `BUILD_ID`;
 - `release = "v0.3.0-rc2"` in both manifests.
 
-The build ID stays the same with or without the name. Without `--release`
-nothing changes. Only the build agent passes it
+The name is not in the build ID, so a candidate and the release from the same
+commit have the same ID. It is in the file name of their manifests. A build
+with `--release` names no log server and no build server, so a build of the
+same commit without it can have another `+o` part. Only the build agent passes it
 ([release-process.md](release-process.md)).
 
 ## Development tags
@@ -127,8 +135,11 @@ The build writes the manifest twice:
 
 - **In the image:** `/etc/redox-rpi-manifest`, with the build ID, config,
   commit, experiments, upstream commits and a hash of every applied patch.
-- **Next to the image:** `build/manifests/<image>-<build ID>.toml`, which
-  also has the hashes of `harddrive.img`, the kernel, `libc.so` and the
+- **Next to the image:** `build/manifests/<image>-<build ID>.toml`, with
+  `-<release name>` after the build ID in a `--release` build. If that file
+  belongs to another image, the new one gets `-2`, `-3` and so on: no build
+  replaces the manifest of another image.
+  It also has the hashes of `harddrive.img`, the kernel, `libc.so` and the
   bootloader, the GNU build ID of `libc.so` and every package with version,
   source commit and hash. `[package_origins]` says for each package whether
   it was fetched as a binary or built here, and where its recipe came from

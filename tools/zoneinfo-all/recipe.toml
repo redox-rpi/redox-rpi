@@ -1,0 +1,26 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# zoneinfo-all is data only: every zone of tzdata.zi (IANA tzdata, compiled
+# with the build host's zic), without the zones the base package zoneinfo
+# already has (BASE below, the same list as tools/zoneinfo/share/zoneinfo),
+# so the two packages own no file twice (#714). Installed with
+# `pkg install zoneinfo-all`; `tz` says so when a zone is missing.
+[build]
+template = "custom"
+script = """
+BASE="Europe/Berlin Etc/UTC"
+ZIC="$(command -v zic || echo /usr/sbin/zic)"
+out="${COOKBOOK_STAGE}/usr/share/zoneinfo"
+mkdir -p "$out"
+"$ZIC" -b fat -d "$out" "${COOKBOOK_SOURCE}/tzdata.zi"
+# zic links the old names to the new ones; keep plain files, as a package
+# holds files.
+find "$out" -type l | while read -r link; do
+    target="$(readlink -f "$link")"
+    rm "$link"
+    cp "$target" "$link"
+done
+for zone in $BASE; do
+    rm -f "$out/$zone"
+done
+cp "${COOKBOOK_SOURCE}/zone1970.tab" "$out/"
+"""

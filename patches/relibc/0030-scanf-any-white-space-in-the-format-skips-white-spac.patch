@@ -1,4 +1,4 @@
-From f1aaab2b77289a3e6ac1b9ab7099769b2b111377 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 17 Nov 2026 00:02:06 +0000
 Subject: [PATCH] scanf: any white space in the format skips white space, not
@@ -25,10 +25,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/stdio/fscanf_newline.c
 
 diff --git a/src/header/stdio/scanf.rs b/src/header/stdio/scanf.rs
-index 7b6c3aa..8a30451 100644
+index 9e45a2aa..2eac447b 100644
 --- a/src/header/stdio/scanf.rs
 +++ b/src/header/stdio/scanf.rs
-@@ -80,7 +80,9 @@ pub unsafe fn inner_scanf<T: Kind>(
+@@ -84,7 +84,9 @@ pub unsafe fn inner_scanf<T: Kind>(
      while format.peek().is_some() {
          let mut c = next_char(&mut format)?;
  
@@ -40,10 +40,10 @@ index 7b6c3aa..8a30451 100644
  
              while (character).is_whitespace() {
 diff --git a/tests/Makefile b/tests/Makefile
-index 186cbbd..0819bee 100644
+index 5d285341..ef63a720 100644
 --- a/tests/Makefile
 +++ b/tests/Makefile
-@@ -27,6 +27,7 @@ support_build: $(BUILD)/expected \
+@@ -28,6 +28,7 @@ support_build: $(BUILD)/expected \
  	$(BUILD)/stdio/fread.in \
  	$(BUILD)/stdio/fscanf_offby1.c \
  	$(BUILD)/stdio/fscanf.c \
@@ -52,10 +52,10 @@ index 186cbbd..0819bee 100644
  	$(BUILD)/stdio/getline.in \
  	$(BUILD)/stdio/ungetc_ftell.c \
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index a3a45a0..084ae56 100644
+index 9655a160..661ebc61 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -108,6 +108,7 @@ EXPECT_NAMES=\
+@@ -105,6 +105,7 @@ EXPECT_NAMES=\
  	stdio/fscanf \
  	stdio/printf_neg_pad \
  	stdlib/a64l \
@@ -65,7 +65,7 @@ index a3a45a0..084ae56 100644
  	stdlib/atoi \
 diff --git a/tests/expected/stdio/fscanf_newline.stdout b/tests/expected/stdio/fscanf_newline.stdout
 new file mode 100644
-index 0000000..9b194f2
+index 00000000..9b194f22
 --- /dev/null
 +++ b/tests/expected/stdio/fscanf_newline.stdout
 @@ -0,0 +1,4 @@
@@ -75,7 +75,7 @@ index 0000000..9b194f2
 +2 1 2
 diff --git a/tests/stdio/fscanf_newline.c b/tests/stdio/fscanf_newline.c
 new file mode 100644
-index 0000000..107f8f6
+index 00000000..107f8f69
 --- /dev/null
 +++ b/tests/stdio/fscanf_newline.c
 @@ -0,0 +1,18 @@
@@ -98,5 +98,5 @@ index 0000000..107f8f6
 +    printf("%d %d %d\n", n, a, b);
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
