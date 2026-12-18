@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # QEMU check for NetSurf (#1230), with QEMU's USB network card:
-# 1. starts the desktop and netsurf-fb with a local HTML page
-#    (/tmp/ns-test.html) and takes a screenshot (images/netsurf.ppm);
+# 1. starts the desktop and netsurf-fb with a local HTML page given as a
+#    path (/tmp/ns-test.html), as the launcher does, and takes a screenshot
+#    (images/netsurf.ppm). (Redox's shell turns a "file:///..." word into
+#    "///...", so a path, not a file: URL);
 # 2. starts a second netsurf-fb with an https page and takes a screenshot
 #    (images/netsurf.ppm.2);
 # 3. prints both logs and checks that NetSurf still runs and did not panic.
@@ -43,11 +45,11 @@ shot() {
     --run "echo '<html><head><title>Local test</title></head><body><h1>NetSurf local page</h1><p>Hallo <b>Redox</b> on the Pi.</p><ul><li>one</li><li>two</li></ul></body></html>' > /tmp/ns-test.html" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
-    --run "ion -c 'netsurf-fb -w 600 -h 400 file:///tmp/ns-test.html &> /tmp/ns-local.log; echo EXIT \$? >> /tmp/ns-local.log' &" \
+    --run "ion -c 'netsurf-fb -w 600 -h 400 /tmp/ns-test.html &> /tmp/ns-local.log; echo EXIT \$? >> /tmp/ns-local.log' &" \
     --run "sleep 90; echo SHOT-LOCAL; sleep 10" \
     --run "netsurf-fb -w 600 -h 400 $url &> /tmp/ns-https.log &" \
     --run "sleep 180; echo SHOT-HTTPS; sleep 10" \
-    --run "ion -c 'netsurf-fb -w 400 -h 300 file:///tmp/ns-test.html &> /tmp/ns-local2.log; echo EXIT \$? >> /tmp/ns-local2.log' &" \
+    --run "ion -c 'netsurf-fb -w 400 -h 300 /tmp/ns-test.html &> /tmp/ns-local2.log; echo EXIT \$? >> /tmp/ns-local2.log' &" \
     --run "sleep 60; echo SHOT-LOCAL2; sleep 10" \
     --run "echo LOCAL2-LOG; cat /tmp/ns-local2.log | tail -30" \
     --run "echo LOCAL-LOG; cat /tmp/ns-local.log | tail -30" \
@@ -70,6 +72,11 @@ if grep -qa "EXCEPTION RAISED.*netsurf-fb" <<< "$out"; then
     echo "FAIL: netsurf-fb did not crash"; failed=1
 else
     echo "PASS: netsurf-fb did not crash"
+fi
+if grep -qa "^EXIT" <<< "$out"; then
+    echo "FAIL: the local page opened (netsurf-fb exited)"; failed=1
+else
+    echo "PASS: the local page opened (netsurf-fb did not exit)"
 fi
 check "netsurf-fb still runs" "^ *[0-9]+ .*netsurf-fb"
 ls -la "$ROOT"/images/netsurf.ppm* 2>/dev/null
