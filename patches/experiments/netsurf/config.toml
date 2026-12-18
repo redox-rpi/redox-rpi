@@ -1,0 +1,11 @@
+# Experiment netsurf (#1230): builds the NetSurf package (framebuffer
+# frontend on SDL 1.2) from source against this project's relibc, for the
+# package repository (scripts/publish-pkg-repo.sh). Not part of an image:
+# `pkg install netsurf`. See README.md.
+[packages]
+netsurf = "source"
+sdl1 = "source"
+# The prebuilt curl and openssl3 need libz.so.1 from the binary package
+# (#608).
+zlib = "binary"
+ca-certificates = {}
