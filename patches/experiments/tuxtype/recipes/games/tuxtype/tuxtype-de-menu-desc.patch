@@ -10,13 +10,13 @@ each entry (redox-rpi#900).
 +
 +# Menu descriptions (data/menus/*.xml), redox-rpi#900.
 +msgid "Help Tux eat fish by pressing the letters on the fish"
-+msgstr "Hilf Tux, die Fische zu fressen: Tippe die Buchstaben auf den Fischen"
++msgstr "Tux hat Hunger: Tippe die Buchstaben auf den Fischen"
 +
 +msgid "Return to the main menu"
 +msgstr "Zurück zum Hauptmenü"
 +
 +msgid "Defend the cities from comets by typing letter on them using laser!"
-+msgstr "Schütze die Städte vor den Kometen: Tippe ihre Buchstaben, dann trifft sie der Laser!"
++msgstr "Schütze die Städte vor den Kometen: Tippe ihre Buchstaben!"
 +
 +msgid "Moderate"
 +msgstr "Mittel"
