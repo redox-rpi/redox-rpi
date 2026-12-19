@@ -187,6 +187,7 @@ Wi-Fi or compiler.
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
+| [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
 | [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
