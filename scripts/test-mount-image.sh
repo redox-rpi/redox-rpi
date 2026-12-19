@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Round trip for scripts/mount-image.sh (#1178), on a small card image made
 # here: partition 1 a stand-in boot partition, 2 and 3 RedoxFS, the layout
-# of a --card-root card. Mounts partition 2, writes a file, unmounts, mounts
-# again and reads it back; the same through `make mount` / `make unmount`
-# and for partition 3. Checks that the boot partition and the other
-# RedoxFS stay as they were. Run in CI (.github/workflows/image-tools.yml).
+# of a --card-root card. Mounts partition 2 with --write, writes a file,
+# unmounts, mounts again and reads it back; the same through `make mount
+# WRITE=1` / `make unmount` and for partition 3. Checks that the boot
+# partition and the other RedoxFS stay as they were, and that a mount
+# without --write leaves the whole image byte for byte the same (#1239). Run in CI (.github/workflows/image-tools.yml).
 #
 # Usage:
 #   scripts/test-mount-image.sh [<work dir>]
@@ -52,8 +53,30 @@ part_sum() { dd if="$img" bs=1M skip="$1" count=32 status=none | sha256sum | cut
 boot_before="$(boot_sum)"
 p3_before="$(part_sum 96)"
 
-# 1. Partition 2 (the default): write, unmount, mount again, read.
+img_sum() { sha256sum "$img" | cut -d' ' -f1; }
+copies() { ls "${TMPDIR:-/tmp}" | grep -c '^mount-image\.' || true; }
+
+# 0. Read-only (the default, #1239): mount, read, write into the mount,
+#    unmount: the image is the same, the write is gone, the copy removed.
+sum_before="$(img_sum)"
+copies_before="$(copies)"
 "$ROOT/scripts/mount-image.sh" "$img" "$mnt"
+check "read-only mount lists the root" 'ls "$mnt" > /dev/null'
+echo "dropped" > "$mnt/dropped.txt"
+"$ROOT/scripts/mount-image.sh" --unmount "$mnt"
+check "image unchanged after a read-only mount (sha256)" '[ "$(img_sum)" = "$sum_before" ]'
+check "the copy is removed at unmount" '[ "$(copies)" = "$copies_before" ]'
+check "no copy note left" '[ ! -e "$(dirname "$mnt")/.$(basename "$mnt").mount-image-copy" ]'
+"$ROOT/scripts/mount-image.sh" "$img" "$mnt"
+check "a write in a read-only mount is not in the image" '[ ! -e "$mnt/dropped.txt" ]'
+"$ROOT/scripts/mount-image.sh" --unmount "$mnt"
+check "image still unchanged" '[ "$(img_sum)" = "$sum_before" ]'
+make -s -C "$ROOT" mount IMAGE="$img" > /dev/null
+make -s -C "$ROOT" unmount > /dev/null
+check "image unchanged after make mount / make unmount" '[ "$(img_sum)" = "$sum_before" ]'
+
+# 1. Partition 2 (the default): write, unmount, mount again, read.
+"$ROOT/scripts/mount-image.sh" "$img" "$mnt" --write
 echo "hello from the build host" > "$mnt/added.txt"
 mkdir "$mnt/dir"; cp "$0" "$mnt/dir/script"
 "$ROOT/scripts/mount-image.sh" --unmount "$mnt"
@@ -64,8 +87,8 @@ check "file there after mounting again" 'grep -qx "hello from the build host" "$
 check "copied file the same" 'cmp -s "$0" "$mnt/dir/script"'
 "$ROOT/scripts/mount-image.sh" --unmount "$mnt"
 
-# 2. The make wrappers, default mount point build/mount.
-make -s -C "$ROOT" mount IMAGE="$img"
+# 2. The make wrappers, default mount point build/mount, with WRITE=1.
+make -s -C "$ROOT" mount IMAGE="$img" WRITE=1
 echo "via make" > "$ROOT/build/mount/make.txt"
 make -s -C "$ROOT" unmount
 check "make unmount removed build/mount" '[ ! -e "$ROOT/build/mount" ]'
@@ -75,7 +98,7 @@ check "earlier file still there" '[ -f "$mnt/added.txt" ]'
 "$ROOT/scripts/mount-image.sh" --unmount "$mnt"
 
 # 3. Partition 3 with --part: its own filesystem.
-"$ROOT/scripts/mount-image.sh" "$img" "$mnt" --part 3
+"$ROOT/scripts/mount-image.sh" "$img" "$mnt" --part 3 --write
 check "partition 3 has none of partition 2's files" '[ ! -e "$mnt/added.txt" ]'
 echo "data" > "$mnt/data.txt"
 "$ROOT/scripts/mount-image.sh" --unmount "$mnt"
