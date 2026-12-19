@@ -174,6 +174,7 @@ Each game is one package that brings its launcher entry
 |---|---|---|
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
 | `ri-li` | Ri-li | 140 MB |
+| `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
 | `rpi-games` | no files, depends on both games | 144 MB |
 
 A new game follows the same pattern: its recipe writes the launcher entry,
