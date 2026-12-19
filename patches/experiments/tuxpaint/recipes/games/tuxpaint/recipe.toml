@@ -138,4 +138,5 @@ chmod 755 "${COOKBOOK_STAGE}/usr/bin/tuxpaint-de"
 """
 
 [package]
+version = "0.9.24"
 description = "Tux Paint: a drawing program for children, in German, with its launcher entry"
