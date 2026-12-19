@@ -117,11 +117,11 @@ From power-on to the login prompt takes about half a minute.
 On the HDMI screen, `Super` + `F1` (the Windows key) shows the boot
 messages and `Super` + `F2` goes back to the login.
 
-**The system runs from memory.** The card is read once at power-on.
-Changes to the system (a new password, files in `/home`, installed
-packages) are gone after a reboot. Files you want to keep go to the
-card's data partition, `/scheme/data`. On the Zero 2 W (512 MB) the system
-takes 256 MiB, so less memory is left for programs.
+**The system runs from the card.** Changes to it (a new password, files in
+`/home`, installed packages) are kept after a reboot. Only `/tmp` is
+emptied at every start. The system partition has about 128 MB free; large
+files go to the card's data partition, `/scheme/data`, which has the rest
+of the card.
 
 ## 5. Log in
 
@@ -194,8 +194,8 @@ the Pi has no switch of its own and stays powered. To cut the power,
 unplug it (or switch the plug off); this is safe once the screen has gone
 dark. To start it again, plug it back in.
 
-The system itself runs from memory, so only files being written to
-`/scheme/data` can be damaged if you pull the power without `poweroff`.
+If you pull the power without `poweroff`, files that are being written at
+that moment can be lost or damaged.
 
 ## Logging in over the network
 
@@ -210,7 +210,7 @@ network. Setting that up needs your own build machine:
 | What you see | What to do |
 |---|---|
 | Nothing at all on the screen | Check the card was written completely; try the serial console, which shows the earliest messages. Colour square and nothing else: the card has no boot files, write it again. |
-| A setting or file is gone after a reboot | Expected: the system runs from memory. Keep files in `/scheme/data`. |
+| A file is gone after a reboot | `/tmp` is emptied at every start; keep files in `/home` or `/scheme/data`. |
 | No sound | Sound goes only to HDMI, so the screen needs speakers; the jack is silent ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)). |
 | The keyboard does nothing | Plug it in before power-on, then power off and on again. Or log in on the serial console. |
 | The serial console shows nothing or garbage | Swap TX and RX; check 115200 baud and that GND is connected. |
