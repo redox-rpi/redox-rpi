@@ -158,6 +158,7 @@ failed: fix it before the row. The checks:
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
 | dns-outside | REQ-NET-7 crit. 2 | with `--outside-name`: a name outside the LAN resolves (QEMU: `static.redox-os.org`) |
 | dns-silent | REQ-NET-7 crit. 4, #374 | with `--dead-dns` as name server: "Try again" within 10 s (full name) and 15 s (short name, local domain set); unknown name resolves to "Name does not resolve" again after it is set back |
+| service-sleep | #1218 | `sleeptest`: a service that sleeps 1 ms in each read answers 200 reads, none later than 5 s (skipped without `sleeptest`, test experiment service-sleep) |
 | launcher-sopwith | #335, REQ-GFX-2 | launcher entry `70_sopwith` names `/usr/bin/sopwith` and its icon; both exist (experiment orbital-apps) |
 | detach-heap | #1131 | 1000 threads that have ended before `pthread_detach()` leave at most 24 KB more kernel heap in use (`/scheme/sys/memory`); each once kept its thread handle and state (needs the experiment tcc) |
 | ifconfig-mac | #444, #171 | `ifconfig eth0` shows the MAC address from `netcfg`, not zeros (skipped while ifconfig prints the netmask as a prefix length: netutils 0002, #446) |
