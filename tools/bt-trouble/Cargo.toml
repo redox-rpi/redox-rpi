@@ -13,6 +13,7 @@ embassy-sync = "0.9"
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
 embedded-io = { version = "0.7", features = ["std"] }
 embedded-io-async = "0.7"
+libc = "0.2"
 bt-hci = "0.11"
 bt-hci-serial = "0.1"
 

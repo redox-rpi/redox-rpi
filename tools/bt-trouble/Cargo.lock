@@ -58,6 +58,7 @@ dependencies = [
  "embassy-time",
  "embedded-io",
  "embedded-io-async",
+ "libc",
  "trouble-host",
 ]
 

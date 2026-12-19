@@ -4,6 +4,8 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
 use std::time::Duration;
 
@@ -22,20 +24,23 @@ pub struct Writer(Box<dyn Write>);
 
 pub fn open() -> io::Result<Transport> {
     let path = std::env::var("BT_PORT").unwrap_or_else(|_| DATA.into());
-    let (mut input, output): (Box<dyn Read + Send>, Box<dyn Write>) = if path.contains(':') && !path.starts_with('/') {
+    let (mut input, output, fd): (Box<dyn Read + Send>, Box<dyn Write>, RawFd) = if path.contains(':') && !path.starts_with('/') {
         let stream = TcpStream::connect(&path)?;
         stream.set_nodelay(true)?;
-        (Box::new(stream.try_clone()?), Box::new(stream))
+        let input = stream.try_clone()?;
+        let fd = input.as_raw_fd();
+        (Box::new(input), Box::new(stream), fd)
     } else {
-        let port = File::options().read(true).write(true).open(&path)?;
-        (Box::new(port.try_clone()?), Box::new(port))
+        let port = File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
+        let input = port.try_clone()?;
+        let fd = input.as_raw_fd();
+        (Box::new(input), Box::new(port), fd)
     };
     thread::spawn(move || {
         let mut buf = [0; 256];
         loop {
             match input.read(&mut buf) {
-                // btuart answers 0 bytes when nothing came for 100 ms.
-                Ok(0) => thread::sleep(Duration::from_millis(1)),
+                Ok(0) => return,
                 Ok(len) => {
                     let mut rest = &buf[..len];
                     while !rest.is_empty() {
@@ -45,9 +50,12 @@ pub fn open() -> io::Result<Transport> {
                         }
                     }
                 }
-                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    thread::sleep(Duration::from_millis(1))
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    let mut port = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                    // SAFETY: `port` is one pollfd that lives through the call.
+                    unsafe { libc::poll(&mut port, 1, -1) };
                 }
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
                 Err(err) => {
                     eprintln!("bt-trouble: {path}: {err}");
                     return;
