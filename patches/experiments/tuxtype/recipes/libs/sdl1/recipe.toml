@@ -8,10 +8,12 @@
 # TextInput event before the key event, whose character is 0, and the
 # driver ignored TextInput. keysym.unicode was 0 for every key, so Tux
 # Typing counted every key in a lesson as a mistake (Pi test 829).
+# orbital-cursor.patch: ORBITAL_ShowWMCursor had no return value, so SDL
+# could draw a software cursor next to Orbital's pointer (#1228).
 [source]
 git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
 rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
-patches = ["orbital-fullscreen.patch", "orbital-text-input.patch"]
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-cursor.patch"]
 
 [build]
 template = "configure"
