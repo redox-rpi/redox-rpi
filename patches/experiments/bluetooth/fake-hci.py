@@ -5,7 +5,8 @@ like the chip would: reset, firmware upload (Download Minidriver, Write
 RAM, Launch RAM), version (build 0 before the upload, 344 after), address,
 name, an LE scan with two advertisers and an inquiry with one device.
 One advertiser's name holds zero and control bytes, and one report is cut in
-half when the scan stops, as on the Pi (test 1121).
+half when the scan stops, as on the Pi (test 1121). That is the first scan;
+the second one gets 1000 short reports, the later ones none.
 Writes what it was sent to the log file.
 
 Usage: fake-hci.py <port> <log>
@@ -69,6 +70,9 @@ def answer(opcode, params, state):
     if opcode == 0x200C:
         out = complete(opcode, b"\x00")
         if params[:1] == b"\x01":
+            state["scans"] += 1
+            if state["scans"] > 1:
+                return out + adv_report(BEACON, b"", -42) * (1000 if state["scans"] == 2 else 0)
             name = b"redox-beacon"
             out += adv_report(BEACON, bytes([2, 0x01, 0x06, len(name) + 1, 0x09]) + name, -42)
             out += adv_report(PHONE, bytes([2, 0x01, 0x1A, 7, 0x09]) + b"a\x1b[2\0\0", -70)
@@ -90,7 +94,7 @@ server.listen(1)
 log.write(f"listening on {port}\n")
 conn, _ = server.accept()
 log.write("connected\n")
-state = {"minidriver": False, "records": 0, "build": 0}
+state = {"minidriver": False, "records": 0, "build": 0, "scans": 0}
 buf = b""
 while True:
     data = conn.recv(4096)
