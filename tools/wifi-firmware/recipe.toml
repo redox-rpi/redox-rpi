@@ -1,8 +1,8 @@
 # Firmware, regulatory data and board settings of the Wi-Fi chips, for
-# bcm2835-sdiod: the Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436 or
-# CYW43436S, depending on the board). Downloaded at build time from pinned
-# commits and checked; never kept in this repository (Cypress and Broadcom
-# licences, see patches/experiments/wifi/README.md).
+# bcm2835-sdiod: the Pi 3B+ (CYW43455), the Pi 3B (CYW43438) and the Pi
+# Zero 2 W (CYW43436 or CYW43436S, depending on the board). Downloaded at
+# build time from pinned commits and checked; never kept in this repository
+# (Cypress and Broadcom licences, see patches/experiments/wifi/README.md).
 #
 # Installed to /usr/lib/firmware/brcm/:
 #   cyfmac43455-sdio-minimal.bin   firmware with the in-chip WPA supplicant
@@ -13,6 +13,9 @@
 #                                  (Raspberry Pi OS links the board names
 #                                  ...raspberrypi,model-zero-2-w.* to these)
 #   brcmfmac43436s-sdio.bin, .txt  Zero 2 W with a CYW43436S (no CLM file)
+#   brcmfmac43430-sdio.bin, .clm_blob, .txt   Pi 3B (Raspberry Pi OS links
+#                                  ...raspberrypi,3-model-b.* to these; the
+#                                  .bin and .clm_blob are cyfmac43430-sdio.*)
 #   LICENCE.cypress, LICENCE.broadcom_bcm43xx
 [build]
 template = "custom"
@@ -44,6 +47,13 @@ fetch "$ZERO/brcmfmac43436s-sdio.bin" brcmfmac43436s-sdio.bin \
     68b9bcc9855d91733cd44c21de4cb507c91b0d32d838c0696def5eb96c99e2de
 fetch "$ZERO/brcmfmac43436s-sdio.txt" brcmfmac43436s-sdio.txt \
     37a8b85a5a9742761101b764a07bc4d0c8b09f2e180eaea3b503a834277ad595
+# The Pi 3B files (#1030), same commit as the 3B+ files.
+fetch "$NONFREE/cypress/cyfmac43430-sdio.bin" brcmfmac43430-sdio.bin \
+    0717f8e798f3962230e76e9d840385ba127a38d31d6a55acd5c97cf53e4acc9d
+fetch "$NONFREE/cypress/cyfmac43430-sdio.clm_blob" brcmfmac43430-sdio.clm_blob \
+    3376b9c9b32d16bf762e21c7fafb665365070ae240d092498d0d1987c22022aa
+fetch "$NONFREE/brcm/brcmfmac43430-sdio.txt" brcmfmac43430-sdio.txt \
+    fc3949a4c32f07c18308e7e145c7615be314158e7d714a80e04e4791f16495f9
 fetch "$LINUXFW/LICENCE.cypress" LICENCE.cypress \
     ae0db6cc4db33941148df0f67de53e76a77b1b5a46b3165edb7040aa2750015f
 fetch "$LINUXFW/LICENCE.broadcom_bcm43xx" LICENCE.broadcom_bcm43xx \
@@ -54,6 +64,7 @@ cp cyfmac43455-sdio-minimal.bin cyfmac43455-sdio-standard.bin cyfmac43455-sdio.c
     "brcmfmac43455-sdio.raspberrypi,3-model-b-plus.txt" \
     brcmfmac43436-sdio.bin brcmfmac43436-sdio.clm_blob brcmfmac43436-sdio.txt \
     brcmfmac43436s-sdio.bin brcmfmac43436s-sdio.txt \
+    brcmfmac43430-sdio.bin brcmfmac43430-sdio.clm_blob brcmfmac43430-sdio.txt \
     LICENCE.cypress LICENCE.broadcom_bcm43xx \
     "${COOKBOOK_STAGE}/usr/lib/firmware/brcm/"
 """

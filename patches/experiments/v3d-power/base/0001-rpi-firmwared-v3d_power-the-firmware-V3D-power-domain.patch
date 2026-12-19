@@ -8,14 +8,13 @@ The firmware leaves the BCM2711 V3D power domain off at boot (Pi test
 (RPI_POWER_DOMAIN_V3D = 10, SET_DOMAIN_STATE 0x38030). The new file
 /scheme/rpi-firmware/v3d_power reads on or off (GET_DOMAIN_STATE) and
 switches the domain when on or off is written. Only on BCM2711 boards.
-
 ---
  drivers/rpi-firmwared/src/main.rs | 39 +++++++++++++++++++++++++++++--
  drivers/rpi-firmwared/src/mbox.rs |  5 ++++
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index bdbd6acb..1d7a65c9 100644
+index 56795fed..79115e24 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,6 +32,11 @@
@@ -72,8 +71,8 @@ index bdbd6acb..1d7a65c9 100644
              _ => Err(Error::new(EROFS)),
          }
      }
-@@ -237,6 +258,20 @@ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
-     (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(129)
+@@ -243,6 +264,20 @@ fn wifi_power_pin(revision: u32) -> Option<u32> {
+     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(129)
  }
  
 +/// The V3D power domain's state (GET_DOMAIN_STATE); None where the
@@ -94,7 +93,7 @@ index bdbd6acb..1d7a65c9 100644
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 70340fc1..d8d59abc 100644
+index efeeaa6d..75d0bf02 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -49,6 +49,11 @@ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
@@ -110,5 +109,5 @@ index 70340fc1..d8d59abc 100644
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
