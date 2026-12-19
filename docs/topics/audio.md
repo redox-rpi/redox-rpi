@@ -39,6 +39,11 @@ are enough; A3 and polish may follow in a later release.
   shows and sets the volume and keeps it across reboots; restored before
   the startup sound. The driver's `stats` count `loud_chunks` and `peak`,
   so tests tell sound from silence without listening.
+- **Quiet when idle (A3)** (PR #354, base `0170`): after 3 s of silence
+  the driver ramps the jack down to 0 V and stops the PWM, so there is no
+  hiss between sounds; the next sound ramps it up again (46 ms). `audiod`
+  keeps writing silence, paced by the clock meanwhile. `stats` shows
+  `idle` and `sleeps`.
 - **Sound in SDL games, Pi-tested (335)**
   ([#335](https://github.com/redox-rpi/redox-rpi/issues/335)): SDL2's
   Redox audio driver writes to `/scheme/audio` and is already built in;
@@ -59,10 +64,27 @@ are enough; A3 and polish may follow in a later release.
   images. The drivers write `output jack`, `output hdmi` or `output none
   (<why>)` in their `stats`, and the startup sound plays only when an
   output can be heard, else it writes one line saying why it skipped.
-- **HDMI audio, experiment** ([#423](https://github.com/redox-rpi/redox-rpi/issues/423),
-  high priority: the Zero 2 W has no jack). The plan is in the issue.
-  Branch `hdmi-audio`, experiment `hdmi-audio`: `bcm2835-hdmiaudiod`
-  takes the place of `bcm2835-pwmaudiod` and programs only the audio part
+- **One driver for the jack and HDMI**
+  ([#617](https://github.com/redox-rpi/redox-rpi/issues/617), v0.9.0,
+  base `0171`): `bcm2835-audiohwd` replaces `bcm2835-pwmaudiod` and
+  `bcm2835-hdmiaudiod`. It sets up every output the board has at start
+  (jack and HDMI on the 3B+, HDMI only on the Zero 2 W and the Pi 400)
+  and switches at run time: `sudo audio-output jack` or `hdmi`
+  (`/scheme/audiohw/output`), kept across reboots. After boot plays
+  `audio=` from `cmdline.txt`, else `/etc/audio-output`, else HDMI; a
+  kept choice follows from the startup sound. The experiment `sound`
+  installs everything; the names `hdmi-audio` and `pwm-audio` are
+  accepted and do nothing. Design: [the plan below](#plan-one-driver-for-the-jack-and-hdmi);
+  QEMU check: [`sound/qemu-check.sh`](../../patches/experiments/sound/qemu-check.sh).
+  Pi test 839 (3B+, `v0.8.0-dev-107-g4f1a894e+x3ab3`) passed: jack/HDMI
+  switches while a tone plays (rate within 0.12 %, no DMA, PWM or MAI
+  faults), the kept choice across a reboot, `audio=jack` from the command
+  line. Pi test 840 (Zero 2 W card) passed: HDMI only, the startup sound
+  and `tone` heard on HDMI, `audio-output jack` refused.
+- **HDMI audio** ([#423](https://github.com/redox-rpi/redox-rpi/issues/423),
+  high priority: the Zero 2 W has no jack), now the HDMI output of
+  `bcm2835-audiohwd`; before #617 the experiment `hdmi-audio` with its own
+  driver `bcm2835-hdmiaudiod`. It programs only the audio part
   of the HDMI block, as Linux `vc4_hdmi.c` does (see
   [HDMI audio](#hdmi-audio)). The firmware keeps the picture.
   - Tests so far: 15 host tests; QEMU 18/18 (2026-11-14). QEMU has no
@@ -203,7 +225,7 @@ The HDMI output can carry sound next to the picture. Linux has two ways:
 
 The audio registers don't depend on who set the timing. Linux plays sound
 whenever the output is in HDMI mode rather than DVI mode. So
-`bcm2835-hdmiaudiod` (#423) leaves the picture to the firmware and needs
+The HDMI output of `bcm2835-audiohwd` (#423, formerly `bcm2835-hdmiaudiod`) leaves the picture to the firmware and needs
 no `vc4d`. It sets:
 - the MAI FIFO in the HD block (`0x7e808000`): reset, thresholds, format,
   and the sample clock `MAI_SMP` from the HSM clock
@@ -365,8 +387,10 @@ The driver starts before the data partition is mounted, so it takes its
 first choice from what is there at start, and a saved choice comes after:
 
 1. `audio=jack` or `audio=hdmi` on the firmware command line
-   (`cmdline.txt`). The driver reads it from `rpi-firmwared` (tag
-   `0x00050001`), as `rpi-fbd` does for `RPI_FB`.
+   (`cmdline.txt`). The driver reads it from the devicetree's `/chosen
+   bootargs`, where the firmware puts it (on network boot U-Boot's
+   `bootargs`), as `dwc2d` does for `RPI_ETH_SPEED`. (The plan first named
+   the `rpi-firmwared` tag `0x00050001`; `bootargs` needs no change there.)
 2. Else `/etc/audio-output` (one word).
 3. Else **HDMI** (maintainer, 2026-11-29: as in v0.6 and v0.7).
 

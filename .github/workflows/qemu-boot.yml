@@ -26,7 +26,11 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
+      - "scripts/build-id.sh"
+      - "scripts/test-build-id.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -45,7 +49,11 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
+      - "scripts/build-id.sh"
+      - "scripts/test-build-id.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -100,12 +108,22 @@ jobs:
           scripts/build-image.sh --recipes-only
           for exp in patches/experiments/*/; do
             # With the experiments it needs first (its needs file), as an
-            # image would be built (hdmi-audio needs sound, #841).
+            # image would be built (#841).
             args=()
             for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
             scripts/build-image.sh --recipes-only --no-test-experiments \
               "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
           done
+
+      # What one build does to the recipes must not change the next one
+      # (#1041). In a copy of the tree, no cooking.
+      - name: Recipes after a build with an experiment, then without
+        run: scripts/test-recipe-order.sh
+
+      # Which options change the build ID, and that no build replaces the
+      # manifest of another image (#1191). Under a second.
+      - name: Build ID and manifest name
+        run: scripts/test-build-id.sh
 
       # Pull requests: whether the patches still apply to the newest upstream,
       # report only (a few seconds). The kernel build and boot on the newest

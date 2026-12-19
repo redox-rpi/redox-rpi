@@ -113,6 +113,58 @@ scripts/publish-pkg-repo.sh myprog
 - On a card root the package stays after a reboot. On an image with its
   root in RAM it needs the `pkg-persist` experiment.
 
+### Flat repository (GitHub release)
+
+From v0.9.0 the packages of a release are the assets of the GitHub release
+of [redox-rpi/pkg](https://github.com/redox-rpi/pkg) with the same tag
+([#1020](https://github.com/redox-rpi/redox-rpi/issues/1020)). Release
+assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
+
+- `scripts/publish-pkg-repo.sh --flat --out <dir>` writes all files straight
+  into `<dir>`: `id_ed25519.pub.toml`, `repo.toml`, `<name>.pkgar` and
+  `<name>.toml`. These files are the release assets.
+- On the Pi a line in `/etc/pkg.d` starting with `flat ` names such a
+  repository (patch `patches/pkgutils/0001`):
+
+  ```
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  ```
+
+  `pkg` then fetches `<url>/<file>` and the key from the same place, and
+  follows GitHub's download redirect.
+- `pkg` names a repository by its host: for a GitHub release that is
+  `github.com`, also in `/etc/pkg/hold`.
+- Of two lines on the same host (another port or path), the first one in
+  `/etc/pkg.d` order counts; `pkg` warns about the later one. A package
+  comes from the first repository in that order that has it, so the flat
+  line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
+
+### The release's package set
+
+The package release holds every package of the release card, and the
+packages a card installs later: the desktop and the games
+([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
+v0.10.0 the release build gives the desktop experiments with `--pkg-only`
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+packages are built, but the card has neither them nor their files. Right
+after the build, from the same build:
+
+```
+scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+```
+
+`--image` publishes the packages installed in the image and checks that
+each hash in `repo.toml` is the image's, so `pkg update` on a new card
+replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).
+`--closure` adds a package with everything it depends on. On the card:
+
+```
+pkg install rpi-desktop rpi-games
+desktop
+```
+
 ## Things to check for a port
 
 - **Crypto:** prefer pure-Rust backends (RustCrypto, rustls with a
@@ -124,5 +176,15 @@ scripts/publish-pkg-repo.sh myprog
 - **mDNS:** port 5353 belongs to `mdnsd`. Announce services through
   `mdnsd`'s arguments instead of a second responder.
 - **IPv6:** needs the `ipv6` experiment (#27).
+- **GUI apps with iced: use tiny-skia, not wgpu, until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664).** Redox on
+  the Pi has no GPU backend for wgpu, so an iced app that uses wgpu
+  panics at start (`No wgpu backend feature that is implemented for the
+  target platform`). Build iced with `default-features = false` and
+  `features = ["tiny-skia", "winit", ...]`, as
+  [`tools/iced-demo`](../tools/iced-demo/README.md) and COSMIC Files do.
+  With both renderers compiled in, start the app with
+  `ICED_BACKEND=tiny-skia`: iced then skips wgpu, and the app works (the
+  default order tries wgpu first, and wgpu panics instead of failing over).
 - **Files:** write data below `/scheme/data` or `/var`. `/` is in RAM
   on network-boot and direct-boot images.

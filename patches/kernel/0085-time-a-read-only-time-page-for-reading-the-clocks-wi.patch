@@ -1,0 +1,326 @@
+From b2d36fc1182906e29b00bb8a06f0977ec08a02d9 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 13 Dec 2026 18:54:04 +0000
+Subject: [PATCH] time: a read-only time page for reading the clocks without a
+ syscall
+
+/scheme/sys/time can be mapped (read only, one page) by any process. It
+holds a sequence counter, the layout version, the counter to read, its
+frequency, and mult/shift to turn ticks into nanoseconds, plus the
+realtime base. update_time_offset updates the base under the sequence
+counter. On aarch64 every CPU lets EL0 read CNTPCT_EL0, and monotonic()
+uses the same mult/shift as user space, so both clocks agree. Other
+architectures report counter 0, and user space keeps the syscall.
+---
+ src/arch/aarch64/device/generic_timer.rs |  19 ++++
+ src/arch/aarch64/time.rs                 |  32 +++++-
+ src/scheme/sys/mod.rs                    |  58 +++++++++++
+ src/time.rs                              | 121 ++++++++++++++++++++++-
+ 4 files changed, 223 insertions(+), 7 deletions(-)
+
+diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
+index 4baa5f5..d4011b5 100644
+--- a/src/arch/aarch64/device/generic_timer.rs
++++ b/src/arch/aarch64/device/generic_timer.rs
+@@ -140,6 +140,7 @@ pub unsafe fn init_acpi(non_secure_physical_gsiv: u32, virtual_gsiv: u32) {
+ }
+ 
+ pub(crate) fn init_ap() -> Result<()> {
++    allow_el0_counter();
+     let config = TIMER.get().ok_or_else(|| Error::new(ENODEV))?;
+     if unsafe { control_regs::cntfrq_el0() } != config.clk_freq {
+         return Err(Error::new(EINVAL));
+@@ -207,7 +208,25 @@ fn arm(config: &TimerConfig, cval: u64) {
+ 
+ /// The next periodic tick, one period after the last one (or from now if
+ /// that has passed).
++/// Let EL0 read `CNTPCT_EL0` (CNTKCTL_EL1.EL0PCTEN), for the time page's
++/// clock read without a syscall. EL0 access to the timers stays off.
++fn allow_el0_counter() {
++    unsafe {
++        let mut cntkctl: u64;
++        core::arch::asm!("mrs {}, cntkctl_el1", out(reg) cntkctl);
++        cntkctl |= 1;
++        core::arch::asm!("msr cntkctl_el1, {}", "isb", in(reg) cntkctl);
++    }
++}
++
++/// Whether the boot CPU set up its timer, and so its EL0 counter access;
++/// the other CPUs do so as they start, before they run user space.
++pub fn el0_counter_enabled() -> bool {
++    TIMER.get().is_some()
++}
++
+ fn program_current(config: &TimerConfig) {
++    allow_el0_counter();
+     let now = counter(config);
+     let next_tick = &PercpuBlock::current().misc_arch_info.timer_next_tick;
+     let mut next = next_tick.load(Ordering::Relaxed) + u64::from(config.reload_count);
+diff --git a/src/arch/aarch64/time.rs b/src/arch/aarch64/time.rs
+index ce2a8cf..7b0759d 100644
+--- a/src/arch/aarch64/time.rs
++++ b/src/arch/aarch64/time.rs
+@@ -1,13 +1,35 @@
+ use crate::{sync::CleanLockToken, time::NANOS_PER_SEC};
+ 
+-pub fn monotonic_absolute(_token: &mut CleanLockToken) -> u128 {
+-    //TODO: aarch64 generic timer counter
+-    let ticks: usize;
+-    unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) ticks) };
++/// Counter ticks to ns: (ticks * mult) >> COUNTER_SHIFT. User space reads the
++/// same mult and shift from the time page, so its clock and this one agree.
++pub const COUNTER_SHIFT: u32 = 32;
++
++fn counter_mult(freq: u64) -> u64 {
++    ((NANOS_PER_SEC << COUNTER_SHIFT) / freq as u128) as u64
++}
++
++fn counter_freq() -> u64 {
+     let freq: usize;
+     unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq) };
++    freq as u64
++}
++
++pub fn monotonic_absolute(_token: &mut CleanLockToken) -> u128 {
++    let ticks: usize;
++    unsafe { core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) ticks) };
++
++    (ticks as u128 * counter_mult(counter_freq()) as u128) >> COUNTER_SHIFT
++}
+ 
+-    ticks as u128 * NANOS_PER_SEC / freq as u128
++/// What the time page tells user space: (counter, freq, mult, shift).
++/// Counter 1 is `CNTPCT_EL0`, which every CPU lets EL0 read once its timer
++/// is set up.
++pub fn user_counter() -> (u32, u64, u64, u32) {
++    let freq = counter_freq();
++    if freq == 0 || !super::device::generic_timer::el0_counter_enabled() {
++        return (0, 0, 0, 0);
++    }
++    (1, freq, counter_mult(freq), COUNTER_SHIFT)
+ }
+ 
+ /// Arm this CPU's timer for the earliest sleeping context on it, if that
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index f29cc05..caba53e 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -24,6 +24,12 @@ use crate::{
+ };
+ 
+ use super::{CallerCtx, HandleMap, KernelScheme, OpenResult, StrOrBytes};
++use crate::{
++    context::memory::{AddrSpaceWrapper, Grant},
++    memory::PAGE_SIZE,
++    syscall::{data::Map, error::EOPNOTSUPP, flag::MapFlags},
++};
++use core::num::NonZeroUsize;
+ 
+ mod block;
+ mod context;
+@@ -90,6 +96,7 @@ const FILES: &[(&str, Kind)] = &[
+     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+     ("spurious_irq", Rd(interrupt::irq::spurious_irq_resource)),
+     ("stat", Rd(stat::resource)),
++    ("time", Rd(crate::time::time_page_resource)),
+     // Disabled because the debugger is inherently unsafe and probably will break the system.
+     /*
+     ("trigger_debugger", Rd(|token| unsafe {
+@@ -183,6 +190,57 @@ impl KernelScheme for SysScheme {
+         Ok(data.len() as u64)
+     }
+ 
++    /// Only `time` can be mapped: the read-only time page, shared by every
++    /// process.
++    fn kfmap(
++        &self,
++        id: usize,
++        addr_space: &Arc<AddrSpaceWrapper>,
++        map: &Map,
++        _consume: bool,
++        token: &mut CleanLockToken,
++    ) -> Result<usize> {
++        match HANDLES.read(token.token()).get(id)? {
++            Handle::Resource { path: "time", .. } => {}
++            _ => return Err(Error::new(EOPNOTSUPP)),
++        }
++        if map.offset != 0
++            || map.size != PAGE_SIZE
++            || map.flags.intersects(
++                MapFlags::PROT_WRITE
++                    | MapFlags::PROT_EXEC
++                    | MapFlags::MAP_FIXED
++                    | MapFlags::MAP_FIXED_NOREPLACE,
++            )
++        {
++            return Err(Error::new(EINVAL));
++        }
++        let frame = crate::time::time_page_frame(token)?;
++        let one = NonZeroUsize::new(1).ok_or(Error::new(EINVAL))?;
++        let mut lock_token = token.token();
++        let page = addr_space
++            .acquire_write(lock_token.downgrade())
++            .mmap_anywhere(
++                addr_space,
++                one,
++                map.flags,
++                |dst_page, page_flags, dst_mapper, dst_flusher| {
++                    // A shared, read-only grant: it can never be made
++                    // writable (only downgrades are allowed), and forks
++                    // keep sharing it.
++                    Grant::allocated_shared_one_page(
++                        frame,
++                        dst_page,
++                        page_flags.write(false).execute(false),
++                        dst_mapper,
++                        dst_flusher,
++                        false,
++                    )
++                },
++            )?;
++        Ok(page.start_address().data())
++    }
++
+     fn close(&self, id: usize, token: &mut CleanLockToken) -> Result<()> {
+         HANDLES.write(token.token()).remove(id)?;
+         Ok(())
+diff --git a/src/time.rs b/src/time.rs
+index 72992f1..e86740e 100644
+--- a/src/time.rs
++++ b/src/time.rs
+@@ -1,6 +1,11 @@
++use core::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicUsize, Ordering};
++
++use alloc::vec::Vec;
++
+ use crate::{
++    memory::{init_frame_unreserved, Frame, PhysicalAddress, RefCount, RmmA, RmmArch},
+     sync::{CleanLockToken, Mutex, RwLock, L1},
+-    syscall::error::{Error, Result, EINVAL},
++    syscall::error::{Error, Result, EINVAL, ENOMEM},
+ };
+ 
+ pub const NANOS_PER_SEC: u128 = 1_000_000_000;
+@@ -31,6 +36,118 @@ pub fn realtime_resolution() -> u128 {
+ 
+ pub fn sys_update_time_offset(buf: &[u8], token: &mut CleanLockToken) -> Result<usize> {
+     let start = <[u8; 16]>::try_from(buf).map_err(|_| Error::new(EINVAL))?;
+-    *START.lock(token.token()) = u128::from_ne_bytes(start);
++    let start = u128::from_ne_bytes(start);
++    let mut guard = START.lock(token.token());
++    *guard = start;
++    // Under the START lock, so updates are never interleaved.
++    if let Some(page) = time_page() {
++        let seq = page.seq.load(Ordering::Relaxed);
++        page.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
++        fence(Ordering::Release);
++        page.realtime_base.store(realtime_base(start), Ordering::Relaxed);
++        page.seq.store(seq.wrapping_add(2), Ordering::Release);
++    }
++    drop(guard);
+     Ok(16)
+ }
++
++/// The time page: one read-only page that user space maps from
++/// `/scheme/sys/time` to read the clocks without a syscall (#1140).
++///
++/// Readers follow the sequence counter: read `seq` (acquire), retry while it
++/// is odd, read the fields and the counter, then a load fence, and retry if
++/// `seq` changed. With `counter == 0` or an unknown `version` they use the
++/// syscall.
++///
++/// monotonic ns = (counter value * mult) >> shift, computed in 128 bits; the
++/// kernel's own `monotonic()` uses the same formula, so both agree exactly.
++/// realtime ns = realtime_base + monotonic ns.
++#[repr(C)]
++pub struct TimePage {
++    /// Odd while the kernel writes the page.
++    pub seq: AtomicU32,
++    /// Layout version, 1.
++    pub version: AtomicU32,
++    /// Counter to read: 0 none (use the syscall), 1 aarch64 `CNTPCT_EL0`.
++    pub counter: AtomicU32,
++    pub shift: AtomicU32,
++    /// Counter frequency in Hz.
++    pub freq: AtomicU64,
++    pub mult: AtomicU64,
++    /// Nanoseconds since 1970 at monotonic time 0.
++    pub realtime_base: AtomicU64,
++}
++
++pub const TIME_PAGE_VERSION: u32 = 1;
++
++/// Physical address of the time page, 0 until first used.
++static TIME_PAGE: AtomicUsize = AtomicUsize::new(0);
++
++fn realtime_base(start: u128) -> u64 {
++    u64::try_from(start).unwrap_or(u64::MAX)
++}
++
++fn time_page() -> Option<&'static TimePage> {
++    let phys = TIME_PAGE.load(Ordering::Acquire);
++    if phys == 0 {
++        return None;
++    }
++    // SAFETY: the frame is allocated once, never freed, and sized and aligned
++    // for a TimePage.
++    Some(unsafe {
++        &*(RmmA::phys_to_virt(PhysicalAddress::new(phys)).data() as *const TimePage)
++    })
++}
++
++#[cfg(target_arch = "aarch64")]
++use crate::arch::time::user_counter;
++
++/// (counter, freq, mult, shift); no counter that user space can read here.
++#[cfg(not(target_arch = "aarch64"))]
++fn user_counter() -> (u32, u64, u64, u32) {
++    (0, 0, 0, 0)
++}
++
++/// The time page's frame, created and filled on first use.
++pub fn time_page_frame(token: &mut CleanLockToken) -> Result<Frame> {
++    let guard = START.lock(token.token());
++    let mut phys = TIME_PAGE.load(Ordering::Acquire);
++    if phys == 0 {
++        // The kernel keeps this first reference, so the page stays when
++        // every process has unmapped it.
++        let frame =
++            init_frame_unreserved(RefCount::One, true).map_err(|_| Error::new(ENOMEM))?;
++        phys = frame.base().data();
++        // SAFETY: a fresh zeroed frame, mapped in the kernel's physmap.
++        let page = unsafe {
++            &*(RmmA::phys_to_virt(frame.base()).data() as *const TimePage)
++        };
++        let (counter, freq, mult, shift) = user_counter();
++        page.version.store(TIME_PAGE_VERSION, Ordering::Relaxed);
++        page.counter.store(counter, Ordering::Relaxed);
++        page.shift.store(shift, Ordering::Relaxed);
++        page.freq.store(freq, Ordering::Relaxed);
++        page.mult.store(mult, Ordering::Relaxed);
++        page.realtime_base.store(realtime_base(*guard), Ordering::Relaxed);
++        TIME_PAGE.store(phys, Ordering::Release);
++    }
++    drop(guard);
++    Ok(Frame::containing(PhysicalAddress::new(phys)))
++}
++
++/// `/scheme/sys/time` read: the page's fields as text, for checks.
++pub fn time_page_resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
++    time_page_frame(token)?;
++    let page = time_page().ok_or(Error::new(ENOMEM))?;
++    Ok(format!(
++        "version {}\ncounter {}\nfreq {}\nmult {}\nshift {}\nrealtime_base {}\nseq {}\n",
++        page.version.load(Ordering::Relaxed),
++        page.counter.load(Ordering::Relaxed),
++        page.freq.load(Ordering::Relaxed),
++        page.mult.load(Ordering::Relaxed),
++        page.shift.load(Ordering::Relaxed),
++        page.realtime_base.load(Ordering::Relaxed),
++        page.seq.load(Ordering::Relaxed),
++    )
++    .into_bytes())
++}
+-- 
+2.53.0
+
