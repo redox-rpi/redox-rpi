@@ -50,6 +50,10 @@ Left out:
 - `fmemopen` and `open_memstream` are missing in relibc; Tux Paint's own
   alternative through a temporary file is used, as on macOS and Windows.
 
+**Size:** 47 MB to download and as much installed, with all its libraries
+(`tuxpaint` itself 17 MB). `pkg` keeps the download in `/tmp/pkg_download`,
+so the card needs about 90 MB until that is deleted.
+
 **QEMU check:** `qemu-tuxpaint-pkg-check.sh <card> <dir>` takes a card
 without the desktop and the packages from above. It installs `rpi-desktop` and
 then `tuxpaint`, starts Tux Paint with a click in the launcher bar, draws a

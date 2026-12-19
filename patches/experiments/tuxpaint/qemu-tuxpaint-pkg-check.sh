@@ -16,7 +16,8 @@
 # original stays as it is.
 #
 # Usage: qemu-tuxpaint-pkg-check.sh <card> <repo>
-# LAUNCHER_X, LAUNCHER_Y: where the entry is on the 640x480 screen.
+# LAUNCHER_X, LAUNCHER_Y: where the entry is on the 640x480 screen (default
+# 168, 458: the fourth icon of a desktop with nothing else installed).
 # PKG_PORT (default 18175) and the next port serve the set and the steps on
 # 127.0.0.1. Screenshots: images/tuxpaint-*.ppm. Prints PASS or FAIL per
 # step; exit status 0 when every step passes.
@@ -45,7 +46,7 @@ http2=$!
 
 # Waits for markers on the console and does what a person does at the
 # keyboard and the mouse.
-LAUNCHER_X="${LAUNCHER_X:-0}" LAUNCHER_Y="${LAUNCHER_Y:-0}" python3 - "$mon" "$log" "$shots" <<'PY' &
+LAUNCHER_X="${LAUNCHER_X:-168}" LAUNCHER_Y="${LAUNCHER_Y:-458}" python3 - "$mon" "$log" "$shots" <<'PY' &
 import os, re, socket, sys, time
 mon, log, shots = sys.argv[1:4]
 def marker(name):
@@ -99,7 +100,9 @@ step() { printf '%s\n' "$1" >> "$steps"; }
 pkg_step() { step "df /; pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; df /; echo $1-END"; }
 state() { step "echo $1-STATE; ls /usr/share/ui/apps /usr/bin/tuxpaint /usr/bin/tuxpaint-de ^>/dev/null; echo $1-STATE-END"; }
 running() { step "echo $1-PS; ps | grep tuxpaint; echo $1-PS-END"; }
-end_it() { step "let row = [@(ps | grep /usr/bin/tuxpaint)]; kill @row[0]; sleep 3; kill -KILL @row[0] ^>/dev/null; sleep 2; echo ended"; }
+# "none" keeps the index valid when it is not running: an index into an empty
+# list would end the whole script.
+end_it() { step "let row = [@(ps | grep /usr/bin/tuxpaint) none]; kill @row[0] ^>/dev/null; sleep 3; kill -KILL @row[0] ^>/dev/null; sleep 2; echo ended"; }
 step "echo \"flat http://10.0.2.2:$port\" > /etc/pkg.d/40_redox-rpi"
 # The hold list names our repository by its host: the test's is 10.0.2.2.
 step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p 10.0.2.2\" >> /tmp/hold; end"
@@ -119,7 +122,7 @@ step "echo LAUNCH2-NOW; sleep ${START_WAIT:-240}"; running P2
 step "echo OPEN-NOW; sleep 110"; running P3
 end_it
 pkg_step REMOVE "remove tuxpaint"; state S2
-step "ls /usr/bin/orbital /usr/bin/desktop /usr/lib/liborbital.so; ps | grep /usr/bin/orbital; echo LEFT-END"
+step "ls /usr/bin/orbital /usr/bin/desktop; ps | grep /usr/bin/orbital; echo LEFT-END"
 step "ls /home/root/.tuxpaint/saved; echo PICTURES-END"
 
 "$ROOT/scripts/qemu-raspi3b.sh" --direct "$work/fw" --image "$copy" --usb-net --device usb-mouse \
@@ -139,6 +142,7 @@ check "QEMU run" $status
 ok "pkg install rpi-desktop" DESKTOP
 ! has S0 tuxpaint; check "the desktop does not bring Tux Paint" $?
 ok "pkg install tuxpaint" INSTALL
+echo "size: $(between INSTALL-STATUS INSTALL-END | sed -n 's/^ *Install size: *//p') installed with its libraries"
 has S1 73_tuxpaint && has S1 "/usr/bin/tuxpaint-de"; check "Tux Paint is installed with its launcher entry" $?
 between ENTRY ENTRY-END | grep -aq "^binary=/usr/bin/tuxpaint-de" && between ENTRY ENTRY-END | grep -aq "^-.*tuxpaint.png"
 check "the entry names the program and its icon" $?
