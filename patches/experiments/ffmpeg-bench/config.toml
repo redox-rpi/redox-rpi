@@ -1,4 +1,4 @@
-# Experiment ffmpeg-bench (#1261): a static ffmpeg with only the H.264 and
+# Experiment ffmpeg-bench (#1261): an ffmpeg with only the H.264 and
 # HEVC decoders, and a script that measures decode speed. For measurements,
 # not for release images. See README.md.
 [packages]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generates the benchmark clips (#1261) on the build host with ffmpeg's own
 # test sources: a Mandelbrot zoom with moving noise, so that the encoder
-# spends its bits like on camera video. H.264 High, CABAC, 2 B-frames,
+# spends its bits like on camera video. H.264 High, CABAC, up to 3 B-frames,
 # 3 references, 20 s at 30 fps. Also writes the MD5 of the decoded frames.
 set -euo pipefail
 cd "$(dirname "$0")"
