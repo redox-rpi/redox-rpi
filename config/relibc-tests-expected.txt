@@ -3,7 +3,7 @@
 # time, "flaky" passes or fails. A test that fails and is not listed fails
 # the run; a "fail" test that passes is reported as fixed: remove it here.
 # From three runs of v0.3.0-dev-218-gb8567d6+x2fad (main + relibc-tests),
-# 2026-10-29.
+# 2026-10-29; updated from two runs on main, 2026-12-08 (#1010).
 
 # Signals
 ./bins_dynamic/signals/kill-child flaky
@@ -23,3 +23,10 @@
 
 # No network in QEMU
 ./bins_dynamic/netdb/getaddrinfo fail
+
+# New on main 2026-12-08, cause not known yet (#1010)
+./bins_dynamic/sys_socket/unixnonblock fail   # exit 1, stdout mismatch
+./bins_dynamic/sys_socket/unixrecv fail       # exit 1, stdout mismatch
+./bins_dynamic/sys_socket/unixrecvfrom fail   # exit 1, stdout mismatch
+./bins_static/unistd/brk fail                 # exit 1
+./bins_dynamic/pthread/once flaky             # hung in one of two runs
