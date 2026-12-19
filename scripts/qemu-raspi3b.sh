@@ -47,6 +47,11 @@
 #                     QEMU's hub is full speed, and dwc2d has no split bulk
 #                     transfers. Needs read-write access to the device node
 #                     (udev rule, see patches/experiments/rtl8152/README.md)
+#   --mini-uart <spec>
+#                     connect the mini UART (where the Pi's Bluetooth chip
+#                     sits) to this QEMU character device instead of
+#                     nothing, e.g. tcp:127.0.0.1:12399 for a fake
+#                     controller (patches/experiments/bluetooth/)
 #   --device <spec>   add this QEMU device (repeatable), e.g.
 #                     ds1338,bus=i2c-bus.1,address=0x68 for a clock on I2C
 #                     bus 1 (QEMU has no DS3231; the DS1338 has the same
@@ -104,6 +109,7 @@ usb_net=no
 usb_host=""
 usb_net_socket=""
 monitor=(-monitor none)
+mini_uart=""
 devices=()
 append=()
 qmp=()
@@ -123,6 +129,7 @@ while [ $# -gt 0 ]; do
         --usb-net) usb_net=yes; shift ;;
         --usb-net-socket) usb_net=yes; usb_net_socket="$2"; shift 2 ;;
         --usb-host) usb_host="$2"; shift 2 ;;
+        --mini-uart) mini_uart="$2"; shift 2 ;;
         --device) devices+=(-device "$2"); shift 2 ;;
         --append) append=("-append" "$2"); shift 2 ;;
         --monitor) monitor=(-monitor "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
@@ -160,7 +167,7 @@ case "$uboot" in
         else
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi
-        # The second serial port is the mini UART, which stays unused.
+        # The second serial port is the mini UART, unused without --mini-uart.
         extra_serial=(-serial null)
         ;;
     redox)
@@ -171,6 +178,8 @@ case "$uboot" in
     *) echo "unknown U-Boot: $uboot" >&2; exit 1 ;;
 esac
 echo "U-Boot: $uboot"
+# The mini UART is the second serial port of the raspi machines.
+[ -z "$mini_uart" ] || extra_serial=(-serial "$mini_uart")
 
 own_build="$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img"
 if [ -n "$image" ] && [ "$daily" = yes ]; then

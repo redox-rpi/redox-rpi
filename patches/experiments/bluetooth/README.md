@@ -1,0 +1,119 @@
+# Experiment: Bluetooth
+
+Issue [#54](https://github.com/redox-rpi/redox-rpi/issues/54), epic
+[#1027](https://github.com/redox-rpi/redox-rpi/issues/1027). The first step
+to Bluetooth on the Pi 3B+: talk to the Bluetooth half of the
+Wi-Fi/Bluetooth chip (CYW43455, Bluetooth part BCM4345C0), load its
+firmware and run basic HCI commands. There is no Bluetooth stack: no
+pairing, no L2CAP, no keyboards or gamepads.
+
+```bash
+scripts/build-image.sh --experiment bluetooth
+scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
+```
+
+## Hardware
+
+- **UART:** the chip sits on GPIO 30 (CTS), 31 (RTS), 32 (TX) and 33 (RX).
+  The serial console keeps the PL011 on GPIO 14/15 (`dtoverlay=disable-bt`
+  in `config.txt`), so Bluetooth gets the mini UART (AUX) on ALT5 of those
+  pins. This is the split of Linux's `miniuart-bt` overlay.
+- **Flow control:** RTS and CTS, asserted low. With the reset levels
+  (`auto`) the chip never answers.
+- **Power:** BT_ON is pin 0 of the firmware's GPIO expander, WL_ON (the
+  Wi-Fi half) pin 1. The chip answers only with both on, and needs about a
+  second after power-on before the first Reset.
+- **Baud rate:** derived from the VPU core clock. The firmware's `clocks`
+  file says 250 MHz, but the UART runs off the 400 MHz the firmware
+  *measures*, so the driver uses the measured rate. If the firmware
+  throttles the core clock (undervoltage, heat), HCI gets garbled; then
+  `/scheme/rpi-firmware/throttled` is not 0.
+
+How each of these was found is in the comments of #54 (Pi test 109).
+
+## Together with Wi-Fi
+
+Both halves share the chip and WL_ON:
+
+- `bt up` switches WL_ON on if it is off and never switches it off, so
+  Wi-Fi that is already running keeps running.
+- The Wi-Fi driver switches WL_ON off and on when Wi-Fi is turned on, and
+  off when it is turned off. Run `bt up` again after that if `bt info` does
+  not answer.
+
+## What is in it
+
+- **Base patch `0001`, `rpi-firmwared`** (module `bluetooth.rs`):
+  `/scheme/rpi-firmware/bt_power` (`1`/`0`), `bt_power_config` and
+  `core_clock` (the measured core clock). Pi 3B+ only, except `core_clock`.
+  `wifi_power` is a default patch (base `0187`).
+- **Base patch `0002`, `bcm2835-btuartd`:** the source of the mini UART
+  driver. Base neither builds nor starts it.
+- **Package `bluetooth`** ([recipe](recipes/other/bluetooth/recipe.toml)):
+  builds the driver from base's source and starts it with
+  `50_bcm2835-btuartd.service`. It serves the scheme `btuart`:
+
+  | Path | Read | Write |
+  |---|---|---|
+  | `data` | received bytes (waits up to 100 ms, then 0 bytes) | sends the bytes |
+  | `baud` | baud rate (115200 at start) | sets it |
+  | `clock` | core clock in Hz, then `firmware` or `hand` | a rate sets it by hand; `firmware <rate>` only without one; `firmware` alone gives control back |
+  | `flow` | `auto-low` (start setting), `auto` or `none` | sets it |
+  | `status` | CTS, RTS, FIFO levels, registers, `lost` bytes | – |
+  | `lpo` | the 32 kHz sleep clock on GPIO 43 | – |
+
+  The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud. The
+  receive thread therefore only yields while the port is in use (half a
+  second after a read or write) and sleeps otherwise.
+- **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4):
+
+  ```
+  bt up                 power cycle, reset, load the firmware, reset
+  bt info               version, firmware build, address, name
+  bt scan [seconds]     LE scan, active (default 5 s)
+  bt inquiry [seconds]  classic inquiry (default 5 s)
+  bt cmd 1001 [bytes]   any HCI command (hex), prints the answer
+  bt diag               pins, lines, clocks, Reset with each flow setting
+  ```
+
+  `bt up` loads the firmware as Linux's btbcm does: Download Minidriver
+  (fc2e), the file's Write RAM records (fc4c), Launch RAM (fc4e), a pause,
+  Reset. The firmware build goes from 0 (ROM) to the file's build.
+- **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd` and its
+  licence, downloaded at build time from
+  [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
+  (pinned commit, checked by SHA-256) and never kept in this repository
+  (Cypress licence).
+
+`bt scan` and `bt info` print names and addresses of real devices. Keep
+them out of reports; `bt scan 10 | grep ^scan:` prints only the count.
+
+## QEMU
+
+```bash
+patches/experiments/bluetooth/qemu-check.sh [image]
+```
+
+QEMU has the mini UART but no Bluetooth chip.
+[`fake-hci.py`](fake-hci.py) plays the chip on a TCP port, and
+[`qemu-check.sh`](qemu-check.sh) connects the mini UART to it
+(`qemu-raspi3b.sh --mini-uart`) and runs every `bt` command. QEMU's board
+is a 3B without `bt_power`, so the power lines, flow control and the baud
+rate can only be tested on a Pi.
+
+## On the Pi
+
+Serial console only, no wiring:
+
+```
+bt up
+bt info
+bt scan 10 | grep ^scan:
+grep lost /scheme/btuart/status
+cat /scheme/rpi-firmware/throttled
+```
+
+`bt up` shows `firmware build 0`, the record count, a non-zero build and
+`up`. The scan counts the devices that advertise nearby. `lost` and
+`throttled` stay 0. If `bt up` reports "no answer to HCI command 0c03", the
+chip is not talking; `bt diag` shows the lines and clocks.
