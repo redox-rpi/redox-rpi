@@ -87,7 +87,7 @@ Checks, in this order:
                 does not resolve" again
   launcher-sopwith
                 #335, REQ-GFX-2: the launcher entry
-                /usr/share/ui/apps/70_sopwith names /usr/bin/sopwith and
+                /usr/share/ui/apps/68_sopwith names /usr/bin/sopwith and
                 an icon, and both files exist (skip without the experiment
                 orbital-apps)
   detach-heap   #1131: 1000 threads that have ended before
@@ -643,16 +643,18 @@ def check_dns(sh, check, args):
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
 
 
-SOPWITH_ENTRY = "/usr/share/ui/apps/70_sopwith"
+# 70_sopwith up to v0.10.0 (package rpi-games), then the sopwith package's own.
+SOPWITH_ENTRIES = ("/usr/share/ui/apps/68_sopwith", "/usr/share/ui/apps/70_sopwith")
 SOPWITH_SCRIPT = "/tmp/regr-sopwith.ion"
 SOPWITH_LOG = "/tmp/regr-sopwith.log"
 
 
 def check_launcher_sopwith(sh, check, args):
-    if not has(sh, SOPWITH_ENTRY):
-        check("launcher-sopwith", None, f"no {SOPWITH_ENTRY} (experiment orbital-apps)")
+    path = next((p for p in SOPWITH_ENTRIES if has(sh, p)), None)
+    if not path:
+        check("launcher-sopwith", None, f"no {SOPWITH_ENTRIES[0]} (package sopwith, experiment orbital-apps)")
         return
-    entry = dict(l.split("=", 1) for l in sh.run(f"cat {SOPWITH_ENTRY}") if "=" in l)
+    entry = dict(l.split("=", 1) for l in sh.run(f"cat {path}") if "=" in l)
     binary, icon = entry.get("binary", ""), entry.get("icon", "")
     missing = [f for f in (binary, icon) if not f or not has(sh, f)]
     ok = binary.endswith("/sopwith") and icon and not missing
