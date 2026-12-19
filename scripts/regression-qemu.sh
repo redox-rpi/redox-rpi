@@ -95,7 +95,7 @@ outside="${REGRESSION_OUTSIDE_NAME-static.redox-os.org}"
 [ -n "$outside" ] && args+=(--outside-name "$outside")
 [ -n "$manifest" ] && args+=(--manifest "$manifest")
 rc=0
-python3 scripts/regression-set.py "${args[@]}" "${pass[@]}" || rc=$?
+python3 scripts/regression-set.py --image "$image" "${args[@]}" "${pass[@]}" || rc=$?
 stop_qemu
 
 # Checks that need a QEMU boot of their own, after the first one has

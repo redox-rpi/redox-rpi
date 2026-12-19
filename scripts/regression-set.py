@@ -38,6 +38,10 @@ Checks, in this order:
                 relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
                 same way when it fails (#1110, fixed with the base bump
                 of #790)
+  usr-bin       #1231: every program in /usr/bin can start - each
+                script's #! interpreter and each ELF binary's NEEDED
+                libraries are present in the image (static, nothing is
+                run; needs --image; c_rehash/perl is allowlisted)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -881,6 +885,22 @@ def check_bugreport(sh, check):
     check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
 
 
+def check_usr_bin(sh, check, args):
+    """#1231: static-check that every /usr/bin program can start (host-side)."""
+    if not args.image:
+        check("usr-bin", None, "no --image given (static /usr/bin check skipped)")
+        return
+    script = os.path.join(HERE, "check-usr-bin.py")
+    r = subprocess.run([sys.executable, script, "--image", args.image],
+                       capture_output=True, text=True)
+    out = r.stdout.splitlines()
+    summary = next((l for l in out if l.startswith("usr-bin:")), "").replace("usr-bin: ", "", 1)
+    verdict = next((l for l in out if l.startswith("FAIL:")), "")
+    detail = (summary + ("; " + verdict if verdict else "")).strip() or \
+        (r.stderr.strip()[:200] or "no output")
+    check("usr-bin", r.returncode == 0, detail, raw=out or r.stderr.splitlines())
+
+
 def check_oom(sh, check):
     if not has(sh, "/usr/bin/oomtest"):
         check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
@@ -957,6 +977,8 @@ def main():
                     help="also run sopwith: starts the desktop, which then runs until the next reboot")
     ap.add_argument("--report")
     ap.add_argument("--only", action="append", help="run only these checks")
+    ap.add_argument("--image", help="the built image to static-check for #1231 "
+                    "(usr-bin); its RedoxFS is mounted read-only with mount-image.sh")
     args = ap.parse_args()
 
     results = []
@@ -990,6 +1012,7 @@ def main():
             ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
             ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
+            ("usr-bin", lambda: check_usr_bin(sh, check, args)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
