@@ -23,11 +23,14 @@ scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
 - **Power:** BT_ON is pin 0 of the firmware's GPIO expander, WL_ON (the
   Wi-Fi half) pin 1. The chip answers only with both on, and needs about a
   second after power-on before the first Reset.
-- **Baud rate:** derived from the VPU core clock. The firmware's `clocks`
-  file says 250 MHz, but the UART runs off the 400 MHz the firmware
-  *measures*, so the driver uses the measured rate. If the firmware
-  throttles the core clock (undervoltage, heat), HCI gets garbled; then
-  `/scheme/rpi-firmware/throttled` is not 0.
+- **Baud rate:** derived from the VPU core clock, which moves between 250
+  and 400 MHz with the ARM clock. The firmware's `clocks` file can say
+  250 MHz while it *measures* 400, so the driver uses the measured rate.
+  - While `bt_power` is on, the governor `ondemand` keeps the ARM clock at
+    its maximum, so the core clock stays put. This costs some idle power.
+  - `bt` gives the driver the measured clock again before each command.
+  - If the firmware throttles the clock (undervoltage, heat), HCI gets
+    garbled; then `/scheme/rpi-firmware/throttled` is not 0.
 
 How each of these was found is in the comments of #54 (Pi test 109).
 
@@ -38,8 +41,8 @@ Both halves share the chip and WL_ON:
 - `bt up` switches WL_ON on if it is off and never switches it off, so
   Wi-Fi that is already running keeps running.
 - The Wi-Fi driver switches WL_ON off and on when Wi-Fi is turned on, and
-  off when it is turned off. Run `bt up` again after that if `bt info` does
-  not answer.
+  off when it is turned off. That resets the Bluetooth half too (firmware
+  build 0), so run `bt up` again afterwards.
 
 ## What is in it
 

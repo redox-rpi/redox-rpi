@@ -83,6 +83,11 @@ struct Hci {
 
 impl Hci {
     fn open() -> io::Result<Self> {
+        // The baud rate follows the core clock, which may have changed since
+        // the last command (Pi test 1119).
+        if let Some(core) = measured_core().or_else(reported_core) {
+            fs::write(CLOCK, format!("firmware {core}")).ok();
+        }
         let port = File::options()
             .read(true)
             .write(true)

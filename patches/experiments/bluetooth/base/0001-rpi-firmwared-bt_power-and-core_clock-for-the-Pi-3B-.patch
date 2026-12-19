@@ -1,4 +1,4 @@
-From e4ec52d3bdcd05c0558a3c1b2f769324b1502bd8 Mon Sep 17 00:00:00 2001
+From c06eaf88d6000c0401687e705626554076869bb1 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 15:04:31 +0000
 Subject: [PATCH 1/2] rpi-firmwared: bt_power and core_clock for the Pi 3B+
@@ -6,26 +6,31 @@ Subject: [PATCH 1/2] rpi-firmwared: bt_power and core_clock for the Pi 3B+
 
 bt_power is the BT_ON line on the firmware's GPIO expander, switched as an
 output like Linux's raspberrypi-exp-gpio does. core_clock is the core clock
-the firmware measures; the baud rate of the mini UART follows it.
+the firmware measures; the baud rate of the mini UART follows it. While
+bt_power is on, the governor keeps the clock at its maximum: the core clock
+moves between 250 and 400 MHz otherwise (Pi test 1119).
 ---
- drivers/rpi-firmwared/src/bluetooth.rs | 104 +++++++++++++++++++++++++
- drivers/rpi-firmwared/src/main.rs      |  13 +++-
- 2 files changed, 115 insertions(+), 2 deletions(-)
+ drivers/rpi-firmwared/src/bluetooth.rs | 107 +++++++++++++++++++++++++
+ drivers/rpi-firmwared/src/governor.rs  |  25 +++++-
+ drivers/rpi-firmwared/src/main.rs      |  13 ++-
+ 3 files changed, 140 insertions(+), 5 deletions(-)
  create mode 100644 drivers/rpi-firmwared/src/bluetooth.rs
 
 diff --git a/drivers/rpi-firmwared/src/bluetooth.rs b/drivers/rpi-firmwared/src/bluetooth.rs
 new file mode 100644
-index 00000000..ed6701cd
+index 00000000..1a13479d
 --- /dev/null
 +++ b/drivers/rpi-firmwared/src/bluetooth.rs
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,107 @@
 +//! The files for the Bluetooth half of the Pi 3B+ Wi-Fi/Bluetooth chip
 +//! (redox-rpi #54), in a module of their own:
 +//!
 +//! - `/scheme/rpi-firmware/bt_power`: the BT_ON line, `1` (on) or `0` (off);
 +//!   writing sets it. It is pin 0 of the firmware's GPIO expander. Other
 +//!   boards do not have this file. The chip answers only with `wifi_power`
-+//!   on as well (Pi test 109 step 7).
++//!   on as well (Pi test 109 step 7). While it is on, the governor keeps the
++//!   ARM clock at its maximum: the core clock follows it (250 or 400 MHz),
++//!   and with it the baud rate (Pi test 1119).
 +//! - `/scheme/rpi-firmware/bt_power_config`: direction, polarity,
 +//!   termination and state of that line as the firmware reports them.
 +//! - `/scheme/rpi-firmware/core_clock`: the VPU core clock in Hz as the
@@ -35,6 +40,7 @@ index 00000000..ed6701cd
 +
 +use syscall::error::{Error, Result, EINVAL, ENOENT};
 +
++use crate::governor::Governor;
 +use crate::log;
 +use crate::mbox::{Mailbox, TAG_BOARD_REVISION, TAG_GET_GPIO_STATE};
 +
@@ -59,8 +65,8 @@ index 00000000..ed6701cd
 +}
 +
 +/// Writes a setting of this module; `None` for any other name.
-+pub fn set(name: &str, value: &str, mbox: &mut Mailbox) -> Option<Result<()>> {
-+    (name == SETTING).then(|| set_power(value, mbox))
++pub fn set(name: &str, value: &str, governor: &mut Governor, mbox: &mut Mailbox) -> Option<Result<()>> {
++    (name == SETTING).then(|| set_power(value, governor, mbox))
 +}
 +
 +fn core_clock(mbox: &mut Mailbox) -> Result<String> {
@@ -105,7 +111,7 @@ index 00000000..ed6701cd
 +    Ok(format!("direction {direction}\npolarity {polarity}\nterm_en {term_en}\npull_up {pull_up}\nstate {state}\n"))
 +}
 +
-+fn set_power(value: &str, mbox: &mut Mailbox) -> Result<()> {
++fn set_power(value: &str, governor: &mut Governor, mbox: &mut Mailbox) -> Result<()> {
 +    let gpio = power_gpio(mbox)?;
 +    let state = match value {
 +        "1" => 1,
@@ -119,12 +125,93 @@ index 00000000..ed6701cd
 +    match answer[..] {
 +        // Only the first word (0 = done) matters, if there is an answer at
 +        // all (as for wifi_power).
-+        [] | [0, ..] => Ok(()),
++        [] | [0, ..] => governor.hold(state == 1, mbox).map_err(log),
 +        _ => Err(log(format!("Bluetooth power: firmware refused GPIO {gpio}"))),
 +    }
 +}
+diff --git a/drivers/rpi-firmwared/src/governor.rs b/drivers/rpi-firmwared/src/governor.rs
+index a51ab2e4..6052652d 100644
+--- a/drivers/rpi-firmwared/src/governor.rs
++++ b/drivers/rpi-firmwared/src/governor.rs
+@@ -12,6 +12,10 @@
+ //! `time_max_ms` count how long the clock was at each rate since the
+ //! driver started: two reads some seconds apart give the share at the
+ //! minimum.
++//!
++//! While `hold` is on (Bluetooth has power, see `bluetooth.rs`), `ondemand`
++//! stays at the maximum: the core clock follows the ARM clock, and the baud
++//! rate of the mini UART follows the core clock.
+ 
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+@@ -65,6 +69,8 @@ enum Target {
+ 
+ pub struct Governor {
+     pub mode: Mode,
++    /// Keeps `ondemand` at the maximum.
++    held: bool,
+     target: Option<Target>,
+     /// Load of the busiest CPU in the last sample, in percent.
+     load: u64,
+@@ -84,6 +90,7 @@ impl Governor {
+         let max = mbox.value_of(TAG_GET_MAX_CLOCK_RATE, CLOCK_ARM).unwrap_or(0);
+         Self {
+             mode: Mode::Ondemand,
++            held: false,
+             // The driver starts at the maximum (see `arm_clock_max`).
+             target: Some(Target::Max),
+             load: 0,
+@@ -110,14 +117,15 @@ impl Governor {
+             None => {}
+         }
+         format!(
+-            "mode {}\ntarget {target}\nload {}\nswitches {}\nmin {}\nmax {}\ntime_min_ms {}\ntime_max_ms {}\n",
++            "mode {}\ntarget {target}\nload {}\nswitches {}\nmin {}\nmax {}\ntime_min_ms {}\ntime_max_ms {}\nheld {}\n",
+             self.mode.name(),
+             self.load,
+             self.switches,
+             self.min,
+             self.max,
+             time_min.as_millis(),
+-            time_max.as_millis()
++            time_max.as_millis(),
++            if self.held { "yes" } else { "no" }
+         )
+     }
+ 
+@@ -132,10 +140,21 @@ impl Governor {
+                 self.target = None;
+                 Ok(())
+             }
++            Mode::Ondemand if self.held => self.go(Target::Max, mbox),
+             Mode::Ondemand => Ok(()),
+         }
+     }
+ 
++    /// Keeps `ondemand` at the maximum clock, or lets it follow the load
++    /// again. The other modes stay as they are.
++    pub fn hold(&mut self, held: bool, mbox: &mut Mailbox) -> Result<(), String> {
++        self.held = held;
++        if held && self.mode == Mode::Ondemand {
++            self.go(Target::Max, mbox)?;
++        }
++        Ok(())
++    }
++
+     /// Adds the time since the last change to the current target.
+     fn account(&mut self) {
+         let now = Instant::now();
+@@ -239,7 +258,7 @@ pub fn run(sys: libredox::Fd, governor: Arc<Mutex<Governor>>, mbox: Arc<Mutex<Ma
+             } else {
+                 quiet = 0;
+             }
+-            if quiet >= DOWN_SAMPLES {
++            if quiet >= DOWN_SAMPLES && !governor.held {
+                 Target::Min
+             } else {
+                 continue;
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 42502deb..c66cec43 100644
+index 42502deb..189dd8b5 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -27,6 +27,7 @@
@@ -157,7 +244,7 @@ index 42502deb..c66cec43 100644
      fn set(&mut self, name: &str, value: &str) -> Result<()> {
          let governor = &mut *self.governor.lock().unwrap();
          let mbox = &mut *self.mbox.lock().unwrap();
-+        if let Some(result) = bluetooth::set(name, value, mbox) {
++        if let Some(result) = bluetooth::set(name, value, governor, mbox) {
 +            return result;
 +        }
          match name {

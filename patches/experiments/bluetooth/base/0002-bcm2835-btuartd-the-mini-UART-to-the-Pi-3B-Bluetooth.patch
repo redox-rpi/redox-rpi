@@ -1,4 +1,4 @@
-From 745448b010461d0a9f24dd21fc4440762e605c42 Mon Sep 17 00:00:00 2001
+From b615052eb6c44952b7913c1714290904f81d7a21 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 15:04:31 +0000
 Subject: [PATCH 2/2] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth
