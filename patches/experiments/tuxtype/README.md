@@ -41,6 +41,16 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   starts in German. Tux Typing saves its settings, the language too, in
   that file. By hand: `tuxtype --theme deutsch`, or with `--window` for a
   window instead of full screen.
+- SDL 1.2 comes from this experiment's `recipes/libs/sdl1`, with two
+  patches to its Orbital video driver: it reports the display size, so
+  Tux Typing's full screen opens at the screen size (a window without
+  border at 0,0, as Orbital has no full screen mode;
+  [#920](https://github.com/redox-rpi/redox-rpi/issues/920)), and it
+  passes on the typed character, which Orbital sends as a separate
+  TextInput event. Without it every key in a lesson counted as a mistake.
+- `free-bkgd-once.patch`: leaving the lesson menu freed the background
+  image twice when it already had the screen size
+  ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).
 - t4kcommon is built without speech (there is no espeak on Redox, so
   `t4k_tts.c` is a stub) and without SDL_Pango, librsvg and SDL_net. It is
   static and linked into `tuxtype`. The other libraries are shared and
