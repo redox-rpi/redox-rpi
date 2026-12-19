@@ -19,6 +19,8 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::process;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -70,6 +72,8 @@ const EVENT_MASK: u64 = 0x2000_1fff_ffff_ffff;
 /// The general inquiry access code.
 const GIAC: [u8; 3] = [0x33, 0x8b, 0x9e];
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// No byte for this long: what was on its way has arrived.
+const QUIET: Duration = Duration::from_millis(100);
 
 fn error(text: String) -> io::Error {
     io::Error::new(ErrorKind::Other, text)
@@ -105,6 +109,7 @@ impl Hci {
         let port = File::options()
             .read(true)
             .write(true)
+            .custom_flags(libc::O_NONBLOCK)
             .open(DATA)
             .map_err(|err| error(format!("{DATA}: {err} (is bcm2835-btuartd running?)")))?;
         let mut hci = Hci { port, pending: Vec::new() };
@@ -112,10 +117,31 @@ impl Hci {
         Ok(hci)
     }
 
+    /// What has arrived, sleeping up to `wait` for the first byte; 0 if
+    /// nothing came.
+    fn read(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
+        match self.port.read(buf) {
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            result => return result,
+        }
+        let mut port = libc::pollfd { fd: self.port.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // Rounded up, so a wait below 1 ms does not turn into a busy loop.
+        let ms = wait.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
+        // SAFETY: `port` is one pollfd that lives through the call.
+        if unsafe { libc::poll(&mut port, 1, ms) } < 0 {
+            let err = io::Error::last_os_error();
+            return if err.kind() == ErrorKind::Interrupted { Ok(0) } else { Err(err) };
+        }
+        match self.port.read(buf) {
+            Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(0),
+            result => result,
+        }
+    }
+
     /// Drops whatever has arrived so far.
     fn drain(&mut self) {
         let mut buf = [0; 256];
-        while matches!(self.port.read(&mut buf), Ok(n) if n > 0) {}
+        while matches!(self.read(&mut buf, QUIET), Ok(n) if n > 0) {}
         self.pending.clear();
     }
 
@@ -137,14 +163,12 @@ impl Hci {
                     return Ok(Some((packet[1], packet[3..].to_vec())));
                 }
             }
-            if Instant::now() > deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return Ok(None);
             }
-            match self.port.read(&mut buf) {
-                Ok(len) => self.pending.extend_from_slice(&buf[..len]),
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
-                Err(err) => return Err(err),
-            }
+            let len = self.read(&mut buf, left)?;
+            self.pending.extend_from_slice(&buf[..len]);
         }
     }
 
@@ -400,6 +424,7 @@ fn le_scan(seconds: u64) -> io::Result<()> {
     hci.command(LE_SET_SCAN_ENABLE, &[1, 1])?;
     println!("scan: LE for {seconds} s");
     let mut seen: BTreeMap<String, (i8, Option<String>)> = BTreeMap::new();
+    let mut reports = 0;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while let Some((code, p)) = hci.event(deadline)? {
         if code != EVENT_LE_META || p.first() != Some(&LE_ADVERTISING_REPORT) {
@@ -412,6 +437,7 @@ fn le_scan(seconds: u64) -> io::Result<()> {
             if rest.len() < 9 || rest.len() < 9 + rest[8] as usize + 1 {
                 break;
             }
+            reports += 1;
             let len = rest[8] as usize;
             let entry = seen.entry(address(&rest[2..8])).or_insert((0, None));
             entry.0 = rest[9 + len] as i8;
@@ -425,6 +451,7 @@ fn le_scan(seconds: u64) -> io::Result<()> {
     for (addr, (rssi, name)) in &seen {
         println!("le {addr} rssi {rssi} {}", name.as_deref().unwrap_or(""));
     }
+    println!("scan: {reports} reports");
     println!("scan: {} devices", seen.len());
     Ok(())
 }
@@ -589,13 +616,13 @@ fn reset_bytes(hci: &mut Hci, window: Duration) -> Vec<u8> {
     let mut buf = [0; 256];
     let quiet = Instant::now();
     while quiet.elapsed() < Duration::from_millis(50) {
-        hci.port.read(&mut buf).ok();
+        hci.read(&mut buf, QUIET).ok();
     }
     hci.send(RESET, &[]).ok();
     let deadline = Instant::now() + window;
     let mut got = Vec::new();
     while Instant::now() < deadline {
-        if let Ok(n) = hci.port.read(&mut buf) {
+        if let Ok(n) = hci.read(&mut buf, QUIET) {
             got.extend_from_slice(&buf[..n]);
         }
     }
@@ -695,7 +722,7 @@ fn diag() -> io::Result<()> {
         let mut got = Vec::new();
         let mut buf = [0; 256];
         while Instant::now() < deadline {
-            if let Ok(n) = hci.port.read(&mut buf) {
+            if let Ok(n) = hci.read(&mut buf, QUIET) {
                 got.extend_from_slice(&buf[..n]);
             }
         }
