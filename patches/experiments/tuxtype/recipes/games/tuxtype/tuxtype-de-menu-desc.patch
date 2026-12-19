@@ -1,0 +1,53 @@
+German translations for the menu descriptions, the help text shown next to
+each entry (redox-rpi#900).
+
+--- a/po/de.po	2026-12-04 00:00:20.792077868 +0000
++++ b/po/de.po	2026-12-04 00:00:20.792214106 +0000
+@@ -201,3 +201,47 @@
+ 
+ #~ msgid "Word Cascade"
+ #~ msgstr "Wortregen"
++
++# Menu descriptions (data/menus/*.xml), redox-rpi#900.
++msgid "Help Tux eat fish by pressing the letters on the fish"
++msgstr "Hilf Tux, die Fische zu fressen: Tippe die Buchstaben auf den Fischen"
++
++msgid "Return to the main menu"
++msgstr "Zurück zum Hauptmenü"
++
++msgid "Defend the cities from comets by typing letter on them using laser!"
++msgstr "Schütze die Städte vor den Kometen: Tippe ihre Buchstaben, dann trifft sie der Laser!"
++
++msgid "Moderate"
++msgstr "Mittel"
++
++msgid "Hardest"
++msgstr "Sehr schwer"
++
++msgid "Train alphabets and phrase typing"
++msgstr "Buchstaben und Sätze tippen üben"
++
++msgid "Train basic alphabets"
++msgstr "Die Buchstaben üben"
++
++msgid "Train typing sentences"
++msgstr "Sätze tippen üben"
++
++msgid "Additional options"
++msgstr "Weitere Einstellungen"
++
++msgid "Set your language"
++msgstr "Sprache wählen"
++
++msgid "Add or remove words"
++msgstr "Wörter hinzufügen oder entfernen"
++
++msgid "Choose your own keys for representing braille dots"
++msgstr "Eigene Tasten für die Braille-Punkte wählen"
++
++msgid "See the project info"
++msgstr "Informationen zum Projekt"
++
++msgid "Exit to your desktop"
++msgstr "Zurück zum Desktop"
++
