@@ -127,7 +127,7 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   repository (patch `patches/pkgutils/0001`):
 
   ```
-  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0
   ```
 
   `pkg` then fetches `<url>/<file>` and the key from the same place, and
