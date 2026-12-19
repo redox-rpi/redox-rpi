@@ -710,6 +710,11 @@ int main(int argc, char **argv)
 		dh = sh;
 		dw = (int)(sh * shape + 0.5);
 	}
+	/* No stripe of a few lines, as with 854x480 on a 16:9 screen. */
+	if (sw - dw < sw / 100)
+		dw = sw;
+	if (sh - dh < sh / 100)
+		dh = sh;
 	int dx = (sw - dw) / 2, dy = (sh - dh) / 2;
 
 	struct drm_mode_create_dumb cd;
