@@ -29,7 +29,7 @@ COOKBOOK_CONFIGURE_FLAGS=(
     --enable-parser=h264,hevc
     --enable-demuxer=mov,h264,hevc
     --enable-encoder=rawvideo,wrapped_avframe
-    --enable-muxer=null,md5,framemd5
+    --enable-muxer=null,md5,framemd5,rawvideo
     --enable-protocol=file,pipe
     --enable-filter=scale,format,null
     --disable-ffplay
