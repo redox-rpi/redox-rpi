@@ -79,3 +79,38 @@ sockets for us (PR #146).
   partition). Or `redoxfs /scheme/disk.mmc/0p1 x` by hand.
 - **Possible fix:** limit the loop to `min(65536, disk.size()? / BLOCK_SIZE)`.
   We don't patch it: our images mount only real RedoxFS partitions.
+
+## A file shows old content after it was shortened or overwritten
+
+Our #1275 and #197. Upstream master on 2026-12-19 is `581378a`, the commit
+we pin; all line numbers are for `src/transaction.rs` there. No error is
+reported in any of these cases, and the wrong content is on the disk.
+
+- **What breaks:**
+  1. A file overwritten in place (`cat >`, `cp`, `dd`) with data that ends in
+     zeros keeps old bytes in its last record. The same pointer leaks the
+     last record of every removed file.
+  2. A file shortened and then written behind its new end (`lseek`,
+     `pwrite`) shows the old bytes in the gap instead of zeros.
+  3. A file of up to about 3 KB (inline data), shortened to 0 and made longer
+     with `ftruncate`, shows its old bytes.
+  4. With more than about 1000 files removed while open, only a part of
+     them is freed.
+- **Why:**
+  1. `truncate_node_inner` (line 1909) rounds the end of the old records
+     down, so the pointer to the last, partly filled one stays.
+     `write_node_inner_records` (line 1967) takes a record behind the size as
+     empty and writes nothing when the new data is zeros.
+  2. `write_node_inner_records` only raises the size (line 2042); nothing
+     clears the rest of the last record. Inline data the same (line 2065).
+  3. The grow loop of `truncate_node_inner` stops at a record boundary
+     (line 1891), also at 0 for inline data.
+  4. `release_unused_nodes` (line 1291) relinks its list newest block first.
+- **Reproduce:** on Linux with FUSE, no Pi needed:
+  `head -c 5000 /dev/urandom > x; head -c 5000 /dev/zero > z; cat z > x; cmp z x`,
+  or all cases with `scripts/test-redoxfs-overwrite.py`.
+- **Our fix:** `patches/redoxfs/0049` (1), `0051` (2 and 3), `0050` (4). On-disk
+  format unchanged.
+- **Tested:** FUSE build on Linux with the script (fails without each of the
+  three patches), upstream's own `cargo test` (47 passed, needs
+  `RUST_MIN_STACK=67108864`, also without our patches).

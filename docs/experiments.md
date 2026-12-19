@@ -166,7 +166,6 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`redoxfs-truncate`](../patches/experiments/redoxfs-truncate/) | F | – | frees all blocks of a removed file |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
@@ -214,8 +213,8 @@ old build commands keep working; the README keeps the history.
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
-`redoxfs-rename`, `redoxfs-write-coalesce`, `rtl8152`, `scheme-reregister`,
-`sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
+`redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
+`scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
 `timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 
