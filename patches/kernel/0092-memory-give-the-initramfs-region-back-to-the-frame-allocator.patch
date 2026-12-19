@@ -1,0 +1,220 @@
+From 5e50a888431142ad35129d24d1fd18ed19aa692f Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 01:08:48 +0000
+Subject: [PATCH] memory: give the initramfs region back to the frame allocator
+ after the bootstrap copy
+
+The bootloader loads the initramfs (bootstrap) region into RAM. The kernel
+registers it as IdentityMap, so it is cut out of the free memory for good,
+although usermode_bootstrap copies it into pages of the bootstrap process
+and never reads it again. On a Raspberry Pi card-root boot this is about
+10 MB that never shows up in the total (redox-rpi #1186).
+
+Give the whole pages of the region to the frame allocator once the copy is
+done:
+- At boot, if the pages lie in free RAM and share no page with another
+  kernel argument region or a reservation, they get PageInfo sections like
+  free RAM, but are marked used and stay out of the free lists. They count
+  as used frames, so the total grows by the region and free memory stays
+  the same until the copy.
+- After usermode_bootstrap has copied the region and read the entry point,
+  the pages are freed as buddy blocks with deallocate_contiguous.
+---
+ src/memory/mod.rs      | 64 +++++++++++++++++++++++++++++++++++++++++-
+ src/startup/memory.rs  | 57 +++++++++++++++++++++++++++++++++++++
+ src/syscall/process.rs |  4 +++
+ 3 files changed, 124 insertions(+), 1 deletion(-)
+
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index 29f0bd09..1c7dfb10 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -357,6 +357,25 @@ pub unsafe fn deallocate_frame(frame: Frame) {
+     unsafe { deallocate_p2frame(frame, 0) }
+ }
+ 
++/// redox-rpi #1186: give the initramfs pages to the frame allocator. Call once,
++/// after usermode_bootstrap has copied the region; nothing may read it after.
++pub unsafe fn reclaim_bootstrap() {
++    let Some(area) = crate::startup::memory::bootstrap_reclaim_area() else {
++        return;
++    };
++    // Frames below the bump allocator's end were never handed out by the
++    // buddy allocator; the region cannot be there, but keep the invariant.
++    let abs_off = unsafe { ALLOCATOR_DATA.abs_off };
++    let start = area.base.data().max(abs_off);
++    let end = area.base.data() + area.size;
++    if start >= end {
++        return;
++    }
++    let count = (end - start) / PAGE_SIZE;
++    unsafe { deallocate_contiguous(Frame::containing(PhysicalAddress::new(start)), count) };
++    info!("initramfs given back: {} KiB", count * PAGE_SIZE / 1024);
++}
++
+ /// Free `count` contiguous unreferenced frames as buddy blocks.
+ ///
+ /// # Safety
+@@ -814,7 +833,13 @@ fn init_sections(allocator: &mut BumpAllocator<RmmA>) -> Option<numa::RegionMask
+ 
+                 (aligned_end - aligned_start) / MAX_SECTION_SIZE
+             })
+-            .sum();
++            .sum::<usize>()
++            // redox-rpi #1186: sections for the initramfs pages given back later
++            + crate::startup::memory::bootstrap_reclaim_area().map_or(0, |area| {
++                (area.base.add(area.size).data().next_multiple_of(MAX_SECTION_SIZE)
++                    - area.base.data() / MAX_SECTION_SIZE * MAX_SECTION_SIZE)
++                    / MAX_SECTION_SIZE
++            });
+         let section_array_page_count =
+             (max_section_count * size_of::<Section>()).div_ceil(PAGE_SIZE);
+ 
+@@ -931,6 +956,26 @@ fn init_sections(allocator: &mut BumpAllocator<RmmA>) -> Option<numa::RegionMask
+         None
+     };
+ 
++    // redox-rpi #1186: the initramfs pages get PageInfos now, so that they can
++    // be freed after the bootstrap copy. Until then they are marked used and
++    // stay out of the free lists.
++    let reclaim = crate::startup::memory::bootstrap_reclaim_area();
++    let reclaim_first_section = i;
++    if let Some(area) = reclaim {
++        sections_fill(&mut i, &[area]);
++        for section in &sections[reclaim_first_section..i] {
++            for page_info in section.frames {
++                page_info.refcount.store(RC_USED_NOT_FREE, Ordering::Relaxed);
++                page_info.next.store(0, Ordering::Relaxed);
++            }
++        }
++    }
++    let in_reclaim = |frame: Frame| {
++        reclaim.is_some_and(|area| {
++            frame.base() >= area.base && frame.base() < area.base.add(area.size)
++        })
++    };
++
+     let sections = &mut sections[..i];
+ 
+     sections.sort_unstable_by_key(|s| s.base);
+@@ -1008,6 +1053,10 @@ fn init_sections(allocator: &mut BumpAllocator<RmmA>) -> Option<numa::RegionMask
+                 continue;
+             }
+ 
++            if in_reclaim(section.base) {
++                continue;
++            }
++
+             let mut base = section.base;
+             let mut frames = section.frames;
+ 
+@@ -1151,6 +1200,19 @@ fn init_sections(allocator: &mut BumpAllocator<RmmA>) -> Option<numa::RegionMask
+ 
+     FREE_LISTS.call_once(|| free_lists);
+ 
++    // The initramfs pages count as used until they are given back.
++    if let Some(area) = reclaim {
++        let index = if numa::is_supported() {
++            get_index_for_deallocation(area.base.data()).unwrap_or(0)
++        } else {
++            0
++        };
++        FREE_LISTS.get().unwrap()[index]
++            .free_list_inner
++            .lock()
++            .used_frames += area.size / PAGE_SIZE;
++    }
++
+     //debug_freelist();
+     debug!("Initial freelist consistent");
+ 
+diff --git a/src/startup/memory.rs b/src/startup/memory.rs
+index b9d1ef40..5e86710a 100644
+--- a/src/startup/memory.rs
++++ b/src/startup/memory.rs
+@@ -147,6 +147,62 @@ impl MemoryMap {
+     }
+ }
+ 
++/// redox-rpi #1186: the whole pages of the initramfs (bootstrap) region,
++/// start and end. The kernel keeps them out of the free memory at boot and
++/// gives them to the frame allocator once usermode_bootstrap has copied the
++/// region. (0, 0) when nothing can be given back.
++static BOOTSTRAP_RECLAIM: SyncUnsafeCell<(usize, usize)> = SyncUnsafeCell::new((0, 0));
++
++/// The initramfs pages to give back after the bootstrap copy, if any.
++pub fn bootstrap_reclaim_area() -> Option<MemoryArea> {
++    let (start, end) = unsafe { *BOOTSTRAP_RECLAIM.get() };
++    (start < end).then(|| MemoryArea {
++        base: PhysicalAddress::new(start),
++        size: end - start,
++    })
++}
++
++/// Only whole pages inside the bootstrap region, only if they lie in RAM the
++/// bootloader reports as free, and only if no other region of the kernel
++/// arguments or a reservation of another kind shares one of them.
++fn set_bootstrap_reclaim(args: &KernelArgs) {
++    let start = align_up(args.bootstrap_base as usize);
++    let end = align_down((args.bootstrap_base as usize).saturating_add(args.bootstrap_size as usize));
++    if start >= end {
++        return;
++    }
++    let others = [
++        (args.kernel_base, args.kernel_size),
++        (args.env_base, args.env_size),
++        (args.hwdesc_base, args.hwdesc_size),
++        (args.stack_base, args.stack_size),
++        (args.areas_base, args.areas_size),
++    ];
++    for (base, size) in others {
++        let (base, size) = (base as usize, size as usize);
++        if size != 0
++            && align_down(base) < end
++            && align_up(base.saturating_add(size)) > start
++        {
++            info!("initramfs pages {start:X}:{end:X} share a page with {base:X}+{size:X}; kept");
++            return;
++        }
++    }
++    let map = unsafe { &*MEMORY_MAP.get() };
++    if !map.free().any(|a| a.start <= start && end <= a.end) {
++        info!("initramfs pages {start:X}:{end:X} are not in free RAM; kept");
++        return;
++    }
++    if map
++        .non_free()
++        .any(|a| a.kind != BootloaderMemoryKind::IdentityMap && a.start < end && a.end > start)
++    {
++        info!("initramfs pages {start:X}:{end:X} overlap a reservation; kept");
++        return;
++    }
++    unsafe { *BOOTSTRAP_RECLAIM.get() = (start, end) };
++}
++
+ static MEMORY_MAP: SyncUnsafeCell<MemoryMap> = SyncUnsafeCell::new(MemoryMap {
+     entries: [MemoryEntry {
+         start: 0,
+@@ -556,6 +612,7 @@ pub unsafe fn init(
+     high_limit: Option<usize>,
+ ) -> BumpAllocator<CurrentRmmArch> {
+     register_memory_from_kernel_args(args);
++    set_bootstrap_reclaim(args);
+ 
+     unsafe {
+         let physmem_limit = MemoryEntry {
+diff --git a/src/syscall/process.rs b/src/syscall/process.rs
+index 380448b1..804c7aaf 100644
+--- a/src/syscall/process.rs
++++ b/src/syscall/process.rs
+@@ -250,6 +250,10 @@ pub unsafe fn usermode_bootstrap(bootstrap: &Bootstrap, token: &mut CleanLockTok
+     debug!("Bootstrap entry point: {:X}", bootstrap_entry);
+     assert_ne!(bootstrap_entry, 0);
+ 
++    // redox-rpi #1186: the bootstrap process has its own copy now; give the
++    // region the bootloader loaded back to the frame allocator.
++    unsafe { crate::memory::reclaim_bootstrap() };
++
+     // Start in a minimal environment without any stack.
+ 
+     let ctx = context::current();

@@ -517,6 +517,14 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     }
     let ram = &ram[..ram_count];
     assert!(!ram.is_empty(), "no /memory in the devicetree");
+    // The initfs pages are RAM the kernel can reuse once it has copied the
+    // initfs (#1186): list them as free. The kernel keeps them reserved until
+    // then, because they are its bootstrap region; the live disk after them
+    // stays reserved below.
+    let initfs_end = initrd + align_up(initfs_size);
+    if ram.iter().any(|&(start, end)| start <= initrd && initfs_end <= end) {
+        unsafe { add_area(initrd, initfs_end - initrd, AREA_FREE) };
+    }
     if let Some((base, size)) = live {
         unsafe { add_area(base, align_up(size), AREA_RESERVED) };
     }
