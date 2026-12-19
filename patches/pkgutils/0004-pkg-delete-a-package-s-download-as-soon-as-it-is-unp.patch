@@ -1,4 +1,4 @@
-From ca715129ac2673c5c3ec0827b364e3f8e80dd897 Mon Sep 17 00:00:00 2001
+From f54ad9c1ce6124c84e1d87fe8d2a686568b4a9a8 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 19:28:29 +0000
 Subject: [PATCH] pkg: delete a package's download as soon as it is unpacked
@@ -13,25 +13,32 @@ leaves no partial file. Files of a local repository stay.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- pkg-lib/src/backend/pkgar_backend/mod.rs | 51 ++++++++++++++++++++++++
- pkg-lib/src/repo_manager.rs              | 51 +++++++++++++++++++++++-
- 2 files changed, 101 insertions(+), 1 deletion(-)
+ pkg-lib/src/backend/pkgar_backend/download.rs | 55 +++++++++++++++++++
+ pkg-lib/src/backend/pkgar_backend/mod.rs      |  4 ++
+ pkg-lib/src/repo_manager.rs                   | 51 ++++++++++++++++-
+ 3 files changed, 109 insertions(+), 1 deletion(-)
+ create mode 100644 pkg-lib/src/backend/pkgar_backend/download.rs
 
-diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
-index 154dadd..088f0b4 100644
---- a/pkg-lib/src/backend/pkgar_backend/mod.rs
-+++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
-@@ -33,6 +33,25 @@ pub struct PkgarBackend {
-     callback: Rc<RefCell<dyn Callback>>,
- }
- 
+diff --git a/pkg-lib/src/backend/pkgar_backend/download.rs b/pkg-lib/src/backend/pkgar_backend/download.rs
+new file mode 100644
+index 0000000..8705106
+--- /dev/null
++++ b/pkg-lib/src/backend/pkgar_backend/download.rs
+@@ -0,0 +1,55 @@
++use std::{
++    fs,
++    path::{Path, PathBuf},
++};
++
++use crate::RemotePath;
++
 +/// Deletes a downloaded pkgar file when dropped: its files are then unpacked
 +/// next to their targets (or it failed), and commit and abort need only those.
 +/// A file of a local repository is the repository's own and stays.
-+struct Download(Option<PathBuf>);
++pub(super) struct Download(Option<PathBuf>);
 +
 +impl Download {
-+    fn new(path: &Path, repo: &RemotePath) -> Self {
++    pub(super) fn new(path: &Path, repo: &RemotePath) -> Self {
 +        Download((!repo.is_local()).then(|| path.to_path_buf()))
 +    }
 +}
@@ -44,32 +51,8 @@ index 154dadd..088f0b4 100644
 +    }
 +}
 +
- impl PkgarBackend {
-     pub fn new(install_path: PathBuf, repo_manager: RepoManager) -> Result<Self, Error> {
-         let packages = PackageState::from_sysroot(&install_path)?;
-@@ -200,6 +219,7 @@ impl Backend for PkgarBackend {
-         let (local_path, repo) = self
-             .repo_manager
-             .get_package_pkgar(&package.package.name, package.package.network_size)?;
-+        let _download = Download::new(&local_path, repo);
-         let mut pkg = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
-         let entries = pkg.read_entries()?;
-         self.install_inner(&package, &mut pkg, entries)?;
-@@ -230,6 +250,7 @@ impl Backend for PkgarBackend {
-         let (local_path, repo) = self
-             .repo_manager
-             .get_package_pkgar(name, package.package.network_size)?;
-+        let _download = Download::new(&local_path, repo);
-         let mut new = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
-         let old_entries = old.read_entries()?;
-         let new_entries = new.read_entries()?;
-@@ -322,3 +343,33 @@ impl Backend for PkgarBackend {
-         self.skip_local_check = nocheck;
-     }
- }
-+
 +#[cfg(test)]
-+mod download_tests {
++mod tests {
 +    use super::*;
 +
 +    fn left_after(pubpath: &str, name: &str) -> bool {
@@ -97,6 +80,32 @@ index 154dadd..088f0b4 100644
 +        assert!(left_after("", "local"));
 +    }
 +}
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index 154dadd..97634c5 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -1,3 +1,5 @@
++mod download;
++
+ use std::{
+     cell::RefCell,
+     fs,
+@@ -200,6 +202,7 @@ impl Backend for PkgarBackend {
+         let (local_path, repo) = self
+             .repo_manager
+             .get_package_pkgar(&package.package.name, package.package.network_size)?;
++        let _download = download::Download::new(&local_path, repo);
+         let mut pkg = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
+         let entries = pkg.read_entries()?;
+         self.install_inner(&package, &mut pkg, entries)?;
+@@ -230,6 +233,7 @@ impl Backend for PkgarBackend {
+         let (local_path, repo) = self
+             .repo_manager
+             .get_package_pkgar(name, package.package.network_size)?;
++        let _download = download::Download::new(&local_path, repo);
+         let mut new = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
+         let old_entries = old.read_entries()?;
+         let new_entries = new.read_entries()?;
 diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
 index 1a91abe..6ecea2f 100644
 --- a/pkg-lib/src/repo_manager.rs
