@@ -181,11 +181,13 @@ package to another under the same name loses it on `pkg update`: `pkg` leaves
 out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
-`pkg update` needs free space for its downloads and for all new files next
-to the old ones. A v0.10.0 card with the desktop and both games has about
-8 MB left, so a larger update stops with "No space left on device" and
-changes nothing; the downloads stay in `/tmp/pkg_download` and can be
-deleted. The root partition is to grow with the card from v0.11.0
+`pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
+reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
+`pkg update` also writes all new files next to the old ones. A v0.10.0 card
+with the desktop and both games has about 8 MB free right after the
+install and 66 MB without the downloads. An update that needs more stops
+with "No space left on device" and leaves the installed packages as they
+were. The root partition is to grow with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
 
 ## Things to check for a port
