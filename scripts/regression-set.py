@@ -23,6 +23,14 @@ Checks, in this order:
                 parent only default-action signals (SIGWINCH, SIGURG)
                 returns the child with its exit status, never EINTR
                 (compiled with tcc; skip without the experiment tcc)
+  fs-heap       #1121: 20000 opens and closes of a file on /tmp leave at
+                most 256 KB more kernel heap in use (/scheme/sys/memory)
+                (compiled with tcc; skip without the experiment tcc)
+  fs-wake       #1123: while a second process writes 100 bytes every
+                0.3 s (redoxfs collects them and sleeps on its flush
+                timer), 40 opens of a file each answer within 500 ms; a
+                lost wakeup would make one wait for the 2 s timer or hang
+                (compiled with tcc; skip without the experiment tcc)
   unix-socket   a stream socket bound to a file path (AF_UNIX): socket,
                 bind, listen, then a forked child connects and sends
                 "ping", the parent accepts, reads it and answers "pong"
@@ -43,6 +51,13 @@ Checks, in this order:
                 the experiment sound the audio cases find no /scheme/audio
                 and only sleep). A case in KILL_TIME_FLAKY (none now) is
                 reported but does not fail the check
+  kill-heap     #1129: four rounds of 300 children blocked in pause(),
+                each ended with SIGKILL; from the first round's end to the
+                last one's the kernel heap in use (/scheme/sys/memory)
+                grows by at most 200 KB (the kernel once kept each killed
+                sleeper's memory; compiled with tcc; skip without the
+                experiment tcc). A lost SIGKILL (#1201) is sent again and
+                reported
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -98,6 +113,11 @@ Checks, in this order:
                 before. QEMU's raspi3b has 1 GiB, the 3B+ about 600 MB free:
                 each mode takes 5-10 s on the 3B+ (Test 598). Skip without
                 /usr/bin/oomtest
+  oom-notice    #791: `oomnotice --text` (package oomnotice, comes with
+                rpi-desktop), started before the oom runs, prints
+                "oomtest was closed: not enough memory" once per run: it
+                waits on /scheme/proc/oom and wakes for each kill. Skip
+                without /usr/bin/oomtest or /usr/bin/oomnotice
   bugreport     #759: `bugreport --no-upload <text>` (experiment bugreport
                 or bugreport-upload) writes one report file and prints its
                 path; the file has the text and every section (release,
@@ -199,6 +219,41 @@ UNIX_C = (
 )
 
 
+# One line of C (no #include): 20,000 opens and closes of a /tmp file, about
+# 40,000 requests to the root redoxfs, with the kernel heap in use read from
+# /scheme/sys/memory before and after. redoxfs 0039 left one kernel event per
+# request in a queue it never read (#1121): about 1 MB here.
+FS_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);int unlink(const char*);"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "int main(void){const char*p=\"/tmp/regr-fs-heap\";void*f=fopen(p,\"w\");"
+    "if(!f){printf(\"FS-HEAP-FAIL create\\n\");return 1;}"
+    "fclose(f);long a=used();int n=0;for(int i=0;i<20000;i++){f=fopen(p,\"r\");if(!f)break;fclose(f);n++;}"
+    "long b=used();unlink(p);printf(\"FS-HEAP n=%d before=%ld after=%ld grew=%ld\\n\",n,a,b,b-a);return 0;}"
+)
+FS_HEAP_MAX_KB = 256  # kernel heap growth allowed (with the fix: under 20 KB)
+FS_HEAP_RE = re.compile(r"FS-HEAP n=(\d+) before=(-?\d+) after=(-?\d+) grew=(-?\d+)")
+FS_WAKE_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);int fflush(void*);"
+    "unsigned long fwrite(const void*,unsigned long,unsigned long,void*);int printf(const char*,...);"
+    "int fork(void);int usleep(unsigned);void _exit(int);int waitpid(int,int*,int);int unlink(const char*);"
+    "struct tv{long s;long u;};int gettimeofday(struct tv*,void*);"
+    "double now(void){struct tv t;gettimeofday(&t,0);return t.s+t.u/1e6;}"
+    "int main(void){const char*w=\"/tmp/regr-fs-wake-w\";const char*p=\"/tmp/regr-fs-wake-p\";"
+    "void*f=fopen(p,\"w\");if(!f){printf(\"FS-WAKE-FAIL create\\n\");return 1;}fclose(f);"
+    "int c=fork();if(c==0){void*g=fopen(w,\"w\");char b[100];for(int i=0;i<100;i++)b[i]=120;"
+    "for(int i=0;i<20;i++){fwrite(b,1,100,g);fflush(g);usleep(300000);}fclose(g);_exit(0);}"
+    "usleep(200000);double worst=0,sum=0;int n=0;"
+    "for(int i=0;i<40;i++){usleep(50000+(i*37%200)*1000);double a=now();void*h=fopen(p,\"r\");if(h)fclose(h);"
+    "double d=now()-a;sum+=d;if(d>worst)worst=d;n++;}"
+    "int st=0;waitpid(c,&st,0);unlink(w);unlink(p);"
+    "printf(\"FS-WAKE n=%d mean_us=%d worst_us=%d\\n\",n,(int)(sum/n*1e6),(int)(worst*1e6));return 0;}"
+)
+FS_WAKE_MAX_US = 500000  # worst open while redoxfs sleeps on its 2 s flush timer
+FS_WAKE_RE = re.compile(r"FS-WAKE n=(\d+) mean_us=(-?\d+) worst_us=(-?\d+)")
+
 def serial_text(path):
     with open(path, "rb") as f:
         return ANSI_TEXT.sub("", f.read().decode("utf-8", "replace").replace("\r", ""))
@@ -270,6 +325,40 @@ def check_waitpid(sh, check, args, tcc):
     check("waitpid", res == "WAITPID-OK status=7", res or "; ".join(out[-3:]))
 
 
+def check_fs_heap(sh, check, tcc):
+    if not tcc:
+        check("fs-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_HEAP_C}' > /tmp/regr-fs-heap.c; "
+                 "tcc -o /tmp/regr-fs-heap /tmp/regr-fs-heap.c && /tmp/regr-fs-heap", 180)
+    m = next((FS_HEAP_RE.search(l) for l in out if FS_HEAP_RE.search(l)), None)
+    if not m:
+        check("fs-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, before, after, grew = (int(x) for x in m.groups())
+    if before < 0:
+        check("fs-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    ok = n == 20000 and grew <= FS_HEAP_MAX_KB
+    check("fs-heap", ok, f"{n} opens and closes on /tmp: kernel heap in use {before} -> {after} KB "
+                         f"(+{grew} KB, limit {FS_HEAP_MAX_KB}; #1121)", raw=out)
+
+def check_fs_wake(sh, check, tcc):
+    if not tcc:
+        check("fs-wake", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{FS_WAKE_C}' > /tmp/regr-fs-wake.c; "
+                 "tcc -o /tmp/regr-fs-wake /tmp/regr-fs-wake.c && /tmp/regr-fs-wake", 60)
+    m = next((FS_WAKE_RE.search(l) for l in out if FS_WAKE_RE.search(l)), None)
+    if not m:
+        check("fs-wake", False, "; ".join(out[-3:]) or "no output (redoxfs hung?)", raw=out)
+        return
+    n, mean, worst = (int(x) for x in m.groups())
+    ok = n == 40 and worst <= FS_WAKE_MAX_US
+    check("fs-wake", ok, f"{n} opens while a second process writes every 0.3 s: mean {mean // 1000} ms, "
+                         f"worst {worst // 1000} ms (limit {FS_WAKE_MAX_US // 1000} ms; #1123)", raw=out)
+
+
 def check_unix_socket(sh, check, tcc):
     if not tcc:
         check("unix-socket", None, "no tcc in the image (experiment tcc)")
@@ -279,6 +368,59 @@ def check_unix_socket(sh, check, tcc):
     res = next((l.strip() for l in out if l.strip().startswith("UNIX-")), "")
     detail = res or "; ".join(out[-3:])
     check("unix-socket", res == "UNIX-OK", detail, raw=out)
+
+
+KILL_HEAP_ROUNDS = 4
+KILL_HEAP_KILLS = 300  # per round
+# The heap in use jumps by 40 to 120 KB up and down from round to round, with
+# or without a leak, and grows most in the first round. So one round says
+# little: the growth counts from the end of the first round to the end of the
+# last one. Without the fix it is about 600 KB there; the most measured with
+# the fix is 113 KB (36 windows of three rounds, QEMU).
+KILL_HEAP_MAX_KB = 200
+# A SIGKILL can get lost while the child goes to sleep (#1201). Then the
+# parent sends it again after 1000 polls, counts it as lost, and gives up on
+# the child after 5000.
+KILL_HEAP_C = (
+    "void*fopen(const char*,const char*);int fclose(void*);char*fgets(char*,int,void*);"
+    "int sscanf(const char*,const char*,...);int printf(const char*,...);"
+    "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);int waitpid(int,int*,int);"
+    "int lost,stuck;"
+    "long used(void){char l[128];long v=-1;void*f=fopen(\"/scheme/sys/memory\",\"r\");if(!f)return -1;"
+    "while(fgets(l,128,f))if(sscanf(l,\"KernelHeapUsed: %ld\",&v)==1)break;fclose(f);return v;}"
+    "void one(void){int s,p=fork();if(p==0){pause();_exit(0);}usleep(20000);kill(p,9);"
+    "for(int t=1;t<=5000;t++){if(waitpid(p,&s,1)==p)return;usleep(2000);"
+    "if(t%1000==0){if(t==1000)lost++;kill(p,9);}}stuck++;}"
+    f"int main(void){{long u[{KILL_HEAP_ROUNDS}];"
+    f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++){{for(int i=0;i<{KILL_HEAP_KILLS};i++)one();u[r]=used();}}"
+    f"printf(\"KILL-HEAP lost=%d stuck=%d used=\",lost,stuck);"
+    f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++)printf(\"%ld,\",u[r]);printf(\"end\\n\");return 0;}}"
+)
+KILL_HEAP_RE = re.compile(r"KILL-HEAP lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
+
+
+def check_kill_heap(sh, check, tcc):
+    if not tcc:
+        check("kill-heap", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{KILL_HEAP_C}' > /tmp/regr-kill-heap.c; "
+                 "tcc -o /tmp/regr-kill-heap /tmp/regr-kill-heap.c && /tmp/regr-kill-heap", 400)
+    m = next((KILL_HEAP_RE.search(l) for l in out if KILL_HEAP_RE.search(l)), None)
+    if not m:
+        check("kill-heap", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    lost, stuck = int(m.group(1)), int(m.group(2))
+    used = [int(x) for x in m.group(3).rstrip(",").split(",")]
+    if used[0] < 0:
+        check("kill-heap", None, "no KernelHeapUsed in /scheme/sys/memory (kernel 0066)")
+        return
+    grew = used[-1] - used[0]
+    ok = len(used) == KILL_HEAP_ROUNDS and not stuck and grew <= KILL_HEAP_MAX_KB
+    check("kill-heap", ok, f"{KILL_HEAP_ROUNDS} rounds of {KILL_HEAP_KILLS} children killed in pause(): "
+                           f"kernel heap in use {' -> '.join(map(str, used))} KB ({grew:+d} KB after the first round, "
+                           f"limit {KILL_HEAP_MAX_KB}; #1129)"
+                           + (f"; {lost} SIGKILL lost and sent again (#1201)" if lost else "")
+                           + (f"; {stuck} children not ended" if stuck else ""), raw=out)
 
 
 # Cases of the kill-time check known to fail now and then, with the issue
@@ -743,6 +885,11 @@ def check_oom(sh, check):
     if not has(sh, "/usr/bin/oomtest"):
         check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
         return
+    notice = has(sh, "/usr/bin/oomnotice")
+    if notice:
+        sh.run("rm -f /tmp/regr-oomn.out /tmp/regr-oomn.err; "
+               "oomnotice --text > /tmp/regr-oomn.out ^> /tmp/regr-oomn.err &")
+        time.sleep(2)
     before = free_kb(sh)
     notes, ok = [], True
     for mode in OOM_MODES:
@@ -756,6 +903,19 @@ def check_oom(sh, check):
     notes.append("no oomtest context left" if not left else "an oomtest context is left")
     notes.append(f"used memory {grew:+d} KB" if grew is not None else "no `free` output")
     check("oom", ok, "; ".join(notes))
+    if not notice:
+        check("oom-notice", None, "no /usr/bin/oomnotice (package oomnotice)")
+        return
+    time.sleep(2)
+    for pid in context_pids(sh, ["oomnotice"]).values():
+        sh.run(f"kill {pid}")
+    got = [l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30)
+           if "oomtest was closed: not enough memory" in l]
+    waiting = any("waiting on /scheme/proc/oom" in l for l in sh.run("cat /tmp/regr-oomn.out", timeout=30))
+    detail = f"{len(got)} notices for {len(OOM_MODES)} runs" + ("" if waiting else ", no start line")
+    if len(got) != len(OOM_MODES):
+        detail += "; " + "; ".join(sh.run("cat /tmp/regr-oomn.err", timeout=30))[:120]
+    check("oom-notice", waiting and len(got) == len(OOM_MODES), detail)
 
 
 def check_end(check, args, first_free):
@@ -827,6 +987,8 @@ def main():
         steps = [
             ("signals-stop", lambda: check_signals_stop(sh, check, args)),
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
+            ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
+            ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
@@ -836,6 +998,7 @@ def main():
                                                              for l in out) == 3
                                              and not any("FAIL" in l for l in out))),
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
+            ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),

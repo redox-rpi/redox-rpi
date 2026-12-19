@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: v0.9.0 (2026-12-13), 124 experiments.
+State: v0.9.0 (2026-12-13), 125 experiments.
 
 ## Legend
 
@@ -83,7 +83,9 @@ Wi-Fi or compiler.
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`hotkeys-test`](../patches/experiments/hotkeys-test/) | P | – (after the desktop experiments when built with them) | the `hotkeys` package from redox-rpi/apps and a test `/etc/hotkeys.toml` (#936); test only |
+| [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
+| [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` | the NetSurf web browser as a package (#1230) |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
 | [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
@@ -95,6 +97,10 @@ Wi-Fi or compiler.
 | [`pi400`](../patches/experiments/pi400/) | K B | – | first test version on the Pi 400 (BCM2711) |
 | [`pi400-mem`](../patches/experiments/pi400-mem/) | K | – | all RAM on the Pi 4 and 400 |
 | [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
+| [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
+| [`v3d21d`](../patches/experiments/v3d21d/) | P | `v3d-vc4` | V3D 2.1 daemon behind `/scheme/v3d` with the vc4 ioctls (#664); test only |
+| [`vc4-ioctl`](../patches/experiments/vc4-ioctl/) | L P | `v3d21d` | relibc passes the vc4 ioctls on to `v3d21d`; C test `vc4tri` (#1104); test only |
+| [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver and `gles-probe` on the Pi 3 family (#664); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
@@ -146,12 +152,13 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | B | `dwc2d-netstats` `usb-hub-drop` | restarts a stuck USB controller |
+| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | – | – | no patches left: base `0234` restarts a stuck USB controller in every image (#835) |
 | [`usb-hub-drop`](../patches/experiments/usb-hub-drop/) | B | `dwc2d-netstats` | USB hub drop: diagnosis and recovery |
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
@@ -165,6 +172,7 @@ Wi-Fi or compiler.
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
+| [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |

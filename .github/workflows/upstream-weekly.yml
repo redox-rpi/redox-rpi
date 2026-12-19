@@ -61,10 +61,15 @@ jobs:
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: scripts/build-kernel.sh --latest
 
+      # The boot test needs only the kernel: it also runs when a patch of
+      # another component (relibc, pkgutils, ...) no longer applies, which
+      # still makes the weekly run red. Without a kernel it is skipped.
       - name: Build redoxfs-file
+        if: ${{ !cancelled() && steps.kernel.outcome == 'success' }}
         run: cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
 
       - name: Build our U-Boot
+        if: ${{ !cancelled() && steps.kernel.outcome == 'success' }}
         # Redox's prebuilt U-Boot on gitlab.redox-os.org answers GitHub's
         # runners with 403 since 2026-11-13 (#409); ours is what the Pi runs.
         env:
@@ -77,6 +82,7 @@ jobs:
           scripts/build-uboot.sh rpi
 
       - name: Newest image in our mirror
+        if: ${{ !cancelled() && steps.kernel.outcome == 'success' }}
         # latest.txt in release ci-image names the newest copy;
         # scripts/refresh-ci-image.py refreshes it weekly. Falls back to the
         # copy of 2026-11-11 while latest.txt does not exist yet.
@@ -85,6 +91,7 @@ jobs:
           echo "DAILY_IMAGE=${name:-redox_server_aarch64_2026-11-11_584_livedisk.iso.zst}" >> "$GITHUB_ENV"
 
       - name: Boot in QEMU raspi3b
+        if: ${{ !cancelled() && steps.kernel.outcome == 'success' }}
         # Redox's daily image from our mirror (release ci-image, #409):
         # static.redox-os.org answers GitHub's runners with 403.
         env:

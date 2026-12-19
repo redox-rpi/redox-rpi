@@ -84,6 +84,8 @@ patches/experiments/vc4d-trace/*        graphics
 tools/pointer-bench/*                   graphics
 tools/desktop-runas/*                   graphics
 tools/rpi-games/*                       graphics
+tools/iced-demo/*                       graphics
+patches/experiments/iced-demo/*         graphics
 patches/experiments/orbital/*           graphics
 patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics
@@ -129,6 +131,7 @@ tools/devshd/*                          ci
 tools/log-triage/*                      ci
 tools/sigregs/*                         relibc,stability
 tools/chaos/*                           stability
+tools/oomnotice/*                       stability,graphics
 tools/timerd/*                          time
 tools/timesync/*                        time
 tools/wifi-firmware/*                   network,zero2w

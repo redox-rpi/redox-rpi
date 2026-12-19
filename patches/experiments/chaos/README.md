@@ -46,7 +46,7 @@ Faults from outside: the on-Pi stressor over devsh, the `net` client and
 garbage, resets, half-closed and endless replies, a self-signed
 certificate, garbage instead of a TLS handshake), forced `dwc2d` network
 port power cycles (`echo network > /tmp/dwc2d-cycle`; `--dwc2d-restart`
-for the controller restart of experiment `dwc2d-restart`), and network
+for a controller restart, #835), and network
 loss, delay, reordering, blackouts and TCP resets with `tc netem` and
 iptables, only for the Pi's address. After each fault devsh must answer
 within `--recover` seconds (180) and the serial log must have no panic.

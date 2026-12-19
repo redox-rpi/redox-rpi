@@ -68,6 +68,14 @@ on [redox-rpi/pkg](https://github.com/redox-rpi/pkg/releases), one release
 per version; everything else comes from the Redox repository. How it works:
 [wiki: Packages](https://github.com/redox-rpi/redox-rpi/wiki/Packages).
 
+From v0.10.0 the desktop and the games are not on the card; they come
+with `pkg`:
+
+```
+pkg install rpi-desktop rpi-games
+desktop
+```
+
 ## Repository layout
 
 | Path | Content |

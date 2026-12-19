@@ -66,6 +66,13 @@ on every push, on pull requests and daily. Results:
 [Actions](https://github.com/redox-rpi/redox-rpi/actions); the serial log of
 each run is attached as an artifact.
 
+[`.github/workflows/base-host-tests.yml`](../.github/workflows/base-host-tests.yml)
+runs on changes to base patches or base experiments: it prepares the base
+source at the pinned commit with `patches/base/` and the experiment that
+adds a crate, then runs that crate's host unit tests (`dwc2-gadget`, from
+the experiment usb-gadget). Without the experiment in the tree the job
+does nothing.
+
 [`.github/workflows/relibc.yml`](../.github/workflows/relibc.yml) runs on
 changes to relibc patches, relibc experiments or `tools/sigregs`, and
 weekly:
@@ -140,9 +147,12 @@ failed: fix it before the row. The checks:
 | basics | – | `pi-test.py` standard checks, 50 starts |
 | signals-stop | #345 | inputd and logd survive SIGSTOP/SIGCONT with the same PIDs; `/scheme/log` still reaches the console |
 | waitpid | #386 | `waitpid` while only default-action signals arrive returns the child, never EINTR (needs the experiment tcc) |
+| fs-heap | #1121 | 20,000 opens and closes of a `/tmp` file leave at most 256 KB more kernel heap in use (`/scheme/sys/memory`); redoxfs once left one kernel event per request (needs the experiment tcc) |
+| fs-wake | #1123 | While a second process writes to a file every 0.3 s, so redoxfs collects writes and sleeps on its flush timer, 40 opens of another file each answer within 500 ms (needs the experiment tcc) |
 | sig-pipe | #205 | `check.ion` prints `SIGREPRO: pass` (experiments sig-pipe and tcc) |
 | scanf-pipe | #338 | `check.ion` passes for its own pipe, a file and a shell pipe (experiments scanf-pipe and tcc) |
 | kill-time | #405 | SIGTERM and SIGKILL end a process within 1 s whether it sleeps, loops, is blocked in `read()` or in a write to `/scheme/audio`, or has an SDL-style worker thread with SIGTERM blocked (experiments kill-time and tcc); the case `TERM audio` is reported but does not fail the check until #660 is fixed |
+| kill-heap | #1129 | four rounds of 300 children blocked in `pause()`, each ended with SIGKILL: from the end of the first round to the end of the last one the kernel heap in use (`/scheme/sys/memory`) grows by at most 200 KB; the kernel once kept each killed sleeper's memory, about 600 KB there. A lost SIGKILL (#1201) is sent again and reported (needs the experiment tcc) |
 | tcc | REQ-TCC-1 crit. 5, #247 | `/usr/share/tcc-tests/run.ion` reaches `TCC-TEST done`; hello dynamic, `tcc -run`, the `hallo.c` shebang script (exit status 42), bench, self-hosting give their output; `-static` and bench-gcc not judged (experiment tcc) |
 | dns | #358, #374, REQ-NET-7 crit. 3 | name server from DHCP; unknown name, fully qualified and short: "Name does not resolve" within 1 s (ion's `time` on the guest) |
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
@@ -152,6 +162,7 @@ failed: fix it before the row. The checks:
 | detach-heap | #1131 | 1000 threads that have ended before `pthread_detach()` leave at most 24 KB more kernel heap in use (`/scheme/sys/memory`); each once kept its thread handle and state (needs the experiment tcc) |
 | ifconfig-mac | #444, #171 | `ifconfig eth0` shows the MAC address from `netcfg`, not zeros (skipped while ifconfig prints the netmask as a prefix length: netutils 0002, #446) |
 | gamepad-console | #320 | `gamepad-test --console` prints every event `gamepad-test --send` sends; the last line holds A with X, Y and RZ set (skipped without `gamepad-test`, experiment gamepad-test, or while it reports no controllers handle or no `--console`: #455) |
+| oom-notice | #791 | `oomnotice --text`, started before the oom runs, prints `oomtest was closed: not enough memory` once per oomtest run: it waits on `/scheme/proc/oom` (skipped without `oomtest` or `oomnotice`) |
 | tcp | #364, #92 | 1 MiB (QEMU) or 4 MiB (Pi) from the host with `nc`, same SHA-256 |
 | sopwith | #335, #33, REQ-GFX-2 | only with `--desktop`, last: starts the desktop and Sopwith; an Orbital window, SDL's Redox audio driver, still running after 15 s, `loud_chunks` higher than before it started; then SIGTERM (SIGKILL if needed; reported only until #460, #405). Orbital keeps running, so the caller reboots afterwards |
 | serial | #92, #151, base 0030 | no panic, `RELIBC PANIC`, `UNHANDLED EXCEPTION` or `main loop stuck` in the console log; no pcid or rtcd |
@@ -173,6 +184,15 @@ criterion 2 (#494): 1000 short TCP connections out of Redox and 1000 into
 devshd leave no growing `sockets_tcp` in `/scheme/netcfg/stats` (needs the
 experiment `netdiag`). QEMU: `scripts/tcp-churn-check.py 127.0.0.1
 --devsh-port <DEVSH_PORT> --host-ip 10.0.2.2`; Pi: `scripts/tcp-churn-check.py <pi>`.
+
+[`scripts/test-pkg-remote.py`](../scripts/test-pkg-remote.py) checks #1141: a
+package that `pkg` takes from another repository records that repository, so
+the next update checks its header with the right key (pkgutils 0002). Without
+`/etc/pkg.d/40_redox-rpi` it updates `zlib` from static.redox-os.org, then with
+the file back it must take our build again; before the fix that update failed
+with `authentication failed`. Needs the experiments `pkg-hold` and `pkg-repo`
+and both repositories reachable: `scripts/test-pkg-remote.py 127.0.0.1 --port
+<DEVSH_PORT>` in QEMU, `scripts/test-pkg-remote.py <pi>` on a Pi.
 
 ### Building on the build host
 

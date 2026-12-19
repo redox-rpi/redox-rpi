@@ -1,0 +1,7 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# oomnotice (#791): desktop-session (package rpi-desktop) starts it with
+# the desktop; it waits on /scheme/proc/oom (base patch 0136) and shows a
+# short notice window for each program the kernel ended because memory
+# ran out.
+[build]
+template = "cargo"
