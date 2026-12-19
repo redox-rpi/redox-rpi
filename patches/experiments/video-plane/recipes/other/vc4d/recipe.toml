@@ -3,7 +3,7 @@
 # branch hvs-yuv (#1261): YUV 4:2:0 overlay planes with scaling.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "3e5aa4743156039f1152f13cccf374ca2d0f639d"
+rev = "53755c70b5143055485a31cffc989c1504883c83"
 
 [build]
 template = "cargo"
