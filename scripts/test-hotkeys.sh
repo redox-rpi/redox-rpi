@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check hot keys in QEMU (#936, redox-rpi/apps#3): base patch 0227 (the
+# Check hot keys in QEMU (#936, redox-rpi/apps#3): base patch 0251 (the
 # inputd hotkeys handle) and the hotkeys package with the test config of the
 # hotkeys-test experiment. Types on QEMU's USB keyboard through the QEMU
 # monitor and looks at the results through devshd.

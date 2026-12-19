@@ -4,7 +4,7 @@ For [#936](https://github.com/redox-rpi/redox-rpi/issues/936) and
 [redox-rpi/apps#3](https://github.com/redox-rpi/apps/issues/3): the
 `hotkeys` package, built from redox-rpi/apps (the recipe is a copy of
 `recipes/tools/hotkeys/recipe.toml` there), and a test `/etc/hotkeys.toml`.
-Needs base patch 0227 (the `inputd` hotkeys handle), which every image has.
+Needs base patch 0251 (the `inputd` hotkeys handle), which every image has.
 
 The package belongs to apps, so this experiment is only for QEMU checks and
 pi-tests rows; release images install it with `pkg install hotkeys`.

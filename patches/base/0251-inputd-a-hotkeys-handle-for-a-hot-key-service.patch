@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Sun, 13 Dec 2026 15:04:35 +0000
+Date: Sat, 19 Dec 2026 09:19:28 +0000
 Subject: [PATCH] inputd: a hotkeys handle for a hot key service
 
 Every key goes through inputd and only to the consumers of the active
@@ -169,7 +169,7 @@ index 00000000..9de5c7ce
 +    }
 +}
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 58e0dbdd..7a142e63 100644
+index bf593d67..e8a4fd2c 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -15,6 +15,10 @@
