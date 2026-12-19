@@ -4,3 +4,5 @@ bluetooth = "source"
 # (tools/bt-firmware).
 bt = "source"
 bt-firmware = "source"
+# Trial of the TrouBLE host (tools/bt-trouble), step 0 of the plan in #54.
+bt-trouble = "source"
