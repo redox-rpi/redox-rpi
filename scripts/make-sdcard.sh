@@ -31,6 +31,8 @@
 # --root-free), partition 3 data, small and last: on the first boot growfs
 # (base patch 0155, #24) extends it and its RedoxFS to the end of the card,
 # so the image stays small and the whole card is used.
+# With --data-size 0 there is no data partition and the root grows instead:
+# the release card from v0.11.0 on (#1252).
 #
 # Needs: curl, sfdisk, partx, mtools, cargo (builds tools/redoxfs-file).
 # Run scripts/build-uboot.sh first, and for network boot
