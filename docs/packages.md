@@ -173,6 +173,7 @@ Each game is one package that brings its launcher entry
 | Package | Content | Size with its libraries |
 |---|---|---|
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
 | `ri-li` | Ri-li | 140 MB |
 | `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
 | `rpi-games` | no files, depends on both games | 144 MB |
@@ -183,14 +184,26 @@ package to another under the same name loses it on `pkg update`: `pkg` leaves
 out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
-`pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
-reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
-`pkg update` also writes all new files next to the old ones. A v0.10.0 card
-with the desktop and both games has about 8 MB free right after the
-install and 66 MB without the downloads. An update that needs more stops
-with "No space left on device" and leaves the installed packages as they
-were. The root partition is to grow with the card from v0.11.0
+RedoxFS compresses the files, so they take less than these sizes. Free on
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU
+after the install and a reboot:
+
+| Installed with `rpi-desktop` | Free |
+|---|---|
+| `sopwith` | 110 MB |
+| `ri-li` | 70 MB |
+| `tuxtype` | 58 MB |
+
+`pkg` deletes each download once it is unpacked
+([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)). An update
+needs space for the new files next to the old ones; one that does not fit
+stops with "No space left on device" and leaves the installed packages as
+they were. The root partition is to grow with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
+On a v0.10.0 card the downloads stay in `/tmp/pkg_download` until a reboot:
+with the desktop, Sopwith and Ri-li about 8 MB are free right after the
+install, and 66 MB after `rm -rf /tmp/pkg_download`.
 
 ## Things to check for a port
 

@@ -230,4 +230,6 @@ echo "--- log"
 grep -aE -- "-(STATUS|END|STATE|PLAY)|_sopwith|_ri-li|/dev/|/scheme/|error|rror:" <<< "$out" | tail -70
 ls -la "$shot" 2>/dev/null
 cp "$log" "$ROOT/images/pkg-games-$mode${first:+-$first}.log"
+# The steps stop each game with kill: ending must not crash it (#1290).
+! grep -aqE "ended by signal SIG(SEGV|ABRT|BUS|ILL)|EXCEPTION RAISED" <<< "$out"; check "no program crashed" $?
 exit $fail
