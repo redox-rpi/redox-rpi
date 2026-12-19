@@ -40,7 +40,9 @@ grep -E "HAVE_(NEON|ARMV8|PTHREADS|INLINE_ASM|GETRUSAGE|SYSCONF) " config.h
 "${COOKBOOK_MAKE}" -j"${COOKBOOK_MAKE_JOBS}" ffmpeg
 mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/ffmpeg-bench"
 cp -v ffmpeg "${COOKBOOK_STAGE}/usr/bin/ffmpeg-bench"
-cp -v "${COOKBOOK_RECIPE}/ffmpeg-bench-run" "${COOKBOOK_STAGE}/usr/bin/"
+# The cookbook gets only recipe.toml; the other files stay in the experiment.
+EXP="${COOKBOOK_ROOT}/../../patches/experiments/ffmpeg-bench"
+cp -v "${EXP}/files/ffmpeg-bench-run" "${COOKBOOK_STAGE}/usr/bin/"
 chmod 755 "${COOKBOOK_STAGE}/usr/bin/ffmpeg-bench-run"
-cp -v "${COOKBOOK_RECIPE}"/clips/* "${COOKBOOK_STAGE}/usr/share/ffmpeg-bench/"
+cp -v "${EXP}"/clips/* "${COOKBOOK_STAGE}/usr/share/ffmpeg-bench/"
 """

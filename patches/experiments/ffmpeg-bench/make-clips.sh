@@ -4,7 +4,7 @@
 # spends its bits like on camera video. H.264 High, CABAC, 2 B-frames,
 # 3 references, 20 s at 30 fps. Also writes the MD5 of the decoded frames.
 set -euo pipefail
-cd "$(dirname "$0")/recipes/tests/ffmpeg-bench"
+cd "$(dirname "$0")"
 mkdir -p clips
 clip() { # name size bitrate
     ffmpeg -nostdin -loglevel error -y -f lavfi -i "mandelbrot=size=$2:rate=30" \
