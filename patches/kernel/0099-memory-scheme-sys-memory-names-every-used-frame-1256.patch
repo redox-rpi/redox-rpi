@@ -1,4 +1,4 @@
-From adc39ed8513b8af5d300ad40715181e6ad229e23 Mon Sep 17 00:00:00 2001
+From 0a246e0ce4defb0a4f67dc8fe51a8df91c3a800d Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 09:16:12 +0000
 Subject: [PATCH] memory: /scheme/sys/memory names every used frame (#1256)
@@ -6,15 +6,17 @@ Subject: [PATCH] memory: /scheme/sys/memory names every used frame (#1256)
 After 0066 and 0087, part of MemUsed had no line: frames with a
 reference count that no process maps, kernel page tables made after
 boot, the frames of the file descriptor tables, kernel stacks not yet
-freed, and DMA buffers mapped twice. New lines count each used frame
-once, and they add up to MemUsed:
+freed. DMA buffers looked like ordinary user pages. New lines count
+each used frame once, and they add up to MemUsed:
 
 - UsedUserMapped: frames with a reference count that a process maps
   (a bitmap over all frames, filled by the page table walk).
 - UsedUserHeld: frames with a reference count that no process maps:
   the syscall frames of each thread, frames waiting for a TLB flush,
   and what a released grant left behind.
-- UsedUserDma: kernel-owned RAM that processes map, each frame once.
+- UsedUserDma: physically contiguous buffers that drivers allocate for
+  DMA. Their frames have a reference count like other user pages, so
+  UserDma (0087) does not see them; the grant tells them apart.
 - UsedUserTables: user page tables.
 - UsedKernelHeap: the kernel heap.
 - UsedKernelStacks: from a counter in Kstack::new and its drop, so it
@@ -33,10 +35,10 @@ MemTotal and MemFree, but not in MemUsed. The old lines are unchanged.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/context/context.rs    |   2 +
- src/memory/mod.rs         |  43 ++++++++++++++
- src/scheme/sys/context.rs |  68 ++++++++++++++++++---
- src/scheme/sys/memory.rs  | 122 ++++++++++++++++++++++++++++++++++++--
- 4 files changed, 223 insertions(+), 12 deletions(-)
+ src/memory/mod.rs         |  43 +++++++++++++
+ src/scheme/sys/context.rs |  96 ++++++++++++++++++++++++++---
+ src/scheme/sys/memory.rs  | 123 ++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 251 insertions(+), 13 deletions(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
 index 7fe5d1b2..4cf39b7e 100644
@@ -127,10 +129,10 @@ index 7a7686c5..b5dfc8c8 100644
      }
  }
 diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
-index c489ddb5..6a96993a 100644
+index c489ddb5..088a7776 100644
 --- a/src/scheme/sys/context.rs
 +++ b/src/scheme/sys/context.rs
-@@ -31,8 +31,46 @@ pub struct Usage {
+@@ -31,20 +31,84 @@ pub struct Usage {
      pub virt: usize,
  }
  
@@ -139,8 +141,11 @@ index c489ddb5..6a96993a 100644
 +    bits: Vec<u64>,
 +    /// Frames with a reference count that some process maps.
 +    pub mapped: usize,
-+    /// Kernel-owned RAM that some process maps (DMA buffers).
++    /// Physically contiguous buffers that processes allocated for DMA. Their
++    /// frames have a reference count too, but are not in `mapped`.
 +    pub dma: usize,
++    /// RAM without a reference count that some process maps.
++    pub kernel_mapped: usize,
 +}
 +
 +impl FrameMap {
@@ -149,6 +154,7 @@ index c489ddb5..6a96993a 100644
 +            bits: alloc::vec![0; frames.div_ceil(64)],
 +            mapped: 0,
 +            dma: 0,
++            kernel_mapped: 0,
 +        }
 +    }
 +    /// Mark a frame, true if it was not marked before.
@@ -164,6 +170,15 @@ index c489ddb5..6a96993a 100644
 +        *word |= bit;
 +        new
 +    }
++    /// Count a frame of a DMA buffer. Call it for the grant that owns the
++    /// buffer, so once per frame: a process that borrows it may have been
++    /// walked before, and then the frame moves from `mapped` to `dma`.
++    fn mark_dma(&mut self, frame: Frame) {
++        if !self.mark(frame) {
++            self.mapped = self.mapped.saturating_sub(PAGE_SIZE);
++        }
++        self.dma += PAGE_SIZE;
++    }
 +}
 +
  /// Count what the address space has in memory, by walking its page tables.
@@ -175,9 +190,23 @@ index c489ddb5..6a96993a 100644
 +/// all address spaces.
 +pub fn usage_marking(addr_space: &AddrSpace, mut map: Option<&mut FrameMap>) -> Usage {
      let mut usage = Usage::default();
-     for (_base, info) in addr_space.grants.iter() {
+-    for (_base, info) in addr_space.grants.iter() {
++    for (base, info) in addr_space.grants.iter() {
++        if let Some(map) = map.as_deref_mut()
++            && let context::memory::Provider::Allocated {
++                phys_contiguous: true,
++                ..
++            } = info.provider
++        {
++            for i in 0..info.page_count() {
++                let page = base.next_by(i).start_address();
++                if let Some((phys, _)) = addr_space.table.utable.translate(page) {
++                    map.mark_dma(Frame::containing(phys));
++                }
++            }
++        }
          if !matches!(info.provider, context::memory::Provider::PhysBorrowed { .. }) {
-@@ -40,11 +78,11 @@ pub fn usage(addr_space: &AddrSpace) -> Usage {
+             usage.virt += info.page_count() * PAGE_SIZE;
          }
      }
      // SAFETY: the caller holds the address space lock, so no table is freed during the walk.
@@ -191,7 +220,7 @@ index c489ddb5..6a96993a 100644
      usage.tables += PAGE_SIZE;
      for i in 0..RmmA::PAGE_ENTRIES {
          match table.entry_base(i) {
-@@ -59,20 +97,36 @@ unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage) {
+@@ -59,20 +123,36 @@ unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage) {
          }
          if table.level() > 0 {
              if let Some(next) = unsafe { table.next(i) } {
@@ -228,13 +257,13 @@ index c489ddb5..6a96993a 100644
 +                    if let Some(map) = map.as_deref_mut()
 +                        && map.mark(frame)
 +                    {
-+                        map.dma += PAGE_SIZE;
++                        map.kernel_mapped += PAGE_SIZE;
 +                    }
                  }
              }
          }
 diff --git a/src/scheme/sys/memory.rs b/src/scheme/sys/memory.rs
-index 8daf5ed5..d5bdff1e 100644
+index 8daf5ed5..7612a427 100644
 --- a/src/scheme/sys/memory.rs
 +++ b/src/scheme/sys/memory.rs
 @@ -1,25 +1,36 @@
@@ -285,19 +314,20 @@ index 8daf5ed5..d5bdff1e 100644
              drop(guard);
              processes += 1;
              sum.private += one.private;
-@@ -53,6 +64,22 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+@@ -53,6 +64,23 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
      // kernel buffers, and frames nothing frees any more.
      let kernel_other =
          kernel.saturating_sub(heap_size + kernel_stacks + sum.tables + sum.dma);
 +
 +    // MemUsed, each frame once.
-+    let user_held = user.saturating_sub(map.mapped);
++    let user_held = user.saturating_sub(map.mapped + map.dma);
++    let dma = map.dma + map.kernel_mapped;
 +    let stacks_all = KERNEL_STACK_FRAMES.load(Ordering::Relaxed) * PAGE_SIZE;
 +    let file_tables = FRAME_ALLOCATED_FRAMES.load(Ordering::Relaxed) * PAGE_SIZE;
 +    let kernel_tables = kernel_tables();
 +    let accounted = map.mapped
 +        + user_held
-+        + map.dma
++        + dma
 +        + sum.tables
 +        + heap_size
 +        + stacks_all
@@ -308,7 +338,7 @@ index 8daf5ed5..d5bdff1e 100644
      let kb = |bytes: usize| bytes / 1024;
      let text = format!(
          "MemTotal: {} kB\n\
-@@ -70,9 +97,20 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+@@ -70,9 +98,20 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
           UserFrames: {} kB\n\
           UserDma: {} kB\n\
           Kernel: {} kB\n\
@@ -331,7 +361,7 @@ index 8daf5ed5..d5bdff1e 100644
          kb(free_frames() * PAGE_SIZE),
          kb(heap_size),
          kb(heap_used),
-@@ -87,6 +125,80 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+@@ -87,6 +126,80 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
          kb(sum.dma),
          kb(kernel),
          kb(kernel_other),
@@ -339,7 +369,7 @@ index 8daf5ed5..d5bdff1e 100644
 +        kb(boot_frames() * PAGE_SIZE),
 +        kb(map.mapped),
 +        kb(user_held),
-+        kb(map.dma),
++        kb(dma),
 +        kb(sum.tables),
 +        kb(heap_size),
 +        kb(stacks_all),
