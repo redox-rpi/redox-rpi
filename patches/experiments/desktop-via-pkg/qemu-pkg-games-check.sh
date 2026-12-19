@@ -6,7 +6,7 @@
 #         entry, that the other game did not come along, and that the game
 #         runs in the desktop. Then installs the second game and removes the
 #         first: its entry goes, the second game keeps entry and libraries
-#         and still runs (patches/pkgutils/0003). Then removes the second.
+#         and still runs (needs the pkgutils fix of #1270). Then removes the second.
 #         Run it once per order of the games.
 # update: installs rpi-desktop and rpi-games from an older package set whose
 #         rpi-games owns the launcher entries (v0.10.0), then updates from

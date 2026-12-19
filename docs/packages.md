@@ -182,11 +182,11 @@ out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
 `pkg update` needs free space for its downloads and for all new files next
-to the old ones. A release card with the desktop and both games has about
+to the old ones. A v0.10.0 card with the desktop and both games has about
 8 MB left, so a larger update stops with "No space left on device" and
 changes nothing; the downloads stay in `/tmp/pkg_download` and can be
-deleted. A card made with more room (`scripts/make-sdcard.sh --card-root
---root-free 512`) takes the update.
+deleted. The root partition is to grow with the card from v0.11.0
+([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
 
 ## Things to check for a port
 
