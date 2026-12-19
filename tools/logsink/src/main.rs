@@ -13,7 +13,9 @@
 //! - syslog: RFC 5424 over UDP to LOG_SERVER=host[:port] (port 514), once a
 //!   default route exists. Never blocks: a queue of MAX_QUEUE lines, the
 //!   oldest dropped and counted while the server or the network is away.
-//!   Off when LOG_SERVER is not set.
+//!   Off when LOG_SERVER is not set. netstack's lines about packets it
+//!   dropped go to the file only: sent to the server they would be dropped
+//!   and logged again, without end (#1268).
 //!
 //!   The HOSTNAME field is LOG_HOSTNAME if set, else /etc/hostname. In
 //!   LOG_HOSTNAME, `{mac}` stands for the last six hex digits of eth0's
@@ -323,6 +325,12 @@ impl FileSink {
 
 // ---- syslog sink ----
 
+/// A line in which netstack says that it dropped a packet.
+fn about_dropped_packet(line: &str) -> bool {
+    line.contains("@netstack::")
+        && ["ropped packet", "ropped outbound packet", "No route found", "] Device "].iter().any(|t| line.contains(t))
+}
+
 struct Syslog {
     spec: String,
     /// LOG_HOSTNAME, with `{mac}` still in it.
@@ -524,7 +532,7 @@ fn main() {
                             file = None;
                         }
                     }
-                    if let Some(s) = &mut syslog {
+                    if let Some(s) = syslog.as_mut().filter(|_| !about_dropped_packet(&line)) {
                         s.push(line);
                     }
                 }
@@ -603,6 +611,26 @@ mod tests {
         let (l, lost) = k.new_lines(b"same\nsame\nsame\nnew\n");
         assert_eq!(l, ["new"]);
         assert!(!lost);
+    }
+
+    #[test]
+    fn dropped_packets_stay_local() {
+        for line in [
+            "[smolnetd@netstack::link::ethernet:615 WARN] Dropped packet on eth0 because waiting queue was full (9 more since the last warning)",
+            "[smolnetd@netstack::link::ethernet:290 ERROR] Dropped outbound packet on eth0 (write to the driver: I/O error)",
+            "[smolnetd@netstack::link::loopback:35 WARN] loopback dropped packet because buffer was full",
+            "[smolnetd@netstack::router:53 WARN] No route found for destination: 192.0.2.1",
+            "[smolnetd@netstack::router:171 WARN] Device eth1 not found",
+        ] {
+            assert!(about_dropped_packet(line), "{line}");
+        }
+        for line in [
+            "[smolnetd@netstack::adapters:83 WARN] cannot use adapter network.eth1: no such device",
+            "netstack-watch: main loop stuck in read from the network device for 5 s",
+            "nc: Dropped packet",
+        ] {
+            assert!(!about_dropped_packet(line), "{line}");
+        }
     }
 
     #[test]
