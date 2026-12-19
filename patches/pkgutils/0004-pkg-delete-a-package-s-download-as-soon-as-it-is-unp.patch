@@ -1,0 +1,168 @@
+From ca715129ac2673c5c3ec0827b364e3f8e80dd897 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 19:28:29 +0000
+Subject: [PATCH] pkg: delete a package's download as soon as it is unpacked
+
+Downloads stayed in /tmp/pkg_download until the next boot: after
+installing a desktop and two games they took almost half of the space.
+
+Delete each download once its files are unpacked next to their targets.
+Commit and abort need only those files, so nothing else changes, and a
+large install or update needs less space at its peak. A failed download
+leaves no partial file. Files of a local repository stay.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pkg-lib/src/backend/pkgar_backend/mod.rs | 51 ++++++++++++++++++++++++
+ pkg-lib/src/repo_manager.rs              | 51 +++++++++++++++++++++++-
+ 2 files changed, 101 insertions(+), 1 deletion(-)
+
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index 154dadd..088f0b4 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -33,6 +33,25 @@ pub struct PkgarBackend {
+     callback: Rc<RefCell<dyn Callback>>,
+ }
+ 
++/// Deletes a downloaded pkgar file when dropped: its files are then unpacked
++/// next to their targets (or it failed), and commit and abort need only those.
++/// A file of a local repository is the repository's own and stays.
++struct Download(Option<PathBuf>);
++
++impl Download {
++    fn new(path: &Path, repo: &RemotePath) -> Self {
++        Download((!repo.is_local()).then(|| path.to_path_buf()))
++    }
++}
++
++impl Drop for Download {
++    fn drop(&mut self) {
++        if let Some(path) = &self.0 {
++            let _ = fs::remove_file(path);
++        }
++    }
++}
++
+ impl PkgarBackend {
+     pub fn new(install_path: PathBuf, repo_manager: RepoManager) -> Result<Self, Error> {
+         let packages = PackageState::from_sysroot(&install_path)?;
+@@ -200,6 +219,7 @@ impl Backend for PkgarBackend {
+         let (local_path, repo) = self
+             .repo_manager
+             .get_package_pkgar(&package.package.name, package.package.network_size)?;
++        let _download = Download::new(&local_path, repo);
+         let mut pkg = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
+         let entries = pkg.read_entries()?;
+         self.install_inner(&package, &mut pkg, entries)?;
+@@ -230,6 +250,7 @@ impl Backend for PkgarBackend {
+         let (local_path, repo) = self
+             .repo_manager
+             .get_package_pkgar(name, package.package.network_size)?;
++        let _download = Download::new(&local_path, repo);
+         let mut new = PackageFile::new(&local_path, &repo.pubkey.unwrap())?;
+         let old_entries = old.read_entries()?;
+         let new_entries = new.read_entries()?;
+@@ -322,3 +343,33 @@ impl Backend for PkgarBackend {
+         self.skip_local_check = nocheck;
+     }
+ }
++
++#[cfg(test)]
++mod download_tests {
++    use super::*;
++
++    fn left_after(pubpath: &str, name: &str) -> bool {
++        let file = std::env::temp_dir().join(format!("pkg-download-{name}-{}", std::process::id()));
++        fs::write(&file, "x").unwrap();
++        let repo = RemotePath {
++            path: String::new(),
++            pubpath: pubpath.to_string(),
++            name: name.to_string(),
++            pubkey: None,
++        };
++        drop(Download::new(&file, &repo));
++        let left = file.exists();
++        let _ = fs::remove_file(&file);
++        left
++    }
++
++    #[test]
++    fn a_download_goes_after_use() {
++        assert!(!left_after("https://example.com/id_ed25519.pub.toml", "remote"));
++    }
++
++    #[test]
++    fn a_file_of_a_local_repository_stays() {
++        assert!(left_after("", "local"));
++    }
++}
+diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
+index 1a91abe..6ecea2f 100644
+--- a/pkg-lib/src/repo_manager.rs
++++ b/pkg-lib/src/repo_manager.rs
+@@ -289,7 +289,13 @@ impl RepoManager {
+         let mut writer = DownloadBackendWriter::ToFile(
+             File::create(&dst_path).map_err(wrap_io_err!(&dst_path, "Creating"))?,
+         );
+-        match self.download(&file, Some(len_hint), None, &mut writer) {
++        let result = self.download(&file, Some(len_hint), None, &mut writer);
++        if result.is_err() {
++            // no half download is left behind, e.g. on a full disk
++            drop(writer);
++            let _ = fs::remove_file(&dst_path);
++        }
++        match result {
+             Ok(r) => Ok((dst_path, r)),
+             Err(Error::ValidRepoNotFound) => {
+                 Err(PackageError::PackageNotFound(package_name.to_owned()).into())
+@@ -538,3 +544,46 @@ mod flat_remote_tests {
+         assert_eq!(r.pubpath, "https://static.redox-os.org/pkg/id_ed25519.pub.toml");
+     }
+ }
++
++#[cfg(test)]
++mod failed_download_tests {
++    use super::*;
++    use crate::callback::SilentCallback;
++    use std::io::Write;
++
++    /// Writes a part of the file, then the disk is full.
++    struct FullDisk;
++
++    impl DownloadBackend for FullDisk {
++        fn new() -> Result<Self, DownloadError> {
++            Ok(FullDisk)
++        }
++
++        fn download(
++            &self,
++            _remote_path: &str,
++            _remote_len: Option<u64>,
++            writer: &mut DownloadBackendWriter,
++            _callback: Rc<RefCell<dyn Callback>>,
++        ) -> Result<(), DownloadError> {
++            writer.write_all(b"part of a package")?;
++            Err(std::io::Error::other("no space left").into())
++        }
++    }
++
++    #[test]
++    fn a_failed_download_leaves_no_file() {
++        let dir = std::env::temp_dir().join(format!("pkg-failed-{}", std::process::id()));
++        let mut m = RepoManager::new(
++            Rc::new(RefCell::new(SilentCallback::new())),
++            Box::new(FullDisk),
++        );
++        m.set_download_path(dir.clone());
++        m.add_remote("https://example.com/pkg", "aarch64-unknown-redox")
++            .unwrap();
++        let name = PackageName::new("ncurses").unwrap();
++        assert!(m.get_package_pkgar(&name, 100).is_err());
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
++        fs::remove_dir_all(&dir).unwrap();
++    }
++}
+-- 
+2.53.0
+
