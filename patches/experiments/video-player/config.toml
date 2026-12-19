@@ -1,0 +1,5 @@
+# Experiment video-player (#1261, test only): vidplay, a small video player
+# for the console. Run make-clips.sh first. See README.md.
+
+[packages]
+vidplay = "source"
