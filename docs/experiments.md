@@ -58,6 +58,7 @@ order; v0.8.0 had the first ten:
 |---|---|---|---|
 | [`timesync`](../patches/experiments/timesync/) | – | – | nothing any more: default since v0.8.0, kept as option |
 | [`rpi-fb`](../patches/experiments/rpi-fb/) | K B P | – | display through the Pi firmware (`rpi-fbd`), text console on HDMI; `vc4d` instead with `DISPLAY_DRIVER=vc4d` at boot |
+| [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`orbital`](../patches/experiments/orbital/) | P | – (a display: `rpi-fb` or `vc4d`) | Orbital, orbterm, launcher |
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
@@ -85,6 +86,7 @@ Wi-Fi or compiler.
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
 | [`tuxpaint`](../patches/experiments/tuxpaint/) | P | `orbital` `desktop` `tuxtype` | Tux Paint 0.9.24 in German, as a package (#1228) |
+| [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` | the NetSurf web browser as a package (#1230) |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
 | [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
@@ -99,6 +101,7 @@ Wi-Fi or compiler.
 | [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3d21d`](../patches/experiments/v3d21d/) | P | `v3d-vc4` | V3D 2.1 daemon behind `/scheme/v3d` with the vc4 ioctls (#664); test only |
 | [`vc4-ioctl`](../patches/experiments/vc4-ioctl/) | L P | `v3d21d` | relibc passes the vc4 ioctls on to `v3d21d`; C test `vc4tri` (#1104); test only |
+| [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver and `gles-probe` on the Pi 3 family (#664); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |

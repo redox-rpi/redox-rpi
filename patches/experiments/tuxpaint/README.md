@@ -18,16 +18,15 @@ Version 0.9.25 and later need SDL 2 with SDL2_Pango, Pango, cairo, librsvg
 and libimagequant, which have no recipes here (SDL2_Pango, librsvg,
 libimagequant) or need X11 libraries (cairo, Pango).
 
-**Building the packages:** this experiment needs `tuxtype` (for its SDL 1.2)
-and installs Tux Paint into the build's image, so that the cookbook builds
-it. Then publish them:
+**Building the packages:** this experiment needs `tuxtype` (for its SDL
+1.2). With `--pkg-only` the packages are built but not put into the image.
+`--closure` publishes Tux Paint with every library it needs:
 
 ```bash
-scripts/build-image.sh --experiment timesync --experiment rpi-fb --experiment orbital \
-    --experiment desktop --experiment sound --experiment keyboard-de \
-    --experiment tuxtype --experiment tuxpaint
-scripts/publish-pkg-repo.sh tuxpaint fribidi sdl1 sdl1-image sdl1-mixer sdl1-ttf \
-    freetype2 gettext libiconv libjpeg libmodplug1 libogg liborbital libpng libvorbis zlib
+scripts/build-image.sh --release-netboot --no-test-experiments --experiment rpi-fb \
+    --pkg-only orbital --pkg-only desktop --pkg-only tuxtype --pkg-only tuxpaint \
+    --experiment sound --experiment pkg-hold --experiment pkg-repo
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure tuxpaint
 ```
 
 - The package brings the launcher entry `73_tuxpaint`, which starts
@@ -51,7 +50,8 @@ Left out:
 - `fmemopen` and `open_memstream` are missing in relibc; Tux Paint's own
   alternative through a temporary file is used, as on macOS and Windows.
 
-**QEMU check:** `qemu-tuxpaint-check.sh` starts the desktop and
-`tuxpaint-de` with a USB mouse, draws a stroke, saves with Ctrl-S, opens the
-Open dialog with Ctrl-O and the picture with Return, and takes screenshots
-(`images/tuxpaint.ppm` to `.5`).
+**QEMU check:** `qemu-tuxpaint-pkg-check.sh <card> <dir>` takes a card
+without the desktop and the packages from above. It installs `rpi-desktop` and
+then `tuxpaint`, starts Tux Paint with a click in the launcher bar, draws a
+stroke with the mouse, saves, starts again, opens the picture and compares
+the pixels, and removes the package.
