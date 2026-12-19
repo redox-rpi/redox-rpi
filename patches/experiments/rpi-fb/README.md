@@ -130,6 +130,16 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
   since base 0150 the initfs gives its file data back once the root
   filesystem runs, so that path is gone after boot.
+- [`0077`](base/0077-rpi-fbd-the-HDMI-mode-follows-a-monitor-plugged-in-after-boot.patch)
+  (#824 step 2): a monitor plugged in after boot gets its preferred mode.
+  When the EDID poll sees a monitor, `rpi-fbd` takes the EDID's first
+  detailed timing and asks the firmware for it with the display timing tag
+  `0x00048017` (the one Raspberry Pi's firmware display interface uses).
+  Only when the firmware then reports that mode (`0x00040017`) is the size
+  offered first, so `fbcond` and Orbital switch to it through the hotplug
+  event; otherwise the size stays and the log says why. `RPI_FB=WxH` still
+  wins. At start the log has the HDMI timing (`rpi-fbd: HDMI 1920x1080 60
+  Hz, 148.500 MHz`). Unplugging stays for step 3.
 
 ## What `rpi-fbd` does
 
@@ -159,8 +169,9 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
 The connector is always reported as connected. Without a monitor the
 firmware still has a mode (its fallback, 640x480 seen once on the test
 Pi; composite video on the 3B+), `rpi-fbd` logs `no EDID` and uses that
-size, and the boot goes on as before. A monitor plugged in later gets that
-mode. Real hotplug would need EDID polling (not done).
+size, and the boot goes on as before. A monitor plugged in later is seen
+by the EDID poll and gets its preferred mode when the firmware takes the
+timing (`0077`, see below).
 
 ### Branch `graphics-fb2` (patch `0062`)
 
@@ -168,11 +179,10 @@ mode. Real hotplug would need EDID polling (not done).
   read again. When it changes, the log says `rpi-fbd: monitor connected:
   NAME` or `monitor gone`, the connector gets the new EDID and modes, and
   clients get a hotplug event (`fbcond` then sets up its display again).
-  The HDMI mode stays the one from power-on: with `hdmi_force_hotplug=1`
-  a monitor turned on later shows the firmware's fallback mode, and the
-  poll only makes Redox notice it. Whether the firmware reads the EDID
-  again after power-on, or answers from what it read then, is unknown
-  until the Pi test.
+  With this patch alone the HDMI mode stays the one from power-on: in
+  pi-tests Test 742 (Zero 2 W) a monitor plugged in after boot showed the
+  console at 640x480 (`hdmi_force_hotplug=1`) until a reboot. `0077`
+  switches the mode, if the firmware reads the new monitor's EDID.
 - **Double buffering:** the framebuffer gets two screens one below the
   other (virtual height twice the height). `set_plane` copies the changed
   rectangle, plus what the last frame changed in the other screen, into
