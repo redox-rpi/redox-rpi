@@ -100,7 +100,7 @@ static int create(int fd, uint32_t width, uint32_t height, uint32_t bpp, struct 
 	return 0;
 }
 
-static void pattern(uint8_t *f, int w, int h, int nv12)
+static void pattern(uint8_t *f, int w, int h, int pitch, int nv12)
 {
 	/* White, yellow, cyan, green, magenta, red, blue, black at full level,
 	 * as Y, Cb, Cr in limited range: BT.601 below 720 lines, else BT.709,
@@ -114,7 +114,7 @@ static void pattern(uint8_t *f, int w, int h, int nv12)
 		{ 78, 214, 230 }, { 63, 102, 240 }, { 32, 240, 118 }, { 16, 128, 128 },
 	};
 	const uint8_t(*bars)[3] = h >= 720 ? bt709 : bt601;
-	uint8_t *cb = f + w * h, *cr = cb + w * h / 4;
+	uint8_t *cb = f + pitch * h, *cr = cb + pitch * h / 4;
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			const uint8_t *c = bars[x * 8 / w];
@@ -122,21 +122,34 @@ static void pattern(uint8_t *f, int w, int h, int nv12)
 				c = bars[(x / 16 + y / 16) % 2 ? 0 : 7];
 			if (x < 4 || y < 4 || x >= w - 4 || y >= h - 4)
 				c = bars[0];
-			f[y * w + x] = c[0];
+			f[y * pitch + x] = c[0];
 			if (x % 2 || y % 2)
 				continue;
 			if (nv12) {
-				cb[y / 2 * w + x] = c[1];
-				cb[y / 2 * w + x + 1] = c[2];
+				cb[y / 2 * pitch + x] = c[1];
+				cb[y / 2 * pitch + x + 1] = c[2];
 			} else {
-				cb[y / 2 * (w / 2) + x / 2] = c[1];
-				cr[y / 2 * (w / 2) + x / 2] = c[2];
+				cb[y / 2 * (pitch / 2) + x / 2] = c[1];
+				cr[y / 2 * (pitch / 2) + x / 2] = c[2];
 			}
 		}
 }
 
-/* Reads one frame; 0 at the end of the input. */
-static int read_frame(uint8_t *to, size_t size)
+/* "WxH+X+Y" with a minus sign allowed in X and Y, as in "+-100". */
+static int parse_window(const char *s, int *v)
+{
+	for (int i = 0; i < 4; i++) {
+		char *end;
+		v[i] = (int)strtol(s, &end, 10);
+		if (end == s || *end != (i == 0 ? 'x' : i < 3 ? '+' : 0))
+			return 0;
+		s = end + 1;
+	}
+	return 1;
+}
+
+/* Reads size bytes; 0 at the end of the input. */
+static int read_all(uint8_t *to, size_t size)
 {
 	size_t got = 0;
 	while (got < size) {
@@ -150,10 +163,25 @@ static int read_frame(uint8_t *to, size_t size)
 	return 1;
 }
 
+/* Reads one YUV420 frame without gaps into a frame with this pitch. */
+static int read_frame(uint8_t *f, int w, int h, int pitch)
+{
+	if (pitch == w)
+		return read_all(f, (size_t)w * h * 3 / 2);
+	for (int y = 0; y < h; y++)
+		if (!read_all(f + (size_t)y * pitch, w))
+			return 0;
+	f += (size_t)pitch * h;
+	for (int y = 0; y < h; y++) /* Cb, then Cr */
+		if (!read_all(f + (size_t)y * (pitch / 2), w / 2))
+			return 0;
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	int still = 0, nv12 = 0, seconds = 20, w = 1280, h = 720, fps = 30;
-	int ww = 0, wh = 0, wx = 0, wy = 0;
+	int win[4] = { 0 };
 	setvbuf(stdout, NULL, _IONBF, 0);
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--pattern"))
@@ -166,8 +194,7 @@ int main(int argc, char **argv)
 			fps = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--size") && i + 1 < argc && sscanf(argv[i + 1], "%dx%d", &w, &h) == 2)
 			i++;
-		else if (!strcmp(argv[i], "--window") && i + 1 < argc &&
-			 sscanf(argv[i + 1], "%dx%d+%d+%d", &ww, &wh, &wx, &wy) == 4)
+		else if (!strcmp(argv[i], "--window") && i + 1 < argc && parse_window(argv[i + 1], win))
 			i++;
 		else {
 			printf("usage: yuvshow --pattern [--seconds N] [--nv12] | [--fps N]  [--size WxH] [--window WxH+X+Y]\n");
@@ -215,6 +242,7 @@ int main(int argc, char **argv)
 	if (!overlay)
 		return fail("no overlay plane (is vc4d the display driver?)");
 
+	int ww = win[0], wh = win[1], wx = win[2], wy = win[3];
 	if (!ww) {
 		/* Fill the screen, keep the aspect ratio. */
 		ww = sw;
@@ -238,19 +266,20 @@ int main(int argc, char **argv)
 		return fail("ADD_FB");
 
 	struct buf b[NBUF];
-	size_t frame = (size_t)w * h * 3 / 2;
+	int pitch = (w + 3) & ~3;
+	size_t frame = (size_t)pitch * h * 3 / 2;
 	for (int i = 0; i < (still ? 1 : NBUF); i++) {
-		if (create(fd, w, h * 3 / 2, 8, &cd, &b[i].cpu))
+		if (create(fd, pitch, h * 3 / 2, 8, &cd, &b[i].cpu))
 			return 1;
 		b[i].handle = cd.handle;
 		b[i].size = cd.size;
-		if (cd.pitch != (uint32_t)w || cd.size < frame) {
-			printf("yuvshow: FAIL: width must be a multiple of 4 (pitch %u for %d)\n", cd.pitch, w);
+		if (cd.pitch != (uint32_t)pitch || cd.size < frame) {
+			printf("yuvshow: FAIL: the driver's pitch is %u, not %d\n", cd.pitch, pitch);
 			return 1;
 		}
 		uint32_t handles[4] = { cd.handle, cd.handle, nv12 ? 0 : cd.handle };
-		uint32_t pitches[4] = { w, nv12 ? w : w / 2, nv12 ? 0 : w / 2 };
-		uint32_t offsets[4] = { 0, w * h, nv12 ? 0 : w * h * 5 / 4 };
+		uint32_t pitches[4] = { pitch, nv12 ? pitch : pitch / 2, nv12 ? 0 : pitch / 2 };
+		uint32_t offsets[4] = { 0, pitch * h, nv12 ? 0 : pitch * h * 5 / 4 };
 		if (drmModeAddFB2(fd, w, h, nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_YUV420, handles, pitches, offsets,
 				  &b[i].fb, 0))
 			return fail("ADD_FB2 of a YUV frame");
@@ -260,8 +289,8 @@ int main(int argc, char **argv)
 
 	/* The first frame before the VT switches. */
 	if (still)
-		pattern(b[0].cpu, w, h, nv12);
-	else if (!read_frame(b[0].cpu, frame))
+		pattern(b[0].cpu, w, h, pitch, nv12);
+	else if (!read_frame(b[0].cpu, w, h, pitch))
 		return fail("no frame on standard input");
 
 	int ctl = open("/scheme/input/control", O_WRONLY | O_CLOEXEC);
@@ -287,7 +316,7 @@ int main(int argc, char **argv)
 			break;
 		}
 		t = now();
-		if (!read_frame(b[n % NBUF].cpu, frame))
+		if (!read_frame(b[n % NBUF].cpu, w, h, pitch))
 			break;
 		t_read += now() - t;
 		double due = start + (double)n / fps;
