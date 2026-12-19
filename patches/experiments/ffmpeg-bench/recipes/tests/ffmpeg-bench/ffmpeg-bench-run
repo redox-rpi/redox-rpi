@@ -1,0 +1,26 @@
+#!/usr/bin/ion
+# H.264 decode measurements (#1261). Prints lines that start with BENCH;
+# `ps` blocks stand between PS-BEGIN and PS-END (ACTTIME is CPU time, one
+# line per thread).
+let dir = /usr/share/ffmpeg-bench
+cp $dir/480p.mp4 $dir/720p.mp4 $dir/1080p.mp4 /tmp/
+for clip in [480p 720p 1080p]
+    # Decode as fast as possible, frames dropped.
+    for threads in [1 2 3 4]
+        echo "BENCH speed $clip threads=$threads"
+        ffmpeg-bench -hide_banner -nostdin -nostats -benchmark -threads $threads -i /tmp/$clip.mp4 -f null - ^> /tmp/bench.log
+        tail -3 /tmp/bench.log
+    end
+    # The decoded pictures must equal the build host's.
+    ffmpeg-bench -v error -nostdin -threads 4 -i /tmp/$clip.mp4 -f md5 - > /tmp/bench.md5
+    echo "BENCH md5 $clip got $(cat /tmp/bench.md5) want $(cat $dir/$clip.md5)"
+    # At playback speed: CPU time and memory 15 s after the start.
+    ffmpeg-bench -hide_banner -nostdin -nostats -re -threads 4 -i /tmp/$clip.mp4 -f null - ^> /tmp/bench-re.log &
+    sleep 15
+    echo "PS-BEGIN $clip"
+    ps
+    echo "PS-END $clip"
+    wait
+    tail -2 /tmp/bench-re.log
+end
+echo "BENCH done"
