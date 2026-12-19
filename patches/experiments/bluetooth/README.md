@@ -23,6 +23,10 @@ scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
 - **Power:** BT_ON is pin 0 of the firmware's GPIO expander, WL_ON (the
   Wi-Fi half) pin 1. The chip answers only with both on, and needs about a
   second after power-on before the first Reset.
+  - `bt up` empties the UART's send FIFO while the chip is off. A command
+    sent earlier would wait there and reach the chip as it starts.
+  - If Reset fails, `bt up` starts the chip again, up to three times. Once
+    a garbled byte has put the chip out of step, only a new start helps.
 - **Baud rate:** derived from the VPU core clock, which moves between 250
   and 400 MHz with the ARM clock. The firmware's `clocks` file can say
   250 MHz while it *measures* 400, so the driver uses the measured rate.

@@ -81,6 +81,20 @@ struct Hci {
     pending: Vec<u8>,
 }
 
+/// Takes the first whole packet (type byte included) out of `pending`,
+/// dropping bytes before it that start no packet; None if it is not complete.
+fn take_packet(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let start = pending.iter().position(|b| matches!(*b, PACKET_EVENT | PACKET_ACL | PACKET_SCO)).unwrap_or(pending.len());
+    pending.drain(..start);
+    let len = match pending[..] {
+        [PACKET_EVENT, _, len, ..] => 3 + len as usize,
+        [PACKET_ACL, _, _, low, high, ..] => 5 + u16::from_le_bytes([low, high]) as usize,
+        [PACKET_SCO, _, _, len, ..] => 4 + len as usize,
+        _ => return None,
+    };
+    (pending.len() >= len).then(|| pending.drain(..len).collect())
+}
+
 impl Hci {
     fn open() -> io::Result<Self> {
         // The baud rate follows the core clock, which may have changed since
@@ -111,10 +125,18 @@ impl Hci {
         self.port.write_all(&packet)
     }
 
-    /// `n` bytes, reading more until the deadline; None if they did not come.
-    fn take(&mut self, n: usize, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
+    /// The next event (code and parameters), skipping data packets and
+    /// bytes that start no packet; None at the deadline. A packet that has
+    /// not arrived in full stays in `pending`: taking its first half at the
+    /// end of a scan put every later read out of step (Pi test 1121).
+    fn event(&mut self, deadline: Instant) -> io::Result<Option<(u8, Vec<u8>)>> {
         let mut buf = [0; 512];
-        while self.pending.len() < n {
+        loop {
+            while let Some(packet) = take_packet(&mut self.pending) {
+                if packet[0] == PACKET_EVENT {
+                    return Ok(Some((packet[1], packet[3..].to_vec())));
+                }
+            }
             if Instant::now() > deadline {
                 return Ok(None);
             }
@@ -122,26 +144,6 @@ impl Hci {
                 Ok(len) => self.pending.extend_from_slice(&buf[..len]),
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {}
                 Err(err) => return Err(err),
-            }
-        }
-        Ok(Some(self.pending.drain(..n).collect()))
-    }
-
-    /// The next event (code and parameters), skipping data packets and
-    /// bytes that start no packet; None at the deadline.
-    fn event(&mut self, deadline: Instant) -> io::Result<Option<(u8, Vec<u8>)>> {
-        loop {
-            let Some(kind) = self.take(1, deadline)? else { return Ok(None) };
-            let (header, length): (usize, fn(&[u8]) -> usize) = match kind[0] {
-                PACKET_EVENT => (2, |h| h[1] as usize),
-                PACKET_ACL => (4, |h| u16::from_le_bytes([h[2], h[3]]) as usize),
-                PACKET_SCO => (3, |h| h[2] as usize),
-                _ => continue,
-            };
-            let Some(head) = self.take(header, deadline)? else { return Ok(None) };
-            let Some(body) = self.take(length(&head), deadline)? else { return Ok(None) };
-            if kind[0] == PACKET_EVENT {
-                return Ok(Some((head[0], body)));
             }
         }
     }
@@ -158,6 +160,8 @@ impl Hci {
                 None => return Err(error(format!("no answer to HCI command {opcode:04x}"))),
                 Some((EVENT_COMMAND_COMPLETE, p)) if p.len() >= 3 && p[1..3] == op => return Ok(p[3..].to_vec()),
                 Some((EVENT_COMMAND_STATUS, p)) if p.len() >= 4 && p[2..4] == op => return Ok(vec![p[0]]),
+                // Reports of a scan that is being stopped.
+                Some((EVENT_LE_META, _)) => {}
                 // Shown, so a garbled answer is not mistaken for none.
                 Some((code, p)) => println!("  (event {code:02x} ignored: {})", hex(&p)),
             }
@@ -174,6 +178,12 @@ impl Hci {
             None => Ok(Vec::new()),
         }
     }
+}
+
+/// A name another device sent, safe for a terminal: control characters
+/// become dots, and zero bytes at the end are left out.
+fn printable(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).trim_end_matches('\0').chars().map(|c| if c.is_control() { '.' } else { c }).collect()
 }
 
 fn address(bytes: &[u8]) -> String {
@@ -220,29 +230,6 @@ fn version(hci: &mut Hci) -> io::Result<u16> {
     Ok(revision & 0x0fff)
 }
 
-/// HCI Reset, tried up to three times: right after power-on the chip
-/// answered with bits flipped (`03 1c 01` for `03 0c 00`, Pi test #109
-/// step 10), and a later try worked.
-fn reset(hci: &mut Hci) -> io::Result<()> {
-    for attempt in 1..=3 {
-        match hci.command(RESET, &[]) {
-            Ok(_) => {
-                if attempt > 1 {
-                    println!("reset: answered on try {attempt}");
-                }
-                return Ok(());
-            }
-            Err(err) if attempt < 3 => {
-                println!("reset: try {attempt}: {err}, again");
-                sleep(Duration::from_millis(500));
-                hci.drain();
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    unreachable!()
-}
-
 /// Switches the chip off and on, if this board lets us.
 fn power_cycle() {
     if fs::metadata(POWER).is_err() {
@@ -266,6 +253,11 @@ fn power_cycle() {
     }
     let result = fs::write(POWER, "0").and_then(|()| {
         sleep(Duration::from_millis(50));
+        // Setting the flow control empties both FIFOs: a command sent while
+        // the chip was off still waits there for CTS, and would reach the
+        // chip as it starts and put it out of step (Pi test 1121).
+        let flow = fs::read_to_string(FLOW).unwrap_or_default();
+        fs::write(FLOW, flow.trim())?;
         fs::write(POWER, "1")
     });
     match result {
@@ -334,17 +326,35 @@ fn load_firmware(hci: &mut Hci, path: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Power cycle and HCI Reset, up to three times. A chip that once got a
+/// garbled byte takes the next commands apart at the wrong place; only a new
+/// start helps it (Pi test 1121: Hardware Error for every later Reset).
+fn start() -> io::Result<Hci> {
+    let mut attempt = 1;
+    loop {
+        power_cycle();
+        update_clock();
+        let mut hci = Hci::open()?;
+        match hci.command(RESET, &[]) {
+            Ok(_) => {
+                println!("reset: answered on try {attempt}");
+                return Ok(hci);
+            }
+            Err(err) if attempt < 3 => println!("reset: try {attempt}: {err}, again"),
+            Err(err) => return Err(err),
+        }
+        attempt += 1;
+    }
+}
+
 fn up() -> io::Result<()> {
-    power_cycle();
-    update_clock();
-    let mut hci = Hci::open()?;
-    reset(&mut hci)?;
+    let mut hci = start()?;
     let before = version(&mut hci)?;
     if before != 0 {
         println!("firmware: already running build {before}, loading it again");
     }
     load_firmware(&mut hci, FIRMWARE)?;
-    reset(&mut hci)?;
+    hci.command(RESET, &[])?;
     if version(&mut hci)? == 0 {
         return Err(error("firmware build still 0 after loading".into()));
     }
@@ -359,7 +369,7 @@ fn info() -> io::Result<()> {
     println!("address: {}", address(&addr[..addr.len().min(6)]));
     let name = hci.command(READ_LOCAL_NAME, &[])?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    println!("name: {}", String::from_utf8_lossy(&name[..end]));
+    println!("name: {}", printable(&name[..end]));
     Ok(())
 }
 
@@ -371,7 +381,7 @@ fn ad_name(mut data: &[u8]) -> Option<String> {
             break;
         }
         if matches!(rest[0], 0x08 | 0x09) {
-            return Some(String::from_utf8_lossy(&rest[1..len]).into_owned());
+            return Some(printable(&rest[1..len]));
         }
         data = &rest[len..];
     }
@@ -741,5 +751,35 @@ fn main() {
     if let Err(err) = result {
         eprintln!("bt: {err}");
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{printable, take_packet};
+
+    #[test]
+    fn half_a_packet_stays() {
+        let mut pending = vec![0x04, 0x0e, 0x04, 0x01, 0x03];
+        assert_eq!(take_packet(&mut pending), None);
+        pending.extend([0x0c, 0x00, 0x04]);
+        assert_eq!(take_packet(&mut pending), Some(vec![0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00]));
+        assert_eq!(take_packet(&mut pending), None);
+        assert_eq!(pending, [0x04]);
+    }
+
+    #[test]
+    fn skips_bytes_before_a_packet_and_takes_data_packets_whole() {
+        let mut pending = vec![0x00, 0xff, 0x02, 0x0b, 0x20, 0x02, 0x00, 0x04, 0x0e, 0x04, 0x10, 0x01, 0x00];
+        assert_eq!(take_packet(&mut pending), Some(vec![0x02, 0x0b, 0x20, 0x02, 0x00, 0x04, 0x0e]));
+        assert_eq!(take_packet(&mut pending), Some(vec![0x04, 0x10, 0x01, 0x00]));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn names_have_no_control_characters() {
+        assert_eq!(printable(b"lamp\0\0"), "lamp");
+        assert_eq!(printable(b"a\x1b[2Jb\0c\n"), "a.[2Jb.c.");
+        assert_eq!(printable("Küche".as_bytes()), "Küche");
     }
 }

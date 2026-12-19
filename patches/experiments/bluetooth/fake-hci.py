@@ -4,6 +4,8 @@ TCP port that QEMU's mini UART connects to and answers HCI (H4 framing)
 like the chip would: reset, firmware upload (Download Minidriver, Write
 RAM, Launch RAM), version (build 0 before the upload, 344 after), address,
 name, an LE scan with two advertisers and an inquiry with one device.
+One advertiser's name holds zero and control bytes, and one report is cut in
+half when the scan stops, as on the Pi (test 1121).
 Writes what it was sent to the log file.
 
 Usage: fake-hci.py <port> <log>
@@ -69,8 +71,11 @@ def answer(opcode, params, state):
         if params[:1] == b"\x01":
             name = b"redox-beacon"
             out += adv_report(BEACON, bytes([2, 0x01, 0x06, len(name) + 1, 0x09]) + name, -42)
-            out += adv_report(PHONE, bytes([2, 0x01, 0x1A]), -70)
-        return out
+            out += adv_report(PHONE, bytes([2, 0x01, 0x1A, 7, 0x09]) + b"a\x1b[2\0\0", -70)
+            cut = adv_report(PC, bytes([2, 0x01, 0x06]), -80)
+            out, state["rest"] = out + cut[:7], cut[7:]
+            return out
+        return state.pop("rest", b"") + out
     if opcode == 0x0401:
         # One device: address, page scan mode, 2 reserved, class, clock offset.
         result = event(0x02, bytes([1]) + PC + b"\x01\x00\x00" + bytes.fromhex("0c010a") + b"\x00\x00")
