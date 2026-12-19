@@ -39,4 +39,17 @@ COOKBOOK_CONFIGURE="./configure"
 # that needs Vorbis, Ogg and ModPlug (C++). So name the whole link line.
 export LIBS="-lSDL_mixer -lmodplug -lstdc++ -lvorbisfile -lvorbis -logg -lSDL -lorbital -lpthread -lm"
 cookbook_configure
+# The package brings its own launcher entry (#1265), so it installs alone.
+# Not 71_ri-li, which rpi-games owned up to v0.10.0, see README.md "One
+# package per game".
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/69_ri-li" <<'APP'
+name=Ri-li
+binary=/usr/bin/Ri_li
+icon=/usr/share/Ri-li/Ri-li-icon-48x48.png
+description=Toy train game: arrow keys steer, collect every wagon
+APP
 """
+
+[package]
+description = "Ri-li: a toy train game, with its launcher entry (about 135 MB)"
