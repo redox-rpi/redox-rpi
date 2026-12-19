@@ -1,0 +1,187 @@
+From e4ec52d3bdcd05c0558a3c1b2f769324b1502bd8 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 15:04:31 +0000
+Subject: [PATCH 1/2] rpi-firmwared: bt_power and core_clock for the Pi 3B+
+ Bluetooth chip (redox-rpi #54)
+
+bt_power is the BT_ON line on the firmware's GPIO expander, switched as an
+output like Linux's raspberrypi-exp-gpio does. core_clock is the core clock
+the firmware measures; the baud rate of the mini UART follows it.
+---
+ drivers/rpi-firmwared/src/bluetooth.rs | 104 +++++++++++++++++++++++++
+ drivers/rpi-firmwared/src/main.rs      |  13 +++-
+ 2 files changed, 115 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/rpi-firmwared/src/bluetooth.rs
+
+diff --git a/drivers/rpi-firmwared/src/bluetooth.rs b/drivers/rpi-firmwared/src/bluetooth.rs
+new file mode 100644
+index 00000000..ed6701cd
+--- /dev/null
++++ b/drivers/rpi-firmwared/src/bluetooth.rs
+@@ -0,0 +1,104 @@
++//! The files for the Bluetooth half of the Pi 3B+ Wi-Fi/Bluetooth chip
++//! (redox-rpi #54), in a module of their own:
++//!
++//! - `/scheme/rpi-firmware/bt_power`: the BT_ON line, `1` (on) or `0` (off);
++//!   writing sets it. It is pin 0 of the firmware's GPIO expander. Other
++//!   boards do not have this file. The chip answers only with `wifi_power`
++//!   on as well (Pi test 109 step 7).
++//! - `/scheme/rpi-firmware/bt_power_config`: direction, polarity,
++//!   termination and state of that line as the firmware reports them.
++//! - `/scheme/rpi-firmware/core_clock`: the VPU core clock in Hz as the
++//!   firmware measures it; the baud rate of the mini UART follows it. It can
++//!   differ from the `core` line in `clocks`: on the 3B+ the mini UART ran
++//!   at 400 MHz while `clocks` said 250 MHz (Pi test 109 step 8).
++
++use syscall::error::{Error, Result, EINVAL, ENOENT};
++
++use crate::log;
++use crate::mbox::{Mailbox, TAG_BOARD_REVISION, TAG_GET_GPIO_STATE};
++
++const TAG_GET_CLOCK_RATE_MEASURED: u32 = 0x0003_0047;
++const TAG_GET_GPIO_CONFIG: u32 = 0x0003_0043;
++const TAG_SET_GPIO_CONFIG: u32 = 0x0003_8043;
++/// Clock id of the VPU core clock.
++const CLOCK_CORE: u32 = 4;
++
++pub const FILES: &[&str] = &["bt_power", "bt_power_config", "core_clock"];
++/// The one file of this module that can be written.
++pub const SETTING: &str = "bt_power";
++
++/// What a file of this module holds; `None` for any other name.
++pub fn contents(name: &str, mbox: &mut Mailbox) -> Option<Result<String>> {
++    Some(match name {
++        "bt_power" => power(mbox).map(|state| format!("{state}\n")),
++        "bt_power_config" => power_config(mbox),
++        "core_clock" => core_clock(mbox),
++        _ => return None,
++    })
++}
++
++/// Writes a setting of this module; `None` for any other name.
++pub fn set(name: &str, value: &str, mbox: &mut Mailbox) -> Option<Result<()>> {
++    (name == SETTING).then(|| set_power(value, mbox))
++}
++
++fn core_clock(mbox: &mut Mailbox) -> Result<String> {
++    match mbox.value_of(TAG_GET_CLOCK_RATE_MEASURED, CLOCK_CORE).map_err(log)? {
++        0 => Err(Error::new(ENOENT)),
++        hz => Ok(format!("{hz}\n")),
++    }
++}
++
++/// The firmware GPIO of BT_ON: pin 0 of the GPIO expander (128 + 0) on the
++/// Pi 3B+ (`shutdown-gpios` of the bluetooth node in Linux's devicetree).
++fn power_gpio(mbox: &mut Mailbox) -> Result<u32> {
++    match mbox.property(TAG_BOARD_REVISION, &[], 1).as_deref() {
++        // New-style code (bit 23), type 0x0d: Pi 3 Model B+.
++        Ok(&[revision]) if revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d => Ok(128),
++        _ => Err(Error::new(ENOENT)),
++    }
++}
++
++fn power(mbox: &mut Mailbox) -> Result<u32> {
++    let gpio = power_gpio(mbox)?;
++    // The firmware answers 0 in the first word on success, then the state.
++    match mbox.property(TAG_GET_GPIO_STATE, &[gpio, 0], 2).map_err(log)?[..] {
++        [0, state] => Ok(state),
++        _ => Err(log(format!("Bluetooth power: firmware refused GPIO {gpio}"))),
++    }
++}
++
++/// Direction (1 = out), polarity, termination on, pull-up.
++fn gpio_config(mbox: &mut Mailbox, gpio: u32) -> Result<[u32; 4]> {
++    match mbox.property(TAG_GET_GPIO_CONFIG, &[gpio, 0, 0, 0, 0], 5).map_err(log)?[..] {
++        [0, direction, polarity, term_en, pull_up] => Ok([direction, polarity, term_en, pull_up]),
++        _ => Err(log(format!("GPIO {gpio}: firmware gave no configuration"))),
++    }
++}
++
++fn power_config(mbox: &mut Mailbox) -> Result<String> {
++    let gpio = power_gpio(mbox)?;
++    let [direction, polarity, term_en, pull_up] = gpio_config(mbox, gpio)?;
++    let state = power(mbox)?;
++    let direction = if direction == 1 { "out" } else { "in" };
++    Ok(format!("direction {direction}\npolarity {polarity}\nterm_en {term_en}\npull_up {pull_up}\nstate {state}\n"))
++}
++
++fn set_power(value: &str, mbox: &mut Mailbox) -> Result<()> {
++    let gpio = power_gpio(mbox)?;
++    let state = match value {
++        "1" => 1,
++        "0" => 0,
++        _ => return Err(Error::new(EINVAL)),
++    };
++    // As Linux's raspberrypi-exp-gpio: make the pin an output with the state
++    // in one SET_GPIO_CONFIG, keeping the polarity the firmware reports.
++    let polarity = gpio_config(mbox, gpio).map(|config| config[1]).unwrap_or(0);
++    let answer = mbox.set_property(TAG_SET_GPIO_CONFIG, &[gpio, 1, polarity, 0, 0, state]).map_err(log)?;
++    match answer[..] {
++        // Only the first word (0 = done) matters, if there is an answer at
++        // all (as for wifi_power).
++        [] | [0, ..] => Ok(()),
++        _ => Err(log(format!("Bluetooth power: firmware refused GPIO {gpio}"))),
++    }
++}
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 42502deb..c66cec43 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -27,6 +27,7 @@
+ //!   Wi-Fi chip, `1` (on) or `0` (off); writing sets it. Like the power LED
+ //!   it hangs on the firmware's GPIO expander. Other boards do not have
+ //!   this file.
++//! - `bt_power`, `bt_power_config`, `core_clock`: see `bluetooth.rs`.
+ //!
+ //! At start it sets the ARM clock to its maximum; then the governor
+ //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
+@@ -48,6 +49,7 @@ use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, ENOTD
+ use syscall::schemev2::NewFdFlags;
+ use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
+ 
++mod bluetooth;
+ mod governor;
+ mod mbox;
+ 
+@@ -88,6 +90,9 @@ impl FirmwareScheme {
+         }
+         let mut text = String::new();
+         let mbox = &mut *self.mbox.lock().unwrap();
++        if let Some(contents) = bluetooth::contents(name, mbox) {
++            return contents;
++        }
+         match name {
+             "arm_clock" => {
+                 let value = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM).map_err(log)?;
+@@ -144,6 +149,9 @@ impl FirmwareScheme {
+     fn set(&mut self, name: &str, value: &str) -> Result<()> {
+         let governor = &mut *self.governor.lock().unwrap();
+         let mbox = &mut *self.mbox.lock().unwrap();
++        if let Some(result) = bluetooth::set(name, value, mbox) {
++            return result;
++        }
+         match name {
+             "power_led" => {
+                 let gpio = power_led_gpio(mbox).ok_or(Error::new(ENOENT))?;
+@@ -371,7 +379,8 @@ impl SchemeSync for FirmwareScheme {
+             // O_RDWR includes the O_WRONLY bit.
+             match WRITABLE.iter().find(|name| **name == path) {
+                 Some(name) => Handle::Setting(name),
+-                None if FILES.contains(&path) => return Err(Error::new(EROFS)),
++                None if path == bluetooth::SETTING => Handle::Setting(bluetooth::SETTING),
++                None if FILES.contains(&path) || bluetooth::FILES.contains(&path) => return Err(Error::new(EROFS)),
+                 None => return Err(Error::new(ENOENT)),
+             }
+         } else {
+@@ -437,7 +446,7 @@ impl SchemeSync for FirmwareScheme {
+             return Err(Error::new(ENOTDIR));
+         }
+         let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
+-        for (i, name) in FILES.iter().enumerate().skip(skip) {
++        for (i, name) in FILES.iter().chain(bluetooth::FILES).enumerate().skip(skip) {
+             buf.entry(DirEntry {
+                 inode: i as u64,
+                 name,
+-- 
+2.53.0
+

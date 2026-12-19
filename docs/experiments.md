@@ -136,6 +136,7 @@ Wi-Fi or compiler.
 | [`bugreport`](../patches/experiments/bugreport/) | P | – | bug report file from inside the image (release variant) |
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
 | [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timerd` | backs up the home directory over SSH, optional daily push |
+| [`bluetooth`](../patches/experiments/bluetooth/) | B P | – | first step to Bluetooth on the Pi 3B+: firmware upload, chip info and scans with the tool `bt`, no pairing yet (#54) |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |
