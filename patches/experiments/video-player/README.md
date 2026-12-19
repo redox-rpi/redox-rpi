@@ -1,0 +1,39 @@
+# Experiment: video-player, a small player on the HVS plane
+
+`vidplay` plays a video file on the console, without a desktop
+([#1261](https://github.com/redox-rpi/redox-rpi/issues/1261)). ffmpeg decodes
+on the CPU, and the display hardware converts and scales the picture
+(experiment [`video-plane`](../video-plane/README.md)). Sound goes to
+`/scheme/audio` (experiment `sound`) and sets the pace; without it the system
+clock does.
+
+```bash
+patches/experiments/video-player/make-clips.sh   # on the host, needs ffmpeg with libx264
+scripts/build-image.sh --experiment sound --experiment vc4d \
+    --experiment video-plane --experiment video-player
+```
+
+On the Pi:
+
+```bash
+vidplay /usr/share/vidplay/sync-720p.mp4
+```
+
+| Key | Does |
+|---|---|
+| Space | pause and go on |
+| Left, Right | 10 s back, 10 s forward |
+| Q, Esc | end |
+
+`--seconds N` ends after N seconds, `--no-audio` leaves the sound out,
+`--threads N` sets the decoder's threads (default 4). The last line counts
+the frames and says how far the pictures were from the clock.
+
+## Limits
+
+- 8-bit 4:2:0 video up to 1920 pixels each way: H.264, HEVC, MPEG-1, 2 and
+  4, VP8 and VP9 in MP4, MKV, WebM, AVI and MPEG-TS. Decoding is software
+  only; the 3B+ manages 36 H.264 frames a second at 1080p, the Pi 400 76.
+- vc4d chooses BT.601 or BT.709 by the picture's height, not by what the
+  file says. Full-range video looks a little too bright and too dark.
+- No subtitles, no choice of the sound track, no window on the desktop.
