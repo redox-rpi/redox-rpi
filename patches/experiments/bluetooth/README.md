@@ -1,11 +1,11 @@
 # Experiment: Bluetooth
 
 Issue [#54](https://github.com/redox-rpi/redox-rpi/issues/54), epic
-[#1027](https://github.com/redox-rpi/redox-rpi/issues/1027). The first step
-to Bluetooth on the Pi 3B+: talk to the Bluetooth half of the
-Wi-Fi/Bluetooth chip (CYW43455, Bluetooth part BCM4345C0), load its
-firmware and run basic HCI commands. There is no Bluetooth stack: no
-pairing, no L2CAP, no keyboards or gamepads.
+[#1027](https://github.com/redox-rpi/redox-rpi/issues/1027). The first steps
+to Bluetooth on the Pi 3B+: a daemon that starts the Bluetooth half of the
+Wi-Fi/Bluetooth chip (CYW43455, Bluetooth part BCM4345C0), loads its
+firmware and scans for devices. There is no Bluetooth stack: no pairing, no
+L2CAP, no keyboards or gamepads.
 
 ```bash
 scripts/build-image.sh --experiment bluetooth
@@ -46,7 +46,8 @@ Both halves share the chip and WL_ON:
   Wi-Fi that is already running keeps running.
 - The Wi-Fi driver switches WL_ON off and on when Wi-Fi is turned on, and
   off when it is turned off. That resets the Bluetooth half too (firmware
-  build 0), so run `bt up` again afterwards.
+  build 0). `btd` notices it at the next request, or during a scan, and
+  starts the chip again.
 
 ## What is in it
 
@@ -80,12 +81,26 @@ Both halves share the chip and WL_ON:
   reads until `EAGAIN` and then waits for the event (`poll`, or an event
   queue). Without `O_NONBLOCK` a read waits up to 100 ms and then returns 0
   bytes; nothing else gets through to the driver in that time.
-- **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4):
+- **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): owns the chip
+  and serves the scheme `bt`, for root only:
+
+  | Path | Use |
+  |---|---|
+  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, `connected` devices, chip `starts` |
+  | `control` | one session at a time, others get `EBUSY`: write `scan <seconds>` (1 to 60), read the answer lines up to `done` or `error <text>` |
+
+  A read of `control` without an answer gives `EAGAIN`; a read event comes
+  with the answer. Closing the file cancels the scan within a second.
+  The chip is off until the first request and goes off again a minute after
+  the last one. `btd` holds the UART only during a request. It logs no
+  names and no addresses.
+- **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). `bt scan` asks
+  `btd`; the other commands talk to the chip themselves, for debugging:
 
   ```
   bt up                 power cycle, reset, load the firmware, reset
   bt info               version, firmware build, address, name
-  bt scan [seconds]     LE scan, active (default 5 s)
+  bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
   bt inquiry [seconds]  classic inquiry (default 5 s)
   bt cmd 1001 [bytes]   any HCI command (hex), prints the answer
   bt diag               pins, lines, clocks, Reset with each flow setting

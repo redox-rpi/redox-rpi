@@ -1,0 +1,198 @@
+//! Starts the chip: power, the UART's clock, reset and firmware.
+
+use std::fs;
+use std::io;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use crate::hci::*;
+
+pub fn spec_name(version: u8) -> &'static str {
+    match version {
+        6 => "4.0",
+        7 => "4.1",
+        8 => "4.2",
+        9 => "5.0",
+        10 => "5.1",
+        11 => "5.2",
+        12 => "5.3",
+        13 => "5.4",
+        _ => "?",
+    }
+}
+
+/// The firmware build and one line about the version; the firmware build is in the low 12 bits of
+/// the HCI revision (0 while the chip runs from ROM), as Linux's btbcm
+/// prints it.
+pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
+    let v = hci.command(READ_LOCAL_VERSION, &[])?;
+    if v.len() < 8 {
+        return Err(error(format!("short version answer: {}", hex(&v))));
+    }
+    let revision = u16::from_le_bytes([v[1], v[2]]);
+    let manufacturer = u16::from_le_bytes([v[4], v[5]]);
+    let subversion = u16::from_le_bytes([v[6], v[7]]);
+    let line = format!(
+        "version: Bluetooth {} (HCI {}, LMP {}), manufacturer {manufacturer}{}, subversion {subversion:04x}, firmware build {}",
+        spec_name(v[0]),
+        v[0],
+        v[3],
+        if manufacturer == 15 { " (Broadcom)" } else { "" },
+        revision & 0x0fff
+    );
+    Ok((revision & 0x0fff, line))
+}
+
+/// Switches the chip off and on, if this board lets us.
+pub fn power_cycle(say: Say) {
+    if fs::metadata(POWER).is_err() {
+        say(&format!("power: no {POWER} (not a Pi 3B+?), leaving it as it is"));
+        return;
+    }
+    // The chip starts only with the Wi-Fi half powered too (WL_ON), as Linux
+    // does at boot: Pi test #109 step 7. Steps 10 and 11: `bt up` without
+    // it got no answer, the same commands after `bt diag` (which switches
+    // WL_ON on) did.
+    match fs::read_to_string(WL_POWER).as_deref().map(str::trim) {
+        Ok("1") => {}
+        Ok(was) => match fs::write(WL_POWER, "1") {
+            Ok(()) => {
+                sleep(Duration::from_millis(200));
+                say(&format!("power: wifi_power was {was}, switched on"));
+            }
+            Err(err) => say(&format!("power: wifi_power was {was}, cannot switch it on ({err}), going on")),
+        },
+        Err(err) => say(&format!("power: no {WL_POWER} ({err}), going on")),
+    }
+    let result = fs::write(POWER, "0").and_then(|()| {
+        sleep(Duration::from_millis(50));
+        // Setting the flow control empties both FIFOs: a command sent while
+        // the chip was off still waits there for CTS, and would reach the
+        // chip as it starts and put it out of step (Pi test 1121).
+        let flow = fs::read_to_string(FLOW).unwrap_or_default();
+        fs::write(FLOW, flow.trim())?;
+        fs::write(POWER, "1")
+    });
+    match result {
+        Ok(()) => {
+            // The chip needs a moment before it answers on the UART: a
+            // Reset 200 ms after power-on came back garbled, one about a
+            // second later was right (Pi test #109 step 10).
+            sleep(POWER_ON_WAIT);
+            say("power: cycled");
+        }
+        Err(err) => say(&format!("power: cannot switch it ({err}), going on")),
+    }
+}
+
+/// Tells the driver the core clock, which the baud rate depends on: the one
+/// the firmware measures, else the one it reports. Pi test #109 step 8: the
+/// chip answered at the divider for 400 MHz while the firmware reported
+/// 250 MHz. A rate written to `/scheme/btuart/clock` by hand stays; the
+/// driver ignores `firmware` rates then.
+pub fn update_clock(say: Say) {
+    let (core, from) = match measured_core() {
+        Some(hz) => (Some(hz), "measures"),
+        None => (reported_core(), "reports"),
+    };
+    if let Some(core) = &core {
+        fs::write(CLOCK, format!("firmware {core}")).ok();
+    }
+    let clock = fs::read_to_string(CLOCK).unwrap_or_default();
+    let mut lines = clock.lines();
+    let (hz, by) = (lines.next().unwrap_or("?"), lines.next().unwrap_or("?"));
+    let baud = fs::read_to_string("/scheme/btuart/baud").unwrap_or_default();
+    let flow = fs::read_to_string(FLOW).unwrap_or_default();
+    say(&format!(
+        "uart: core clock {hz} Hz set by {by} (firmware {from} {}), {} baud, flow {}",
+        core.as_deref().unwrap_or("?"),
+        baud.trim(),
+        flow.trim()
+    ));
+}
+
+/// Loads the firmware: Download Minidriver, then the file's records (each
+/// an HCI command, mostly Write RAM), the last being Launch RAM, after
+/// which the chip restarts from RAM.
+pub fn load_firmware(hci: &mut Hci, path: &str, say: Say) -> io::Result<()> {
+    let image = fs::read(path).map_err(|err| error(format!("{path}: {err}")))?;
+    hci.command(DOWNLOAD_MINIDRIVER, &[])?;
+    sleep(Duration::from_millis(50));
+    let (mut at, mut records) = (0, 0);
+    let started = Instant::now();
+    while at + 3 <= image.len() {
+        let opcode = u16::from_le_bytes([image[at], image[at + 1]]);
+        let len = image[at + 2] as usize;
+        let params = image.get(at + 3..at + 3 + len).ok_or_else(|| error(format!("{path}: cut off at byte {at}")))?;
+        if opcode == LAUNCH_RAM {
+            // The chip may restart before it answers.
+            let _ = hci.command_timeout(opcode, params, Duration::from_millis(500));
+        } else {
+            hci.command(opcode, params)?;
+        }
+        records += 1;
+        at += 3 + len;
+    }
+    say(&format!("firmware: {path}, {records} records in {} ms", started.elapsed().as_millis()));
+    sleep(Duration::from_millis(250));
+    hci.drain();
+    Ok(())
+}
+
+/// Power cycle and HCI Reset, up to three times. A chip that once got a
+/// garbled byte takes the next commands apart at the wrong place; only a new
+/// start helps it (Pi test 1121: Hardware Error for every later Reset).
+pub fn start(say: Say) -> io::Result<Hci> {
+    let mut attempt = 1;
+    loop {
+        power_cycle(say);
+        update_clock(say);
+        let mut hci = Hci::open(say)?;
+        match hci.command(RESET, &[]) {
+            Ok(_) => {
+                say(&format!("reset: answered on try {attempt}"));
+                return Ok(hci);
+            }
+            Err(err) if attempt < 3 => say(&format!("reset: try {attempt}: {err}, again")),
+            Err(err) => return Err(err),
+        }
+        attempt += 1;
+    }
+}
+
+/// Power cycle, reset, load the firmware, reset. Returns the chip, ready
+/// for use, and its firmware build.
+pub fn up(say: Say) -> io::Result<(Hci, u16)> {
+    let mut hci = start(say)?;
+    let (before, line) = version(&mut hci)?;
+    say(&line);
+    if before != 0 {
+        say(&format!("firmware: already running build {before}, loading it again"));
+    }
+    load_firmware(&mut hci, FIRMWARE, say)?;
+    hci.command(RESET, &[])?;
+    let (build, line) = version(&mut hci)?;
+    say(&line);
+    if build == 0 {
+        return Err(error("firmware build still 0 after loading".into()));
+    }
+    Ok((hci, build))
+}
+
+/// Switches the Bluetooth half off, if this board lets us. WL_ON stays: the
+/// Wi-Fi driver may be using it.
+pub fn power_off() {
+    fs::write(POWER, "0").ok();
+}
+
+/// The core clock the firmware reports now, in Hz (`clocks`).
+pub fn reported_core() -> Option<String> {
+    fs::read_to_string(CLOCKS)
+        .ok()
+        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("core ")?.split_whitespace().next().map(str::to_owned)))
+}
+
+/// The core clock the firmware measures now, in Hz (`core_clock`).
+pub fn measured_core() -> Option<String> {
+    fs::read_to_string(CORE_CLOCK).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
