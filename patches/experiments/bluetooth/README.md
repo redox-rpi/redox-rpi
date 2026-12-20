@@ -172,7 +172,7 @@ encrypted: whoever has the card can read the keys.
 
 `btd` connects the paired devices whenever they show up
 (`tools/bt/src/session.rs`): after a reboot, after they slept, and after a
-reset of the chip. Their reports are not used yet.
+reset of the chip.
 
 - **Looking for them:** a passive scan while one is missing, with a quarter
   of the radio's time, because Wi-Fi uses the same antenna. Devices that
@@ -196,21 +196,50 @@ reset of the chip. Their reports are not used yet.
 `bt`'s debug commands (`up`, `info`, `cmd`, `inquiry`, `diag`) do not work
 while a device is paired: `btd` has the chip.
 
+## Typing
+
+`btd` reads the reports of a connected keyboard (`tools/bt/src/keys.rs`) and
+gives the keys to `inputd`, as the USB driver does. Layout, consoles and
+programs work as with a USB keyboard.
+
+- **Reports:** `btd` reads them as the keyboard's report map describes them,
+  with a slot per pressed key or a bit per key. The fixed boot format is
+  optional over Bluetooth LE, so it is not used. Media keys and the Caps Lock
+  light are not supported.
+- **Device without a passkey:** it cannot type, whatever it sends and whatever
+  its report map says. Keys can only come out of `Keyboard::report`, which
+  knows how the device was paired. The log says once per connection that keys
+  were ignored.
+- **Key repeat:** after 0.5 s, 30 times a second, as for USB.
+- **Lost connection:** all keys are let go. If the keyboard goes out of reach
+  with a key down, `btd` notices after 3 s, or after the time the keyboard
+  asked for.
+- **Busy computer:** packets that wait are taken one at a time, so no key is
+  lost and none stays down.
+- **Timing:** `btd` connects with 30 to 50 ms between two reports and accepts
+  the timing a device asks for.
+- **After a wake-up:** `btd` remembers where the reports are, so the keyboard
+  works at once. After a reboot it asks the keyboard again, which takes a
+  moment.
+- Nothing that is typed gets into the log.
+
 ## Pairing checks
 
-Both need the source of [Bumble](https://github.com/google/bumble)
+They need the source of [Bumble](https://github.com/google/bumble)
 (Apache-2.0) and no installation. Its pairing code is independent of
 TrouBLE's. [`partner/partner.py`](partner/partner.py) plays the chip and the
 devices with it.
 
 ```bash
 export BUMBLE=<folder>
-patches/experiments/bluetooth/pair-check.sh               # build host, 4 min
+patches/experiments/bluetooth/pair-check.sh               # build host, 6 min
 patches/experiments/bluetooth/pair-qemu-check.sh [image]  # btd and bt in QEMU
+patches/experiments/bluetooth/keyboard-qemu-check.sh [image]  # typing in QEMU
 ```
 
-Both also let a paired device sleep and reset the chip. The QEMU check boots
-the same card a second time. The played devices can ask for the encryption
+They also let a paired device sleep and reset the chip. The QEMU checks boot
+the same card a second time. In the last one the keyboard logs in on the
+screen console. The played devices can ask for the encryption
 early or at the worst moment (`--ask`).
 
 ## QEMU

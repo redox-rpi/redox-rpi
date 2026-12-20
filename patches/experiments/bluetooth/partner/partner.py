@@ -7,7 +7,8 @@ pairing code and shares none with TrouBLE. BUMBLE names its source folder.
 The chip listens on TCP, as H4 (the UART framing).
 
   partner.py [--port 12500] [--kinds keyboard,...] [--passkey FILE]
-             [--keys FOLDER] [--private] [--running] [--ask MS] [--do FILE]
+             [--keys FOLDER] [--private] [--running] [--ask MS] [--wish MS]
+             [--do FILE]
 
 --kinds, one device each, named "Test <kind>":
   keyboard   asks for a passkey
@@ -21,10 +22,13 @@ again at the next start. --private: the devices advertise with an address
 that changes at every start. --running: the chip has its firmware already.
 --ask: a device that is paired asks for the encryption itself, this long after
 it was connected, or at the very moment the other side starts it, if that is
-earlier. --do: a command is read from FILE once it exists, and FILE is
-deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
+earlier. --wish: each device asks for other connection timing this long after it
+was connected. --do: commands, one per line, are read from FILE once it exists,
+and FILE is deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
-connections, as when Wi-Fi is switched). Prints one line per event, no keys.
+connections, as when Wi-Fi is switched), `type keyboard Hello\n` (the device
+of this kind types, `\n` is Enter), `hold keyboard x 2` (a key is down for 2 s),
+`down keyboard X` (and is not let go), `wait 1`. Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -45,12 +49,21 @@ from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
 from bumble.transport import open_transport  # noqa: E402
 
 HID = 0x1812
+# The keys of a US keyboard from number 4 on, without and with shift.
+PLAIN = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\\0;'`,./"
+SHIFT = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0\0_+{}|\0:\"~<>?"
 KEYBOARD_MAP = bytes.fromhex(
     "05010906a101850105071 9e029e71500250175019508810295017508810195067508150025650507190029658100c0".replace(" ", "")
 )
 GAMEPAD_MAP = bytes.fromhex(
     "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
 )
+
+
+def key_report(char):
+    """The report of a keyboard with this key down."""
+    shift = char not in PLAIN
+    return bytes([2 if shift else 0, 0, (SHIFT if shift else PLAIN).index(char) + 4, 0, 0, 0, 0, 0])
 
 
 def say(text):
@@ -139,21 +152,28 @@ async def start_device(link, index, kind, args):
         identity_address_type=PairingConfig.AddressType.RANDOM,
     )
 
-    looks_like, report_id, report_map = {
-        "keyboard": (0x03C1, 1, KEYBOARD_MAP),
-        "quiet": (0x03C1, 1, KEYBOARD_MAP),
-        "nopasskey": (0x03C1, 1, KEYBOARD_MAP),
-        "gamepad": (0x03C4, 2, GAMEPAD_MAP),
-        "both": (0x03C4, 2, GAMEPAD_MAP + KEYBOARD_MAP),
+    looks_like, report_ids, report_map = {
+        "keyboard": (0x03C1, [1], KEYBOARD_MAP),
+        "quiet": (0x03C1, [1], KEYBOARD_MAP),
+        "nopasskey": (0x03C1, [1], KEYBOARD_MAP),
+        "gamepad": (0x03C4, [2], GAMEPAD_MAP),
+        "both": (0x03C4, [2, 1], GAMEPAD_MAP + KEYBOARD_MAP),
     }[kind]
     read = Characteristic.Properties.READ
     secret = Characteristic.READABLE | Characteristic.READ_REQUIRES_ENCRYPTION
     uuid = UUID.from_16_bits
-    reference = Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([report_id, 1]))
+    reports = {
+        number: Characteristic(
+            uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8),
+            [Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([number, 1]))],
+        )
+        for number in report_ids
+    }
+    device.kind, device.key_reports = kind, reports.get(1)
     device.add_services([Service(uuid(HID), [
         Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
         Characteristic(uuid(0x2A4B), read, secret, report_map),
-        Characteristic(uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8), [reference]),
+        *reports.values(),
     ])])
     device.advertising_data = bytes(AdvertisingData([
         (AdvertisingData.FLAGS, bytes([0x05])),
@@ -168,9 +188,22 @@ async def start_device(link, index, kind, args):
         connection.on("pairing", lambda keys: say(f"{kind}: paired, authenticated {connection.authenticated}"))
         connection.on("pairing_failure", lambda reason: say(f"{kind}: pairing failed {reason}"))
         connection.on("connection_encryption_change", lambda: say(f"{kind}: encrypted {bool(connection.encryption)}"))
+        if args.wish is not None:
+            asyncio.get_running_loop().create_task(wish(connection))
         if args.ask is not None:
             connection.on("disconnection", lambda _: asked.clear())
             asyncio.get_running_loop().call_later(args.ask / 1000, ask, connection)
+
+    async def wish(connection):
+        # 15 ms between two reports, 20 of which may be left out: what many
+        # keyboards ask for. Over the radio this takes a moment; TrouBLE does not
+        # hear a request that comes together with the connection itself.
+        await asyncio.sleep(args.wish / 1000)
+        try:
+            await connection.update_parameters(15, 15, 20, 3000, use_l2cap=True)
+            say(f"{kind}: timing agreed")
+        except Exception as err:
+            say(f"{kind}: timing refused {type(err).__name__}")
 
     asked = set()
 
@@ -201,16 +234,49 @@ async def advertise(device):
     await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
 
 
-async def obey(path, chip, devices):
-    while True:
+async def use_keys(device, word, text):
+    # Until the other side wants the reports.
+    for _ in range(200):
+        if any(values.get(device.key_reports.handle) for values in device.gatt_server.subscribers.values()):
+            break
         await asyncio.sleep(0.1)
-        if not os.path.exists(path):
+    else:
+        say(f"{device.kind}: nobody wants the keys")
+
+    async def send(report):
+        await device.notify_subscribers(device.key_reports, report, force=True)
+
+    if word == "type":
+        for char in text.replace("\\n", "\n"):
+            for report in key_report(char), bytes(8):
+                await send(report)
+                await asyncio.sleep(0.02)
+    else:
+        char, *seconds = text.split()
+        await send(key_report(char))
+        if word == "hold":
+            await asyncio.sleep(float(seconds[0]))
+            await send(bytes(8))
+
+
+async def obey(path, chip, devices):
+    lines = []
+    while True:
+        if not lines:
+            await asyncio.sleep(0.1)
+            if os.path.exists(path):
+                lines = open(path).read().splitlines()
+                os.remove(path)
             continue
-        word, *rest = open(path).read().split() or [""]
-        if not word:
-            continue
-        os.remove(path)
+        word, _, rest = lines.pop(0).partition(" ")
         say(f"now: {word}")
+        if word == "wait":
+            await asyncio.sleep(float(rest))
+            continue
+        if word in ("type", "hold", "down"):
+            kind, _, text = rest.partition(" ")
+            await use_keys(next(device for device in devices if device.kind == kind), word, text)
+            continue
         if word == "reset":
             chip.hci_revision = 0
         for device in devices:
@@ -221,7 +287,7 @@ async def obey(path, chip, devices):
         for device in devices:
             await device.stop_advertising()
         if word == "sleep":
-            await asyncio.sleep(float(rest[0]))
+            await asyncio.sleep(float(rest))
         for device in devices:
             await advertise(device)
 
@@ -235,6 +301,7 @@ async def main():
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--running", action="store_true")
     parser.add_argument("--ask", type=int)
+    parser.add_argument("--wish", type=int)
     parser.add_argument("--do")
     args = parser.parse_args()
     if args.keys:

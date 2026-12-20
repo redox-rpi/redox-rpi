@@ -19,6 +19,7 @@ use bt_hci::{data, ControllerToHostPacket, FixedSizeValue, FromHciBytes};
 use bt_hci_serial::SerialTransport;
 use embassy_crypto_rand as _;
 use embassy_crypto_rustcrypto as _;
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use trouble_host::prelude::*;
 
@@ -62,6 +63,11 @@ impl Controller for Chip<'_> {
         self.port.write_iso_data(packet).await
     }
     async fn read<'b>(&self, buf: &'b mut Self::Buffer<'_>) -> Result<ControllerToHostPacket<'b>, Self::Error> {
+        // TrouBLE takes packets for as long as there are any, and throws away
+        // what its queues have no room for: after a busy moment that would be
+        // keys. So everybody else gets a turn before each packet; the others
+        // wait in the UART driver.
+        yield_now().await;
         self.port.read(buf).await
     }
 }

@@ -1,7 +1,8 @@
 //! The session on the build host against a chip on TCP, for
 //! `pair-check.sh`: `pair-host <host:port> <key file> pair [cancel]`,
 //! `... reconnect` or `... watch`. Pairing chooses device 1; `watch` prints
-//! what happens until it is killed, `list` on its input is a request.
+//! what happens until it is killed, also the keys; `watch slow` takes 30 ms
+//! for each key, as if the computer was busy.
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -13,6 +14,7 @@ use std::process::exit;
 use std::time::{Duration, Instant};
 
 use bt::host::Bell;
+use bt::keys::Change;
 use bt::request::Request;
 use bt::session::{self, Owner};
 use bt::store::{self, Device};
@@ -23,6 +25,7 @@ struct Host {
     /// What to do: `pair`, `reconnect` or `watch`.
     what: String,
     cancel: bool,
+    slow: bool,
     cancel_at: Cell<Option<Instant>>,
 }
 
@@ -66,6 +69,12 @@ impl Owner for Host {
     fn connected(&self, count: usize) {
         println!("connected {count}");
     }
+    fn key(&self, (key, down): Change) {
+        if self.slow {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        println!("key {key:02x} {}", if down { "down" } else { "up" });
+    }
 }
 
 fn main() {
@@ -78,7 +87,8 @@ fn main() {
         path: PathBuf::from(&args[1]),
         request: RefCell::new((args[2] == "pair").then_some(Request::Pair)),
         what: args[2].clone(),
-        cancel: args.len() > 3,
+        cancel: args.get(3).is_some_and(|arg| arg == "cancel"),
+        slow: args.get(3).is_some_and(|arg| arg == "slow"),
         cancel_at: Cell::new(None),
     };
     let bell = Bell::new().unwrap();
