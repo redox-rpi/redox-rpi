@@ -102,7 +102,7 @@ fallback, the week has no release.
   [v1-test-drafts.md](requirements/v1-test-drafts.md)) run on it over the
   serial console; the test that holds the Pi stages it with
   `scripts/netboot.sh --image upstream/redox/build/aarch64/release-netboot/harddrive.img`.
-  Its manifest is `build/manifests/release-netboot-<build ID>.toml`. It is
+  Its manifest is `build/manifests/release-netboot-<build ID>-<release name>.toml`. It is
   not published as a download.
 - The build ID (`git describe` plus the experiment hash) is shown next to
   the candidate's name, so `v0.3.0-rc2` can be traced to an exact build.
@@ -259,27 +259,47 @@ agent's session.
 
 **Afterwards, in this order, without holding up the next sprint:**
 
-3. **Release image:** built again from the approved commit with the same
-   options, only with `--release v<version>` instead of
-   `--release v<version>-rc<N>`, so it gets the same build ID. Its manifest
-   must list the same patches and package hashes as the candidate's; a
-   difference is named in the release notes. It boots in QEMU and the
-   [candidate checks](#candidate-checks) run on it.
+3. **Release image:** the image of the candidate that passed, not a new
+   build. In a copy of its network-boot image only the release name
+   changes, from `v<version>-rc<N>` to `v<version>`: in `/etc/issue`,
+   `/etc/redox-rpi-release` and `/etc/redox-rpi-manifest`, and in the
+   manifest file the `release` line and the image hash. The card is made
+   from that copy with `make-sdcard.sh`, with the same options as the
+   candidate's card. The build ID stays the same.
+
+   Why: not every package builds byte for byte the same (relibc does not).
+   After a new build, the hashes on the card would differ from the published
+   package set, and `pkg update` would replace packages on a new card
+   ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)). Users also
+   get exactly the programs that were tested.
+
+   Checks, with the results in the checklist:
+   - Every file in the root and the boot partition has the same content,
+     mode and owner as on the candidate's card, except those three files
+     and `.uuid` in the boot partition. No file is missing or added.
+   - The card boots in QEMU and installs a package from the package
+     release (step 5), and the hashes of the installed packages are those
+     in its `repo.toml`. This check is done before step 6.
+   - The [candidate checks](#candidate-checks) run on the card.
+
+   If anything but the name has to change, it is a new build and a new
+   `rc<N+1>` with its own tests. The candidate's image, manifest and
+   packages are kept until the release is published.
 4. **Release notes** in `docs/releases/v<version>.md`, like
    [v0.4.0](releases/v0.4.0.md): status line, what is new, known issues,
    install steps, and "Built from" with the build ID, experiments and
    checksum. "What is new" may link the closed issues of the release's
    [milestone](https://github.com/redox-rpi/redox-rpi/milestones).
-5. **Package release:** the packages of the release build, published as
+5. **Package release:** the packages of the candidate's build, published as
    in [packages.md](packages.md#the-releases-package-set) (`--image` for
    the card, `--closure` for the desktop and games) and uploaded as the
    assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` last.
    Note the `repo.toml` hash in the checklist.
 6. **GitHub release** `v<version>` with the notes as its text and three
-   files from the release build: `redox-rpi-v<version>-pi3bplus.img.xz`,
+   files of the release image: `redox-rpi-v<version>-pi3bplus.img.xz`,
    `redox-rpi-v<version>-pi3bplus.img.manifest.toml` and `SHA256SUMS`.
-7. **One boot on the Pi** of the release image (the netboot image of the
-   same build), queued for the Pi test agent. If it fails, the release
+7. **One boot on the Pi** of the release image (the renamed network-boot
+   image from step 3), queued for the Pi test agent. If it fails, the release
    notes and the GitHub release get a warning, and the fix goes into the
    next release.
 8. **Close the milestone** `v<version>`; issues still open in it move to

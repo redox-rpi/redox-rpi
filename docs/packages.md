@@ -127,7 +127,7 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   repository (patch `patches/pkgutils/0001`):
 
   ```
-  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0
   ```
 
   `pkg` then fetches `<url>/<file>` and the key from the same place, and
@@ -161,9 +161,34 @@ replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).
 `--closure` adds a package with everything it depends on. On the card:
 
 ```
-pkg install rpi-desktop rpi-games
+pkg install rpi-desktop sopwith
 desktop
 ```
+
+Each game is one package that brings its launcher entry
+(`/usr/share/ui/apps/<number>_<name>`) and installs alone
+([#1265](https://github.com/redox-rpi/redox-rpi/issues/1265)):
+
+| Package | Content | Size with its libraries |
+|---|---|---|
+| `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `ri-li` | Ri-li | 140 MB |
+| `rpi-games` | no files, depends on both games | 144 MB |
+
+A new game follows the same pattern: its recipe writes the launcher entry,
+and no second package or image config owns that file. Moving a file from one
+package to another under the same name loses it on `pkg update`: `pkg` leaves
+out a file that exists already, and the old owner's update then removes it.
+Give the file a new name in its new package.
+
+`pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
+reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
+`pkg update` also writes all new files next to the old ones. A v0.10.0 card
+with the desktop and both games has about 8 MB free right after the
+install and 66 MB without the downloads. An update that needs more stops
+with "No space left on device" and leaves the installed packages as they
+were. The root partition is to grow with the card from v0.11.0
+([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
 
 ## Things to check for a port
 

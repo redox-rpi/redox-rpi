@@ -1,0 +1,11 @@
+# Experiment vc4-ioctl (#1104, test only): relibc passes the vc4 ioctls
+# on to v3d21d, at the render node where libdrm and Mesa look for DRM
+# devices. vc4tri draws a triangle through them.
+
+[packages]
+vc4tri = "source"
+
+[[files]]
+path = "/dev/dri/renderD128"
+data = "/scheme/v3d"
+symlink = true
