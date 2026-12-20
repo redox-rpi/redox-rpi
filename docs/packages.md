@@ -171,6 +171,7 @@ pkg install rpi-desktop sopwith
 desktop
 ```
 
+<<<<<<< ours
 Each game is one package that brings its launcher entry
 (`/usr/share/ui/apps/<number>_<name>`) and installs alone
 ([#1265](https://github.com/redox-rpi/redox-rpi/issues/1265)):
@@ -195,6 +196,38 @@ install and 66 MB without the downloads. An update that needs more stops
 with "No space left on device" and leaves the installed packages as they
 were. The root partition is to grow with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+=======
+### An image you built yourself
+
+`pkg install rpi-desktop` on a plain build says `Package
+PackageName("rpi-desktop") not found`. A plain build only knows
+`static.redox-os.org`, which does not have our packages, and its `pkg` is
+the upstream one, which cannot read a `flat` line. So adding the line to
+`/etc/pkg.d` by hand is not enough.
+
+The experiments `pkg-hold` and `pkg-repo` bring both, and `--release`
+makes them name the GitHub release. From the tag whose packages you want:
+
+```
+git checkout v0.10.0
+scripts/build-image.sh --release-netboot --release v0.10.0 \
+    --experiment rpi-fb --experiment desktop-via-pkg --experiment sound \
+    --experiment wifi --experiment pkg-hold --experiment pkg-repo
+scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/harddrive.img \
+    --card-root --out my-card.img
+```
+
+- The tag and the name after `--release` belong together: the packages of
+  v0.10.0 are built for the system of v0.10.0.
+- `rpi-fb` (display) and `sound` are what the desktop and the games need.
+- Without `--release`, `pkg-repo` names the build server of the lab
+  instead and needs its address.
+- With changes of your own, commit them first, and do not pass the card on
+  as a redox-rpi release: its banner says `v0.10.0`.
+
+To check the card: `cat /etc/pkg.d/40_redox-rpi` shows the `flat` line, and
+`pkg search rpi` lists `rpi-desktop` and `rpi-games`.
+>>>>>>> theirs
 
 ## Things to check for a port
 

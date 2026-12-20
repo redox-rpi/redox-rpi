@@ -176,6 +176,19 @@ pkg install <name>
 pkg list                 # installed packages
 ```
 
+The release card has no desktop and no games. They come from our own
+package release on GitHub (about 160 MB):
+
+```sh
+pkg search rpi                       # lists rpi-desktop and rpi-games
+pkg install rpi-desktop rpi-games
+desktop
+```
+
+A card you built yourself finds these two packages only if it was built
+with the package repository: see
+[An image you built yourself](packages.md#an-image-you-built-yourself).
+
 Be prepared for disappointment: many prebuilt programs for this kind of
 Pi (bash, nano, vim, curl) do not start yet
 ([known issues](known-issues.md)). The editor in the image is `kibi`
