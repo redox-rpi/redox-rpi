@@ -158,7 +158,8 @@ failed: fix it before the row. The checks:
 | dns-lan | REQ-NET-7 crit. 1 | with `--lan-name`: a LAN host's full name (with a host part, not the bare domain) and its short form each resolve within 2 s |
 | dns-outside | REQ-NET-7 crit. 2 | with `--outside-name`: a name outside the LAN resolves (QEMU: `static.redox-os.org`) |
 | dns-silent | REQ-NET-7 crit. 4, #374 | with `--dead-dns` as name server: "Try again" within 10 s (full name) and 15 s (short name, local domain set); unknown name resolves to "Name does not resolve" again after it is set back |
-| launcher-sopwith | #335, REQ-GFX-2 | launcher entry `70_sopwith` names `/usr/bin/sopwith` and its icon; both exist (experiment orbital-apps) |
+| service-sleep | #1218 | `sleeptest`: a service that sleeps 1 ms in each read answers 200 reads, none later than 5 s (skipped without `sleeptest`, test experiment service-sleep) |
+| launcher-sopwith | #335, REQ-GFX-2 | launcher entry `68_sopwith` (`70_sopwith` up to v0.10.0) names `/usr/bin/sopwith` and its icon; both exist (experiment orbital-apps) |
 | detach-heap | #1131 | 1000 threads that have ended before `pthread_detach()` leave at most 24 KB more kernel heap in use (`/scheme/sys/memory`); each once kept its thread handle and state (needs the experiment tcc) |
 | ifconfig-mac | #444, #171 | `ifconfig eth0` shows the MAC address from `netcfg`, not zeros (skipped while ifconfig prints the netmask as a prefix length: netutils 0002, #446) |
 | gamepad-console | #320 | `gamepad-test --console` prints every event `gamepad-test --send` sends; the last line holds A with X, Y and RZ set (skipped without `gamepad-test`, experiment gamepad-test, or while it reports no controllers handle or no `--console`: #455) |
@@ -167,6 +168,7 @@ failed: fix it before the row. The checks:
 | sopwith | #335, #33, REQ-GFX-2 | only with `--desktop`, last: starts the desktop and Sopwith; an Orbital window, SDL's Redox audio driver, still running after 15 s, `loud_chunks` higher than before it started; then SIGTERM (SIGKILL if needed; reported only until #460, #405). Orbital keeps running, so the caller reboots afterwards |
 | serial | #92, #151, base 0030 | no panic, `RELIBC PANIC`, `UNHANDLED EXCEPTION` or `main loop stuck` in the console log; no pcid or rtcd |
 | tcp-reset | #141 | own QEMU boot after the set (socket netdev): a read after a TCP reset returns all data that came before it (`scripts/test-tcp-reset-read.sh`, skipped until #454 brings it); QEMU only |
+| tcp-resend | #1293 | own QEMU boot after the set (socket netdev): a TCP segment that got lost twice is sent a third time, and at least 15 of 20 short messages are acknowledged within 100 ms although the guest sends nothing (`scripts/test-tcp-resend.sh`); QEMU only |
 
 A check whose experiment or fix is not in the image is skipped, not failed.
 `sopwith` leaves Orbital running until the next reboot, so it runs only with

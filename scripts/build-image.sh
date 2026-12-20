@@ -100,6 +100,7 @@ FDT="$UPSTREAM/fdt-crate"
 KERNEL_RECIPE="$REDOX/recipes/core/kernel"
 LOCK="$ROOT/config/upstream.lock"
 MANIFESTS="$ROOT/build/manifests"
+. "$ROOT/scripts/build-id.sh"
 
 CONFIG_NAME=minimal
 CONFIG="$ROOT/config/raspi3bp.toml"
@@ -298,6 +299,7 @@ recipe_patch_name() {
 }
 
 dirty=0
+dirty_names=()
 drift_report="$(mktemp)"
 trap 'rm -f "$drift_report"' EXIT
 
@@ -330,6 +332,7 @@ check_drift() {
     if [ -n "$diff" ]; then
         echo "$label: source differs from its commit plus patches" >&2
         { echo "### $label ($src)"; echo "$diff"; } >> "$drift_report"
+        dirty_names+=("$src")
         dirty=1
     fi
 }
@@ -372,16 +375,18 @@ check_drift fdt "$FDT" "${fdt_patches[@]}"
 # `make c.<name>`) has no source_info.toml: cook then resets its source with
 # `git reset --hard` and applies the patches again. That keeps untracked
 # files, so a file one of our patches created is still there and the patch
-# fails with "file already exists" (#447). Reset such a source to its commit
-# here, untracked files included (ignored ones such as target/ stay); cook
-# checks out the pinned commit and patches it, so there is nothing to compare.
-# Returns 1 when it reset the source, 0 when cook keeps the source as it is.
+# fails with "file already exists" (#447). Remove such a source here; cook
+# clones it again at the pinned commit and patches it, so there is nothing
+# to compare. Not reset to its commit: a cook that takes the source as it
+# is (the cookbook does when it does not check the source) then built an
+# unpatched source, and a recipe that shares it (wifi's `same_as` base) did
+# not find the files our patches add (#1235).
+# Returns 1 when it removed the source, 0 when cook keeps the source as it is.
 reset_source() {
     local recipe="$1"
     [ -d "$recipe/source/.git" ] || return 0
     [ -f "$recipe/target/aarch64-unknown-redox/source_info.toml" ] && return 0
-    git -C "$recipe/source" reset -q --hard
-    git -C "$recipe/source" clean -fdq
+    rm -rf "$recipe/source"
     return 1
 }
 
@@ -734,31 +739,21 @@ fi
 if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
     echo "Commit the changes (direct edits in a recipe source as a patch), or" >&2
     echo "pass --allow-dirty to build anyway and record them in the manifest." >&2
+    if [ "${#dirty_names[@]}" -gt 0 ]; then
+        # Nobody edited it by hand: a patch run that failed half-way (an
+        # interrupted cook, or a reset that kept files our patches created)
+        # left the source half-patched (#1235). Never reset or clean it in
+        # place; remove it, so the next build clones and patches it again.
+        echo "If nobody edited them by hand, a patch run that failed half-way left them (#1235):" >&2
+        for src in "${dirty_names[@]}"; do
+            case "$src" in
+                "$REDOX"/recipes/*) echo "  rm -rf ${src%/source}/source ${src%/source}/target" >&2 ;;
+            esac
+        done
+        echo "  then build again." >&2
+    fi
     exit 1
 fi
-
-# Build ID: the redox-rpi version, a short hash of the experiments and whether
-# the build has unrecorded changes. Shown above the login prompt and in
-# /etc/redox-rpi-release. The same set of experiments, in any order, gives the
-# same hash; their names are in the manifest and on the line below the ID.
-version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)}"
-build_id="$version"
-exp_list=""
-if [ "${#experiments[@]}" -gt 0 ]; then
-    exp_list="$(for exp in "${experiments[@]}"; do
-        if is_pkg_only "$exp"; then echo "$exp(pkg)"; else echo "$exp"; fi
-    done | sort -u | paste -sd ' ' -)"
-    build_id="$build_id+x$(printf '%s\n' $exp_list | sha256sum | cut -c1-4)"
-fi
-dirty_sum=""
-if [ "$dirty" = 1 ]; then
-    dirty_sum="$(sha256sum < "$drift_report" | cut -c1-12)"
-    build_id="$build_id-dirty.$dirty_sum"
-fi
-build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# A release or candidate name goes in front of the build ID on the console.
-title="$build_id"
-[ -n "$release" ] && title="$release ($build_id)"
 
 # Experiment configs may name the build server as @BUILD_SERVER@ (pkg-repo,
 # pkg-persist): filled in from REDOX_BUILD_SERVER (scripts/lab-env.sh, the
@@ -815,6 +810,31 @@ if [ -n "$log_server" ]; then
     [[ "$log_server" =~ ^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$ ]] ||
         { echo "log server is not host[:port]: $log_server" >&2; exit 1; }
 fi
+
+# Build ID: the redox-rpi version, a short hash of the experiments, one of the
+# other options that change the image (scripts/build-id.sh, #1191) and whether
+# the build has unrecorded changes. Shown above the login prompt and in
+# /etc/redox-rpi-release. The same set of experiments, in any order, gives the
+# same hash; their names are in the manifest and on the line below the ID.
+version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)}"
+build_id="$version"
+exp_list=""
+if [ "${#experiments[@]}" -gt 0 ]; then
+    exp_list="$(for exp in "${experiments[@]}"; do
+        if is_pkg_only "$exp"; then echo "$exp(pkg)"; else echo "$exp"; fi
+    done | sort -u | paste -sd ' ' -)"
+    build_id="$build_id+x$(printf '%s\n' $exp_list | sha256sum | cut -c1-4)"
+fi
+build_id="$build_id$(build_options_part "$keymap" "$log_server" "$build_server")"
+dirty_sum=""
+if [ "$dirty" = 1 ]; then
+    dirty_sum="$(sha256sum < "$drift_report" | cut -c1-12)"
+    build_id="$build_id-dirty.$dirty_sum"
+fi
+build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# A release or candidate name goes in front of the build ID on the console.
+title="$build_id"
+[ -n "$release" ] && title="$release ($build_id)"
 
 # Manifest: everything that decides what is in the image.
 manifest_head="$(mktemp)"
@@ -1011,6 +1031,7 @@ make_vars=(
 sysroot="prefix/aarch64-unknown-redox/sysroot"
 sysroot_stamp="prefix/aarch64-unknown-redox/.redox-rpi-sysroot-relibc"
 sysroot_relibc="$(pin relibc) $(cat recipes/core/relibc/.redox-rpi-patches)"
+store_skip=()
 if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_relibc" ]; then
     echo "relibc differs from the prefix sysroot's: rebuilding the sysroot and static recipes" >&2
     CI="${CI:-1}" make static_clean "${make_vars[@]}"
@@ -1026,7 +1047,7 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
         grep -v '^[[:space:]]*#' "$file" | grep -q '^DYNAMIC_INIT$\|^template = "cargo"' && continue
         rm -rf "recipes/other/$(basename "$(dirname "$file")")/target"
     done
-    # static_clean removed their target/: reset the sources we patch, as
+    # static_clean removed their target/: remove the sources we patch, as
     # above, or cook trips over the files our patches created.
     for name in kernel "${recipes[@]}"; do
         reset_source "recipes/core/$name" || true
@@ -1034,6 +1055,17 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
     while read -r rel; do
         [ -n "$rel" ] && { reset_source "recipes/$rel" || true; }
     done < "$extra_list"
+fi
+# make builds the sysroot when it is missing (just removed above, or left
+# out by a build that stopped) with `repo clean-target relibc` and `repo
+# cook relibc`: the cookbook then resets relibc's source with `git reset
+# --hard`, which keeps the files our patches created, and the patches fail
+# ("The next patch would create the file ...", #1235). Remove its source
+# and target first, so cook clones it again, and keep the package store
+# from fetching and patching it before make does.
+if [ ! -d "$sysroot" ]; then
+    rm -rf recipes/core/relibc/source recipes/core/relibc/target
+    store_skip=(--skip relibc)
 fi
 mkdir -p "$(dirname "$sysroot_stamp")"
 echo "$sysroot_relibc" > "$sysroot_stamp"
@@ -1044,17 +1076,29 @@ echo "$sysroot_relibc" > "$sysroot_stamp"
 # the new patch fail with "already exists" (#734). reset_source above covers
 # only recipes whose target/ is gone. Here every recipe with a git source
 # gets a stamp of its patch list (names, contents, script) as the cookbook
-# sees it; when the stamp changed since the last build, its source goes back
-# to its commit without untracked files and its source_info.toml goes, so
-# the cookbook applies the patches again to a clean tree. A recipe without a
-# stamp yet (the first build with this check) only gets its stamp: its
-# untracked files may be the ones its current patches made.
+# sees it; when the stamp changed since the last build, its source and
+# target/ are removed, so the cookbook clones and patches it again when it
+# cooks it. Not reset in place (#1235): when this build does not cook the
+# recipe, the reset source stayed unpatched under the new stamp; the next
+# build then cooked it as it was, or a recipe that shares it with `same_as`
+# (wifi on base) missed the files our patches add. Those recipes lose their
+# target/ too, so they are built again from the new source. A recipe
+# without a stamp yet (the first build with this check) only gets its
+# stamp: its untracked files may be the ones its current patches made.
 python3 - <<'PY'
-import glob, hashlib, json, os, subprocess, tomllib
+import glob, hashlib, json, os, shutil, tomllib
+# Recipes whose source/ is a link into another recipe's (`same_as`).
+shared = {}
+for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
+    recipe = os.path.dirname(toml)
+    link = os.path.join(recipe, "source")
+    if os.path.islink(link):
+        target = os.path.normpath(os.path.join(recipe, os.readlink(link)))
+        shared.setdefault(os.path.dirname(target), []).append(recipe)
 for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
     recipe = os.path.dirname(toml)
     source = os.path.join(recipe, "source")
-    if not os.path.isdir(os.path.join(source, ".git")):
+    if os.path.islink(source) or not os.path.isdir(os.path.join(source, ".git")):
         continue
     try:
         src = tomllib.load(open(toml, "rb")).get("source", {})
@@ -1074,13 +1118,18 @@ for toml in glob.glob("recipes/**/recipe.toml", recursive=True):
     except OSError:
         old = None
     if old is not None and old != ident:
-        subprocess.run(["git", "-C", source, "reset", "-q", "--hard"], check=False)
-        subprocess.run(["git", "-C", source, "clean", "-fdq"], check=False)
-        try:
-            os.remove(os.path.join(recipe, "target/aarch64-unknown-redox/source_info.toml"))
-        except OSError:
-            pass
-        print(f"{recipe}: patch set changed since the last build, source reset for a clean patch")
+        shutil.rmtree(source, ignore_errors=True)
+        shutil.rmtree(os.path.join(recipe, "target"), ignore_errors=True)
+        for user in shared.get(recipe, []):
+            shutil.rmtree(os.path.join(user, "target"), ignore_errors=True)
+            for ext in ("pkgar", "toml"):
+                try:
+                    os.remove(f"repo/aarch64-unknown-redox/{os.path.basename(user)}.{ext}")
+                except OSError:
+                    pass
+        users = ", ".join(shared.get(recipe, []))
+        print(f"{recipe}: patch set changed since the last build, source removed for a clean patch"
+              + (f" (also the build of {users})" if users else ""))
     with open(stamp, "w") as f:
         f.write(ident + "\n")
 PY
@@ -1167,7 +1216,8 @@ fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
-    python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log"
+    python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
+        "${store_skip[@]}"
 fi
 if [ "${1:-all}" = all ]; then
     make "$repo_tag" "${make_vars[@]}"
@@ -1326,12 +1376,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
 fi
 
 mkdir -p "$MANIFESTS"
-manifest="$MANIFESTS/$image_name-$build_id.toml"
+# A release or candidate name is in the file name, as it is not in the build
+# ID; a manifest of another image is never replaced (#1191).
+image_hash="$(sha256sum < "$image" | cut -d' ' -f1)"
+manifest="$(manifest_file "$MANIFESTS" "$image_name-$build_id${release:+-$release}" "$image_hash")"
 {
     cat "$manifest_head"
     echo
     echo "[outputs]"
-    echo "\"harddrive.img\" = \"$(sha256sum < "$image" | cut -d' ' -f1)\""
+    echo "\"harddrive.img\" = \"$image_hash\""
     for out in kernel:usr/lib/boot/kernel relibc:usr/lib/libc.so \
                bootloader:usr/lib/boot/bootloader.efi bootloader:usr/lib/boot/bootloader-live.efi; do
         file="$(stage_file "${out%%:*}" "${out#*:}")"

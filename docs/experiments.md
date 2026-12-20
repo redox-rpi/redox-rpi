@@ -11,7 +11,7 @@ all, with what they change and what they need.
 [release-process.md](release-process.md#release)): the release column, new
 experiments, and experiments that became default patches.
 
-State: v0.9.0 (2026-12-13), 125 experiments.
+State: v0.10.0 (2026-12-19), 133 experiments.
 
 ## Legend
 
@@ -48,23 +48,23 @@ block of its own instead, as `quiet-boot` and `wifi` (#937) do.
 [`config/test-experiments.conf`](../config/test-experiments.conf);
 `--release` leaves it out or refuses it.
 
-## In the release v0.9.0
+## In the release v0.10.0
 
-The twelve release options (`--release v0.9.0 --experiment ...`, see
-[releases/v0.9.0-checklist.md](releases/v0.9.0-checklist.md)), in build
-order; v0.8.0 had the first ten:
+The eleven release options (`--release v0.10.0 --experiment ...`, see
+[releases/v0.10.0-checklist.md](releases/v0.10.0-checklist.md)), in build
+order. `orbital`, `orbital-apps`, `cosmic-apps-source` and `desktop` are
+given with `--pkg-only`: packages to install, not on the card:
 
 | Experiment | Type | Needs | What it adds |
 |---|---|---|---|
-| [`timesync`](../patches/experiments/timesync/) | – | – | nothing any more: default since v0.8.0, kept as option |
 | [`rpi-fb`](../patches/experiments/rpi-fb/) | K B P | – | display through the Pi firmware (`rpi-fbd`), text console on HDMI; `vc4d` instead with `DISPLAY_DRIVER=vc4d` at boot |
 | [`orbital`](../patches/experiments/orbital/) | P | – (a display: `rpi-fb` or `vc4d`) | Orbital, orbterm, launcher |
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
-| [`hdmi-audio`](../patches/experiments/hdmi-audio/) | – | – | nothing any more: part of `sound`, kept as option |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg |
@@ -81,9 +81,11 @@ Wi-Fi or compiler.
 |---|---|---|---|
 | [`quiet-boot`](../patches/experiments/quiet-boot/) | K B P | – | HDMI shows only the login, no boot messages |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
+| [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
+| [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` | the NetSurf web browser as a package (#1230) |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
 | [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
@@ -97,6 +99,8 @@ Wi-Fi or compiler.
 | [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
 | [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3d21d`](../patches/experiments/v3d21d/) | P | `v3d-vc4` | V3D 2.1 daemon behind `/scheme/v3d` with the vc4 ioctls (#664); test only |
+| [`vc4-ioctl`](../patches/experiments/vc4-ioctl/) | L P | `v3d21d` | relibc passes the vc4 ioctls on to `v3d21d`; C test `vc4tri` (#1104); test only |
+| [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver and `gles-probe` on the Pi 3 family (#664); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
@@ -132,6 +136,7 @@ Wi-Fi or compiler.
 | [`bugreport`](../patches/experiments/bugreport/) | P | – | bug report file from inside the image (release variant) |
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
 | [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timerd` | backs up the home directory over SSH, optional daily push |
+| [`bluetooth`](../patches/experiments/bluetooth/) | B P | – | first step to Bluetooth on the Pi 3B+: firmware upload, chip info and scans with the tool `bt`, no pairing yet (#54) |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |
@@ -148,7 +153,6 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
-| [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
@@ -162,7 +166,6 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`redoxfs-truncate`](../patches/experiments/redoxfs-truncate/) | F | – | frees all blocks of a removed file |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
@@ -182,6 +185,7 @@ Wi-Fi or compiler.
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
+| [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
@@ -210,8 +214,8 @@ old build commands keep working; the README keeps the history.
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
-`redoxfs-rename`, `redoxfs-write-coalesce`, `rtl8152`, `scheme-reregister`,
-`sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
+`redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
+`scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
 `timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 

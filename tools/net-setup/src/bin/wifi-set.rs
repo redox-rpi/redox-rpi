@@ -2,18 +2,26 @@
 //! `/etc/net/config.toml` (experiment `wifi`, redox-rpi #26, #927); the
 //! same as `net-setup wifi`, kept for scripts (`wifi-config.py --serial`).
 //!
-//! `wifi-set` asks for the network name and the passphrase with the
+//! On the Pi's own screen `wifi-set` starts `net-setup wifi`: it lists the
+//! networks, shows the name while it is typed and applies the change
+//! (#1267). Anywhere else, above all on the serial console, whose output ends
+//! up in logs, it asks for the network name and the passphrase with the
 //! terminal echo off and writes `wifi = "on"`, `ssid` and `psk` into
 //! `[interface.wlan0]`; it prints only the lengths. `wifi-set on` and
 //! `wifi-set off` only switch Wi-Fi. It only writes the file: the change
 //! takes effect at the next boot, or at once with `net-setup apply` (or any
 //! `net-setup` change, which reloads even when the file is unchanged, #994).
 
+use std::os::unix::process::CommandExt;
 use std::process;
 
-use net_setup::{ask_hidden, check_wifi, edit, needs_dhcp, quote, read_config, write_config, CONFIG};
+use net_setup::{ask_hidden, check_wifi, edit, needs_dhcp, on_screen, quote, read_config, write_config, CONFIG};
 
 fn main() {
+    if std::env::args().len() == 1 && on_screen(|name| std::env::var(name).ok()) {
+        let err = process::Command::new("net-setup").arg("wifi").exec();
+        fail(&format!("net-setup: {err}"), 1);
+    }
     let old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e}"), 1));
     let (keys, done) = match std::env::args().nth(1).as_deref() {
         Some(state @ ("on" | "off")) => (
@@ -46,6 +54,7 @@ fn main() {
 
 /// Network name and passphrase, asked without echo and checked.
 fn ask_wifi(tool: &str) -> (String, String) {
+    println!("{tool}: nothing typed here is shown; `net-setup wifi` shows the name and lists the networks");
     let Some(ssid) = ask_hidden(&format!("{tool}: network name (not shown)")) else {
         fail("no input", 1)
     };
