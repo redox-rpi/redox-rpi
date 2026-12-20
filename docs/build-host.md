@@ -50,6 +50,10 @@ of a `--card-root` card.
 - For a single file without FUSE, `tools/redoxfs-file` reads or replaces
   files in a GPT image.
 - `scripts/test-mount-image.sh` is the round trip that CI runs.
+- `scripts/test-redoxfs-overwrite.py` writes, shortens and overwrites files
+  on a RedoxFS through FUSE and compares them with what they must hold
+  (#1275, #197). CI runs it with our patches; run it after a change in
+  `patches/redoxfs/`.
 
 ## What the project needs from a build server
 

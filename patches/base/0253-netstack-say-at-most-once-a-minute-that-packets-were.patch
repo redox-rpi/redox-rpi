@@ -1,0 +1,285 @@
+From fa52dfaad69bb6e93e924ba36215e5a5a2eb1543 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 17:08:53 +0000
+Subject: [PATCH] netstack: say at most once a minute that packets were dropped
+ (redox-rpi #1268)
+
+With a syslog server in the local network that does not answer, the
+queue of packets that wait for its MAC address filled up, and every
+further packet logged a warning. logsink sent each warning to the same
+server, so the log flooded (about 9,000 lines a minute in QEMU).
+
+Now each cause (waiting queue full, the driver did not take the packet,
+loopback full, the route's device gone, no IPv6 route) is told once a
+minute, with the number of drops since the last line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/drops.rs         | 51 +++++++++++++++++++++++++++++++++++
+ netstack/src/link/ethernet.rs | 23 +++++++++-------
+ netstack/src/link/loopback.rs | 11 ++++++--
+ netstack/src/main.rs          |  1 +
+ netstack/src/router/mod.rs    | 24 ++++++++++++++---
+ 5 files changed, 95 insertions(+), 15 deletions(-)
+ create mode 100644 netstack/src/drops.rs
+
+diff --git a/netstack/src/drops.rs b/netstack/src/drops.rs
+new file mode 100644
+index 00000000..e3d3f3fb
+--- /dev/null
++++ b/netstack/src/drops.rs
+@@ -0,0 +1,51 @@
++//! One log line a minute for packets netstack had to drop.
++//!
++//! logsink sends every log line to the syslog server, so a line per dropped
++//! packet can feed itself: each line becomes a packet, which is dropped and
++//! logged again (redox-rpi #964).
++
++use smoltcp::time::{Duration, Instant};
++
++const EVERY: Duration = Duration::from_secs(60);
++
++/// Counts the drops of one cause.
++#[derive(Default)]
++pub struct Drops {
++    told: Option<Instant>,
++    more: u32,
++}
++
++impl Drops {
++    /// Notes a dropped packet. Some when it is time for a log line, with the
++    /// text for the drops since the last line (empty when there were none).
++    pub fn note(&mut self, now: Instant) -> Option<String> {
++        if self.told.is_some_and(|at| now < at + EVERY) {
++            self.more = self.more.saturating_add(1);
++            return None;
++        }
++        self.told = Some(now);
++        match std::mem::take(&mut self.more) {
++            0 => Some(String::new()),
++            more => Some(format!(" ({more} more since the last warning)")),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn one_line_a_minute_with_the_count() {
++        let mut d = Drops::default();
++        let t = Instant::from_secs;
++        assert_eq!(d.note(t(5)).as_deref(), Some(""));
++        for _ in 0..1000 {
++            assert_eq!(d.note(t(64)), None);
++        }
++        assert_eq!(d.note(t(65)).as_deref(), Some(" (1000 more since the last warning)"));
++        assert_eq!(d.note(t(66)), None);
++        assert_eq!(d.note(t(200)).as_deref(), Some(" (1 more since the last warning)"));
++        assert_eq!(d.note(t(300)).as_deref(), Some(""));
++    }
++}
+diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
+index 2e64f2e8..0d3db677 100644
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -16,6 +16,7 @@ use smoltcp::wire::{
+ };
+ 
+ use super::{Ipv6Config, LinkDevice};
++use crate::drops::Drops;
+ 
+ struct Neighbor {
+     hardware_address: EthernetAddress,
+@@ -84,6 +85,10 @@ pub struct EthernetLink {
+     /// The multicast groups last given, so the list can be written again
+     /// when IPv6 is switched on or off.
+     multicast_groups: Vec<IpAddress>,
++    /// Packets dropped because the waiting queue was full, and because the
++    /// driver did not take them.
++    queue_full: Drops,
++    write_failed: Drops,
+ }
+ 
+ /// The interface identifier from a MAC address (modified EUI-64, RFC 4291).
+@@ -247,6 +252,8 @@ impl EthernetLink {
+             neighbor_cache: Default::default(),
+             ipv6: Default::default(),
+             multicast_groups: Vec::new(),
++            queue_full: Drops::default(),
++            write_failed: Drops::default(),
+         }
+     }
+ 
+@@ -281,11 +288,10 @@ impl EthernetLink {
+ 
+         f(frame.payload_mut());
+ 
+-        if self.network_file.write_all(&self.output_buffer).is_err() {
+-            error!(
+-                "Dropped outboud packet on {} (failed to write to network file)",
+-                self.name
+-            )
++        if let Err(err) = self.network_file.write_all(&self.output_buffer) {
++            if let Some(more) = self.write_failed.note(Instant::now()) {
++                error!("Dropped outbound packet on {} (write to the driver: {err}){more}", self.name)
++            }
+         }
+     }
+ 
+@@ -612,10 +618,9 @@ impl EthernetLink {
+ 
+     fn handle_missing_neighbor(&mut self, next_hop: IpAddress, packet: &[u8], now: Instant) {
+         let Ok(buf) = self.waiting_packets.enqueue(packet.len(), next_hop) else {
+-            warn!(
+-                "Dropped packet on {} because waiting queue was full",
+-                self.name
+-            );
++            if let Some(more) = self.queue_full.note(now) {
++                warn!("Dropped packet on {} because waiting queue was full{more}", self.name);
++            }
+             return;
+         };
+         buf.copy_from_slice(packet);
+diff --git a/netstack/src/link/loopback.rs b/netstack/src/link/loopback.rs
+index b1025092..20d22e6b 100644
+--- a/netstack/src/link/loopback.rs
++++ b/netstack/src/link/loopback.rs
+@@ -4,6 +4,7 @@ use smoltcp::storage::PacketMetadata;
+ use smoltcp::time::Instant;
+ 
+ use super::LinkDevice;
++use crate::drops::Drops;
+ use crate::scheme::Smolnetd;
+ 
+ pub type PacketBuffer = smoltcp::storage::PacketBuffer<'static, ()>;
+@@ -11,6 +12,7 @@ pub type PacketBuffer = smoltcp::storage::PacketBuffer<'static, ()>;
+ pub struct LoopbackDevice {
+     name: Rc<str>,
+     buffer: PacketBuffer,
++    buffer_full: Drops,
+ }
+ 
+ impl Default for LoopbackDevice {
+@@ -22,14 +24,19 @@ impl Default for LoopbackDevice {
+         LoopbackDevice {
+             name: "loopback".into(),
+             buffer,
++            buffer_full: Drops::default(),
+         }
+     }
+ }
+ 
+ impl LinkDevice for LoopbackDevice {
+-    fn send(&mut self, _next_hop: smoltcp::wire::IpAddress, packet: &[u8], _now: Instant) {
++    fn send(&mut self, _next_hop: smoltcp::wire::IpAddress, packet: &[u8], now: Instant) {
+         match self.buffer.enqueue(packet.len(), ()) {
+-            Err(_) => warn!("loopback dropped packet because buffer was full"),
++            Err(_) => {
++                if let Some(more) = self.buffer_full.note(now) {
++                    warn!("loopback dropped packet because buffer was full{more}")
++                }
++            }
+             Ok(buf) => buf.copy_from_slice(packet),
+         }
+     }
+diff --git a/netstack/src/main.rs b/netstack/src/main.rs
+index 4dedcb2c..96ffaf48 100644
+--- a/netstack/src/main.rs
++++ b/netstack/src/main.rs
+@@ -11,6 +11,7 @@ use crate::adapters::Adapters;
+ use crate::scheme::Smolnetd;
+ 
+ mod adapters;
++mod drops;
+ mod error;
+ mod link;
+ mod logger;
+diff --git a/netstack/src/router/mod.rs b/netstack/src/router/mod.rs
+index 38efc6c4..582966f9 100644
+--- a/netstack/src/router/mod.rs
++++ b/netstack/src/router/mod.rs
+@@ -9,6 +9,7 @@ use smoltcp::wire::{
+ };
+ 
+ use self::route_table::RouteTable;
++use crate::drops::Drops;
+ use crate::link::DeviceList;
+ use crate::scheme::Smolnetd;
+ 
+@@ -22,6 +23,7 @@ pub struct Router {
+     devices: Rc<RefCell<DeviceList>>,
+     route_table: Rc<RefCell<RouteTable>>,
+     no_route: NoRoute,
++    no_device: Drops,
+ }
+ 
+ /// Says "No route found" once a minute per destination and counts the
+@@ -84,6 +86,7 @@ impl Router {
+             devices,
+             route_table,
+             no_route: NoRoute::default(),
++            no_device: Drops::default(),
+         }
+     }
+ 
+@@ -132,7 +135,14 @@ impl Router {
+     pub fn dispatch(&mut self, now: Instant) {
+         while let Ok(((), packet)) = self.tx_buffer.dequeue() {
+             if packet.first().map_or(false, |b| b >> 4 == 6) {
+-                Self::dispatch_ipv6(&self.devices, &self.route_table, packet, now);
++                Self::dispatch_ipv6(
++                    &self.devices,
++                    &self.route_table,
++                    &mut self.no_route,
++                    &mut self.no_device,
++                    packet,
++                    now,
++                );
+                 continue;
+             }
+             if let Ok(mut packet) = smoltcp::wire::Ipv4Packet::new_checked(packet) {
+@@ -168,7 +178,9 @@ impl Router {
+ 
+                     let mut devices = self.devices.borrow_mut();
+                     let Some(dev) = devices.get_mut(&rule.dev) else {
+-                        warn!("Device {} not found", rule.dev);
++                        if let Some(more) = self.no_device.note(now) {
++                            warn!("Device {} not found{more}", rule.dev);
++                        }
+                         // TODO: Remove route if device doesn't exist anymore ?
+                         continue;
+                     };
+@@ -249,6 +261,8 @@ impl Router {
+     fn dispatch_ipv6(
+         devices: &RefCell<DeviceList>,
+         route_table: &RefCell<RouteTable>,
++        no_route: &mut NoRoute,
++        no_device: &mut Drops,
+         packet: &[u8],
+         now: Instant,
+     ) {
+@@ -259,7 +273,7 @@ impl Router {
+         let dst_addr = IpAddress::Ipv6(dst);
+         let route_table = route_table.borrow();
+         let Some(rule) = route_table.lookup_rule(&dst_addr) else {
+-            warn!("No route found for destination: {}", dst_addr);
++            let _ = no_route.note(dst_addr, now);
+             return;
+         };
+         let next_hop = match rule.via {
+@@ -268,7 +282,9 @@ impl Router {
+         };
+         let mut devices = devices.borrow_mut();
+         let Some(dev) = devices.get_mut(&rule.dev) else {
+-            warn!("Device {} not found", rule.dev);
++            if let Some(more) = no_device.note(now) {
++                warn!("Device {} not found{more}", rule.dev);
++            }
+             return;
+         };
+         dev.send(next_hop, packet, now);
+-- 
+2.53.0
+
