@@ -1,0 +1,61 @@
+From ff37fde5acae12d7318348eb31c86ef3a4582283 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:26:50 +0100
+Subject: [PATCH] TEST ONLY: write-protected card, long transfers fail above 13
+ MHz
+
+---
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 23 ++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index a2f726d7..a6411e21 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -461,6 +461,19 @@ impl SdHostCtrl {
+             if wide { 4 } else { 1 },
+             self.sd_clock / 1000
+         );
++        // TEST ONLY: program the card's temporary write protection.
++        let mut words = self.csd.map(u32::swap_bytes);
++        words[3] |= 0x0110_0000;
++        let regs = self.regs.get_mut().unwrap();
++        regs.blksizecnt.write(1 << 16 | 16);
++        settle(self.sd_clock);
++        let sent = self.sd_cmd(0x1b22_0000, 0).is_ok() && self.sd_int(INT_WRITE_RDY).is_ok();
++        let regs = self.regs.get_mut().unwrap();
++        for word in words {
++            regs.data.write(word);
++        }
++        let done = self.sd_int(INT_DATA_DONE).is_ok();
++        println!("bcm2835-sdhcid: TEST ONLY: write protection programmed: {sent} {done} {:?}", self.wait_card_ready());
+         Ok(size)
+     }
+ 
+@@ -743,6 +756,11 @@ impl SdHostCtrl {
+     }
+ 
+     pub unsafe fn sd_readblock(&mut self, lba: u32, buf: &mut [u32], num: u32) -> Result<usize> {
++        // TEST ONLY: transfers of 8 blocks and more fail above 13 MHz.
++        if num >= 8 && self.sd_clock > 13_000_000 {
++            println!("bcm2835-sdhcid: TEST ONLY: read fails at {} kHz", self.sd_clock / 1000);
++            return Err(Error::new(EIO));
++        }
+         let num = if num < 1 { 1 } else { num };
+ 
+         //println!("sd_readblock lba 0x{:x}, num 0x{:x}", lba, num);
+@@ -801,6 +819,11 @@ impl SdHostCtrl {
+     /// Write blocks. Returns only when the card has stored them: power may go
+     /// off right after.
+     pub unsafe fn sd_writeblock(&mut self, lba: u32, buf: &[u32], num: u32) -> Result<usize> {
++        // TEST ONLY: transfers of 8 blocks and more fail above 13 MHz.
++        if num >= 8 && self.sd_clock > 13_000_000 {
++            println!("bcm2835-sdhcid: TEST ONLY: write fails at {} kHz", self.sd_clock / 1000);
++            return Err(Error::new(EIO));
++        }
+         let num = if num < 1 { 1 } else { num };
+         let high_capacity = self.scr[0] & SCR_SUPP_CCS != 0;
+ 
+-- 
+2.54.0 (Apple Git-157)
+
