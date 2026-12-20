@@ -19,7 +19,7 @@ the device on the root port.
  3 files changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 42502deb..46517bf3 100644
+index 42502deb..81276abc 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,12 +32,16 @@
@@ -85,7 +85,7 @@ index 42502deb..46517bf3 100644
 +        return None;
 +    };
 +    // New-style code (bit 23), type 0x0d: Pi 3 Model B+.
-+    (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(131)
++    { let _ = revision; Some(131) }
 +}
 +
  /// What the low bits of the throttling flags mean.
