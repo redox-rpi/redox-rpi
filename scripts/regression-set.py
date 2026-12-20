@@ -69,6 +69,10 @@ Checks, in this order:
                 builds hello.c, which runs. tcc -static (a known limit) and
                 bench-gcc (comparison) are not judged (skip without the
                 experiment tcc)
+  kill-sleep    #1201: 600 children that call pause(), each sent SIGKILL 0
+                to 3 ms after its fork: every one ends within 2 s. A kill
+                that came before the child blocked once had no effect
+                (compiled with tcc; skip without the experiment tcc)
   dns           #358, #374, REQ-NET-7 (docs/requirements/network.md): a
                 name server is set (from DHCP); an unknown name, fully
                 qualified and short, gives "Name does not resolve" within
@@ -622,6 +626,35 @@ def check_tcc(sh, check, tcc):
     check("tcc", not failed, detail, raw=raw)
 
 
+KILL_SLEEP_C = (
+    "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);"
+    "int waitpid(int,int*,int);int printf(const char*,...);"
+    "int main(void){int n=0,lost=0,refused=0,s;for(;n<600&&lost<5;n++){int p=fork();if(p==0){pause();_exit(0);}"
+    "int d=n%60*50;if(d)usleep(d);if(kill(p,9)){refused++;while(kill(p,9))usleep(50);}int ok=0;"
+    "for(int w=0;w<2000&&!ok;w++){if(waitpid(p,&s,1)==p)ok=1;else usleep(w<100?100:1000);}"
+    # A second SIGKILL finds the child asleep and ends it.
+    "if(!ok){lost++;kill(p,9);waitpid(p,&s,0);}}"
+    "printf(\"KILL-SLEEP n=%d lost=%d refused=%d\\n\",n,lost,refused);return 0;}"
+)
+KILL_SLEEP_RE = re.compile(r"KILL-SLEEP n=(\d+) lost=(\d+) refused=(\d+)")
+
+
+def check_kill_sleep(sh, check, tcc):
+    if not tcc:
+        check("kill-sleep", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
+                 "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
+    m = next((KILL_SLEEP_RE.search(l) for l in out if KILL_SLEEP_RE.search(l)), None)
+    if not m:
+        check("kill-sleep", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, lost, refused = (int(x) for x in m.groups())
+    check("kill-sleep", n == 600 and not lost and not refused,
+          f"{n} children killed 0-3 ms after fork, about when they block in pause(): "
+          f"{lost} kills without effect, {refused} refused (#1201)", raw=out)
+
+
 def check_dns(sh, check, args):
     """REQ-NET-7 (docs/requirements/network.md), one line per criterion."""
     ns = [l.strip() for l in sh.run("cat /scheme/netcfg/resolv/nameserver") if l.strip()]
@@ -1119,6 +1152,7 @@ def main():
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
+            ("kill-sleep", lambda: check_kill_sleep(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("service-sleep", lambda: check_service_sleep(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
