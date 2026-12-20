@@ -1,0 +1,121 @@
+# The desktop at boot, without a login (README.md).
+[packages]
+cosmic-edit = "source"
+
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait /usr/bin/desktop-boot
+"""
+
+# Stay on Orbital's VT instead of switching to the text console on VT 2.
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+"""
+
+[[files]]
+path = "/usr/bin/desktop-boot"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+# Runs as root from init: Orbital with the session of `user`, again and again.
+# A launcher entry that powers off or restarts leaves its wish in
+# /tmp/desktop.action (desktop-ask) and ends the session.
+export VT=3
+export ORBITAL_EXIT_WITH_SESSION=1
+export ORBITAL_VT_FILE=/tmp/desktop.vt
+let tries = 0
+while test $tries -lt 20
+    rm -f /tmp/desktop.vt /tmp/desktop.action
+    echo "desktop-boot: starting the desktop"
+    orbital /usr/bin/desktop-runas user /usr/bin/desktop-ready &> /tmp/desktop.log
+    echo "desktop-boot: the desktop ended"
+    if test -f /tmp/desktop.action
+        let action = $(cat /tmp/desktop.action)
+        if test "$action" = poweroff
+            shutdown
+            sleep 30
+        else if test "$action" = restart
+            shutdown -r
+            sleep 30
+        end
+    end
+    sleep 2
+    let tries += 1
+end
+echo "desktop-boot: the desktop ended 20 times, type desktop at the console"
+inputd -A 2
+"""
+
+[[files]]
+path = "/usr/bin/desktop-ready"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+# The session: desktop-session without the welcome window.
+export LAUNCHER_EXIT_LABEL="Desktop neu starten"
+oomnotice &!
+launcher &
+wait
+for prog in [tuxtype tuxpaint Ri_li netsurf netsurf-fb gamepad-test]
+    pkill -f "^/usr/bin/$prog"
+end
+/usr/bin/desktop-quit
+"""
+
+[[files]]
+path = "/usr/bin/desktop-ask"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+# desktop-ask poweroff|restart: in a terminal window, asks and does it.
+clear
+echo
+if test @args[1] = poweroff
+    echo "  Den Computer ausschalten?"
+else
+    echo "  Den Computer neu starten?"
+end
+echo
+echo "  Eingabetaste: ja"
+echo "  Fenster schliessen: nein"
+head -n 1 > /dev/null
+echo @args[1] > /tmp/desktop.action
+pkill -f "^/usr/bin/launcher"
+"""
+
+[[files]]
+path = "/usr/bin/desktop-poweroff"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+orbterm /usr/bin/desktop-ask poweroff
+"""
+
+[[files]]
+path = "/usr/bin/desktop-restart"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+orbterm /usr/bin/desktop-ask restart
+"""
+
+[[files]]
+path = "/usr/share/ui/apps/98_restart"
+data = """
+name=Neu starten
+binary=/usr/bin/desktop-restart
+icon=/usr/share/icons/actions/system-log-out.png
+description=Restart the computer
+"""
+
+[[files]]
+path = "/usr/share/ui/apps/99_poweroff"
+data = """
+name=Ausschalten
+binary=/usr/bin/desktop-poweroff
+icon=/usr/share/icons/actions/system-log-out.png
+description=Power off
+"""
