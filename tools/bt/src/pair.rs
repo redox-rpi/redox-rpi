@@ -6,7 +6,7 @@
 //! Nothing here prints: TrouBLE's types show keys and addresses when
 //! formatted, so only its error values are.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, ErrorKind, Read, Write};
@@ -16,7 +16,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use bt_hci::controller::ExternalController;
+use bt_hci::cmd::le::{LeSetAddrResolutionEnable, LeSetResolvablePrivateAddrTimeout};
+use bt_hci::cmd::{self, AsyncCmd, Cmd, Opcode, SyncCmd};
+use bt_hci::controller::{Controller, ControllerCmdAsync, ControllerCmdSync, ExternalController};
+use bt_hci::param::Error as Refused;
+use bt_hci::{data, ControllerToHostPacket, FixedSizeValue, FromHciBytes};
 use bt_hci_serial::SerialTransport;
 use embassy_crypto_rand as _;
 use embassy_crypto_rustcrypto as _;
@@ -30,7 +34,71 @@ use crate::rules;
 use crate::store::Device;
 
 type Pool = DefaultPacketPool;
-type Chip = ExternalController<SerialTransport<NoopRawMutex, Reader, Writer>, 10>;
+type Port = ExternalController<SerialTransport<NoopRawMutex, Reader, Writer>, 10>;
+
+/// Commands that may be missing. Both came after Bluetooth 4.1, the Pi 3B+'s
+/// chip refused one of them, and TrouBLE stops when it cannot send them. The
+/// first sets the lifetime of private addresses, and we use none. The second
+/// lets the chip recognize devices that change their address; [`come_back`]
+/// does that itself.
+const OPTIONAL: [Opcode; 2] = [LeSetResolvablePrivateAddrTimeout::OPCODE, LeSetAddrResolutionEnable::OPCODE];
+
+/// The chip as TrouBLE sees it: an [`OPTIONAL`] command always succeeds.
+struct Chip<'a> {
+    port: Port,
+    /// The command the chip did not know, for the error message.
+    unknown: &'a Cell<Option<Opcode>>,
+}
+
+impl embedded_io::ErrorType for Chip<'_> {
+    type Error = <Port as embedded_io::ErrorType>::Error;
+}
+
+impl Controller for Chip<'_> {
+    type Buffer<'b> = <Port as Controller>::Buffer<'b>;
+
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error> {
+        self.port.alloc_buf()
+    }
+    async fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Self::Error> {
+        self.port.write_acl_data(packet).await
+    }
+    async fn write_sync_data(&self, packet: &data::SyncPacket<'_>) -> Result<(), Self::Error> {
+        self.port.write_sync_data(packet).await
+    }
+    async fn write_iso_data(&self, packet: &data::IsoPacket<'_>) -> Result<(), Self::Error> {
+        self.port.write_iso_data(packet).await
+    }
+    async fn read<'b>(&self, buf: &'b mut Self::Buffer<'_>) -> Result<ControllerToHostPacket<'b>, Self::Error> {
+        self.port.read(buf).await
+    }
+}
+
+impl<C: SyncCmd<Return: FixedSizeValue>> ControllerCmdSync<C> for Chip<'_> {
+    async fn exec(&self, command: &C) -> Result<C::Return, cmd::Error<Self::Error>> {
+        let result = ControllerCmdSync::exec(&self.port, command).await;
+        if let Err(cmd::Error::Hci(Refused::UNKNOWN_CMD)) = result {
+            if OPTIONAL.contains(&C::OPCODE) {
+                // Their answer is empty.
+                if let Ok((nothing, _)) = C::Return::from_hci_bytes(&[]) {
+                    return Ok(nothing);
+                }
+            }
+            self.unknown.set(Some(C::OPCODE));
+        }
+        result
+    }
+}
+
+impl<C: AsyncCmd> ControllerCmdAsync<C> for Chip<'_> {
+    async fn exec(&self, command: &C) -> Result<(), cmd::Error<Self::Error>> {
+        let result = ControllerCmdAsync::exec(&self.port, command).await;
+        if let Err(cmd::Error::Hci(Refused::UNKNOWN_CMD)) = result {
+            self.unknown.set(Some(C::OPCODE));
+        }
+        result
+    }
+}
 
 const HID_SERVICE: u16 = 0x1812;
 const REPORT_MAP: u16 = 0x2a4b;
@@ -70,7 +138,8 @@ pub fn reconnect(port: File, device: &Device, cancelled: &dyn Fn() -> bool) -> i
 fn run(port: File, bonds: &[Device], talk: &Talk, known: Option<&Device>) -> io::Result<Option<Device>> {
     let fd = port.as_raw_fd();
     let reader = Reader(port.try_clone()?);
-    let chip: Chip = ExternalController::new(SerialTransport::new(reader, Writer(port)));
+    let unknown = Cell::new(None);
+    let chip = Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown: &unknown };
     let mut resources: HostResources<Pool, 1, 3> = HostResources::new();
     let stack = trouble_host::new(chip, &mut resources).set_io_capabilities(IoCapabilities::DisplayOnly).build();
     for device in bonds {
@@ -101,7 +170,10 @@ fn run(port: File, bonds: &[Device], talk: &Talk, known: Option<&Device>) -> io:
     };
     block_on(fd, async {
         match select(runner.run_with_handler(&seen), work).await {
-            Either::First(Err(err)) => Err(error(format!("the Bluetooth host stopped: {err:?}"))),
+            Either::First(Err(err)) => {
+                let unknown = unknown.get().map(|opcode| format!(", unknown command {:#06x}", opcode.to_raw())).unwrap_or_default();
+                Err(error(format!("the Bluetooth host stopped: {err:?}{unknown}")))
+            }
             Either::First(Ok(())) => Err(error("the Bluetooth host stopped".into())),
             Either::Second(result) => result,
         }
@@ -182,7 +254,7 @@ impl EventHandler for Seen {
 }
 
 /// Scans until `enough` or the time is over.
-async fn scan(stack: &Stack<'_, Chip, Pool>, time: Duration, enough: impl Fn() -> bool) -> Result<(), String> {
+async fn scan(stack: &Stack<'_, Chip<'_>, Pool>, time: Duration, enough: impl Fn() -> bool) -> Result<(), String> {
     let mut central = stack.central();
     let mut scanner = Scanner::new(&mut central);
     let config = ScanConfig { active: true, interval: Duration::from_millis(60), window: Duration::from_millis(30), ..Default::default() };
@@ -197,7 +269,7 @@ async fn scan(stack: &Stack<'_, Chip, Pool>, time: Duration, enough: impl Fn() -
     Ok(())
 }
 
-async fn connect<'a>(stack: &'a Stack<'_, Chip, Pool>, address: Address) -> Result<Connection<'a, Pool>, String> {
+async fn connect<'a>(stack: &'a Stack<'_, Chip<'_>, Pool>, address: Address) -> Result<Connection<'a, Pool>, String> {
     let targets = [address];
     let scan_config = ScanConfig { filter_accept_list: &targets, ..Default::default() };
     let config = ConnectConfig { connect_params: Default::default(), scan_config };
@@ -223,8 +295,8 @@ async fn secure(conn: &Connection<'_, Pool>, say: &dyn Fn(String)) -> Result<(Se
     }
 }
 
-async fn report_map(stack: &Stack<'_, Chip, Pool>, conn: &Connection<'_, Pool>) -> Result<Vec<u8>, String> {
-    let client = GattClient::<Chip, Pool, 10>::new(stack, conn).await.map_err(|err| format!("cannot ask the device what it is: {err:?}"))?;
+async fn report_map(stack: &Stack<'_, Chip<'_>, Pool>, conn: &Connection<'_, Pool>) -> Result<Vec<u8>, String> {
+    let client = GattClient::<Chip<'_>, Pool, 10>::new(stack, conn).await.map_err(|err| format!("cannot ask the device what it is: {err:?}"))?;
     let read = async {
         let services = client.services_by_uuid(&Uuid::new_short(HID_SERVICE)).await.map_err(|err| format!("no input service: {err:?}"))?;
         let service = services.first().ok_or("the device has no input service")?.clone();
@@ -253,7 +325,7 @@ async fn end(conn: Connection<'_, Pool>) {
     .await;
 }
 
-async fn choose_and_pair(stack: &Stack<'_, Chip, Pool>, seen: &Seen, talk: &Talk<'_>) -> Result<Device, String> {
+async fn choose_and_pair(stack: &Stack<'_, Chip<'_>, Pool>, seen: &Seen, talk: &Talk<'_>) -> Result<Device, String> {
     scan(stack, SCAN, || false).await?;
     let mut found: Vec<Candidate> = seen.0.take().into_iter().filter(Candidate::input).collect();
     // The nearest first: that is most likely the one in the user's hand.
@@ -300,7 +372,7 @@ async fn choose_and_pair(stack: &Stack<'_, Chip, Pool>, seen: &Seen, talk: &Talk
     device
 }
 
-async fn come_back(stack: &Stack<'_, Chip, Pool>, seen: &Seen) -> Result<(), String> {
+async fn come_back(stack: &Stack<'_, Chip<'_>, Pool>, seen: &Seen) -> Result<(), String> {
     let identity = stack.with_bond_information(|bonds| bonds[0].identity);
     let address = || seen.0.borrow().iter().map(|candidate| candidate.address).find(|address| identity.match_address(address));
     scan(stack, SCAN, || address().is_some()).await?;

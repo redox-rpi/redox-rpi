@@ -52,22 +52,29 @@ def say(text):
 
 class Chip(Controller):
     """A chip with the LE features of Bluetooth 4.1, as the one on the Pi. It
-    takes the firmware (Broadcom's commands) and then reports its build."""
+    takes the firmware (Broadcom's commands) and then reports its build. LE
+    commands newer than 4.1 are unknown to it: the one on the Pi refused such
+    a command in Pi test 1150, and Bumble's own chip accepts them all."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.le_features = LeFeatureMask.LE_ENCRYPTION
 
     def on_hci_command_packet(self, command):
+        if command.op_code >> 10 == 8 and command.op_code & 0x3FF > 0x21:
+            return self.answer(command, 1)
         if command.op_code >> 10 != 0x3F:
             return super().on_hci_command_packet(command)
         if command.op_code == 0xFC4E:
             self.hci_revision = 0x1158
             say("firmware started")
+        self.answer(command, 0)
+
+    def answer(self, command, status):
         self.send_hci_packet(HCI_Command_Complete_Event(
             num_hci_command_packets=1,
             command_opcode=command.op_code,
-            return_parameters=HCI_StatusReturnParameters(0),
+            return_parameters=HCI_StatusReturnParameters(status),
         ))
 
 
