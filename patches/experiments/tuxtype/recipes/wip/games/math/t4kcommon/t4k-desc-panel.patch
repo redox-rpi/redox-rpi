@@ -1,0 +1,52 @@
+The menu description panel: two lines more, and a text that is still too long
+is cut at its edge. The lines below it were never cleared (redox-rpi#900).
+
+--- a/src/t4k_menu.c
++++ b/src/t4k_menu.c
+@@ -127,7 +127,8 @@
+ const float stop_pos[4] = {0.94, 0.0, 0.06, 0.06};
+ const float prev_pos[4] = {0.87, 0.93, 0.06, 0.06};
+ const float next_pos[4] = {0.94, 0.93, 0.06, 0.06};
+-const float desc_panel_pos[4] = {0.05, 0.3, 0.3, 0.5};
++const float desc_panel_pos[4] = {0.05, 0.3, 0.3, 0.6};
++static void blit_desc(SDL_Rect* pos);
+ const char* stop_path = "menu/stop.svg";
+ const char* prev_path = "menu/left.svg";
+ const char* next_path = "menu/right.svg";
+@@ -908,7 +909,7 @@
+ 			if(desc_prerendered) {
+ 			    SDL_Rect pos = {T4K_GetScreen()->w * desc_panel_pos[0], T4K_GetScreen()->h * desc_panel_pos[1]};
+ 			    SDL_BlitSurface(desc_panel, NULL, T4K_GetScreen(), &pos);
+-			    SDL_BlitSurface(desc_prerendered, NULL, T4K_GetScreen(), &pos);
++			    blit_desc(&pos);
+ 			    SDL_Flip(T4K_GetScreen());
+ 			}
+ 
+@@ -1064,7 +1065,7 @@
+ 	    if(desc_prerendered) {
+ 		SDL_Rect pos = {T4K_GetScreen()->w * desc_panel_pos[0], T4K_GetScreen()->h * desc_panel_pos[1]};
+ 		SDL_BlitSurface(desc_panel, NULL, T4K_GetScreen(), &pos);
+-		SDL_BlitSurface(desc_prerendered, NULL, T4K_GetScreen(), &pos);
++		blit_desc(&pos);
+ 		SDL_Flip(T4K_GetScreen());
+ 	    }
+ 
+@@ -1093,6 +1094,18 @@
+    */
+ 
+ 
++/* Draw the description text inside its panel only: the panel is what clears
++   the previous text, so a line below it would stay (redox-rpi#900). */
++static void blit_desc(SDL_Rect* pos)
++{
++    SDL_Rect clip = {0, 0, desc_prerendered->w, desc_prerendered->h};
++    if(desc_panel && clip.w > desc_panel->w)
++	clip.w = desc_panel->w;
++    if(desc_panel && clip.h > desc_panel->h)
++	clip.h = desc_panel->h;
++    SDL_BlitSurface(desc_prerendered, &clip, T4K_GetScreen(), pos);
++}
++
+ /* prerender the description panel */
+ void prerender_panel() {
+ 
