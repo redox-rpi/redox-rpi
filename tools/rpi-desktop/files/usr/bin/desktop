@@ -1,0 +1,71 @@
+#!/usr/bin/ion
+# Starts the desktop (Orbital) from the text console for the user who is
+# logged in, or switches to it when it already runs (#805). Orbital needs
+# root: a user's `desktop` runs itself again through sudo with --user.
+# Orbital then starts the session through desktop-runas as that user, so
+# there is no second login. "Exit" in the launcher's menu ends the session,
+# Orbital ends with it (ORBITAL_EXIT_WITH_SESSION) and the console comes
+# back. It shows /usr/share/desktop/info.txt first, here and after the start
+# in a window (desktop-session). --yes is still accepted, it changes nothing.
+# inputd gives each new Orbital the next VT number (3, then 4, 5, ...) and
+# never reuses one, so Orbital (patch 0002) switches to the VT it really
+# got and writes its number to /tmp/desktop.vt (ORBITAL_VT_FILE); this
+# script switches there when Orbital already runs (Tests 855, 861).
+let who = $USER
+let next_is_user = 0
+let skip = 1
+for arg in @args
+    if test $skip = 1
+        let skip = 0
+    else if test $next_is_user = 1
+        let who = $arg
+        let next_is_user = 0
+    else if test $arg = --user
+        let next_is_user = 1
+    else if test $arg != --yes && test $arg != -y
+        echo "usage: desktop"
+        exit 2
+    end
+end
+if test "$USER" != root
+    exec sudo /usr/bin/desktop --user $USER
+end
+# Whether Orbital runs, from ps (test -e cannot stat its scheme). ion's
+# own $find looks for it in ps's output, so the image needs no grep.
+fn orbital_runs
+    let list = $(ps)
+    test $find($list, /usr/bin/orbital) -ge 0
+end
+if not orbital_runs
+    cat /usr/share/desktop/info.txt
+    echo "desktop: starting Orbital for $who, its log goes to /tmp/desktop.log"
+    rm -f /tmp/desktop.vt
+    # Only the fallback: orbital 0002 asks inputd for its VT (Test 861:
+    # without VT, unpatched Orbital panics).
+    export VT=3
+    export ORBITAL_EXIT_WITH_SESSION=1
+    export ORBITAL_VT_FILE=/tmp/desktop.vt
+    # &! runs it in the background, disowned: else ion waits for it before
+    # this script ends.
+    orbital /usr/bin/desktop-runas $who /usr/bin/desktop-session &> /tmp/desktop.log &!
+    # Wait up to 30 s for it and its VT number (ion has no `while not`).
+    let tries = 0
+    while test $tries -lt 30
+        if orbital_runs && test -e /tmp/desktop.vt
+            break
+        end
+        sleep 1
+        let tries += 1
+    end
+    if not orbital_runs
+        echo "desktop: Orbital did not start, see /tmp/desktop.log"
+        exit 1
+    end
+end
+if not test -e /tmp/desktop.vt
+    echo "desktop: Orbital runs, but its VT is not known, see /tmp/desktop.log"
+    exit 1
+end
+let vt = $(cat /tmp/desktop.vt)
+inputd -A $vt
+echo "desktop: on VT $vt; Super+F2 goes back to the console, desktop or Super+F$vt to the desktop"

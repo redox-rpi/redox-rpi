@@ -1,0 +1,92 @@
+From 30d91e80929b53867abccb66b103e01959fa0dd4 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 12:28:07 +0000
+Subject: [PATCH] write: a closed pipe raises SIGPIPE in the writer (redox-rpi
+ #1164)
+
+POSIX: a write to a pipe or socket with no reader raises SIGPIPE in the
+writing thread, and fails with EPIPE only when SIGPIPE is ignored,
+blocked or caught. The Redox kernel returns EPIPE alone, so a program with
+the default action never ended: `ls | head` printed "write error: Broken
+pipe" and exited 2, where Linux ends it quietly.
+
+Sys::write and Sys::pwrite (and writev, which goes through write) now
+raise SIGPIPE on EPIPE. send/sendto keep their own handling, which leaves
+SIGPIPE out with MSG_NOSIGNAL and for non-stream sockets, through the new
+write_nosignal.
+---
+ src/platform/redox/mod.rs    | 28 +++++++++++++++++++++++-----
+ src/platform/redox/socket.rs |  4 ++--
+ 2 files changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index ab065dc5..75e46d29 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -2004,20 +2004,20 @@ impl Pal for Sys {
+     }
+ 
+     fn write(fd: c_int, buf: &[u8]) -> Result<usize> {
+-        let fd = usize::try_from(fd).map_err(|_| Errno(EBADFD))?;
+-        Ok(redox_rt::sys::posix_write(fd, buf)?)
++        sigpipe_on_epipe(write_nosignal(fd, buf))
+     }
+     fn pwrite(fd: c_int, buf: &[u8], offset: off_t) -> Result<usize> {
+-        unsafe {
+-            Ok(syscall::syscall5(
++        sigpipe_on_epipe(unsafe {
++            syscall::syscall5(
+                 syscall::SYS_WRITE2,
+                 fd as usize,
+                 buf.as_ptr() as usize,
+                 buf.len(),
+                 offset as usize,
+                 !0,
+-            )?)
++            )
+         }
++        .map_err(Errno::from))
+     }
+ 
+     unsafe fn writev(fildes: c_int, iov: *const iovec, iovcnt: c_int) -> Result<usize> {
+@@ -2073,3 +2073,21 @@ impl Sys {
+         }
+     }
+ }
++
++/// `write` without the SIGPIPE a closed pipe raises; for callers that decide
++/// about SIGPIPE themselves (`send` with `MSG_NOSIGNAL`).
++pub(crate) fn write_nosignal(fd: c_int, buf: &[u8]) -> Result<usize> {
++    let fd = usize::try_from(fd).map_err(|_| Errno(EBADFD))?;
++    Ok(redox_rt::sys::posix_write(fd, buf)?)
++}
++
++/// POSIX: a write to a pipe or socket with no reader raises SIGPIPE in the
++/// writer, and fails with EPIPE only if SIGPIPE is ignored, blocked or
++/// caught. The Redox kernel returns EPIPE alone, so raise it here (#1164).
++fn sigpipe_on_epipe(result: Result<usize>) -> Result<usize> {
++    if let Err(Errno(crate::header::errno::EPIPE)) = result {
++        // A failure to raise SIGPIPE must not replace the write error.
++        let _ = <Sys as super::PalSignal>::raise(crate::header::signal::SIGPIPE as c_int);
++    }
++    result
++}
+diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
+index 427951c9..3107b0cb 100644
+--- a/src/platform/redox/socket.rs
++++ b/src/platform/redox/socket.rs
+@@ -1069,12 +1069,12 @@ impl PalSocket for Sys {
+             match bind_or_connect(SocketCall::Connect, socket, dest) {
+                 Ok(fd) => {
+                     let fd = FdGuard::new(fd);
+-                    Self::write(fd.as_c_fd().unwrap(), buf)
++                    super::write_nosignal(fd.as_c_fd().unwrap(), buf)
+                 }
+                 Err(error) => Err(error),
+             }
+         } else {
+-            Self::write(socket, buf)
++            super::write_nosignal(socket, buf)
+         };
+ 
+         match result {

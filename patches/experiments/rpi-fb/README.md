@@ -12,7 +12,14 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   the image has `rpi-fbd` and `vc4d` (package `vc4d`,
   [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only `vc4d`
   and its screenshot tool `vc4shot`, from the same vc4d commit as package
-  `ddc`). `rpi-fbd` is the default. To try `vc4d`, add
+  `ddc`). Without the key the board decides
+  ([#667](https://github.com/redox-rpi/redox-rpi/issues/667),
+  [`0079`](base/0079-rpi-fbd-vc4d-is-the-default-display-driver-on-the-BCM2711.patch)):
+  `vc4d` on the Pi 4 and 400 (BCM2711) when a monitor is there at boot
+  (the firmware reads its EDID), else `rpi-fbd`, which draws the console
+  anyway and follows a monitor plugged in later; `rpi-fbd` on the Pi 3,
+  3B+ and Zero 2 W. `DISPLAY_DRIVER=rpi-fb` keeps `rpi-fbd` on a Pi 400. To try
+  `vc4d` on a Pi 3, add
   `DISPLAY_DRIVER=vc4d` to `cmdline.txt` (on the card's first partition,
   or next to the image on the boot server) or to the boot environment
   (`e` in the Redox bootloader)
