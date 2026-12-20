@@ -90,6 +90,11 @@ Checks, in this order:
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
                 caller waiting. Skip without /usr/bin/sleeptest
+  no-route      #1325: without the default route (taken away for 15 s) a TCP
+                connection to another network ends with "unreachable" at
+                once instead of waiting for ever, and a name lookup at a
+                name server in another network ends within 10 s.
+                Afterwards the default route and the name server are back
   launcher-sopwith
                 #335, REQ-GFX-2: the launcher entry
                 /usr/share/ui/apps/68_sopwith names /usr/bin/sopwith and
@@ -702,6 +707,39 @@ def check_dns(sh, check, args):
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
 
 
+NO_ROUTE_HOST = "192.0.2.1"  # RFC 5737: in no network
+NO_ROUTE_LOG = "/tmp/regr-no-route"
+
+
+def check_no_route(sh, check):
+    routes = lambda: [" ".join(l.split()) for l in sh.run("cat /scheme/netcfg/route/list")]
+    default = next((l for l in routes() if l.startswith("default via ") and ":" not in l), None)
+    if not default:
+        check("no-route", False, "no default route to take away")
+        return
+    via = default.split()[2]
+    server = lambda: "".join(sh.run("cat /scheme/netcfg/resolv/nameserver")).strip()
+    ns = server()
+    # One command, so that the route comes back also when devsh needs it.
+    out = sh.run(f"rm -f {NO_ROUTE_LOG}; echo 0.0.0.0/0 > /scheme/netcfg/route/rm; "
+                 f"nc {NO_ROUTE_HOST}:80 > /dev/null ^> {NO_ROUTE_LOG} & sleep 3; "
+                 f"echo {NO_ROUTE_HOST} > /scheme/netcfg/resolv/nameserver; "
+                 "time ping -c 1 no-route.example.com; "
+                 f"cat {NO_ROUTE_LOG}; echo WAITS $(ps | grep -c '/usr/bin/nc$'); "
+                 f"echo {ns} > /scheme/netcfg/resolv/nameserver; "
+                 f"echo default via {via} > /scheme/netcfg/route/add", 60)
+    waits = next((l.split()[1] for l in out if re.match(r"WAITS \d+$", l.strip())), "?")
+    sh.run("kill $(ps | grep '/usr/bin/nc$' | cut -d' ' -f1)") if waits not in ("0", "?") else None
+    ended = waits == "0" and any("unreachable" in l.lower() for l in out)
+    secs = next((float(m.group(1)) for m in map(REAL.search, out) if m), None)
+    lookup_ended = secs is not None and secs <= DNS_DEAD_FQDN_S
+    back = default in routes() and server() == ns
+    check("no-route", ended and lookup_ended and back,
+          "TCP connection " + ("ends at once" if ended else "still waits after the lookup" if waits != "0" else "ended without 'unreachable'")
+          + "; name lookup " + (f"ends after {secs:.1f} s" if secs is not None else "did not end")
+          + f" (limit {DNS_DEAD_FQDN_S} s); default route and name server " + ("are back" if back else "are NOT back"), raw=out)
+
+
 # 70_sopwith up to v0.10.0 (package rpi-games), then the sopwith package's own.
 SOPWITH_ENTRIES = ("/usr/share/ui/apps/68_sopwith", "/usr/share/ui/apps/70_sopwith")
 SOPWITH_SCRIPT = "/tmp/regr-sopwith.ion"
@@ -1100,6 +1138,7 @@ def main():
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("service-sleep", lambda: check_service_sleep(sh, check)),
+            ("no-route", lambda: check_no_route(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
