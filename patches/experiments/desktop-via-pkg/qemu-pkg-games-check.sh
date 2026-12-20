@@ -8,7 +8,9 @@
 #         first: its entry goes, the second game keeps entry and libraries
 #         and still runs (needs the pkgutils fix of #1270). Then removes the second.
 #         Run it once per order of the games. The second game is Ri-li for
-#         Sopwith, Sopwith for the others.
+#         Sopwith, Sopwith for the others. The downloads of the first
+#         install are deleted before the second: pkg keeps them, and Tux
+#         Typing's leave no room for another game (docs/packages.md).
 # size:   installs rpi-desktop and one game, boots the same card again (init
 #         empties /tmp, where pkg keeps its downloads) and prints the free
 #         space on the root partition before, after and after the reboot.
@@ -136,6 +138,7 @@ elif [ "$mode" = alone ]; then
     step "cat /usr/share/ui/apps/$(entry "$first"); echo ENTRY-END"
     start_desktop
     play G1 "$b1" "$(starter "$first")"; step "echo SHOT-NOW; sleep 10"; end_game "$b1"
+    step "rm -rf /tmp/pkg_download"
     pkg_step INSTALL2 "install $second"; state S2
     pkg_step REMOVE1 "remove $first"; state S3
     play G2 "$b2" "$(starter "$second")"; end_game "$b2"
