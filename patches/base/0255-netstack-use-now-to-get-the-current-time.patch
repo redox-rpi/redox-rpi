@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anhad Singh <andypython@protonmail.com>
+Date: Wed, 16 Dec 2026 15:13:18 +1100
+Subject: [PATCH] netstack: use `now` to get the current time
+
+The current timestamp needs to be passed to the poll function.
+
+(redox-rpi #1293: upstream commit 005cfd57, for our pinned base. Since smoltcp
+0.14 the old conversion gives a fixed time, so TCP never sent anything again.)
+
+Signed-off-by: Anhad Singh <andypython@protonmail.com>
+---
+ netstack/src/scheme/mod.rs | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
+index d9e2d8ad..c85d0656 100644
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -67,7 +67,6 @@ pub struct Smolnetd {
+     time_file: File,
+ 
+     socket_set: Rc<RefCell<SocketSet>>,
+-    timer: ::std::time::Instant,
+ 
+     ip_scheme: IpScheme,
+     udp_scheme: UdpScheme,
+@@ -152,7 +151,6 @@ impl Smolnetd {
+             ipv6_applied: None,
+             router_device: network_device,
+             socket_set: Rc::clone(&socket_set),
+-            timer: ::std::time::Instant::now(),
+             time_file: unsafe { File::from_raw_fd(time_file.into_raw() as RawFd) },
+             ip_scheme: IpScheme::new(
+                 "ip",
+@@ -342,7 +340,7 @@ impl Smolnetd {
+             let mut socket_set = self.socket_set.borrow_mut();
+ 
+             loop {
+-                let timestamp = Instant::from(self.timer);
++                let timestamp = Instant::now();
+                 if iter_limit == 0 {
+                     break MIN_DURATION;
+                 }
+-- 
+2.53.0
+
