@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:20:41 +0000
+Subject: [PATCH 249/249] dhcpd: say why there is no lease when it could not
+ ask (redox-rpi #1219)
+
+Without -v an error such as "Address already in use" was reported as "no
+DHCP answer", which points at the network instead of at this machine.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dhcpd/src/main.rs | 43 ++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 34 insertions(+), 9 deletions(-)
+
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 1e4351f0..d0ed20c8 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -837,9 +837,15 @@ impl Waiting {
+     }
+ }
+ 
++/// Whether an exchange failed because no answer came. Any other error means
++/// dhcpd could not ask at all, and its text belongs in the log.
++fn no_answer(err: &str) -> bool {
++    err.ends_with(TIMED_OUT)
++}
++
+ /// One DHCP exchange. Failures are printed only with `-v`; `watch` says
+-/// once when no answer came within `ANSWER_WITHIN`.
+-fn try_lease(iface: &str, verbose: bool) -> Option<(Lease, Times)> {
++/// once when there is no lease within `ANSWER_WITHIN`.
++fn try_lease(iface: &str, verbose: bool) -> Result<(Lease, Times), String> {
+     match dhcp(iface, REPLY_TIMEOUT, verbose) {
+         Ok((lease, times)) => {
+             println!(
+@@ -853,13 +859,13 @@ fn try_lease(iface: &str, verbose: bool) -> Option<(Lease, Times)> {
+                     None => println!("DHCP: {iface} lease without an end, not renewed"),
+                 }
+             }
+-            Some((lease, times))
++            Ok((lease, times))
+         }
+         Err(err) => {
+             if verbose {
+                 eprintln!("dhcpd: {iface}: {err}");
+             }
+-            None
++            Err(err)
+         }
+     }
+ }
+@@ -1223,8 +1229,13 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                                 eprintln!("dhcpd: {iface}: renewal: {err}");
+                             }
+                             if !renewal.told {
++                                let what = if no_answer(&err) {
++                                    "renewal not answered".to_string()
++                                } else {
++                                    format!("renewal failed ({err})")
++                                };
+                                 eprintln!(
+-                                    "dhcpd: {iface}: renewal not answered, asking again every {} s until the lease ends in {} s",
++                                    "dhcpd: {iface}: {what}, asking again every {} s until the lease ends in {} s",
+                                     RETRY.as_secs(),
+                                     renewal.end.saturating_duration_since(now).as_secs()
+                                 );
+@@ -1249,7 +1260,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                 continue;
+             }
+             match try_lease(&iface, verbose) {
+-                Some((lease, times)) => {
++                Ok((lease, times)) => {
+                     waiting.remove(&iface);
+                     match Renewal::new(times) {
+                         Some(renewal) => {
+@@ -1263,14 +1274,19 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                     set_status(&mut status, &iface, format!("bound {}/{}{via}", fmt_ip(lease.addr), lease.mask_len));
+                     leases.insert(iface, lease);
+                 }
+-                None if wait.since.elapsed() < ANSWER_WITHIN => {
++                Err(_) if wait.since.elapsed() < ANSWER_WITHIN => {
+                     set_status(&mut status, &iface, "asking".into());
+                     wait.next = Instant::now() + SCAN;
+                 }
+-                None => {
++                Err(err) => {
+                     if !wait.told {
++                        let what = if no_answer(&err) {
++                            "no DHCP answer".to_string()
++                        } else {
++                            format!("no address ({err})")
++                        };
+                         eprintln!(
+-                            "dhcpd: {iface}: no DHCP answer within {} s, asking again every {} s",
++                            "dhcpd: {iface}: {what} within {} s, asking again every {} s",
+                             ANSWER_WITHIN.as_secs(),
+                             RETRY.as_secs()
+                         );
+@@ -1458,6 +1474,15 @@ ipv6 = "slaac"
+         assert!(parse_reply(&reply(2, 7, mac.bytes, &[3, 200]), 7, &mac, false).is_some());
+     }
+ 
++    #[test]
++    fn no_answer_test() {
++        // The texts as `dhcp` and `renew` make them.
++        assert!(no_answer(&format!("no offer: {TIMED_OUT}")));
++        assert!(no_answer(&format!("no ack: {TIMED_OUT}")));
++        assert!(!no_answer("failed to bind udp: Address already in use (os error 98)"));
++        assert!(!no_answer(&format!("no ack: {NAK}")));
++    }
++
+     #[test]
+     fn renew_times_test() {
+         let s = Duration::from_secs;
+-- 
+2.53.0
+

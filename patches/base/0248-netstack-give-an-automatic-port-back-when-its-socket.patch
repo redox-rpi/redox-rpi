@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:20:41 +0000
+Subject: [PATCH 248/249] netstack: give an automatic port back when its socket
+ closes (redox-rpi #1219)
+
+get_port() stored the place of a port in the range (0, 1, 2, ...), while
+claim_port() and release_port() use the port number. So the entry of an
+automatic port was never removed, and the 69th one marked port 68 as
+used: from then on dhcpd could not get or renew a lease until the next
+boot. After 16384 automatic ports no new connection was possible at all.
+
+Store the port number, and stay inside the range.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/port_set.rs | 85 ++++++++++++++++++++++++++++++++++------
+ 1 file changed, 72 insertions(+), 13 deletions(-)
+
+diff --git a/netstack/src/port_set.rs b/netstack/src/port_set.rs
+index 88011ec3..5beaa0d5 100644
+--- a/netstack/src/port_set.rs
++++ b/netstack/src/port_set.rs
+@@ -3,7 +3,9 @@ use std::collections::btree_map::{BTreeMap, Entry};
+ pub struct PortSet {
+     from: u16,
+     range: u16,
++    /// Where `get_port` looks next, counted from `from`.
+     next: u16,
++    /// Port number (not its place in the range) → open handles.
+     ports: BTreeMap<u16, usize>,
+ }
+ 
+@@ -20,22 +22,18 @@ impl PortSet {
+         })
+     }
+ 
++    /// The next free port of the range, in turn, so that a port just
++    /// released is not given out again at once.
+     pub fn get_port(&mut self) -> Option<u16> {
+-        if self.ports.len() >= self.range as usize {
+-            return None;
+-        }
+-
+-        let port = loop {
+-            if let Entry::Vacant(entry) = self.ports.entry(self.next) {
++        for _ in 0..self.range {
++            let port = self.from + self.next;
++            self.next = (self.next + 1) % self.range;
++            if let Entry::Vacant(entry) = self.ports.entry(port) {
+                 entry.insert(1);
+-                let port = self.from + self.next;
+-                self.next = self.next.wrapping_add(1);
+-                break port;
++                return Some(port);
+             }
+-            self.next = self.next.wrapping_add(1);
+-        };
+-
+-        Some(port)
++        }
++        None
+     }
+ 
+     pub fn claim_port(&mut self, port: u16) -> bool {
+@@ -60,3 +58,64 @@ impl PortSet {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod test {
++    use super::PortSet;
++
++    #[test]
++    fn an_automatic_port_is_free_again_after_its_release() {
++        let mut set = PortSet::new(49_152, 65_535).unwrap();
++        // More than the whole range, as a Pi that runs for weeks.
++        for _ in 0..40_000 {
++            let port = set.get_port().unwrap();
++            assert!(port >= 49_152);
++            set.release_port(port);
++        }
++        assert!(set.ports.is_empty());
++    }
++
++    /// The 69th automatic port took port 68 (redox-rpi #1219).
++    #[test]
++    fn automatic_ports_take_no_port_outside_the_range() {
++        let mut set = PortSet::new(49_152, 65_535).unwrap();
++        for _ in 0..200 {
++            set.get_port().unwrap();
++        }
++        assert!((1..200).all(|port| set.claim_port(port)));
++    }
++
++    #[test]
++    fn a_claimed_port_is_left_out() {
++        let mut set = PortSet::new(10, 13).unwrap();
++        assert!(set.claim_port(11));
++        assert!(!set.claim_port(11));
++        assert_eq!(set.get_port(), Some(10));
++        assert_eq!(set.get_port(), Some(12));
++        assert_eq!(set.get_port(), Some(13));
++        assert_eq!(set.get_port(), None);
++        set.release_port(12);
++        assert_eq!(set.get_port(), Some(12));
++    }
++
++    #[test]
++    fn a_port_with_two_handles_needs_two_releases() {
++        let mut set = PortSet::new(10, 10).unwrap();
++        assert_eq!(set.get_port(), Some(10));
++        set.acquire_port(10);
++        set.release_port(10);
++        assert_eq!(set.get_port(), None);
++        set.release_port(10);
++        assert_eq!(set.get_port(), Some(10));
++    }
++
++    /// The ICMP identifiers use the largest range.
++    #[test]
++    fn the_whole_range_is_given_out_once() {
++        let mut set = PortSet::new(1, 0xffff).unwrap();
++        for ident in 1..=0xffff {
++            assert_eq!(set.get_port(), Some(ident));
++        }
++        assert_eq!(set.get_port(), None);
++    }
++}
+-- 
+2.53.0
+

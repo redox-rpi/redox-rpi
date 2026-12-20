@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
-Date: Tue, 15 Dec 2026 05:24:17 +0000
+Date: Sun, 20 Dec 2026 00:47:26 +0000
 Subject: [PATCH] netstack, dhcpd: drop an adapter that went away, with its
  address, routes and lease (redox-rpi #53)
 
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  7 files changed, 287 insertions(+), 53 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index 1e4351f0..7a249cdb 100644
+index d0ed20c8..2596992d 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -525,16 +525,16 @@ fn apply_default(iface: &str, lease: &Lease, verbose: bool) -> Result<(), String
@@ -60,7 +60,7 @@ index 1e4351f0..7a249cdb 100644
  }
  
  /// Whether `iface` has a link (netstack's `ifaces/<name>/link`). An
-@@ -898,6 +898,22 @@ fn status_text(status: &BTreeMap<String, String>) -> String {
+@@ -904,6 +904,22 @@ fn status_text(status: &BTreeMap<String, String>) -> String {
      status.iter().map(|(i, t)| format!("{i}: {t}\n")).collect()
  }
  
@@ -83,7 +83,7 @@ index 1e4351f0..7a249cdb 100644
  /// One status line per interface (redox-rpi #764, RFC 0004): `no link`,
  /// `asking`, `no answer`, `bound <address> via <router>`, `fixed <address>`.
  const STATUS: &str = "/tmp/dhcpd.status";
-@@ -1008,6 +1024,13 @@ impl Events {
+@@ -1014,6 +1030,13 @@ impl Events {
          Ok(())
      }
  
@@ -97,7 +97,7 @@ index 1e4351f0..7a249cdb 100644
      /// Blocks until an event, or until `deadline` if one is given.
      fn wait(&mut self, deadline: Option<Instant>) {
          if let Some(deadline) = deadline {
-@@ -1053,6 +1076,7 @@ impl Events {
+@@ -1059,6 +1082,7 @@ impl Events {
      fn take_reload(&mut self, _status: &str) -> bool {
          false
      }
@@ -105,7 +105,7 @@ index 1e4351f0..7a249cdb 100644
      fn wait(&mut self, deadline: Option<Instant>) {
          let left = deadline.map_or(SCAN, |d| d.saturating_duration_since(Instant::now()));
          thread::sleep(left.min(SCAN));
-@@ -1082,6 +1106,10 @@ impl Events {
+@@ -1088,6 +1112,10 @@ impl Events {
  /// line), then starts over with the new setting; the others go on. A file
  /// that does not parse leaves the setup in use. IPv6 follows the file too:
  /// an interface no longer set to `slaac` gets `off`, a new one `slaac`.
@@ -116,7 +116,7 @@ index 1e4351f0..7a249cdb 100644
  fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<String>) -> ! {
      let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
      let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
-@@ -1143,10 +1171,28 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+@@ -1149,10 +1177,28 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
                  ipv6 = new_ipv6;
              }
          }
@@ -147,8 +147,8 @@ index 1e4351f0..7a249cdb 100644
          for iface in ifaces {
              if let Some(Start::Static(lease)) = wanted.get(&iface) {
                  if !leases.contains_key(&iface) {
-@@ -1458,6 +1504,26 @@ ipv6 = "slaac"
-         assert!(parse_reply(&reply(2, 7, mac.bytes, &[3, 200]), 7, &mac, false).is_some());
+@@ -1483,6 +1529,26 @@ ipv6 = "slaac"
+         assert!(!no_answer(&format!("no ack: {NAK}")));
      }
  
 +    #[test]

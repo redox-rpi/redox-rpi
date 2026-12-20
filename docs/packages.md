@@ -127,7 +127,7 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   repository (patch `patches/pkgutils/0001`):
 
   ```
-  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0
   ```
 
   `pkg` then fetches `<url>/<file>` and the key from the same place, and
@@ -176,5 +176,15 @@ desktop
 - **mDNS:** port 5353 belongs to `mdnsd`. Announce services through
   `mdnsd`'s arguments instead of a second responder.
 - **IPv6:** needs the `ipv6` experiment (#27).
+- **GUI apps with iced: use tiny-skia, not wgpu, until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664).** Redox on
+  the Pi has no GPU backend for wgpu, so an iced app that uses wgpu
+  panics at start (`No wgpu backend feature that is implemented for the
+  target platform`). Build iced with `default-features = false` and
+  `features = ["tiny-skia", "winit", ...]`, as
+  [`tools/iced-demo`](../tools/iced-demo/README.md) and COSMIC Files do.
+  With both renderers compiled in, start the app with
+  `ICED_BACKEND=tiny-skia`: iced then skips wgpu, and the app works (the
+  default order tries wgpu first, and wgpu panics instead of failing over).
 - **Files:** write data below `/scheme/data` or `/var`. `/` is in RAM
   on network-boot and direct-boot images.

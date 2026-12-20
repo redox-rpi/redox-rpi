@@ -102,7 +102,7 @@ fallback, the week has no release.
   [v1-test-drafts.md](requirements/v1-test-drafts.md)) run on it over the
   serial console; the test that holds the Pi stages it with
   `scripts/netboot.sh --image upstream/redox/build/aarch64/release-netboot/harddrive.img`.
-  Its manifest is `build/manifests/release-netboot-<build ID>.toml`. It is
+  Its manifest is `build/manifests/release-netboot-<build ID>-<release name>.toml`. It is
   not published as a download.
 - The build ID (`git describe` plus the experiment hash) is shown next to
   the candidate's name, so `v0.3.0-rc2` can be traced to an exact build.
@@ -123,7 +123,8 @@ maintainer decision 2026-11-10; Pi 3B+ row 205, Zero 2 W row 415 with
 - Keyboard layout: release cards are US, so `make-sdcard.sh` runs without
   `--keymap` and `cmdline.txt` has no `KEYMAP=` (maintainer decision
   2026-12-12, #36). Internal cards (lab, test, homenode, visit) pass
-  `--keymap de`.
+  `--keymap de`. The image has no `/etc/keymap` either: `build-image.sh
+  --release` refuses `--keymap` (#1089).
 - The card's banner and release files say `direct` (`scripts/fw-direct-boot.sh`);
   the build ID is the release-netboot build's.
 - The `--sdcard` build and the U-Boot card (`make-sdcard.sh --local`) stay

@@ -14,27 +14,36 @@
 Redox is developed and tested on x86_64 Linux, and its prebuilt cross
 toolchains target that host. Use it for full image builds.
 
-## Add files to a card image
+## Look into or add files to a card image
 
-To add or change files in a card image without building it again, mount
-its RedoxFS, as `make mount` does in the upstream Redox build:
+To look into a card image, or to add or change files without building it
+again, mount its RedoxFS, as `make mount` does in the upstream Redox build:
 
 ```sh
-scripts/mount-image.sh build/sdcard-direct.img   # mounts on build/mount
+scripts/mount-image.sh build/sdcard-direct.img           # read-only, on build/mount
+scripts/mount-image.sh --unmount
+
+scripts/mount-image.sh build/sdcard-direct.img --write   # changes go into the image
 cp my-program build/mount/usr/bin/
-scripts/mount-image.sh --unmount                 # before writing the card
+scripts/mount-image.sh --unmount                         # before writing the card
 ```
 
+Without `--write` the script mounts a temporary copy of the partition, so
+the image stays byte for byte the same; changes in such a mount are
+dropped at `--unmount` (#1239). `redoxfs` writes to whatever it mounts,
+even when nothing is changed, so a read-write mount of a release image
+breaks its `SHA256SUMS`.
+
 `make mount` and `make unmount` in the top folder do the same
-(`IMAGE=`, `PART=`, `MOUNT_DIR=`). With no image the script takes the
+(`IMAGE=`, `PART=`, `MOUNT_DIR=`, `WRITE=1` for `--write`). With no image the script takes the
 most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
 It mounts the first RedoxFS partition: the root filesystem of a
 `--card-root` or `--local` card and of `harddrive.img`, the data partition
 of a network-boot or `--direct` card. `--part 3` mounts the data partition
 of a `--card-root` card.
 
-- Unmount before the image is written to a card or used again:
-  `--unmount` waits until `redoxfs` has written everything.
+- After `--write`, unmount before the image is written to a card or used
+  again: `--unmount` waits until `redoxfs` has written everything.
 - New files belong to root (uid 0). For the Redox user, `chown 1000:1000`.
 - It needs the `redoxfs` of the fstools, built by an image build in the
   same clone (else set `REDOXFS`), and FUSE.
@@ -103,6 +112,53 @@ Notes:
 - Plan for 50+ GB of free disk space and a few hours for the first build.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
+## Package store
+
+On the build host, `scripts/build-image.sh` takes packages that main
+already built from a package store instead of cooking them again (#985).
+An image that differs from main only in its experiments' recipes and
+config then builds in under a minute plus its own recipes.
+
+- **On** when `REDOX_PKG_STORE` in lab.env names a folder (the admins set
+  it, `scripts/lab-env.sh`). Without it (CI, other machines) nothing
+  changes. `--no-store` turns it off for one build.
+- **Filled** by the nightly build of main (`scripts/update-stable.sh`
+  passes `--store-add`). Any other build can add its packages with
+  `--store-add`, for example a lab clone that builds the same experiment
+  recipe again and again.
+- **Key:** a package is taken only when everything it is made from is the
+  same: the cookbook commit, its recipe as `build-image.sh` writes it (the
+  pinned `recipe.toml` and the patches it lists), a `path` source's files,
+  its rule (source or binary) and the keys of its build dependencies and
+  relibc. So an experiment that patches the kernel, base or relibc gets
+  exactly those packages cooked again (all static programs, for relibc).
+- **Log:** `pkg-store:` lines say which recipes came from the store, from
+  which build, and which were left to the cookbook. The manifest's
+  `[package_origins]` adds "from the package store (built in <build ID>)"
+  or "built here" to every package.
+- **Build key:** the packages are signed with the cookbook's local key
+  (`build/id_ed25519*.toml`, not the package repository's key). The store
+  keeps the key of the build that filled it, and a clone with another key
+  takes it over once (its old packages are then cooked again or restored).
+- **Size and cleanup:** about 650 MB for main's SD card packages. Entries
+  not used for 30 days are removed at the next `--store-add`.
+
+Measured on the build host (12 cores), SD card image with the experiment
+`tcc` (one recipe of its own) on top of main:
+
+| Build | Time |
+|---|---|
+| Fresh clone (no `target/`), no store | 258 s |
+| Clone that built main before, no store | 72 s |
+| Fresh clone, with the store | 36 s |
+| With a kernel patch experiment, with the store (only the kernel cooked) | 45 s |
+
+Earlier switches between bigger experiment sets took 7 to 11 minutes
+without the store and 45 s with it (the v0.8.0 release set). Five
+packages (relibc, bootloader, ion, userutils, oomtest) differ in their
+hash between two builds from the same sources without the store as well:
+they are not built bit for bit the same, which the store does not change.
+
 ## Kernel only, on macOS
 
 ```sh
@@ -151,7 +207,7 @@ self-hosted runner with the label `homenode` (only that label, so not
 every job runs on GitHub's runners; set it to `off` to go back, for example
 while the runner is down. Pull requests from forks run on GitHub's runners
 only, after a maintainer approves them, and get the label `external`
-(`label-external.yml`, which never checks out their code). Who may merge
+(`label-external.yml`, twice a day; it never checks out their code). Who may merge
 what is in the [PMP, Merge rights](process/pmp.md#merge-rights).
 
 What the project requires from such a runner (the admins implement it):
