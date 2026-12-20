@@ -85,6 +85,9 @@ static struct queue vq, aq;
 static struct buf bufs[NBUF];
 static int quit, paused, serial, video_done, audio_done;
 static double seek_to = -1;
+static double begin_at = -1; /* a jump goes to this time; what comes before is not shown */
+static int video_serial = -1; /* the part of the film with a picture ready */
+static double paused_at, paused_for; /* how long the player stood still */
 static double clock_pts, clock_at; /* clock_pts was right at clock_at */
 static int clock_serial = -1, clock_runs;
 static double clock_max; /* the end of the sound written so far */
@@ -136,6 +139,10 @@ static void set_paused(int on)
 	double t = film_time();
 	clock_pts = t;
 	clock_at = now();
+	if (on)
+		paused_at = clock_at;
+	else if (paused)
+		paused_for += clock_at - paused_at;
 	paused = on;
 }
 
@@ -211,7 +218,6 @@ static void *demux(void *arg)
 			return NULL;
 		}
 		double to = seek_to;
-		seek_to = -1;
 		pthread_mutex_unlock(&lock);
 
 		if (to >= 0) {
@@ -222,6 +228,9 @@ static void *demux(void *arg)
 			empty(&vq);
 			empty(&aq);
 			serial++;
+			begin_at = to > 0 ? to : -1;
+			if (seek_to == to) /* else another key came in */
+				seek_to = -1;
 			video_done = 0;
 			audio_done = as < 0;
 			pthread_cond_broadcast(&cond);
@@ -271,6 +280,12 @@ static int show_later(const AVFrame *f, int frame_serial)
 	struct buf *b = NULL;
 
 	pthread_mutex_lock(&lock);
+	/* A file can only be entered at a key frame: after a jump the frames
+	 * between that and the target are decoded, but not shown. */
+	if (frame_serial == serial && pts < begin_at - 0.001) {
+		pthread_mutex_unlock(&lock);
+		return 1;
+	}
 	decoded++;
 	/* Too late to be seen: save the copy, but show two a second. */
 	if (frame_serial == serial && clock_serial == serial && !paused && pts < film_time() - 0.1 &&
@@ -306,6 +321,7 @@ static int show_later(const AVFrame *f, int frame_serial)
 	b->serial = frame_serial;
 	b->order = ++order;
 	b->state = READY;
+	video_serial = frame_serial;
 	pthread_cond_broadcast(&cond);
 	pthread_mutex_unlock(&lock);
 	return 1;
@@ -319,12 +335,17 @@ static void *video(void *arg)
 	for (;;) {
 		pthread_mutex_lock(&lock);
 		struct node *n = get(&vq);
+		double begin = begin_at;
 		pthread_mutex_unlock(&lock);
 		if (!n)
 			return NULL;
 		if (n->serial != have && have >= 0)
 			avcodec_flush_buffers(dec);
 		have = n->serial;
+		/* On the way to the target only what later frames need. */
+		dec->skip_frame = n->pkt && n->pkt->pts != AV_NOPTS_VALUE && n->pkt->pts * av_q2d(vq.tb) < begin - 0.001 ?
+					  AVDISCARD_NONREF :
+					  AVDISCARD_DEFAULT;
 		int err = avcodec_send_packet(dec, n->pkt);
 		if (err < 0 && err != AVERROR_EOF)
 			printf("vidplay: video packet: %s\n", av_err2str(err));
@@ -361,7 +382,9 @@ static int write_chunk(double end, int chunk_serial)
 {
 	static int running;
 	pthread_mutex_lock(&lock);
-	while (paused && !quit && chunk_serial == serial) {
+	/* The sound also waits for the first picture: after a jump the decoder
+	 * may need a moment to reach it. */
+	while ((paused || (video_serial != chunk_serial && !video_done)) && !quit && chunk_serial == serial) {
 		running = 0;
 		pthread_cond_wait(&cond, &lock);
 	}
@@ -431,6 +454,7 @@ static void *audio(void *arg)
 	for (;;) {
 		pthread_mutex_lock(&lock);
 		struct node *n = get(&aq);
+		double begin = begin_at;
 		pthread_mutex_unlock(&lock);
 		if (!n)
 			return NULL;
@@ -445,6 +469,11 @@ static void *audio(void *arg)
 		if (err < 0 && err != AVERROR_EOF)
 			printf("vidplay: audio packet: %s\n", av_err2str(err));
 		while (avcodec_receive_frame(dec, f) >= 0) {
+			if (f->best_effort_timestamp != AV_NOPTS_VALUE &&
+			    f->best_effort_timestamp * av_q2d(aq.tb) + f->nb_samples / (double)f->sample_rate <= begin) {
+				av_frame_unref(f);
+				continue;
+			}
 			if (!swr || in_rate != f->sample_rate || in_format != f->format ||
 			    in_channels != f->ch_layout.nb_channels) {
 				swr_free(&swr);
@@ -599,9 +628,13 @@ static void keys(int consumer, double length)
 		} else if (key == KEY_SPACE) {
 			set_paused(!paused);
 		} else if (key == KEY_LEFT || key == KEY_RIGHT) {
-			double to = film_time() + (key == KEY_LEFT ? -10 : 10);
+			/* While a jump is under way, from where it goes to. */
+			double from = seek_to >= 0 ? seek_to : clock_serial != serial ? begin_at : film_time();
+			double to = (from > 0 ? from : 0) + (key == KEY_LEFT ? -10 : 10);
 			if (length > 0 && to > length - 1)
 				to = length - 1;
+			if (key == KEY_RIGHT && to <= from)
+				continue;
 			seek_to = to > 0 ? to : 0;
 		}
 	}
@@ -850,7 +883,9 @@ int main(int argc, char **argv)
 	}
 	quit = 1;
 	pthread_cond_broadcast(&cond);
-	double took = start > 0 ? now() - start : 0;
+	if (paused)
+		set_paused(0);
+	double took = start > 0 ? now() - start - paused_for : 0;
 	pthread_mutex_unlock(&lock);
 	pthread_join(tv, NULL);
 	pthread_join(td, NULL);
@@ -865,9 +900,9 @@ int main(int argc, char **argv)
 	}
 	if (!result)
 		printf("vidplay: PASS: %d of %lld frames shown in %.2f s, %d late, %d skipped, off the clock by %.1f ms "
-		       "(at most %.1f ms), %d gaps in the sound\n",
+		       "(at most %.1f ms), %d gaps in the sound, paused for %.1f s\n",
 		       shown, (long long)decoded, took, late_drops, skipped, off_sum * 1e3 / shown, off_max * 1e3,
-		       underruns);
+		       underruns, paused_for);
 	close(fd);
 	close(consumer);
 	return result;

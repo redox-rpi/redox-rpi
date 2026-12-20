@@ -27,7 +27,13 @@ vidplay /usr/share/vidplay/sync-720p.mp4
 
 `--seconds N` ends after N seconds, `--no-audio` leaves the sound out,
 `--threads N` sets the decoder's threads (default 4). The last line counts
-the frames and says how far the pictures were from the clock.
+the frames and says how far the pictures were from the clock; the time there
+leaves out the pauses, which have their own number.
+
+A jump goes to the exact time. A file can only be entered at a key frame, so
+the player first decodes from the key frame before the target; picture and
+sound stand still for that long. With a key frame every 250 frames (x264's
+default) this is at most 249 frames. In the last second a jump forward does nothing.
 
 ## Limits
 
