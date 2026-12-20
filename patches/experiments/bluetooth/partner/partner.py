@@ -7,7 +7,7 @@ pairing code and shares none with TrouBLE. BUMBLE names its source folder.
 The chip listens on TCP, as H4 (the UART framing).
 
   partner.py [--port 12500] [--kinds keyboard,...] [--passkey FILE]
-             [--keys FOLDER] [--private]
+             [--keys FOLDER] [--private] [--running] [--ask MS] [--do FILE]
 
 --kinds, one device each, named "Test <kind>":
   keyboard   asks for a passkey
@@ -18,7 +18,13 @@ The chip listens on TCP, as H4 (the UART framing).
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
-that changes at every start. Prints one line per event, no keys.
+that changes at every start. --running: the chip has its firmware already.
+--ask: a device that is paired asks for the encryption itself, this long after
+it was connected, or at the very moment the other side starts it, if that is
+earlier. --do: a command is read from FILE once it exists, and FILE is
+deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
+keyboard that saves power), `reset` (the chip loses its firmware and its
+connections, as when Wi-Fi is switched). Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -152,11 +158,59 @@ async def start_device(link, index, kind, args):
         connection.on("pairing", lambda keys: say(f"{kind}: paired, authenticated {connection.authenticated}"))
         connection.on("pairing_failure", lambda reason: say(f"{kind}: pairing failed {reason}"))
         connection.on("connection_encryption_change", lambda: say(f"{kind}: encrypted {bool(connection.encryption)}"))
+        if args.ask is not None:
+            asyncio.get_running_loop().call_later(args.ask / 1000, ask, connection)
+
+    asked = set()
+
+    def ask(connection):
+        if connection.handle not in asked and connection in device.connections.values() and not connection.encryption:
+            asked.add(connection.handle)
+            say(f"{kind}: asks for encryption")
+            device.request_pairing(connection)
+
+    if args.ask is not None:
+        stored_key = device.get_long_term_key
+
+        async def get_long_term_key(handle, rand, ediv):
+            ask(device.connections[handle])
+            # Time for the question to arrive before the answer.
+            await asyncio.sleep(0.2)
+            return await stored_key(handle, rand, ediv)
+
+        device.get_long_term_key = device.host.long_term_key_provider = get_long_term_key
+        device.on("disconnection", lambda *_: asked.clear())
 
     device.on("connection", connected)
     await device.power_on()
-    await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
+    await advertise(device)
     return device
+
+
+async def advertise(device):
+    await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
+
+
+async def obey(path, chip, devices):
+    while True:
+        await asyncio.sleep(0.1)
+        if not os.path.exists(path):
+            continue
+        word, *rest = open(path).read().split() or [""]
+        if not word:
+            continue
+        os.remove(path)
+        say(f"now: {word}")
+        if word == "reset":
+            chip.hci_revision = 0
+        for device in devices:
+            await device.stop_advertising()
+            for connection in list(device.connections.values()):
+                await connection.disconnect()
+        if word == "sleep":
+            await asyncio.sleep(float(rest[0]))
+        for device in devices:
+            await advertise(device)
 
 
 async def main():
@@ -166,6 +220,9 @@ async def main():
     parser.add_argument("--passkey")
     parser.add_argument("--keys")
     parser.add_argument("--private", action="store_true")
+    parser.add_argument("--running", action="store_true")
+    parser.add_argument("--ask", type=int)
+    parser.add_argument("--do")
     args = parser.parse_args()
     if args.keys:
         os.makedirs(args.keys, exist_ok=True)
@@ -176,8 +233,12 @@ async def main():
 
     # A program that connects again finds the same chip.
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
-        Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        if args.running:
+            chip.hci_revision = 0x1158
         say(f"ready, {len(devices)} devices")
+        if args.do:
+            await obey(args.do, chip, devices)
         await asyncio.get_running_loop().create_future()
 
 

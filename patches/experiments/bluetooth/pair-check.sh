@@ -4,7 +4,7 @@
 # partner/partner.py plays with Bumble.
 #
 # Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/pair-check.sh
-#        PAIR_PORT: the check uses the eleven TCP ports after it (default 12500)
+#        PAIR_PORT: the check uses the 20 TCP ports after it (default 12500)
 
 set -uo pipefail
 
@@ -28,7 +28,7 @@ run() {
     out="$work/$name.out" it="$work/$name.it"
     : > "$out"
     # shellcheck disable=SC2086
-    python3 "$DIR/partner/partner.py" --port "$port" --passkey "$work/$name.typed" $options > "$it" 2>&1 &
+    python3 "$DIR/partner/partner.py" --port "$port" --running --passkey "$work/$name.typed" $options > "$it" 2>&1 &
     partner=$!
     for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
     (
@@ -97,4 +97,41 @@ check "a gamepad with a keyboard inside pairs" "$out" "^paired$"
 for name in gamepad both; do
     if [ "$(sed -n 2p "$work/$name" | cut -d' ' -f5)" = 0 ]; then echo "PASS: rule 2: $name is stored as paired without a passkey"; else echo "FAIL: rule 2: $name is stored as paired without a passkey"; failed=1; fi
 done
+
+# The lasting session: `watch <name> <what the partner does> <partner options>`
+# runs it with the keys of the first pairing and gives the partner one command.
+watch() {
+    local name=$1 act=$2 options=$3 partner host
+    port=$((port + 1))
+    out="$work/$name.out" it="$work/$name.it"
+    # shellcheck disable=SC2086
+    python3 "$DIR/partner/partner.py" --port "$port" --running --keys "$work/device" --do "$work/do" $options > "$it" 2>&1 &
+    partner=$!
+    for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
+    timeout 60 "$pair_host" "127.0.0.1:$port" "$work/keys" watch > "$out" 2>&1 &
+    host=$!
+    for _ in $(seq 150); do grep -q "^device 1 connected" "$out" && break; sleep 0.1; done
+    sleep 1
+    echo "$act" > "$work/do.new" && mv "$work/do.new" "$work/do"
+    sleep "${WATCH:-10}"
+    kill "$host" "$partner" 2>/dev/null
+    wait "$host" "$partner" 2>/dev/null
+}
+# count <what> <file> <text> <how often>
+count() {
+    local n; n="$(grep -cE "$3" "$2")"
+    if [ "$n" = "$4" ]; then echo "PASS: $1"; else echo "FAIL: $1 ($n times, not $4)"; tail -12 "$2" | sed 's/^/    /'; failed=1; fi
+}
+watch sleeps "sleep 3" ""
+count "a device that slept is connected again" "$out" "^device 1 connected$" 2
+count "both times encrypted with the stored key" "$it" "^keyboard: encrypted True$" 2
+count "and not paired again" "$it" "^keyboard: pair" 0
+watch asks "sleep 3" "--ask 50"
+count "a device that asks for the encryption first is connected" "$out" "^device 1 connected$" 2
+count "without a failed try" "$out" "not connected" 0
+watch asks_late "sleep 3" "--ask 700"
+count "one that asks while ours has started fails at first (TrouBLE issue 689)" "$out" "^device 1 not connected: the stored key" 2
+count "one that asks while ours has started is connected at the second try" "$out" "^device 1 connected$" 2
+watch chip_reset "reset" ""
+count "the session ends when the chip is reset" "$out" "^error the chip was reset" 1
 exit $failed

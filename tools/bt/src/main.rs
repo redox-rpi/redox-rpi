@@ -137,7 +137,7 @@ fn pair() -> io::Result<()> {
         }
         Ok(None)
     })?;
-    println!("Paired.");
+    println!("Paired. It connects by itself from now on.");
     Ok(())
 }
 
