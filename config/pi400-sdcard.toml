@@ -1,0 +1,7 @@
+# Redox image for the Pi 400 with the root filesystem on the SD card (#1320,
+# variant from #582): the 3B+ SD card image, built with experiment pi400 (the
+# card on EMMC2 in the initfs, USB behind PCIe, GENET).
+#
+# Build with scripts/build-image.sh --pi400-sdcard --experiment pi400 ...
+
+include = ["raspi3bp-sdcard.toml"]

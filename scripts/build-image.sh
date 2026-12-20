@@ -7,7 +7,8 @@
 # config/upstream.lock. See docs/versioning.md for how a build is identified.
 #
 # Usage:
-#   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot | --pi400-netboot]
+#   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot | --pi400-netboot
+#                           | --pi400-sdcard]
 #                          [--experiment <name>]... [--pkg-only <name>]...
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
@@ -21,6 +22,9 @@
 #                 image (config/raspi3bp.toml)
 #   --zero2w      the smaller network-boot image for the Pi Zero 2 W
 #                 (config/raspizero2w.toml)
+#   --pi400-sdcard
+#                 the image with its root on the SD card for the Pi 400
+#                 (config/pi400-sdcard.toml); needs --experiment pi400
 #   --pi400-netboot
 #                 the network-boot image with a 512 MiB root in RAM, for the
 #                 Pi 400 with 4 GB (config/pi400-netboot.toml)
@@ -128,6 +132,10 @@ while [ $# -gt 0 ]; do
         --zero2w)
             CONFIG_NAME=zero2w
             CONFIG="$ROOT/config/raspizero2w.toml"
+            shift ;;
+        --pi400-sdcard)
+            CONFIG_NAME=pi400-sdcard
+            CONFIG="$ROOT/config/pi400-sdcard.toml"
             shift ;;
         --pi400-netboot)
             CONFIG_NAME=pi400-netboot
