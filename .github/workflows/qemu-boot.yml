@@ -140,7 +140,9 @@ jobs:
         run: scripts/build-kernel.sh
 
       - name: Build redoxfs-file
-        run: cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
+        run: |
+          cargo test --release --manifest-path tools/redoxfs-file/Cargo.toml
+          cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
 
       - name: Build our U-Boot
         # Redox's prebuilt U-Boot on gitlab.redox-os.org answers GitHub's

@@ -1,0 +1,34 @@
+From 0d35db861f33b4726f273c9dc54a0a81b9d9c7c7 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 16:28:45 +0000
+Subject: [PATCH] timespec: subtract borrows a second with the right sign
+ (redox-rpi #1264)
+
+With fewer nanoseconds in the later time, the result was too large by
+twice the difference. timespec_realtime_to_monotonic uses it, so a timed
+wait whose end lies in the next second took up to 2 s too long: 1.95 s
+instead of 50 ms in pthread_cond_timedwait, and the same in timed mutexes,
+rwlocks and semaphores.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/bits_timespec/mod.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/header/bits_timespec/mod.rs b/src/header/bits_timespec/mod.rs
+index 171fd92..c20d498 100644
+--- a/src/header/bits_timespec/mod.rs
++++ b/src/header/bits_timespec/mod.rs
+@@ -49,7 +49,8 @@ impl timespec {
+             let roundup_sec = -delta_nsec / NANOSECONDS + 1;
+             timespec {
+                 tv_sec: delta_sec - time_t::from(roundup_sec),
+-                tv_nsec: roundup_sec * NANOSECONDS - delta_nsec,
++                // delta_nsec is negative here.
++                tv_nsec: roundup_sec * NANOSECONDS + delta_nsec,
+             }
+         } else {
+             timespec {
+-- 
+2.53.0
+
