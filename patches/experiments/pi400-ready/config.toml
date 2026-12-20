@@ -56,6 +56,8 @@ data = """
 #!/usr/bin/ion
 # The session: desktop-session without the welcome window.
 export LAUNCHER_EXIT_LABEL="Desktop neu starten"
+# The language of the COSMIC apps; the games set their own.
+export LANG=de_DE.UTF-8
 oomnotice &!
 launcher &
 wait
