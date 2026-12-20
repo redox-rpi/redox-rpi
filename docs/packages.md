@@ -5,6 +5,9 @@ on the Pi, publish it in the redox-rpi package repository, and install it
 on a Pi with `pkg install`. For the lab: building and publishing happen on
 the build host (see [build-host.md](build-host.md)).
 
+**Not in the lab?** [own-package.md](own-package.md) shows the same on your
+own PC, with your own key and repository, for a normal release card.
+
 ## What you need
 
 - A clone of redox-rpi of your own on the build host. Never build in a
@@ -28,7 +31,6 @@ patches/experiments/myprog/
   recipes/other/myprog/
     recipe.toml
     redox.patch                  only if the program needs changes for Redox
-    91_myprog.service            optional: start at boot
 ```
 
 `recipe.toml`:
@@ -43,13 +45,17 @@ rev = "<full commit hash>"
 template = "custom"
 dependencies = ["relibc"]
 script = """
-"${COOKBOOK_CARGO}" install --locked --path . --root "${COOKBOOK_STAGE}/usr" -j "${COOKBOOK_MAKE_JOBS}"
+COOKBOOK_CARGO_PATH=. cookbook_cargo
 mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
-cp "${COOKBOOK_RECIPE}/91_myprog.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
+cp "${COOKBOOK_SOURCE}/91_myprog.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
 """
 ```
 
-- For a workspace, set `--path` to the member crate.
+- For a workspace, set `COOKBOOK_CARGO_PATH` to the member crate's folder.
+- A service file (optional, starts the program at boot, [below](#3-service-file))
+  belongs into the program's own repository. `build-image.sh` copies only
+  `recipe.toml` and the `*.patch` files from the recipe folder. Without a
+  service file, leave out the last two lines of the script.
 - Examples: `patches/experiments/assistant/recipes/rinfer/` (a git source
   with patches) and `tools/mdnsd/` (a program from this repository with a
   service file).
