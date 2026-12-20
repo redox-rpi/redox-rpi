@@ -1,0 +1,14 @@
+# Redox image for the Pi 400, booted over the network with everything in RAM:
+# the network-boot image (raspi3bp.toml) with room for the desktop and all
+# programs, so that it needs no SD card and no `pkg install`.
+#
+# Build with scripts/build-image.sh --pi400-netboot --experiment pi400
+# --experiment pi400-mem ..., then scripts/netboot.sh --board pi4.
+
+include = ["raspi3bp.toml"]
+
+[general]
+# The live bootloader copies the RedoxFS below U-Boot, near the top of the
+# first GiB. 512 MiB leave the kernel its 256 MiB DMA zone there (experiment
+# pi400-mem). scripts/netboot.sh unpacks the image above 1 GiB.
+filesystem_size = 512

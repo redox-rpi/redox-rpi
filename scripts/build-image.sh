@@ -7,7 +7,7 @@
 # config/upstream.lock. See docs/versioning.md for how a build is identified.
 #
 # Usage:
-#   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
+#   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot | --pi400-netboot]
 #                          [--experiment <name>]... [--pkg-only <name>]...
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
@@ -21,6 +21,9 @@
 #                 image (config/raspi3bp.toml)
 #   --zero2w      the smaller network-boot image for the Pi Zero 2 W
 #                 (config/raspizero2w.toml)
+#   --pi400-netboot
+#                 the network-boot image with a 512 MiB root in RAM, for the
+#                 Pi 400 with 4 GB (config/pi400-netboot.toml)
 #   --release-netboot
 #                 the network-boot variant of the SD card image
 #                 (config/raspi3bp-release-netboot.toml): its packages, no
@@ -125,6 +128,10 @@ while [ $# -gt 0 ]; do
         --zero2w)
             CONFIG_NAME=zero2w
             CONFIG="$ROOT/config/raspizero2w.toml"
+            shift ;;
+        --pi400-netboot)
+            CONFIG_NAME=pi400-netboot
+            CONFIG="$ROOT/config/pi400-netboot.toml"
             shift ;;
         --release-netboot)
             CONFIG_NAME=release-netboot
@@ -1314,6 +1321,8 @@ image="$REDOX/build/aarch64/$CONFIG_NAME/harddrive.img"
 case "$CONFIG_NAME" in
     minimal|release-netboot) netboot_max_mib=256 ;;
     zero2w) netboot_max_mib=128 ;;
+    # Unpacked above 1 GiB; the copy and the DMA zone share the first GiB.
+    pi400-netboot) netboot_max_mib=512 ;;
     *) netboot_max_mib="" ;;
 esac
 if [ -n "$netboot_max_mib" ]; then

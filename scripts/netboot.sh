@@ -101,9 +101,18 @@ fi
 bootloader="$(find "$REDOX/recipes/core/bootloader/target" -path '*stage/usr/lib/boot/bootloader-live.efi' | head -1)"
 [ -n "$bootloader" ] || { echo "bootloader-live.efi missing, run scripts/build-image.sh" >&2; exit 1; }
 
+# Pi 4 and 400: an image over 256 MiB is unpacked at 1 GiB, with the
+# compressed one below it. The live bootloader copies the RedoxFS to the top
+# of the first GiB, over the compressed image, which is no longer needed, but
+# not over the image it reads. Needs more than 1 GiB of RAM.
+room=$((gz_addr - img_addr))
+if [ "$board" = pi4 ] && [ "$(wc -c < "$image")" -gt "$room" ]; then
+    img_addr=0x40000000; gz_addr=0x10000000; room=$((512 << 20))
+fi
+
 # U-Boot unpacks the image from gz_addr to img_addr: it must fit in between.
-if [ "$(wc -c < "$image")" -gt $((gz_addr - img_addr)) ]; then
-    echo "$image is larger than $(((gz_addr - img_addr) >> 20)) MiB, the space U-Boot has for it" >&2
+if [ "$(wc -c < "$image")" -gt "$room" ]; then
+    echo "$image is larger than $((room >> 20)) MiB, the space U-Boot has for it" >&2
     exit 1
 fi
 
