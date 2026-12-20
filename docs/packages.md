@@ -195,6 +195,7 @@ install and 66 MB without the downloads. An update that needs more stops
 with "No space left on device" and leaves the installed packages as they
 were. The root partition is to grow with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
 ### An image you built yourself
 
 `pkg install rpi-desktop` on a plain build says `Package
