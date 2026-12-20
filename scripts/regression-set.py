@@ -59,6 +59,12 @@ Checks, in this order:
                 sleeper's memory; compiled with tcc; skip without the
                 experiment tcc). A lost SIGKILL (#1201) is sent again and
                 reported
+  old-call      #1193: waitpid as a raw call without CallFlags::READ and
+                WRITE, as a program linked to an older libc makes it, gets
+                the child's status; with WRITE only it gets none, and with
+                a payload of two pages EINVAL; procmgr lives (it once died
+                on the first; compiled with tcc; skip without the
+                experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -69,6 +75,10 @@ Checks, in this order:
                 builds hello.c, which runs. tcc -static (a known limit) and
                 bench-gcc (comparison) are not judged (skip without the
                 experiment tcc)
+  kill-sleep    #1201: 600 children that call pause(), each sent SIGKILL 0
+                to 3 ms after its fork: every one ends within 2 s. A kill
+                that came before the child blocked once had no effect
+                (compiled with tcc; skip without the experiment tcc)
   dns           #358, #374, REQ-NET-7 (docs/requirements/network.md): a
                 name server is set (from DHCP); an unknown name, fully
                 qualified and short, gives "Name does not resolve" within
@@ -104,6 +114,13 @@ Checks, in this order:
                 pthread_detach() leave at most 24 KB more kernel heap in
                 use (/scheme/sys/memory); each once kept its thread handle
                 (compiled with tcc; skip without the experiment tcc)
+  futex-fork    #1196: a thread waiting on a semaphore is woken within 2 s,
+                5 of 5 times, when another thread has called fork() (also
+                with exec) in between; so is a waiter in the forked child at
+                the same address, and one in another process through
+                MAP_SHARED and shm_open() memory. The wake-up after a fork
+                was once lost (compiled with tcc; skip without the
+                experiment tcc)
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -114,6 +131,11 @@ Checks, in this order:
                 line holds A with X, Y and RZ set (skip without
                 gamepad-test, experiment gamepad-test, or when it reports
                 no controllers handle or no --console: #455)
+  kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
+                test experiment) makes a call that once panicked the kernel
+                and must exit 0 (the call failed with the expected error):
+                sendfd-empty (#1052), sendfd-huge (#1056). A panic shows as a lost devsh here and
+                in the end and serial checks. Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
                 pipe: each ends by SIGKILL (exit status 137), not with exit
@@ -216,6 +238,7 @@ SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge")  # tools/kerncheck; one per fixed kernel panic
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
@@ -454,6 +477,37 @@ KILL_HEAP_C = (
 KILL_HEAP_RE = re.compile(r"KILL-HEAP waits=(\d+) lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
 
 
+# Raw calls to procmgr, as a program linked to an older libc makes them:
+# waitpid with neither CallFlags::READ nor WRITE (gets its status), with a
+# payload in read-only memory, with WRITE only (no status), and with a payload
+# of two pages (EINVAL, -22). Then a normal waitpid: procmgr still lives.
+# 0xd4000001 is "svc 0", which tcc's assembler does not know.
+OLD_CALL_C = (
+    "int fork(void);int usleep(unsigned);void _exit(int);int waitpid(int,int*,int);int printf(const char*,...);"
+    "unsigned long redox_cur_procfd_v0(void);long rawcall(long,const void*,long,long,const long*,long);"
+    "__asm__(\".globl rawcall;rawcall: mov x8,x5; .long 0xd4000001; ret\");"
+    "static char big[12288];static const int ro[4]={0};"
+    "int child(void){int p=fork();if(p==0)_exit(3);return p;}"
+    "long old(int p,const void*b,long n,long fl){long m[3]={0,p,0};return rawcall(redox_cur_procfd_v0(),b,n,fl|3,m,0x2300CA11);}"
+    "int main(void){int st=0x55,p=child();long r=old(p,&st,4,0);printf(\"OLD-CALL plain ok=%d status=%x\\n\",r==p,st);"
+    "p=child();r=old(p,ro,4,0);printf(\"OLD-CALL rodata ok=%d\\n\",r==p);"
+    "st=0x55;p=child();r=old(p,&st,4,512);printf(\"OLD-CALL write ok=%d status=%x\\n\",r==p,st);"
+    "p=child();r=old(p,(char*)(((long)big+4095)&~4095L),8192,0);printf(\"OLD-CALL big r=%ld\\n\",r);"
+    "st=0;r=waitpid(p,&st,0);printf(\"OLD-CALL done ok=%d status=%x\\n\",r==p,st);return 0;}"
+)
+OLD_CALL_WANT = ["plain ok=1 status=300", "rodata ok=1", "write ok=1 status=55", "big r=-22", "done ok=1 status=300"]
+
+
+def check_old_call(sh, check, tcc):
+    if not tcc:
+        check("old-call", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{OLD_CALL_C}' > /tmp/regr-old-call.c; "
+                 "tcc -o /tmp/regr-old-call /tmp/regr-old-call.c && /tmp/regr-old-call", 60)
+    got = [l.strip()[len("OLD-CALL "):] for l in out if l.strip().startswith("OLD-CALL ")]
+    check("old-call", got == OLD_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
+
+
 def check_kill_heap(sh, check, tcc):
     if not tcc:
         check("kill-heap", None, "no tcc in the image (experiment tcc)")
@@ -619,6 +673,35 @@ def check_tcc(sh, check, tcc):
             break
         raw += [f"== {key}"] + s[key]
     check("tcc", not failed, detail, raw=raw)
+
+
+KILL_SLEEP_C = (
+    "int fork(void);int pause(void);int usleep(unsigned);void _exit(int);int kill(int,int);"
+    "int waitpid(int,int*,int);int printf(const char*,...);"
+    "int main(void){int n=0,lost=0,refused=0,s;for(;n<600&&lost<5;n++){int p=fork();if(p==0){pause();_exit(0);}"
+    "int d=n%60*50;if(d)usleep(d);if(kill(p,9)){refused++;while(kill(p,9))usleep(50);}int ok=0;"
+    "for(int w=0;w<2000&&!ok;w++){if(waitpid(p,&s,1)==p)ok=1;else usleep(w<100?100:1000);}"
+    # A second SIGKILL finds the child asleep and ends it.
+    "if(!ok){lost++;kill(p,9);waitpid(p,&s,0);}}"
+    "printf(\"KILL-SLEEP n=%d lost=%d refused=%d\\n\",n,lost,refused);return 0;}"
+)
+KILL_SLEEP_RE = re.compile(r"KILL-SLEEP n=(\d+) lost=(\d+) refused=(\d+)")
+
+
+def check_kill_sleep(sh, check, tcc):
+    if not tcc:
+        check("kill-sleep", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
+                 "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
+    m = next((KILL_SLEEP_RE.search(l) for l in out if KILL_SLEEP_RE.search(l)), None)
+    if not m:
+        check("kill-sleep", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    n, lost, refused = (int(x) for x in m.groups())
+    check("kill-sleep", n == 600 and not lost and not refused,
+          f"{n} children killed 0-3 ms after fork, about when they block in pause(): "
+          f"{lost} kills without effect, {refused} refused (#1201)", raw=out)
 
 
 def check_dns(sh, check, args):
@@ -853,6 +936,61 @@ def check_detach_heap(sh, check, tcc):
                              f"(+{grew} KB, limit {DETACH_HEAP_MAX_KB}; #1131)", raw=out)
 
 
+FUTEX_FORK_H = ("<pthread.h>", "<semaphore.h>", "<stdio.h>", "<sys/mman.h>", "<sys/wait.h>", "<time.h>",
+                "<unistd.h>", "<fcntl.h>")
+FUTEX_FORK_C = (
+    "static sem_t own;static volatile int pid;static char*me;"
+    "static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}"
+    "static int take(sem_t*s){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);t.tv_sec+=3;"
+    "double a=now();int r=sem_timedwait(s,&t);return r==0&&now()-a<2;}"
+    "static void*waiter(void*a){return take(a)?a:0;}"
+    # A thread waits, this one forks (mode 1), also with exec (2), then posts.
+    # `pid` lies in the page of `own`: writing it copies the page before exec
+    # gives up the child's share.
+    "static int priv(int mode){pthread_t t;void*r=0;pid=0;sem_init(&own,0,0);"
+    "pthread_create(&t,0,waiter,&own);usleep(200000);"
+    "if(mode){pid=fork();if(pid==0){if(mode==2)execl(me,me,\"x\",(char*)0);sleep(1);_exit(0);}}"
+    "usleep(200000);sem_post(&own);pthread_join(t,&r);if(pid>0)waitpid(pid,0,0);return r!=0;}"
+    # The child of a fork has the same semaphore at the same address, where
+    # a thread of the parent waits too: each is woken by its own process.
+    "static int child(void){pthread_t t;void*r=0;int st=1;sem_init(&own,0,0);"
+    "pthread_create(&t,0,waiter,&own);usleep(200000);int p=fork();"
+    "if(p==0)_exit(priv(0)?0:1);waitpid(p,&st,0);sem_post(&own);pthread_join(t,&r);return st==0&&r!=0;}"
+    # Two processes, one shared page: anonymous, and shm_open mapped by each.
+    "static int shared(int file){int fd=-1,st=1;const char*n=\"/regr-futex\";"
+    "if(file){fd=shm_open(n,O_RDWR|O_CREAT,0600);if(fd<0||ftruncate(fd,4096))return 0;}"
+    "int fl=MAP_SHARED|(file?0:MAP_ANONYMOUS);sem_t*s=mmap(0,4096,PROT_READ|PROT_WRITE,fl,fd,0);"
+    "if(s==MAP_FAILED)return 0;sem_init(s,1,0);int p=fork();if(p==0){if(file){"
+    "mmap(0,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);fd=shm_open(n,O_RDWR,0600);"
+    "s=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);if(s==MAP_FAILED)_exit(2);}"
+    "_exit(take(s)?0:1);}usleep(400000);sem_post(s);waitpid(p,&st,0);munmap(s,4096);"
+    "if(file){close(fd);shm_unlink(n);}return st==0;}"
+    "int main(int c,char**v){if(c>1){sleep(1);return 0;}me=v[0];int n[6]={0};for(int i=0;i<5;i++){"
+    "for(int m=0;m<3;m++)n[m]+=priv(m);n[3]+=child();n[4]+=shared(0);n[5]+=shared(1);}"
+    "printf(\"FUTEX-FORK none=%d fork=%d exec=%d child=%d shared=%d shm=%d\\n\",n[0],n[1],n[2],n[3],n[4],n[5]);"
+    "return 0;}"
+)
+FUTEX_FORK_RE = re.compile(r"FUTEX-FORK none=(\d) fork=(\d) exec=(\d) child=(\d) shared=(\d) shm=(\d)")
+
+
+def check_futex_fork(sh, check, tcc):
+    if not tcc:
+        check("futex-fork", None, "no tcc in the image (experiment tcc)")
+        return
+    src = "/tmp/regr-futex-fork.c"
+    sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
+    out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
+                 f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
+    m = next((FUTEX_FORK_RE.search(l) for l in out if FUTEX_FORK_RE.search(l)), None)
+    if not m:
+        check("futex-fork", False, "; ".join(out[-3:]) or "no output", raw=out)
+        return
+    names = ("no fork", "fork", "fork and exec", "in the child too", "shared memory", "shm_open")
+    check("futex-fork", all(n == "5" for n in m.groups()),
+          "waiters woken in time, of 5: " + ", ".join(f"{w} {n}" for w, n in zip(names, m.groups()))
+          + " (#1196)", raw=out)
+
+
 def check_ifconfig_mac(sh, check, args):
     want = "".join(sh.run("cat /scheme/netcfg/ifaces/eth0/mac")).strip().replace("-", ":").lower()
     out = sh.run("ifconfig eth0")
@@ -924,6 +1062,21 @@ def oom_run(sh, mode):
     if rc and rc.group(1) == "2":
         return False, f"exit 2, an allocation failed in user space{reached}"
     return False, (f"exit {rc.group(1)}" if rc else "no exit status (devsh lost?)") + reached
+
+
+def check_kerncheck(sh, check):
+    if not has(sh, "/usr/bin/kerncheck"):
+        check("kerncheck", None, "no /usr/bin/kerncheck (experiment kerncheck)")
+        return
+    notes, ok = [], True
+    for mode in KERNCHECK_MODES:
+        out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout=60)
+        rc = re.search(r"KC-RC (\d+)", "\n".join(out))
+        said = [l.strip() for l in out if l.strip().startswith("kerncheck ")]
+        good = bool(rc) and rc.group(1) == "0"
+        ok &= good
+        notes.append(said[-1] if said else f"{mode}: " + (f"exit {rc.group(1)}" if rc else "no exit status"))
+    check("kerncheck", ok, "; ".join(notes))
 
 
 BUGREPORT_SECTIONS = ("What went wrong", "Report", "Release", "Board", "Kernel", "Uptime", "Memory",
@@ -1135,15 +1288,19 @@ def main():
                                              and not any("FAIL" in l for l in out))),
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
+            ("old-call", lambda: check_old_call(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
+            ("kill-sleep", lambda: check_kill_sleep(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("service-sleep", lambda: check_service_sleep(sh, check)),
             ("no-route", lambda: check_no_route(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
+            ("futex-fork", lambda: check_futex_fork(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
+            ("kerncheck", lambda: check_kerncheck(sh, check)),
             ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave
             # no output in both QEMU runs (2026-11-12), so nothing follows it.

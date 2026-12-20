@@ -2,12 +2,12 @@
 wifi = "source"
 # Firmware, CLM and NVRAM files, downloaded at build time (tools/wifi-firmware).
 wifi-firmware = "source"
-# net-setup and wifi-set: edit /etc/net/config.toml, Wi-Fi name and
-# passphrase without echo (tools/net-setup, #928).
+# net-setup: edits /etc/net/config.toml, asks for the Wi-Fi passphrase
+# without echo (tools/net-setup, #928).
 net-setup = "source"
 
 # The image's network settings plus wlan0: Wi-Fi off until the user sets
-# wifi = "on" with the network name and passphrase (or runs wifi-set),
+# wifi = "on" with the network name and passphrase (net-setup wifi),
 # then dhcpd asks for a lease once the driver has joined (#927). Mode 600:
 # the file can hold the passphrase. Replaces the file of
 # config/raspi3bp-sdcard.toml; keep its eth0 section the same.
