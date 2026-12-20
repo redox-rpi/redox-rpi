@@ -167,6 +167,7 @@ failed: fix it before the row. The checks:
 | sopwith | #335, #33, REQ-GFX-2 | only with `--desktop`, last: starts the desktop and Sopwith; an Orbital window, SDL's Redox audio driver, still running after 15 s, `loud_chunks` higher than before it started; then SIGTERM (SIGKILL if needed; reported only until #460, #405). Orbital keeps running, so the caller reboots afterwards |
 | serial | #92, #151, base 0030 | no panic, `RELIBC PANIC`, `UNHANDLED EXCEPTION` or `main loop stuck` in the console log; no pcid or rtcd |
 | tcp-reset | #141 | own QEMU boot after the set (socket netdev): a read after a TCP reset returns all data that came before it (`scripts/test-tcp-reset-read.sh`, skipped until #454 brings it); QEMU only |
+| tcp-resend | #1293 | own QEMU boot after the set (socket netdev): a TCP segment that got lost twice is sent a third time, and received data is acknowledged within 1 s although the guest sends nothing (`scripts/test-tcp-resend.sh`); QEMU only |
 
 A check whose experiment or fix is not in the image is skipped, not failed.
 `sopwith` leaves Orbital running until the next reboot, so it runs only with
