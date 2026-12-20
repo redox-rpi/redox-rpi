@@ -39,7 +39,9 @@ Changes to upstream's recipe `web/netsurf` (`recipes/web/netsurf` here):
 - `schedule-wait.patch`: NetSurf lays a page out in steps of ten elements
   and goes back to its event loop between them. The loop took its waiting
   time from a clock read before the step, so after every step of more than
-  1 ms it slept 10 to 20 ms. A fast PC never gets there, a Pi nearly always.
+  1 ms it slept 10 to 20 ms. In QEMU that was nearly every step (a long text
+  page took 4 s, now 0.6 s); on a Pi 3B+ a step takes about 0.4 ms, so there
+  the gain is small (0.14 s, now 0.13 s).
 
 **Size:** the package is 3.8 MB; with its dependencies about 57 MB
 installed (openssl3 24.5, liborbital 9.7, libjpeg 4.3, curl 3.5 MB; see
