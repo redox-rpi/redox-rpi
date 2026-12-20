@@ -20,7 +20,7 @@ use bt_hci::controller::ExternalController;
 use bt_hci_serial::SerialTransport;
 use embassy_crypto_rand as _;
 use embassy_crypto_rustcrypto as _;
-use embassy_futures::select::{select, select3, Either, Either3};
+use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
@@ -41,6 +41,8 @@ const CHOICE_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The pairing protocol itself ends after 30 s without an answer.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(40);
+/// Time to send what ends a connection.
+const GOODBYE: Duration = Duration::from_millis(300);
 const GATT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How a pairing talks to the user. All of them return at once.
@@ -87,12 +89,21 @@ fn run(port: File, bonds: &[Device], talk: &Talk, known: Option<&Device>) -> io:
             Some(_) => come_back(&stack, &seen).await.map(|()| None),
         }
     };
+    let work = async {
+        let result = match select(work, cancelled).await {
+            Either::First(result) => result.map_err(error),
+            Either::Second(()) => Ok(None),
+        };
+        // A connection that was dropped half way: the device is told, or it
+        // would wait for us and not advertise.
+        Timer::after(GOODBYE).await;
+        result
+    };
     block_on(fd, async {
-        match select3(runner.run_with_handler(&seen), work, cancelled).await {
-            Either3::First(Err(err)) => Err(error(format!("the Bluetooth host stopped: {err:?}"))),
-            Either3::First(Ok(())) => Err(error("the Bluetooth host stopped".into())),
-            Either3::Second(result) => result.map_err(error),
-            Either3::Third(()) => Ok(None),
+        match select(runner.run_with_handler(&seen), work).await {
+            Either::First(Err(err)) => Err(error(format!("the Bluetooth host stopped: {err:?}"))),
+            Either::First(Ok(())) => Err(error("the Bluetooth host stopped".into())),
+            Either::Second(result) => result,
         }
     })
 }

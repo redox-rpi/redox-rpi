@@ -86,6 +86,7 @@ run nopasskey none "--kinds nopasskey" nopasskey pair
 check "rule 1: a keyboard without a passkey is refused" "$out" "^error a keyboard has to ask for a passkey"
 run cancel none "" cancel pair cancel
 check "cancelled while the passkey is shown" "$out" "^cancelled$"
+check "and the device is told" "$it" "^keyboard: disconnected"
 for name in wrong nopasskey cancel; do
     if [ -e "$work/$name" ]; then echo "FAIL: $name: nothing is stored"; failed=1; else echo "PASS: $name: nothing is stored"; fi
 done

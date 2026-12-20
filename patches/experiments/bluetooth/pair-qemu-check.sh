@@ -26,7 +26,7 @@ partner=$!
 (
     for n in 1 2; do
         for _ in $(seq 8000); do
-            key="$(tr -d '\r' < "$qemu_log" 2>/dev/null | sed -n 's/.*Type \([0-9]\{6\}\) on the keyboard.*/\1/p' | sed -n "${n}p")"
+            key="$(tr -d '\r' 2> /dev/null < "$qemu_log" | sed -n 's/.*Type \([0-9]\{6\}\) on the keyboard.*/\1/p' | sed -n "${n}p")"
             [ -n "$key" ] && break
             sleep 0.1
         done
@@ -63,14 +63,15 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo B8; chmod 644 $file/devices; bt list; echo 2 | bt pair; chmod 600 $file/devices; bt list" \
     --run "echo B9; cat /scheme/bt/status" > /dev/null 2>&1
 status=$?
+[ -s "$qemu_log" ] || { echo "FAIL: QEMU did not start ($status)"; exit 1; }
 log="$(tr -d '\r' < "$qemu_log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
 failed=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failed=1; }
 # The lines from the marker $1 to the marker $2.
-part() { sed -n "/^$1\$/,/^$2\( [0-9]*\)\?\$/p" <<< "$log"; }
+part() { sed -n "/^$1\( [0-9]*\)\?\$/,/^$2\( [0-9]*\)\?\$/p" <<< "$log"; }
 check() { if grep -qE "$4" <<< "$(part "$2" "$3")"; then pass "$1"; else fail "$1"; part "$2" "$3" | tail -6 | sed 's/^/    /'; fi; }
-never() { if grep -qE "$4" <<< "$(part "$2" "$3")"; then fail "$1"; else pass "$1"; fi; }
+never() { if [ "$(part "$2" "$3" | wc -l)" -lt 2 ] || grep -qE "$4" <<< "$(part "$2" "$3")"; then fail "$1"; else pass "$1"; fi; }
 [ $status -eq 0 ] || fail "QEMU run ($status)"
 check "nothing is paired at first" A1 A2 "^A1 0$"
 never "and the list is empty" A1 A2 "^1 "
@@ -88,10 +89,10 @@ check "a gamepad with a keyboard inside is paired" A8 A9 "^Paired\.$"
 check "rule 2: it is kept as paired without a passkey" A9 B1 "^2 gamepad Test both \(no passkey\)$"
 check "choose without a pairing is refused" B1 B2 "Invalid argument"
 check "a wrong number is refused" B2 B3 "^bt: there is no device with this number$"
-check "no number cancels" B3 B4 "^bt: no device chosen$"
+check "no number cancels" B3 B4 "^Number: bt: no device chosen$"
 check "the pairing to cancel showed its passkey" B4 B5 "^1$"
 check "and was killed" B3 B5 "^B4 0$"
-check "a scan works after that" B4 B5 "^scan: [0-9]+ devices$"
+check "a scan works after that and finds all three devices" B4 B5 "^scan: 3 devices$"
 never "and nothing was stored" B5 B6 "^3 "
 if [ "$(part B6 B7 | grep -c "^bt: only root may use Bluetooth$")" = 2 ]; then pass "a normal user can neither pair nor list"; else fail "a normal user can neither pair nor list"; fi
 check "a normal user cannot read the keys" B6 B7 "^cat: .*Permission denied"
