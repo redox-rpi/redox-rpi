@@ -1,9 +1,21 @@
 [package]
 name = "bt"
-description = "Bring up the Pi 3B+ Bluetooth chip over /scheme/btuart: firmware upload, HCI version, LE scan and inquiry"
+description = "Bluetooth on the Pi 3B+: the daemon btd (/scheme/bt) and the tool bt"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+[lib]
+name = "bt"
+
+[[bin]]
+name = "bt"
+path = "src/main.rs"
+
 [dependencies]
 libc = "0.2"
+
+# Only btd needs these; `cargo test --lib` on the build host goes without.
+[target.'cfg(target_os = "redox")'.dependencies]
+redox-scheme = "0.12.0"
+redox_syscall = { version = "0.9.5", features = ["std"] }

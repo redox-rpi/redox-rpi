@@ -43,7 +43,21 @@ done
     --run "bt cmd fc99" \
     --run "echo 400000000 > /scheme/btuart/clock" \
     --run "bt diag" \
-    --run "cat /scheme/btuart/clock" > /dev/null 2>&1
+    --run "cat /scheme/btuart/clock" \
+    --run "echo firmware > /scheme/btuart/clock" \
+    --run "bt scan 1; echo D1; cat /scheme/bt/status" \
+    --run "bt cmd fc98; bt scan 1; echo D2; cat /scheme/bt/status" \
+    --run "bt cmd fc97; bt scan 1; echo D3; cat /scheme/bt/status" \
+    --run "bt scan 8 > /dev/null &" \
+    --run "sleep 2; bt scan 1; bt cmd 1009" \
+    --run "wait" \
+    --run "bt scan 50 > /dev/null &" \
+    --run "sleep 2; pkill -x bt; sleep 4; echo D4; bt scan 1" \
+    --run "echo D5; echo scan 99 > /scheme/bt/control" \
+    --run "ls /scheme/bt" \
+    --run "echo 'cat /scheme/bt/status; echo scan 1 > /scheme/bt/control' > /tmp/user.ion; chmod 644 /tmp/user.ion" \
+    --run "su user < /tmp/user.ion" \
+    --run "sleep 64; echo D6; cat /scheme/bt/status" > /dev/null 2>&1
 status=$?
 log="$(tr -d '\r' < "$ROOT/images/qemu-test.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
 failed=0
@@ -99,4 +113,25 @@ else
 fi
 if grep -q "^launch after 323 records$" "$hci_log"; then echo "PASS: fake saw the whole firmware"; else echo "FAIL: fake saw the whole firmware"; failed=1; fi
 if grep -q "^stray byte" "$hci_log"; then echo "FAIL: stray bytes on the UART"; failed=1; else echo "PASS: no stray bytes"; fi
+
+# btd. The status lines after the marker $1, on one line.
+btd_status() { sed -n "/^$1\$/,/^starts/p" <<< "$log" | tail -n +2 | tr '\n' ' '; }
+starts() { btd_status "$1" | sed 's/.*starts //; s/ //g'; }
+check "bt scan goes through btd" "^scan: LE for 2 s, through btd$"
+check "bt says that another bt is scanning" "^bt: another bt is using btd$"
+check "bt says that btd has the chip" "^bt: .*another program is using the chip\)$"
+for d in D1 D2 D3; do
+    if [[ "$(btd_status $d)" == "chip on firmware 344 connected 0 starts "* ]]; then
+        echo "PASS: $d: btd's chip is on with its firmware"
+    else
+        echo "FAIL: $d: btd's chip is on with its firmware ($(btd_status $d))"; failed=1
+    fi
+done
+if [ "$(starts D2)" = $(($(starts D1) + 1)) ]; then echo "PASS: btd starts a chip that was reset"; else echo "FAIL: btd starts a chip that was reset"; failed=1; fi
+if [ "$(starts D3)" = $(($(starts D2) + 1)) ]; then echo "PASS: btd starts a chip that was reset during a scan"; else echo "FAIL: btd starts a chip that was reset during a scan"; failed=1; fi
+check "a normal user cannot read the status" "^cat: /scheme/bt/status: Permission denied"
+check "a normal user cannot use control" "'/scheme/bt/control': Permission denied"
+check "a wrong request is refused" "^Invalid argument"
+if sed -n '/^D4$/,/^D5$/p' <<< "$log" | grep -q "^scan: 0 devices"; then echo "PASS: a scan works after one that was killed"; else echo "FAIL: a scan works after one that was killed"; failed=1; fi
+if [[ "$(btd_status D6)" == "chip off firmware 0 "* ]]; then echo "PASS: btd switches the chip off after a minute"; else echo "FAIL: btd switches the chip off after a minute ($(btd_status D6))"; failed=1; fi
 exit $failed

@@ -7,6 +7,7 @@ name, an LE scan with two advertisers and an inquiry with one device.
 One advertiser's name holds zero and control bytes, and one report is cut in
 half when the scan stops, as on the Pi (test 1121). That is the first scan;
 the second one gets 1000 short reports, the later ones none.
+Two commands of its own (fc98, fc97) make it lose its firmware.
 Writes what it was sent to the log file.
 
 Usage: fake-hci.py <port> <log>
@@ -58,6 +59,12 @@ def answer(opcode, params, state):
         state["build"] = 344
         log.write(f"launch after {state['records']} records\n")
         return complete(opcode, b"\x00")
+    if opcode == 0xFC98:  # only here: what switching Wi-Fi off and on does to the chip
+        state["build"], state["minidriver"] = 0, False
+        return complete(opcode, b"\x00")
+    if opcode == 0xFC97:  # only here: the same, but during the next scan
+        state["reset_in_scan"] = True
+        return complete(opcode, b"\x00")
     if opcode == 0x1001:
         # HCI 7 (4.1), revision = build, LMP 7, Broadcom, subversion 0x6119
         return complete(opcode, b"\x00" + struct.pack("<BHBHH", 7, state["build"], 7, 15, 0x6119))
@@ -70,6 +77,9 @@ def answer(opcode, params, state):
     if opcode == 0x200C:
         out = complete(opcode, b"\x00")
         if params[:1] == b"\x01":
+            if state.pop("reset_in_scan", False):
+                state["build"], state["minidriver"] = 0, False
+                return out
             state["scans"] += 1
             if state["scans"] > 1:
                 return out + adv_report(BEACON, b"", -42) * (1000 if state["scans"] == 2 else 0)
