@@ -107,7 +107,7 @@ path = "/usr/share/ui/apps/98_restart"
 data = """
 name=Neu starten
 binary=/usr/bin/desktop-restart
-icon=/usr/share/icons/actions/system-log-out.png
+icon=/usr/share/pi400-ready/restart.svg
 description=Restart the computer
 """
 
@@ -116,6 +116,26 @@ path = "/usr/share/ui/apps/99_poweroff"
 data = """
 name=Ausschalten
 binary=/usr/bin/desktop-poweroff
-icon=/usr/share/icons/actions/system-log-out.png
+icon=/usr/share/pi400-ready/poweroff.svg
 description=Power off
+"""
+
+[[files]]
+path = "/usr/share/pi400-ready/restart.svg"
+data = """
+<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48' viewBox='0 0 48 48'>
+<rect x='2' y='2' width='44' height='44' rx='9' fill='#d08a1c'/>
+<path d='M34.4 18 A12 12 0 1 0 36 24' fill='none' stroke='#fff' stroke-width='4' stroke-linecap='round'/>
+<path d='M37 9 L37 20 L26 20 Z' fill='#fff'/>
+</svg>
+"""
+
+[[files]]
+path = "/usr/share/pi400-ready/poweroff.svg"
+data = """
+<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48' viewBox='0 0 48 48'>
+<rect x='2' y='2' width='44' height='44' rx='9' fill='#c0392b'/>
+<path d='M16 15.5 A12 12 0 1 0 32 15.5' fill='none' stroke='#fff' stroke-width='4' stroke-linecap='round'/>
+<path d='M24 9 L24 23' stroke='#fff' stroke-width='4' stroke-linecap='round'/>
+</svg>
 """
