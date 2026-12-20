@@ -23,6 +23,7 @@ the pieces fit together, how to build and test, and what we found on the way.
 | [Testing](testing.md) | Booting Redox in QEMU (macOS and Linux), automated boot test, CI |
 | [Network boot](netboot.md) | For developers: booting a real Pi from your own build server over the network, the SD card for it |
 | [Build host](build-host.md) | Setting up the Linux build machine, building the kernel on macOS |
+| [Your own package](own-package.md) | Building a small program on your own PC and installing it on a release card with `pkg install`, without our lab |
 | [Packages](packages.md) | Building a program from another repository as a package, publishing it in the redox-rpi package repository, `pkg install` on the Pi |
 | [Hardware](hardware.md) | Boards, serial console wiring, `config.txt`, Ethernet/USB topology |
 | [Firmware properties](rpi-firmware.md) | `/scheme/rpi-firmware`: temperature, clocks, throttling and board data from the Pi firmware |
