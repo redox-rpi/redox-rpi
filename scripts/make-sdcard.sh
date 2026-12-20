@@ -38,7 +38,8 @@
 #
 # Usage:
 #   scripts/make-sdcard.sh [--tftp-dir <dir>] [--dir <name>] [--out <file>]
-#                          [--boot-size <MiB>] [--data-size <MiB>]
+#                          [--boot-size <MiB>] [--data-size <MiB> | --grow-data]
+#                          [--board pi4]
 #   scripts/make-sdcard.sh --local <harddrive.img> [--out <file>]
 #   scripts/make-sdcard.sh --direct <harddrive.img> [--out <file>] [--data-size <MiB>]
 #                          [--card-root]
@@ -86,6 +87,11 @@
 #                      64 with --card-root). Only on a --card-root card does
 #                      it grow with the card (growfs); otherwise pick the
 #                      size you want to use.
+#   --grow-data        network boot only: a data partition that growfs grows
+#                      to the end of the card on the first boot, so one small
+#                      card image fits every card size (#1320). It has its own
+#                      RedoxFS UUID, by which growfs knows it; other network
+#                      boot cards keep their size
 #
 # Also writes <out>.xz (a few MiB, the data partition is mostly zeros), which
 # Raspberry Pi Imager ("Use custom") or SwiftFlash flashes directly. Or write
@@ -102,6 +108,8 @@ set -euo pipefail
 
 BOOT_MIB=64
 DATA_UUID="7265646f-7872-7069-2d64-617461000001"
+# The data partition of a --grow-data card; growfs knows this UUID.
+GROW_DATA_UUID="7265646f-7872-7069-2d64-617461000002"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/rpi-firmware.sh"
@@ -109,6 +117,7 @@ tftp="$ROOT/build/tftp"
 dir=redox
 out="$ROOT/build/sdcard-netboot.img"
 data_mib=
+grow_data=
 root_free_mib=128
 image=
 direct=
@@ -125,6 +134,7 @@ while [ $# -gt 0 ]; do
         --boot-size) BOOT_MIB="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --data-size) data_mib="$2"; shift 2 ;;
+        --grow-data) grow_data=yes; shift ;;
         --root-free) root_free_mib="$2"; shift 2 ;;
         --local) image="$2"; shift 2 ;;
         --direct) direct="$2"; shift 2 ;;
@@ -147,7 +157,7 @@ case "$board" in
     pi3) config_txt="$ROOT/config/config.txt" ;;
     pi4)
         config_txt="$ROOT/config/config-pi4.txt"
-        [ -n "$image" ] && [ -z "$direct" ] || { echo "--board pi4 needs --local (test version, #299)" >&2; exit 1; }
+        [ -z "$direct" ] || { echo "--board pi4 does not go with --direct (test version, #299)" >&2; exit 1; }
         FIRMWARE_FILES=("${PI4_FIRMWARE_FILES[@]}") ;;
     *) echo "unknown board: $board" >&2; exit 1 ;;
 esac
@@ -164,6 +174,11 @@ if [ -n "$card_root" ]; then
     # growfs grows the last partition: without the data partition that would
     # be the root partition, which keeps --root-free.
     [ "$data_mib" -gt 0 ] || { echo "--card-root needs the data partition (--data-size > 0)" >&2; exit 1; }
+fi
+if [ -n "$grow_data" ]; then
+    [ -z "$image$direct$data_mib" ] || { echo "--grow-data is for network-boot cards, without --data-size" >&2; exit 1; }
+    data_mib=64
+    DATA_UUID="$GROW_DATA_UUID"
 fi
 [ -n "$data_mib" ] || data_mib=960
 
