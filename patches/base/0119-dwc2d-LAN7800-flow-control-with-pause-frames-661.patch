@@ -1,20 +1,21 @@
-From 03791518dbbd337f6087e17d2fa1ebd024e5caa1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 10:20:06 +0000
-Subject: [PATCH 119/119] dwc2d: LAN7800 flow control with pause frames (#661)
+Subject: [PATCH] dwc2d: LAN7800 flow control with pause frames (#661)
 
 Flow control was off, so the LAN7800 dropped frames when its 12 KiB
 receive FIFO was full: about 1.4 % TCP retransmits at 100 Mbit/s. Now it
 is set from what both link partners advertise, at every link-up: the MAC
 sends a pause frame when the FIFO holds 8.5 KiB and obeys the partner's.
 The link-up line says which.
+
 ---
  drivers/usb/dwc2d/src/lan78xx.rs | 48 +++++++++++++++++++++++++++++++-
  drivers/usb/dwc2d/src/main.rs    | 11 +++++++-
  2 files changed, 57 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index fd3f533..3968cdb 100644
+index fd3f533a..3968cdb8 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -83,6 +83,13 @@ const MAC_RX_MAX_SIZE_SHIFT: u32 = 16;
@@ -101,7 +102,7 @@ index fd3f533..3968cdb 100644
  /// adapter takes over from another one.
  pub fn set_mac(bus: &mut Bus, f: &Lan78xxFunction, mac: [u8; 6]) -> Result<(), Error> {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index a865ba0..1095983 100644
+index a865ba0b..10959835 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -144,7 +144,16 @@ impl UsbNet {
@@ -123,5 +124,5 @@ index a865ba0..1095983 100644
                  }
              }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

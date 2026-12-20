@@ -257,6 +257,18 @@ pub fn pick<'a>(typed: &'a str, list: &'a [Network]) -> Result<&'a Network, &'a 
     }
 }
 
+/// Whether this terminal is on the Pi's own screen, where a network name may
+/// be shown: a display console (getty sets `CONSOLE=display`, base 0252) or a
+/// terminal window on the desktop. Everything else counts as not the screen,
+/// so that names stay out of serial logs. `var` reads the environment.
+pub fn on_screen(var: impl Fn(&str) -> Option<String>) -> bool {
+    match var("CONSOLE").as_deref() {
+        Some("display") => true,
+        Some(_) => false,
+        None => var("ORBTERM_VERSION").is_some(),
+    }
+}
+
 /// Asks with the typed characters shown; None at the end of input.
 pub fn ask_line(question: &str) -> Option<String> {
     print!("{question}: ");
@@ -320,6 +332,16 @@ mod tests {
 
     const IMAGE: &str = "# How the network starts.\n\n[interface.eth0]\nipv4 = \"dhcp\"\n\n\
                          [interface.wlan0]\n# Wi-Fi: see wifi-set.\nipv4 = \"dhcp\"\nwifi = \"off\"\nssid = \"\"\npsk = \"\"\n";
+
+    #[test]
+    fn only_the_screen_shows_names() {
+        let env = |set: &'static [(&str, &str)]| move |name: &str| set.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
+        assert!(on_screen(env(&[("CONSOLE", "display")])));
+        assert!(on_screen(env(&[("ORBTERM_VERSION", "0.3")])));
+        assert!(!on_screen(env(&[("CONSOLE", "serial")])));
+        assert!(!on_screen(env(&[("TERM", "xterm-256color"), ("TTY", "/scheme/pty/3")])));
+        assert!(!on_screen(env(&[("CONSOLE", "serial"), ("ORBTERM_VERSION", "0.3")])));
+    }
 
     #[test]
     fn fills_the_template() {

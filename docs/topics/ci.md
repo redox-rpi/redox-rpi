@@ -12,6 +12,15 @@
   passes; a failure goes to the issue "Nightly: main fails on the Pi"
   ([test-plan.md](../test-plan.md#nightly-update)). The Pi may reboot at
   night.
+- On a pass, `scripts/update-stable-pi400.sh` builds the same commit for
+  the lab Pi 400 (`config/stable-image-pi400.conf`), boots it in QEMU's
+  `raspi4b`, then twice over the Pi 400's serial console, and makes it the
+  Pi 400's stable image `/srv/tftp/stable-pi400` if all pass. A QEMU fail
+  leaves the Pi 400 alone; a fail on the Pi 400 stages the previous image
+  again. Both go to the issue "Nightly: main fails on the Pi 400" (#939).
+  The Pi 400 has no power plug: if it hangs, a person brings it back. By
+  hand, `--no-pi` stops after QEMU, so a pi-tests row boots the image, and
+  `--promote <build ID> --row <N>` promotes it after that row passed.
 - After it, the images in `config/visit-images.conf` for tests with a
   person at the Pi are built on the build host, never on the Pi
   ([below](#nightly-visit-images)).
@@ -54,10 +63,9 @@
 ## In progress
 
 - [#272](https://github.com/redox-rpi/redox-rpi/issues/272) clippy for our Redox drivers,
-  report-only: `scripts/clippy-redox.py` (PR
-  [#355](https://github.com/redox-rpi/redox-rpi/pull/355)), and the nightly
-  runs it before the KPIs (PR
-  [#360](https://github.com/redox-rpi/redox-rpi/pull/360)).
+  report-only: `scripts/clippy-redox.py --fetch` in the nightly before the
+  KPIs, per-crate table in the day's report, baseline in
+  `config/clippy-redox-baseline.json` (replaces PRs #355 and #360).
 - [#309](https://github.com/redox-rpi/redox-rpi/issues/309) upstream drift: a patch that
   merges 3-way to nothing (already upstream) stopped the script (PR
   [#879](https://github.com/redox-rpi/redox-rpi/pull/879)).

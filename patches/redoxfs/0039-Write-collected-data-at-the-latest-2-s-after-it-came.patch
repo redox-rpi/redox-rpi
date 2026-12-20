@@ -1,4 +1,4 @@
-From fdfa73a7bc73a382b18214bc304019c3482fde1f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 17:12:25 +0000
 Subject: [PATCH] Write collected data at the latest 2 s after it came in
@@ -9,18 +9,19 @@ leave the data in memory until its next request. The scheme socket is
 now non-blocking; with no request waiting, redoxfs sleeps on an event
 queue with the socket and a monotonic timer set to when the collected
 data is due.
+
 ---
  src/mount/redox/mod.rs    | 140 ++++++++++++++++++++++++++++++++++++--
  src/mount/redox/scheme.rs |  16 ++++-
  2 files changed, 148 insertions(+), 8 deletions(-)
 
 diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
-index 70156b0..f733e8e 100644
+index bc464a9..2d8396f 100644
 --- a/src/mount/redox/mod.rs
 +++ b/src/mount/redox/mod.rs
 @@ -2,9 +2,16 @@ use redox_scheme::{
-     scheme::{Op, SchemeState, SchemeSync},
      RequestKind, Response, SignalBehavior, Socket,
+     scheme::{Op, SchemeState, SchemeSync},
  };
 -use std::io;
 +use std::fs::{File, OpenOptions};
@@ -199,10 +200,10 @@ index 70156b0..f733e8e 100644
                      scheme.flush_pending();
                  }
 diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
-index 13717e5..eae3a99 100644
+index d2388ce..ed5cf6b 100644
 --- a/src/mount/redox/scheme.rs
 +++ b/src/mount/redox/scheme.rs
-@@ -3,7 +3,7 @@ use std::marker::PhantomData;
+@@ -4,7 +4,7 @@ use std::marker::PhantomData;
  use std::mem;
  use std::str;
  use std::sync::atomic::{AtomicUsize, Ordering};
@@ -211,7 +212,7 @@ index 13717e5..eae3a99 100644
  
  use alloc::borrow::Cow;
  use libredox::Fd;
-@@ -98,6 +98,8 @@ struct PendingWrite {
+@@ -99,6 +99,8 @@ struct PendingWrite {
      offset: u64,
      /// Data from `offset - data.len()` on, not yet written.
      data: Vec<u8>,
@@ -220,7 +221,7 @@ index 13717e5..eae3a99 100644
  }
  
  pub struct FileScheme<'sock, D: Disk> {
-@@ -175,6 +177,14 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+@@ -177,6 +179,14 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
          }
      }
  
@@ -235,7 +236,7 @@ index 13717e5..eae3a99 100644
      /// Whether a read of handle `id` has to wait for the collected data:
      /// only a read of the same file does. Copying a file reads the source
      /// between the writes to the copy, and those reads must not cut the
-@@ -1027,6 +1037,9 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+@@ -1053,6 +1063,9 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
          let small = (buf.len() as u64) < RECORD_SIZE;
          if let Some(pending) = self.pending.as_mut() {
              if small && pending.id == id && pending.offset == offset {
@@ -245,7 +246,7 @@ index 13717e5..eae3a99 100644
                  pending.data.extend_from_slice(buf);
                  pending.offset += buf.len() as u64;
                  // Write when a record is complete or enough has come together.
-@@ -1049,6 +1062,7 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+@@ -1078,6 +1091,7 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
                  id,
                  offset: offset + written as u64,
                  data: Vec::new(),
@@ -254,5 +255,5 @@ index 13717e5..eae3a99 100644
          }
          Ok(written)
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

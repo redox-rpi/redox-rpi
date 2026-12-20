@@ -80,6 +80,41 @@ Build it after the experiments it configures:
 
 `app-log` (app stderr and exit status on serial) stays a test experiment.
 
+## As a package: rpi-desktop (#1019)
+
+The desktop is one package, `rpi-desktop` (`tools/rpi-desktop/`). It
+holds the `desktop` command and its scripts (`desktop-quit`,
+`desktop-session`, `desktop-welcome`), `/usr/share/desktop/info.txt`
+and the `cosmic-term` link to orbterm. `/etc/motd` stays with the experiment: userutils ships that
+file, and a second package owning it would be a pkg file conflict. It depends on Orbital, orbdata, orbterm,
+orbutils and desktop-runas: a minimal desktop. Apps are optional
+packages that each user adds:
+- `sopwith` and `ri-li`: one game each, with its launcher entry (#1265).
+  Ri-li alone is about 135 MB. `rpi-games` (`tools/rpi-games/`) has no files
+  and depends on both.
+- COSMIC Files: `cosmic-files cosmic-icons hicolor-icon-theme`.
+
+Experiment `orbital-apps` still puts these apps into the image. This experiment puts the package into the image. On
+a card built with `rpi-fb` and `pkg-repo` but without the desktop
+experiments, the same comes later with
+
+    pkg install rpi-desktop
+    desktop
+
+and apps, if wanted, with for example `pkg install sopwith`.
+
+The light desktop's `orbital.toml` and the no-op `background` are part of
+orbdata and orbutils (experiment `orbital`), so no two packages own the
+same file. Only the image files stay in `config.toml` here: no Orbital at
+boot (`20_orbital` empty) and the switch to the console
+(`30_console_switch`).
+
+The packages are published together, from one build, so that the
+dependencies match the card's relibc:
+`scripts/publish-pkg-repo.sh --closure rpi-desktop`, then the same with
+`--closure` for each optional package (`rpi-games`, `cosmic-files`, and
+`cosmic-icons` and `hicolor-icon-theme` by name).
+
 ## Size
 
 The SD card image stays 1054 MiB (the partition size is fixed), but it

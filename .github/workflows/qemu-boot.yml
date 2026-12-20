@@ -26,7 +26,11 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
+      - "scripts/build-id.sh"
+      - "scripts/test-build-id.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -45,7 +49,11 @@ on:
       - "scripts/build-image.sh"
       - "scripts/build-kernel.sh"
       - "scripts/build-uboot.sh"
+      - "scripts/check-core-recipes.py"
       - "scripts/check-patches.sh"
+      - "scripts/test-recipe-order.sh"
+      - "scripts/build-id.sh"
+      - "scripts/test-build-id.sh"
       - "scripts/qemu-raspi3b.sh"
       - "scripts/fw-direct-boot.sh"
       - "scripts/make-sdcard.sh"
@@ -107,6 +115,16 @@ jobs:
               "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
           done
 
+      # What one build does to the recipes must not change the next one
+      # (#1041). In a copy of the tree, no cooking.
+      - name: Recipes after a build with an experiment, then without
+        run: scripts/test-recipe-order.sh
+
+      # Which options change the build ID, and that no build replaces the
+      # manifest of another image (#1191). Under a second.
+      - name: Build ID and manifest name
+        run: scripts/test-build-id.sh
+
       # Pull requests: whether the patches still apply to the newest upstream,
       # report only (a few seconds). The kernel build and boot on the newest
       # upstream run weekly and on pull requests that change the kernel side
@@ -122,7 +140,9 @@ jobs:
         run: scripts/build-kernel.sh
 
       - name: Build redoxfs-file
-        run: cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
+        run: |
+          cargo test --release --manifest-path tools/redoxfs-file/Cargo.toml
+          cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
 
       - name: Build our U-Boot
         # Redox's prebuilt U-Boot on gitlab.redox-os.org answers GitHub's

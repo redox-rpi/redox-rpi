@@ -13,7 +13,9 @@
 //! ```
 //!
 //! The scan list comes from the Wi-Fi driver (`/scheme/wifi.wlan0`, #942)
-//! while Wi-Fi is on; with Wi-Fi off the name is typed.
+//! while Wi-Fi is on. With Wi-Fi off there is none yet: `0` at the name
+//! question switches Wi-Fi on and lists the networks (#1267), or the name is
+//! typed.
 //!
 //! Comments and the rest of the file stay; it is written readable by root
 //! only. After writing it, net-setup asks dhcpd and the Wi-Fi driver to
@@ -22,8 +24,8 @@
 //! Wi-Fi comes on) and prints the new state. The network name is shown, it is
 //! not secret (#942); the passphrase is never printed, only its length.
 //! For the network already set, Enter keeps its name and its passphrase.
-//! `wifi-set`, which scripts drive over the serial console, still asks for
-//! both without echo.
+//! `wifi-set` starts `net-setup wifi` on the Pi's own screen; elsewhere
+//! (scripts over the serial console) it asks for both without echo.
 
 use std::fs;
 use std::net::Ipv4Addr;
@@ -47,7 +49,7 @@ const USAGE: &str = "usage: net-setup
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e} (run as root)"), 1));
+    let mut old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e} (run as root)"), 1));
     let (iface, set, remove): (&str, Vec<(&str, String)>, Vec<&str>) = match args.as_slice() {
         [] => {
             show(&old);
@@ -105,23 +107,42 @@ fn main() {
                 Some(name) => println!("net-setup: network now {name:?}"),
                 None => println!("net-setup: no network set"),
             }
-            let list = match scan() {
-                Ok(list) => list,
-                Err(e) => {
-                    println!("net-setup: {e}; type the name");
-                    Vec::new()
+            let mut typed = None;
+            if wifi_state().as_deref() == Some("off") {
+                let keeps = if current.is_some() { " (Enter keeps it)" } else { "" };
+                println!("net-setup: Wi-Fi is off, so there is no list of networks yet");
+                let question = format!("net-setup: network name{keeps}, or 0 to switch Wi-Fi on and list the networks");
+                let Some(line) = ask_line(&question) else { fail("no input", 1) };
+                if line == "0" {
+                    old = switch_on(&old);
+                } else {
+                    typed = Some(line);
+                }
+            }
+            let list = if typed.is_some() {
+                Vec::new()
+            } else {
+                println!("net-setup: looking for networks, a few seconds");
+                match scan() {
+                    Ok(list) if list.is_empty() => {
+                        println!("net-setup: no networks found; type the name");
+                        list
+                    }
+                    Ok(list) => list,
+                    Err(e) => {
+                        println!("net-setup: {e}; type the name");
+                        Vec::new()
+                    }
                 }
             };
-            if !list.is_empty() {
-                print_networks(&list);
-            }
+            print_networks(&list);
             let question = match (list.is_empty(), current.is_some()) {
                 (true, false) => "net-setup: network name",
                 (true, true) => "net-setup: network name (Enter keeps it)",
                 (false, false) => "net-setup: number or network name",
                 (false, true) => "net-setup: number or network name (Enter keeps it)",
             };
-            let Some(typed) = ask_line(question) else { fail("no input", 1) };
+            let Some(typed) = typed.or_else(|| ask_line(question)) else { fail("no input", 1) };
             let (ssid, open) = match (typed.is_empty(), current) {
                 (true, Some(name)) => (name, false),
                 _ => match pick(&typed, &list) {
@@ -264,6 +285,39 @@ fn kept_psk(text: &str, ssid: &str) -> Option<String> {
         return None;
     }
     s.text("psk").filter(|p| !p.is_empty()).map(str::to_string)
+}
+
+/// The driver's state (`off`, `waiting`, `joining`, `joined`); None when it
+/// is not running.
+fn wifi_state() -> Option<String> {
+    let status = fs::read_to_string(WIFI_STATUS).ok()?;
+    status_value(&status, "state").map(str::to_string)
+}
+
+/// Switches Wi-Fi on before a network is chosen, so that the chip has power
+/// and can scan; gives the new text of the setup file.
+fn switch_on(old: &str) -> String {
+    let new = edit(old, "wlan0", &with_dhcp(old, vec![("wifi", quote("on"))]), &[]);
+    if let Err(e) = write_config(&new) {
+        fail(&format!("{CONFIG}: {e}"), 1);
+    }
+    println!("net-setup: switching Wi-Fi on, up to 45 s");
+    if reload(WIFI_RELOAD, "the Wi-Fi driver") {
+        let start = Instant::now();
+        // `off` again with an error line: the chip did not start.
+        while start.elapsed() < Duration::from_secs(45) {
+            let status = fs::read_to_string(WIFI_STATUS).unwrap_or_default();
+            if let Some(error) = status_value(&status, "error") {
+                println!("net-setup: {error}");
+                break;
+            }
+            if matches!(status_value(&status, "state"), Some("waiting" | "joined")) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    new
 }
 
 /// The networks the Wi-Fi driver sees, strongest first.
