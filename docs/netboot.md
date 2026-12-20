@@ -171,6 +171,28 @@ again every 10 seconds.
 `redox-boot.txt` on partition 1 names it, in one line: `redox_version=<version>`.
 Keep a version's directory on the server as long as a card names it.
 
+### Update and way back
+
+Each version on the server has the packages of its build next to it
+(`scripts/publish-pkg-repo.sh --image <its harddrive.img> --out
+/srv/tftp/daily/<version>/pkg`), every installed package with the image's
+hash. Kernel, initfs and system must change together:
+
+1. Make the card's `pkg` take the new version's packages: the line in
+   `/etc/pkg.d/40_redox-rpi` names `http://<server-ip>:8080/daily/<version>/pkg`.
+2. `pkg --yes update`.
+3. Name the new version on the card:
+   `fatfsd /scheme/disk.mmc/0p0 boot &`, then
+   `echo "redox_version=<version>" > /scheme/boot/redox-boot.txt`
+   (experiment `redox-fatfs2`), then `reboot`.
+
+The way back is the same with the older version: `pkg update` compares
+hashes, not version numbers, so it installs the older packages too. A
+package that the older set does not have comes from the next repository in
+`/etc/pkg.d`, so give every version a complete set. If step 2 stops in
+the middle, run it again: the card still starts its old kernel, which
+belongs to the packages it had.
+
 For a directory without versions, `netboot.sh --keep-previous` keeps the image
 before as `<dir>.previous`, and `netboot.sh --back --dir <dir>` exchanges the
 two.
