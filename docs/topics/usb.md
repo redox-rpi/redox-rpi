@@ -141,7 +141,11 @@
   growing pause (2 s up to 5 minutes, never giving up, one summary line per
   minute), and switches the hub port of a single stuck device off and on
   (3 tries, then dropped until replugged). Counts in `/tmp/dwc2d-wakeups`
-  (line `usb`); test hooks `restart` and `stall ...` in `/tmp/dwc2d-cycle`.
+  (line `usb`); test hooks `restart`, `restart core` and `stall ...` in
+  `/tmp/dwc2d-cycle`. A restart resets the core when a channel does not
+  halt, else only every fourth time in a row: the reset can lose the
+  onboard hub of the 3B+ (base `0260`,
+  [#1300](https://github.com/redox-rpi/redox-rpi/issues/1300)).
   Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
 
 ## Next
