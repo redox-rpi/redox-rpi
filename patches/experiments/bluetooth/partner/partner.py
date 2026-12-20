@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""The other side for the pairing checks (redox-rpi #54): a Bluetooth chip for
+the program under test, and devices near it that can pair.
+
+Both come from Bumble (https://github.com/google/bumble), which has its own
+pairing code and shares none with TrouBLE. BUMBLE names its source folder.
+The chip listens on TCP, as H4 (the UART framing).
+
+  partner.py [--port 12500] [--kinds keyboard,...] [--passkey FILE]
+             [--keys FOLDER] [--private]
+
+--kinds, one device each, named "Test <kind>":
+  keyboard   asks for a passkey
+  nopasskey  a keyboard that claims it cannot
+  gamepad    a game controller, no passkey
+  both       the same, with a keyboard in its report map
+--passkey: what a person types: the digits are read from FILE once it exists,
+and FILE is deleted. --keys: where the devices keep their keys, to be found
+again at the next start. --private: the devices advertise with an address
+that changes at every start. Prints one line per event, no keys.
+"""
+import argparse
+import asyncio
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
+
+from bumble.controller import Controller  # noqa: E402
+from bumble.core import UUID, AdvertisingData  # noqa: E402
+from bumble.device import Device, DeviceConfiguration  # noqa: E402
+from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
+from bumble.hci import Address, HCI_Command_Complete_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
+from bumble.keys import JsonKeyStore  # noqa: E402
+from bumble.link import LocalLink  # noqa: E402
+from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
+from bumble.transport import open_transport  # noqa: E402
+
+HID = 0x1812
+KEYBOARD_MAP = bytes.fromhex(
+    "05010906a101850105071 9e029e71500250175019508810295017508810195067508150025650507190029658100c0".replace(" ", "")
+)
+GAMEPAD_MAP = bytes.fromhex(
+    "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
+)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+class Chip(Controller):
+    """A chip with the LE features of Bluetooth 4.1, as the one on the Pi. It
+    takes the firmware (Broadcom's commands) and then reports its build."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.le_features = LeFeatureMask.LE_ENCRYPTION
+
+    def on_hci_command_packet(self, command):
+        if command.op_code >> 10 != 0x3F:
+            return super().on_hci_command_packet(command)
+        if command.op_code == 0xFC4E:
+            self.hci_revision = 0x1158
+            say("firmware started")
+        self.send_hci_packet(HCI_Command_Complete_Event(
+            num_hci_command_packets=1,
+            command_opcode=command.op_code,
+            return_parameters=HCI_StatusReturnParameters(0),
+        ))
+
+
+class Person(PairingDelegate):
+    def __init__(self, kind, passkey, io):
+        super().__init__(io_capability=io)
+        self.kind = kind
+        self.passkey = passkey
+
+    async def accept(self):
+        say(f"{self.kind}: pairing asked for")
+        return True
+
+    async def get_number(self):
+        for _ in range(300):
+            if self.passkey and os.path.exists(self.passkey):
+                text = open(self.passkey).read().strip()
+                if text:
+                    os.remove(self.passkey)
+                    say(f"{self.kind}: passkey typed")
+                    return int(text)
+            await asyncio.sleep(0.1)
+        return None
+
+
+async def start_device(link, index, kind, args):
+    chip = Controller(kind, link=link)
+    chip.le_features = LeFeatureMask.LE_ENCRYPTION
+    name = "Test " + kind
+    config = DeviceConfiguration(
+        name=name,
+        address=Address(f"F0:F1:F2:F3:F4:{0xF0 + index:02X}"),
+        irk=bytes(range(index + 1, index + 17)),
+        le_privacy_enabled=args.private,
+    )
+    device = Device.from_config_with_hci(config, chip, chip)
+    if args.keys:
+        device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
+    asks = kind == "keyboard"
+    io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if asks else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
+    device.pairing_config_factory = lambda connection: PairingConfig(
+        sc=True,
+        mitm=asks,
+        bonding=True,
+        delegate=Person(kind, args.passkey, io),
+        identity_address_type=PairingConfig.AddressType.RANDOM,
+    )
+
+    looks_like, report_id, report_map = {
+        "keyboard": (0x03C1, 1, KEYBOARD_MAP),
+        "nopasskey": (0x03C1, 1, KEYBOARD_MAP),
+        "gamepad": (0x03C4, 2, GAMEPAD_MAP),
+        "both": (0x03C4, 2, GAMEPAD_MAP + KEYBOARD_MAP),
+    }[kind]
+    read = Characteristic.Properties.READ
+    secret = Characteristic.READABLE | Characteristic.READ_REQUIRES_ENCRYPTION
+    uuid = UUID.from_16_bits
+    reference = Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([report_id, 1]))
+    device.add_services([Service(uuid(HID), [
+        Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
+        Characteristic(uuid(0x2A4B), read, secret, report_map),
+        Characteristic(uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8), [reference]),
+    ])])
+    device.advertising_data = bytes(AdvertisingData([
+        (AdvertisingData.FLAGS, bytes([0x05])),
+        (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, HID.to_bytes(2, "little")),
+        (AdvertisingData.APPEARANCE, looks_like.to_bytes(2, "little")),
+        (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
+    ]))
+
+    def connected(connection):
+        say(f"{kind}: connected")
+        connection.on("disconnection", lambda reason: say(f"{kind}: disconnected {reason}"))
+        connection.on("pairing", lambda keys: say(f"{kind}: paired, authenticated {connection.authenticated}"))
+        connection.on("pairing_failure", lambda reason: say(f"{kind}: pairing failed {reason}"))
+        connection.on("connection_encryption_change", lambda: say(f"{kind}: encrypted {bool(connection.encryption)}"))
+
+    device.on("connection", connected)
+    await device.power_on()
+    await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
+    return device
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=12500)
+    parser.add_argument("--kinds", default="keyboard")
+    parser.add_argument("--passkey")
+    parser.add_argument("--keys")
+    parser.add_argument("--private", action="store_true")
+    args = parser.parse_args()
+    if args.keys:
+        os.makedirs(args.keys, exist_ok=True)
+
+    link = LocalLink()
+    # Kept here, or Python would drop them.
+    devices = [await start_device(link, i, kind, args) for i, kind in enumerate(args.kinds.split(","))]
+
+    # A program that connects again finds the same chip.
+    async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
+        Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        say(f"ready, {len(devices)} devices")
+        await asyncio.get_running_loop().create_future()
+
+
+asyncio.run(main())
