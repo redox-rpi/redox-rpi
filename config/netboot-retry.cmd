@@ -60,7 +60,7 @@ while true; do
             echo "  (If it is on: it may no longer have version ${redox_version}.)"
         fi
     else
-        echo "  The server's files for Redox did not load."
+        echo "  The files for Redox on the server did not load."
     fi
     echo
     if load ${redox_card} ${kernel_addr_r} redox-bootloader.efi; then
