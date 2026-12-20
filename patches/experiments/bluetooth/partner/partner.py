@@ -33,6 +33,7 @@ import sys
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
 
+from bumble import ll  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
@@ -75,6 +76,15 @@ class Chip(Controller):
             self.hci_revision = 0x1158
             say("firmware started")
         self.answer(command, 0)
+
+    def on_hci_reset_command(self, command):
+        """Bumble's chip goes on scanning and keeps its connections."""
+        for connection in self.le_connections.values():
+            connection.send_ll_control_pdu(ll.TerminateInd(8))
+        self.le_connections.clear()
+        self.le_scan_enable = False
+        self.pending_le_connection = None
+        return super().on_hci_reset_command(command)
 
     def answer(self, command, status):
         self.send_hci_packet(HCI_Command_Complete_Event(
@@ -159,6 +169,7 @@ async def start_device(link, index, kind, args):
         connection.on("pairing_failure", lambda reason: say(f"{kind}: pairing failed {reason}"))
         connection.on("connection_encryption_change", lambda: say(f"{kind}: encrypted {bool(connection.encryption)}"))
         if args.ask is not None:
+            connection.on("disconnection", lambda _: asked.clear())
             asyncio.get_running_loop().call_later(args.ask / 1000, ask, connection)
 
     asked = set()
@@ -179,7 +190,6 @@ async def start_device(link, index, kind, args):
             return await stored_key(handle, rand, ediv)
 
         device.get_long_term_key = device.host.long_term_key_provider = get_long_term_key
-        device.on("disconnection", lambda *_: asked.clear())
 
     device.on("connection", connected)
     await device.power_on()
@@ -204,9 +214,12 @@ async def obey(path, chip, devices):
         if word == "reset":
             chip.hci_revision = 0
         for device in devices:
-            await device.stop_advertising()
             for connection in list(device.connections.values()):
                 await connection.disconnect()
+        # A device advertises again by itself after a connection.
+        await asyncio.sleep(0.1)
+        for device in devices:
+            await device.stop_advertising()
         if word == "sleep":
             await asyncio.sleep(float(rest[0]))
         for device in devices:

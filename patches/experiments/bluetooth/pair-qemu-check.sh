@@ -37,7 +37,7 @@ partner=$!
 person=$!
 # What happens to the devices: they sleep after C1, the chip is reset after C3.
 (
-    for step in "C1 sleep 6" "C3 reset"; do
+    for step in "C1 sleep 20" "C3 reset"; do
         until tr -d '\r' 2> /dev/null < "$qemu_log" | grep -q "^${step%% *}\$"; do sleep 0.1; done
         echo "${step#* }" > "$work/do.new" && mv "$work/do.new" "$work/do"
     done
@@ -73,7 +73,7 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo B8; chmod 644 $file/devices; bt list; echo 2 | bt pair; chmod 600 $file/devices; bt list" \
     --run "echo B9; cat /scheme/bt/status" \
     --run "echo C1" \
-    --run "sleep 3; bt list; sleep 17; echo C2; bt list" \
+    --run "sleep 6; bt list; sleep 30; echo C2; bt list" \
     --run "echo C3" \
     --run "sleep 30; echo C4; bt list; cat /scheme/bt/status; echo C5" > /dev/null 2>&1
 status=$?

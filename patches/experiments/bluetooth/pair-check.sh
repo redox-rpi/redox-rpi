@@ -130,8 +130,9 @@ watch asks "sleep 3" "--ask 50"
 count "a device that asks for the encryption first is connected" "$out" "^device 1 connected$" 2
 count "without a failed try" "$out" "not connected" 0
 watch asks_late "sleep 3" "--ask 700"
-count "one that asks while ours has started fails at first (TrouBLE issue 689)" "$out" "^device 1 not connected: the stored key" 2
-count "one that asks while ours has started is connected at the second try" "$out" "^device 1 connected$" 2
+count "one that asks while ours has started fails at first (TrouBLE issue 689)" "$out" "^device 1 not connected: the stored key" 1
+count "is connected at the second try, and at the first one after it slept" "$out" "^device 1 connected$" 2
+count "it asked both times" "$it" "asks for encryption" 3
 watch chip_reset "reset" ""
 count "the session ends when the chip is reset" "$out" "^error the chip was reset" 1
 exit $failed

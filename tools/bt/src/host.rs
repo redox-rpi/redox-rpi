@@ -141,7 +141,9 @@ impl Bell {
     fn heard(&self) {
         if self.rung.load(Ordering::Acquire) {
             let _ = (&self.ear).read(&mut [0]);
-            self.rung.store(false, Ordering::Release);
+            // Not a plain store: this must see what was written before a
+            // ring that came since the read and found the bell still rung.
+            self.rung.swap(false, Ordering::AcqRel);
         }
     }
 }

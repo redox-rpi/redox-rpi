@@ -7,7 +7,7 @@
 //! or keys; a device is named by its number in the list.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::future::{poll_fn, Future};
 use std::io;
@@ -57,7 +57,7 @@ const ROUND: Duration = Duration::from_secs(10);
 const ENCRYPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Many devices ask for the encryption themselves. If that comes while ours
 /// has started, TrouBLE gives up the connection (its issue 689). So they go
-/// first for this time, and for the longer one at every second try.
+/// first for this time, or for the longer one if that failed.
 const THEIR_TURN: [Duration; 2] = [Duration::from_millis(300), Duration::from_secs(2)];
 /// The longest pause after failures in a row.
 const MAX_PAUSE: u64 = 60;
@@ -89,6 +89,8 @@ struct Session<'a, 'r> {
     devices: RefCell<Vec<Device>>,
     links: RefCell<Vec<(Id, Connection<'a, Pool>)>>,
     failed: RefCell<BTreeMap<Id, Failed>>,
+    /// The devices that need the longer one of [`THEIR_TURN`].
+    slow: RefCell<BTreeSet<Id>>,
     next: RefCell<Option<Request>>,
 }
 
@@ -108,6 +110,7 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         devices: RefCell::new(devices),
         links: RefCell::default(),
         failed: RefCell::default(),
+        slow: RefCell::default(),
         next: RefCell::default(),
     };
     session.tidy();
@@ -248,11 +251,13 @@ impl<'a, 'r> Session<'a, 'r> {
 
     async fn connect(&self, device: &Device, address: Address) {
         let tries = self.failed.borrow().get(&id(device)).map_or(0, |f| f.times);
+        // The other one at every second try.
+        let slow = self.slow.borrow().contains(&id(device)) != (tries % 2 == 1);
         let attempt = async {
             let conn = pair::connect(self.stack, address).await?;
             // A device that lost its key must not get a new one here.
             conn.set_bondable(false).map_err(|err| format!("cannot be encrypted: {err:?}"))?;
-            pair::encrypt(&conn, THEIR_TURN[tries as usize % 2], ENCRYPT_TIMEOUT).await?;
+            pair::encrypt(&conn, THEIR_TURN[usize::from(slow)], ENCRYPT_TIMEOUT).await?;
             Ok::<_, String>(conn)
         };
         // A request goes first; the device is found again after it.
@@ -263,6 +268,11 @@ impl<'a, 'r> Session<'a, 'r> {
         match result {
             Ok(conn) => {
                 self.failed.borrow_mut().remove(&id(device));
+                if slow {
+                    self.slow.borrow_mut().insert(id(device));
+                } else {
+                    self.slow.borrow_mut().remove(&id(device));
+                }
                 self.link(device, conn);
             }
             Err(err) => {
