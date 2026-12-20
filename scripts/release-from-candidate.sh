@@ -91,6 +91,10 @@ scripts/make-sdcard.sh --direct "$image" --card-root --family redox-rpi --out "$
 cmp "$manifest" "$card.manifest.toml"
 
 echo "== compare with the card of $rc"
+# Same partitions (number, start, size): the card was made with the same options.
+layout() { partx -g -o NR,START,SECTORS "$1"; }
+diff <(layout "$oldcard") <(layout "$card") || die "the partitions differ from the candidate's card"
+echo "partitions: same"
 part() { # <card> <number> <file>
     local s c
     read -r s c < <(partx -g -o START,SECTORS -n "$2" "$1")
