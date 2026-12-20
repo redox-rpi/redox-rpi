@@ -33,10 +33,10 @@ the Pi.
 ## 1. Download the image
 
 Open the [releases page](https://github.com/redox-rpi/redox-rpi/releases)
-and download from the newest release (now v0.9.0):
+and download from the newest release (now v0.10.0):
 
-- `redox-rpi-v0.9.0-pi3bplus.img.xz`, the SD card image (about 70 MB,
-  500 MB unpacked), and
+- `redox-rpi-v0.10.0-pi3bplus.img.xz`, the SD card image (about 31 MB,
+  388 MB unpacked), and
 - `SHA256SUMS`, to check the download.
 
 The same card works in the Pi 3B+ and the Zero 2 W. On the project's test
@@ -51,7 +51,7 @@ sha256sum -c --ignore-missing SHA256SUMS      # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS  # macOS
 ```
 
-It should print `redox-rpi-v0.9.0-pi3bplus.img.xz: OK`.
+It should print `redox-rpi-v0.10.0-pi3bplus.img.xz: OK`.
 
 ## 2. Write it to the SD card
 
@@ -64,7 +64,7 @@ Raspberry Pi OS and do nothing here. balenaEtcher works the same way.
 card. Writing to the wrong device erases that disk:
 
 ```sh
-xz -dc redox-rpi-v0.9.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
+xz -dc redox-rpi-v0.10.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
 ```
 
 On macOS the card is `/dev/rdiskN` (see `diskutil list`; unmount it first
@@ -117,11 +117,11 @@ From power-on to the login prompt takes about half a minute.
 On the HDMI screen, `Super` + `F1` (the Windows key) shows the boot
 messages and `Super` + `F2` goes back to the login.
 
-**The system runs from memory.** The card is read once at power-on.
-Changes to the system (a new password, files in `/home`, installed
-packages) are gone after a reboot. Files you want to keep go to the
-card's data partition, `/scheme/data`. On the Zero 2 W (512 MB) the system
-takes 256 MiB, so less memory is left for programs.
+**The system runs from the card.** Changes to it (a new password, files in
+`/home`, installed packages) are kept after a reboot. Only `/tmp` is
+emptied at every start. The system partition has about 128 MB free; large
+files go to the card's data partition, `/scheme/data`, which has the rest
+of the card.
 
 ## 5. Log in
 
@@ -194,8 +194,8 @@ the Pi has no switch of its own and stays powered. To cut the power,
 unplug it (or switch the plug off); this is safe once the screen has gone
 dark. To start it again, plug it back in.
 
-The system itself runs from memory, so only files being written to
-`/scheme/data` can be damaged if you pull the power without `poweroff`.
+If you pull the power without `poweroff`, files that are being written at
+that moment can be lost or damaged.
 
 ## Logging in over the network
 
@@ -210,7 +210,7 @@ network. Setting that up needs your own build machine:
 | What you see | What to do |
 |---|---|
 | Nothing at all on the screen | Check the card was written completely; try the serial console, which shows the earliest messages. Colour square and nothing else: the card has no boot files, write it again. |
-| A setting or file is gone after a reboot | Expected: the system runs from memory. Keep files in `/scheme/data`. |
+| A file is gone after a reboot | `/tmp` is emptied at every start; keep files in `/home` or `/scheme/data`. |
 | No sound | Sound goes only to HDMI, so the screen needs speakers; the jack is silent ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)). |
 | The keyboard does nothing | Plug it in before power-on, then power off and on again. Or log in on the serial console. |
 | The serial console shows nothing or garbage | Swap TX and RX; check 115200 baud and that GND is connected. |
@@ -241,9 +241,9 @@ or macOS, with `qemu-system-aarch64` and `mtools` installed:
 
 ```sh
 git clone https://github.com/redox-rpi/redox-rpi.git && cd redox-rpi
-xz -dk ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img.xz
-mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
-scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.9.0-pi3bplus.img
+xz -dk ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img.xz
+mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
+scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img
 ```
 
 The `mcopy` line takes the kernel, the system and the kernel command line

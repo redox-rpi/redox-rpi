@@ -127,7 +127,7 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   repository (patch `patches/pkgutils/0001`):
 
   ```
-  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0
   ```
 
   `pkg` then fetches `<url>/<file>` and the key from the same place, and
@@ -185,25 +185,25 @@ out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
 RedoxFS compresses the files, so they take less than these sizes. Free on
-the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU
-after the install and a reboot:
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU:
 
-| Installed with `rpi-desktop` | Free |
-|---|---|
-| `sopwith` | 110 MB |
-| `ri-li` | 70 MB |
-| `tuxtype` | 58 MB |
+| Installed with `rpi-desktop` | Right after the install | After a reboot |
+|---|---|---|
+| `sopwith` | 93 MB | 110 MB |
+| `ri-li` | 15 MB | 70 MB |
+| `tuxtype` | 3 MB | 58 MB |
 
-`pkg` deletes each download once it is unpacked
-([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)). An update
-needs space for the new files next to the old ones; one that does not fit
-stops with "No space left on device" and leaves the installed packages as
-they were. The root partition is to grow with the card from v0.11.0
+`pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
+reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
+Do one of the two before the next game: after Tux Typing nothing else fits
+otherwise. With the desktop, Sopwith and Ri-li together about 8 MB are free
+right after the install and 66 MB without the downloads.
+
+`pkg update` also writes all new files next to the old ones. An update that
+needs more space than is free stops with "No space left on device" and
+leaves the installed packages as they were. The root partition is to grow
+with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
-
-On a v0.10.0 card the downloads stay in `/tmp/pkg_download` until a reboot:
-with the desktop, Sopwith and Ri-li about 8 MB are free right after the
-install, and 66 MB after `rm -rf /tmp/pkg_download`.
 
 ## Things to check for a port
 

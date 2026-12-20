@@ -1,0 +1,34 @@
+From 7bda8cfd39ecc3e639bb5b3843efdd048201104c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 17:02:03 +0000
+Subject: [PATCH] getty: tell programs whether they run on the screen or a
+ serial line (redox-rpi #1267)
+
+CONSOLE is "display" on a virtual terminal and "serial" otherwise.
+wifi-set shows the network name only on the screen, because what is typed
+on a serial line often ends up in a log.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ getty/src/main.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/getty/src/main.rs b/getty/src/main.rs
+index 513e058..5bd25d9 100644
+--- a/getty/src/main.rs
++++ b/getty/src/main.rs
+@@ -359,6 +359,11 @@ pub fn main() {
+         vt
+     };
+ 
++    // For login and everything it starts: on the screen or on a serial line.
++    let console = if vt_path.starts_with("/scheme/fbcon.") { "display" } else { "serial" };
++    // SAFETY: getty has only this thread here.
++    unsafe { std::env::set_var("CONSOLE", console) };
++
+     let mut tty = match File::options()
+         .read(true)
+         .write(true)
+-- 
+2.53.0
+
