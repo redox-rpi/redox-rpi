@@ -3,6 +3,7 @@
 [[files]]
 path = "/etc/motd"
 data = """
-Desktop and games: `pkg install rpi-desktop rpi-games`, then type `desktop`.
+Desktop: `pkg install rpi-desktop`, then type `desktop`.
+Games for it: `pkg install sopwith` (7 MB) or `pkg install ri-li` (140 MB).
 
 """

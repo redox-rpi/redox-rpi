@@ -73,9 +73,13 @@ From v0.10.0 the desktop and the games are not on the card; they come
 with `pkg`:
 
 ```
-pkg install rpi-desktop rpi-games
+pkg install rpi-desktop
 desktop
 ```
+
+Each game is a package of its own, with its entry in the launcher:
+`pkg install sopwith` (7 MB with SDL2) or `pkg install ri-li` (140 MB with
+its libraries); `rpi-games` installs both.
 
 ## Repository layout
 
