@@ -163,12 +163,34 @@ rm /etc/pkg.d/30_home
 
 ## Your own image
 
-Build the release's image with your experiment added. A build finds the
-v0.10.0 packages on GitHub (`pkg install rpi-desktop`) only with all three
-of these options: `--release v0.10.0 --experiment pkg-hold --experiment
-pkg-repo`. Without them the image's `pkg` does not know our GitHub
-repository. More on images and packages: [packages.md](packages.md).
+Build it as in
+[An image you built yourself](packages.md#an-image-you-built-yourself), and
+add your experiment at the end of the experiments:
 
-On such a card a plain `pkg update` replaces every package whose checksum
-differs from the release's, also the kernel, the drivers and relibc you
-built yourself. Read the list it shows before you say yes.
+```sh
+scripts/build-image.sh --release-netboot --release v0.10.0 \
+    --experiment rpi-fb --experiment desktop-via-pkg --experiment sound \
+    --experiment wifi --experiment pkg-hold --experiment pkg-repo \
+    --experiment hello
+```
+
+Then make the card with `scripts/make-sdcard.sh`, as shown there. In QEMU
+`hello` is on this card, and `pkg install rpi-desktop` and `desktop` work.
+
+- `pkg-repo` needs `pkg-hold` before it. The build stops if it is missing.
+- `--release` also leaves out our test experiments, sends no log to a log
+  server, and keeps the US keyboard layout. For another layout give
+  `make-sdcard.sh` the option `--keymap`, for example `--keymap de`.
+- `pkg update` offers to replace your own kernel, drivers and relibc with
+  the released ones. The section linked above says how to keep yours.
+
+### What the errors of `pkg install rpi-desktop` mean
+
+| Message | Reason |
+|---|---|
+| `Package ... not found` | no repository in `/etc/pkg.d` has the package; on a plain build only Redox's own is there. Or the address of our release is there without `flat` |
+| `http: invalid uri character` | the line starts with `flat`, but `pkg` is the upstream one, without our patch |
+| `Failed parsing package: TOML parse error` | the server answered with a web page. The address of the release page (`.../releases/tag/v0.10.0`) does this; the packages are at `.../releases/download/v0.10.0` |
+
+On a plain build no line in `/etc/pkg.d` helps. Build the image with the
+command above.
