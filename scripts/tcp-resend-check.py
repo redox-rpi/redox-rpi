@@ -5,8 +5,11 @@ Plays 10.0.3.2 with a TCP server on port 5000 over QEMU's socket netdev,
 like tcp-reset-check.py, whose frame code it uses. After the connection is
 open it checks two things that need a running TCP clock in the guest:
 
-- it sends 4 bytes, and the guest must acknowledge them within 1 s although
-  it has nothing to send itself (the delayed ACK);
+- it sends 4 bytes twenty times, and the guest must acknowledge them
+  although it has nothing to send itself (the delayed ACK, 10 ms): 15 of
+  them within 100 ms. Messages 370 ms apart meet every phase of netstack's
+  regular wake-up each 500 ms, so a netstack that only acknowledges then
+  fails;
 - it ignores the first two copies of the first data segment of the guest, as
   if they got lost. The guest must send the segment a third time, within
   --patience seconds after the first copy (smoltcp: 1 s and 3 s after it).
@@ -33,19 +36,38 @@ spec.loader.exec_module(base)
 
 LOST_COPIES = 2
 HELLO = b"hey\n"
+HELLOS = 20
+HELLO_EVERY = 0.37
+ACK_LIMIT = 0.1
+IN_TIME = 15
 
 
 class Peer(base.Peer):
     def __init__(self, sock, group):
         super().__init__(sock, group, 0)
-        self.hello_at = self.ack_after = None
+        self.hello_at = None
+        self.hellos = 0
+        self.ack_after = []
+        self.acked = 0
         self.copies = []
         self.done = False
 
     def burst(self):
-        """The connection is open: send the bytes that need a delayed ACK."""
-        self.send_tcp(base.PSH | base.ACK, base.ISS + 1, HELLO)
+        """The connection is open."""
+        self.hello()
+
+    def next_seq(self):
+        return base.ISS + 1 + self.hellos * len(HELLO)
+
+    def hello(self):
+        """Sends bytes that need a delayed ACK."""
+        self.send_tcp(base.PSH | base.ACK, self.next_seq(), HELLO)
+        self.hellos += 1
         self.hello_at = time.time()
+
+    def idle(self):
+        if 0 < self.hellos < HELLOS and not self.copies and time.time() - self.hello_at > HELLO_EVERY:
+            self.hello()
 
     def tcp(self, frame):
         seg = frame[14 + (frame[14] & 0x0F) * 4:14 + struct.unpack("!H", frame[16:18])[0]]
@@ -55,16 +77,17 @@ class Peer(base.Peer):
         if dport != base.PORT or sport != self.guest_port:
             return None
         now = time.time()
-        if self.ack_after is None and ack == base.ISS + 1 + len(HELLO):
-            self.ack_after = now - self.hello_at
-            base.log(f"guest acknowledged {len(HELLO)} bytes after {self.ack_after * 1000:.0f} ms")
+        if self.acked < self.hellos and ack == self.next_seq():
+            self.acked = self.hellos
+            self.ack_after.append(now - self.hello_at)
+            base.log(f"guest acknowledged message {self.hellos} after {self.ack_after[-1] * 1000:.0f} ms")
         data = seg[(off >> 4) * 4:]
         if data and seq == self.rcv_nxt:
             self.copies.append(now)
             base.log(f"data segment, copy {len(self.copies)}, {now - self.copies[0]:.1f} s after the first")
             if len(self.copies) > LOST_COPIES:
                 self.rcv_nxt += len(data)
-                self.send_tcp(base.RST | base.ACK, base.ISS + 1 + len(HELLO))
+                self.send_tcp(base.RST | base.ACK, self.next_seq())
                 self.done = True
         return None
 
@@ -85,12 +108,13 @@ def main():
                  socket.inet_aton(mgroup) + socket.inet_aton("0.0.0.0"))
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 0)
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
-    s.settimeout(0.2)
+    s.settimeout(0.02)
 
     peer = Peer(s, group)
     base.log(f"10.0.3.2:{base.PORT} waits for a connection on {args.socket}")
     end = time.time() + args.seconds
     while time.time() < end and not peer.done:
+        peer.idle()
         if peer.copies and time.time() - peer.copies[0] > args.patience:
             break
         try:
@@ -109,14 +133,14 @@ def main():
         wrong.append("no data from the guest")
     elif not peer.done:
         wrong.append(f"a lost segment came {len(peer.copies)} time(s) in {args.patience} s, not {LOST_COPIES + 1}")
-    if peer.hello_at and (peer.ack_after is None or peer.ack_after > 1):
-        took = "never" if peer.ack_after is None else f"only after {peer.ack_after:.1f} s"
-        wrong.append(f"the guest acknowledged received data {took}")
+    in_time = sum(t <= ACK_LIMIT for t in peer.ack_after)
+    if peer.hellos and in_time < IN_TIME:
+        wrong.append(f"only {in_time} of {peer.hellos} messages acknowledged within {ACK_LIMIT * 1000:.0f} ms")
     if wrong:
         print("result: " + "; ".join(wrong))
         sys.exit(1)
     print(f"result: pass, copy {len(peer.copies)} came {peer.copies[-1] - peer.copies[0]:.1f} s after the first, "
-          f"delayed ACK after {peer.ack_after * 1000:.0f} ms")
+          f"{in_time} of {peer.hellos} messages acknowledged within {ACK_LIMIT * 1000:.0f} ms")
 
 
 if __name__ == "__main__":
