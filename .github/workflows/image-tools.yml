@@ -5,7 +5,9 @@ name: image tools
 #   mount-image   scripts/test-mount-image.sh: mount a RedoxFS partition of a
 #                 card image, write, unmount, mount again, read (#1178). With
 #                 the redoxfs from config/upstream.lock and patches/redoxfs/,
-#                 as the fstools of an image build.
+#                 as the fstools of an image build. The same redoxfs then runs
+#                 scripts/test-redoxfs-overwrite.py: no file shows content it
+#                 had before (#1275).
 
 on:
   push:
@@ -13,6 +15,7 @@ on:
     paths:
       - "scripts/mount-image.sh"
       - "scripts/test-mount-image.sh"
+      - "scripts/test-redoxfs-overwrite.py"
       - "Makefile"
       - "patches/redoxfs/**"
       - "config/upstream.lock"
@@ -21,6 +24,7 @@ on:
     paths:
       - "scripts/mount-image.sh"
       - "scripts/test-mount-image.sh"
+      - "scripts/test-redoxfs-overwrite.py"
       - "Makefile"
       - "patches/redoxfs/**"
       - "config/upstream.lock"
@@ -52,3 +56,6 @@ jobs:
 
       - name: Mount round trip
         run: scripts/test-mount-image.sh "$RUNNER_TEMP/work"
+
+      - name: Files never show old content
+        run: scripts/test-redoxfs-overwrite.py --work "$RUNNER_TEMP/overwrite"

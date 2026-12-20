@@ -15,6 +15,11 @@ On a 222 MiB root, installing and removing vim (2223 files, mostly
 small) lost about 12 MiB each time, and the root was full after seven
 rounds (redox-rpi issue #197).
 
+The pointer that stayed was also wrong data: a later write takes a
+record behind the file's size as empty and writes nothing when the new
+data is zeros, so the old content was back once the file had grown over
+that record again (redox-rpi issue #1275).
+
 Round the upper end up, like the lower end.
 ---
  src/transaction.rs | 2 +-

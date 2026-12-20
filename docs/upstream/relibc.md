@@ -1,9 +1,9 @@
 # relibc: pointers for upstream
 
 Notes for the user, who reports to Redox. Checked against upstream on
-2026-10-31: relibc `master` at `6b378cb`. All four are still there. One is
-a bug; the other three are missing features (the GitHub labels say the
-same).
+2026-10-31: relibc `master` at `6b378cb`, and the last one on 2026-12-19.
+All five are still there. Two are bugs; the other three are missing features
+(the GitHub labels say the same).
 
 ## The aarch64 signal return overwrites x18 (bug)
 
@@ -137,3 +137,12 @@ Our [#109](https://github.com/redox-rpi/redox-rpi/issues/109).
     succeeds with a debug line, since netstack can't switch Nagle off yet
     (its socket options carry no level).
 - **Tested:** QEMU; Pi 3B+ test 132, sshd log without the TODO lines.
+
+## A timed wait takes up to 2 seconds too long (bug)
+
+Our [#1264](https://github.com/redox-rpi/redox-rpi/issues/1264).
+
+- **Where:** `timespec::subtract` in `src/header/bits_timespec/mod.rs`, the
+  branch that borrows a second: `- delta_nsec` must be `+ delta_nsec`.
+- **Our fix:** relibc `0051`
+  ([PR #1266](https://github.com/redox-rpi/redox-rpi/pull/1266)).
