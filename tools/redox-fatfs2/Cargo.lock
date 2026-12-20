@@ -66,6 +66,7 @@ name = "redox-fatfs2"
 version = "0.1.0"
 dependencies = [
  "fatfs",
+ "libc",
  "libredox",
  "redox-scheme",
  "redox_syscall",

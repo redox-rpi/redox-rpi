@@ -49,16 +49,20 @@ While Wi-Fi is on, the driver offers a scan list (`/scheme/wifi.wlan0`,
 #942): `net-setup wifi` shows it numbered, strongest first, and takes a
 number or a typed name; an open network from the list needs no
 passphrase. With Wi-Fi off the chip has no power and there is no list:
-switch Wi-Fi on first (`net-setup wifi on`), or type the name. `net-setup` also shows the driver's state (radio on and waiting,
+enter `0` to switch Wi-Fi on and list the networks, or type the name
+(#1267). `net-setup` also shows the driver's state (radio on and waiting,
 or joined and the link).
 
 `net-setup` shows the network name, which is not secret; Enter at the
 name question keeps the current one. For that same network, Enter at the
 passphrase question keeps the passphrase too (Test 915). The passphrase
 is never shown.
-`wifi-set`, for scripts over the serial console, asks for both without
-echo (#942). It only writes the file; `net-setup apply` puts it to use
-without a reboot.
+On the Pi's own screen `wifi-set` is the same as `net-setup wifi` (#1267).
+Anywhere else, above all on the serial console, it is made for scripts: it
+asks for both without echo (#942), because a serial line is often logged,
+and only writes the file; `net-setup apply` puts it to use without a reboot.
+Programs see the difference in the variable `CONSOLE`, which getty sets to
+`display` or `serial` (base `0252`).
 
 Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
