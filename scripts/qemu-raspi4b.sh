@@ -6,7 +6,7 @@
 # network), so this checks the kernel, the interrupt controller, the timer,
 # SMP and the serial console up to the login. The root filesystem runs from
 # RAM: the script puts bootloader-live.efi in place of the image's UEFI
-# bootloader, as on the Pi 400 test card (there is no EMMC2 driver yet).
+# bootloader, as with network boot on the Pi 400.
 #
 # Needs: qemu-system-aarch64 (9.0 or newer), mtools, fdtput, and
 # scripts/build-uboot.sh run first (U-Boot and the BCM2711 devicetree).
@@ -19,6 +19,10 @@
 #   --card <file>    boot this SD card image as it is, e.g. one from
 #                    scripts/make-sdcard.sh --local <img> --live --board pi4
 #                    (U-Boot runs its boot.scr, the boot menu, the bootloader)
+#   --emmc2 <file>   also attach this image as a card on the EMMC2 controller
+#                    (the Pi 4/400 card slot). QEMU's own SD card (the image
+#                    above) sits on the Arasan controller; the experiment
+#                    pi400's bcm2835-sdhcid drives EMMC2 (#307)
 #   --test           no user input; exit 0 once every --expect pattern (default
 #                    "redox login:") appeared on the serial console, 1 on a
 #                    kernel panic or timeout. Log: images/qemu-raspi4b.log
@@ -41,6 +45,7 @@ IMAGES="$ROOT/images"
 image="$REDOX/build/aarch64/minimal/harddrive.img"
 test=no
 card=
+emmc2=
 expects=()
 run=()
 shot=
@@ -49,6 +54,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --image) image="$2"; shift 2 ;;
         --card) card="$2"; shift 2 ;;
+        --emmc2) emmc2="$2"; shift 2 ;;
         --test) test=yes; shift ;;
         --expect) expects+=("$2"); shift 2 ;;
         --run) run+=("$2"); test=yes; shift 2 ;;
@@ -94,6 +100,17 @@ if [ -n "$shot" ]; then
     qemu+=(-monitor "unix:$monitor,server,nowait")
 else
     qemu+=(-monitor none)
+fi
+
+if [ -n "$emmc2" ]; then
+    cp "$emmc2" emmc2.img
+    size=$(wc -c < emmc2.img); sd=1
+    while [ "$sd" -lt "$size" ]; do sd=$((sd * 2)); done
+    truncate -s "$sd" emmc2.img
+    # The first generic-sdhci on the system bus is EMMC2 (the second is the
+    # Arasan, which gets the card above through the GPIO's SD bus).
+    qemu+=(-drive file=emmc2.img,if=none,id=emmc2,format=raw
+        -device sd-card,drive=emmc2,bus=/generic-sdhci/sd-bus)
 fi
 
 if [ "$test" = no ]; then
