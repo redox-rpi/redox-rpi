@@ -266,6 +266,8 @@ agent's session.
    manifest file the `release` line and the image hash. The card is made
    from that copy with `make-sdcard.sh`, with the same options as the
    candidate's card. The build ID stays the same.
+   [`scripts/release-from-candidate.sh`](../scripts/release-from-candidate.sh)
+   does this, and runs the comparison and the candidate checks below.
 
    Why: not every package builds byte for byte the same (relibc does not).
    After a new build, the hashes on the card would differ from the published
