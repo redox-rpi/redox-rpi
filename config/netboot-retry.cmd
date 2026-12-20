@@ -16,12 +16,6 @@
 # card writes the new name last. Such a card also has redox-bootloader.efi. It
 # is not in EFI/BOOT, where U-Boot might start it without asking the server.
 
-# Give up after a few seconds, not after a minute: DHCP after 8, a server that
-# does not send after 3 (an address that nobody has: CONFIG_ARP_TIMEOUT).
-setenv bootpretryperiod 8000
-setenv tftptimeout 1000
-setenv tftptimeoutcountmax 3
-
 setenv redox_from_card ${devtype} ${devnum}:${distro_bootpart}
 setenv redox_version
 if load ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} redox-boot.txt; then
@@ -35,13 +29,24 @@ setenv redox_menu_delay 0
 while true; do
     # netboot.scr asks DHCP itself when there is no address.
     setenv ipaddr
+    # Two tries each: right after a restart the Pi 400 may need a moment
+    # before DHCP or a load works (#394). U-Boot waits 10 s for DHCP and
+    # about 6 s for a server that is off; it has no setting for that.
     setenv redox_step network
-    if dhcp; then
-        setenv redox_step server
+    for try in 1 2; do
+        if test "${redox_step}" = network; then
+            if dhcp; then setenv redox_step server; else sleep 2; fi
+        fi
+    done
+    if test "${redox_step}" = server; then
         setenv serverip ${redox_server}
         # Only over TFTP: it is small, and HTTP would double the wait.
-        if tftpboot ${scriptaddr} ${redox_dir}netboot.scr; then
-            setenv redox_step image
+        for try in 1 2; do
+            if test "${redox_step}" = server; then
+                if tftpboot ${scriptaddr} ${redox_dir}netboot.scr; then setenv redox_step image; else sleep 2; fi
+            fi
+        done
+        if test "${redox_step}" = image; then
             # Comes back only when the image or the bootloader did not load.
             setenv redox_menu_done
             source ${scriptaddr}

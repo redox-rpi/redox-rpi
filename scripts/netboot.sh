@@ -21,8 +21,8 @@
 #                     (QEMU user networking: 10.0.2.2)
 #   --board           rpi (default, Pi 3 and 3B+), zero2w (Pi Zero 2 W, 512 MB
 #                     RAM, image at most 128 MiB), pi4 (Pi 400 test version,
-#                     #299: the RAM addresses of rpi, config-pi4.txt caps the
-#                     RAM at 1 GB; default directory pi400) or qemu; selects
+#                     #299: the RAM addresses of rpi; default directory
+#                     pi400) or qemu; selects
 #                     the RAM addresses
 #   --dir <name>      directory below the TFTP root, so boards with different
 #                     images share one server (default: redox, for zero2w
