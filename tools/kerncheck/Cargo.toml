@@ -1,0 +1,10 @@
+[package]
+name = "kerncheck"
+description = "Calls that panicked the kernel; each must now fail with an error (#673)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+redox_syscall = "0.9.5"

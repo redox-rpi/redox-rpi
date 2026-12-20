@@ -1,0 +1,21 @@
+# Experiment: kerncheck, calls that once panicked the kernel
+
+Adds [`tools/kerncheck`](../../../tools/kerncheck) to the image (#673). Each
+mode makes one system call that panicked the kernel; a fixed kernel returns
+an error instead. The `kerncheck` check of `scripts/regression-set.py` runs
+every mode, so a fixed panic cannot come back unseen.
+
+```bash
+scripts/build-image.sh --experiment kerncheck
+```
+
+On the target:
+
+```text
+kerncheck sendfd-empty; echo $?   # #1052: sendfd with no fds, 0 (EINVAL) expected
+```
+
+Exit code 0 means the call failed with the expected error, 1 another result,
+2 a setup failure. A kernel panic is the bug. This is a test tool only,
+never for release images; config/test-experiments.conf gives it to every
+test image.
