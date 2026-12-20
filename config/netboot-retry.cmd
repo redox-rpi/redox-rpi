@@ -22,7 +22,7 @@ setenv bootpretryperiod 8000
 setenv tftptimeout 1000
 setenv tftptimeoutcountmax 3
 
-setenv redox_card ${devtype} ${devnum}:${distro_bootpart}
+setenv redox_from_card ${devtype} ${devnum}:${distro_bootpart}
 setenv redox_version
 if load ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} redox-boot.txt; then
     env import -t ${scriptaddr} ${filesize} redox_version
@@ -63,7 +63,7 @@ while true; do
         echo "  The files for Redox on the server did not load."
     fi
     echo
-    if load ${redox_card} ${kernel_addr_r} redox-bootloader.efi; then
+    if load ${redox_from_card} ${kernel_addr_r} redox-bootloader.efi; then
         echo "  Starting Redox from the SD card."
         echo
         sleep 3
