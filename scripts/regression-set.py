@@ -59,6 +59,12 @@ Checks, in this order:
                 sleeper's memory; compiled with tcc; skip without the
                 experiment tcc). A lost SIGKILL (#1201) is sent again and
                 reported
+  old-call      #1193: waitpid as a raw call without CallFlags::READ and
+                WRITE, as a program linked to an older libc makes it, gets
+                the child's status; with WRITE only it gets none, and with
+                a payload of two pages EINVAL; procmgr lives (it once died
+                on the first; compiled with tcc; skip without the
+                experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -457,6 +463,37 @@ KILL_HEAP_C = (
     f"for(int r=0;r<{KILL_HEAP_ROUNDS};r++)printf(\"%ld,\",u[r]);printf(\"end\\n\");return 0;}}"
 )
 KILL_HEAP_RE = re.compile(r"KILL-HEAP waits=(\d+) lost=(\d+) stuck=(\d+) used=((?:-?\d+,)+)end")
+
+
+# Raw calls to procmgr, as a program linked to an older libc makes them:
+# waitpid with neither CallFlags::READ nor WRITE (gets its status), with a
+# payload in read-only memory, with WRITE only (no status), and with a payload
+# of two pages (EINVAL, -22). Then a normal waitpid: procmgr still lives.
+# 0xd4000001 is "svc 0", which tcc's assembler does not know.
+OLD_CALL_C = (
+    "int fork(void);int usleep(unsigned);void _exit(int);int waitpid(int,int*,int);int printf(const char*,...);"
+    "unsigned long redox_cur_procfd_v0(void);long rawcall(long,const void*,long,long,const long*,long);"
+    "__asm__(\".globl rawcall;rawcall: mov x8,x5; .long 0xd4000001; ret\");"
+    "static char big[12288];static const int ro[4]={0};"
+    "int child(void){int p=fork();if(p==0)_exit(3);return p;}"
+    "long old(int p,const void*b,long n,long fl){long m[3]={0,p,0};return rawcall(redox_cur_procfd_v0(),b,n,fl|3,m,0x2300CA11);}"
+    "int main(void){int st=0x55,p=child();long r=old(p,&st,4,0);printf(\"OLD-CALL plain ok=%d status=%x\\n\",r==p,st);"
+    "p=child();r=old(p,ro,4,0);printf(\"OLD-CALL rodata ok=%d\\n\",r==p);"
+    "st=0x55;p=child();r=old(p,&st,4,512);printf(\"OLD-CALL write ok=%d status=%x\\n\",r==p,st);"
+    "p=child();r=old(p,(char*)(((long)big+4095)&~4095L),8192,0);printf(\"OLD-CALL big r=%ld\\n\",r);"
+    "st=0;r=waitpid(p,&st,0);printf(\"OLD-CALL done ok=%d status=%x\\n\",r==p,st);return 0;}"
+)
+OLD_CALL_WANT = ["plain ok=1 status=300", "rodata ok=1", "write ok=1 status=55", "big r=-22", "done ok=1 status=300"]
+
+
+def check_old_call(sh, check, tcc):
+    if not tcc:
+        check("old-call", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{OLD_CALL_C}' > /tmp/regr-old-call.c; "
+                 "tcc -o /tmp/regr-old-call /tmp/regr-old-call.c && /tmp/regr-old-call", 60)
+    got = [l.strip()[len("OLD-CALL "):] for l in out if l.strip().startswith("OLD-CALL ")]
+    check("old-call", got == OLD_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
 
 def check_kill_heap(sh, check, tcc):
@@ -1151,6 +1188,7 @@ def main():
                                              and not any("FAIL" in l for l in out))),
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
+            ("old-call", lambda: check_old_call(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("kill-sleep", lambda: check_kill_sleep(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
