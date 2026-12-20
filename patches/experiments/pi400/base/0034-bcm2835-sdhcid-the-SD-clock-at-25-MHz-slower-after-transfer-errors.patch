@@ -1,0 +1,136 @@
+From af2c0e7d29daf3d221afb633851b8d215e5762b6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:34:04 +0100
+Subject: [PATCH] bcm2835-sdhcid: the SD clock at 25 MHz, slower after transfer
+ errors
+
+An SDHCI 3.0 controller divides its clock by twice the value in the divisor
+field. The driver wrote the whole divisor there, so the card ran at half the
+clock it asked for: 12.5 MHz instead of 25 MHz with the 100 MHz of the
+Pi 400, and 200 kHz instead of 400 kHz during the init (redox-rpi #307).
+
+The value is rounded up, so the card never runs faster than asked.
+
+When a transfer fails twice, the clock is halved for the third attempt and
+stays there, down to 6 MHz. Not when the card refuses the transfer with an
+error in its status: a slower clock does not help then.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 46 ++++++++++++++++----
+ 1 file changed, 37 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index 7adb57ce..b9a816e1 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -205,6 +205,8 @@ const CAPS_OFFSET: usize = 0x40;
+ /// Attempts for a block transfer, with a reset of the command and data
+ /// lines in between.
+ const TRANSFER_ATTEMPTS: usize = 3;
++/// The SD clock is not lowered below this after transfer errors.
++const SLOWEST_DATA_CLOCK: u32 = 6_000_000;
+ 
+ #[repr(C, packed)]
+ pub struct SdHostCtrlRegs {
+@@ -282,6 +284,9 @@ pub struct SdHostCtrl {
+     /// No line for each failed command: during init, whose caller prints one
+     /// line for all of them.
+     quiet: bool,
++    /// The last error came from the card's status: the card refuses, the
++    /// wires are fine.
++    refused: bool,
+ }
+ 
+ impl SdHostCtrl {
+@@ -299,6 +304,7 @@ impl SdHostCtrl {
+             bus_power,
+             address,
+             quiet: false,
++            refused: false,
+             regs: RwLock::new(unsafe { &mut *(address as *mut SdHostCtrlRegs) }),
+             host_spec_ver: 0,
+             cid: [0; 4],
+@@ -529,14 +535,15 @@ impl SdHostCtrl {
+         }
+         let mut d;
+         if self.host_spec_ver > HOST_SPEC_V2 {
+-            d = c;
++            // SDHCI 3.0 divides by twice this value. Round up: the card must
++            // not run faster than `freq`.
++            d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
+         } else {
+             d = 1 << s;
+-        }
+-
+-        if d <= 2 {
+-            d = 2;
+-            s = 0;
++            if d <= 2 {
++                d = 2;
++                s = 0;
++            }
+         }
+         self.sd_clock = if self.host_spec_ver > HOST_SPEC_V2 {
+             self.base_clock / (2 * d)
+@@ -657,10 +664,11 @@ impl SdHostCtrl {
+         self.check_card_status(status, errors)
+     }
+ 
+-    fn check_card_status(&self, status: u32, errors: u32) -> Result<()> {
++    fn check_card_status(&mut self, status: u32, errors: u32) -> Result<()> {
+         if status & errors == 0 {
+             return Ok(());
+         }
++        self.refused = true;
+         if !self.quiet {
+             println!("bcm2835-sdhcid: the card reports an error, card status 0x{status:08x}");
+         }
+@@ -855,6 +863,26 @@ impl SdHostCtrl {
+         self.quiet = false;
+     }
+ 
++    /// After failed attempt number `attempt` of a transfer. If a second one
++    /// fails, the clock may be too fast for this card or slot: halve it, and
++    /// keep it there. Not when the card itself refuses.
++    unsafe fn prepare_retry(&mut self, attempt: usize) {
++        let refused = std::mem::take(&mut self.refused);
++        self.recover();
++        self.refused = false;
++        let slower = self.sd_clock / 2;
++        if attempt < TRANSFER_ATTEMPTS - 1 || refused || slower < SLOWEST_DATA_CLOCK {
++            return;
++        }
++        match self.set_clock(slower) {
++            Ok(()) => println!(
++                "bcm2835-sdhcid: transfer errors, SD clock lowered to {} kHz",
++                self.sd_clock / 1000
++            ),
++            Err(_) => println!("bcm2835-sdhcid: the SD clock cannot be lowered"),
++        }
++    }
++
+     /// Reset the command and data lines, which a failed command or transfer
+     /// leaves busy, and clear all interrupt flags.
+     unsafe fn reset_lines(&mut self) {
+@@ -897,7 +925,7 @@ impl Disk for SdHostCtrl {
+                 Err(err) if attempt >= TRANSFER_ATTEMPTS => return Err(err),
+                 Err(_) => {
+                     println!("bcm2835-sdhcid: read of block {block} failed, retrying");
+-                    unsafe { self.recover() };
++                    unsafe { self.prepare_retry(attempt) };
+                     attempt += 1;
+                 }
+             }
+@@ -921,7 +949,7 @@ impl Disk for SdHostCtrl {
+                 Err(err) if attempt >= TRANSFER_ATTEMPTS => return Err(err),
+                 Err(_) => {
+                     println!("bcm2835-sdhcid: write of block {block} failed, retrying");
+-                    unsafe { self.recover() };
++                    unsafe { self.prepare_retry(attempt) };
+                     attempt += 1;
+                 }
+             }
+-- 
+2.54.0 (Apple Git-157)
+
