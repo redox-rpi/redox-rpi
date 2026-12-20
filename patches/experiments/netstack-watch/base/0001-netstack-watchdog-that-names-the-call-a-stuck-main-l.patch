@@ -24,23 +24,23 @@ received frames, so a watchdog that does not run shows too.
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 6f327817..cff42854 100644
+index 10851fe3..36658a99 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -284,7 +284,11 @@ impl EthernetLink {
+@@ -291,7 +291,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
--        if self.network_file.write_all(&self.output_buffer).is_err() {
+-        if let Err(err) = self.network_file.write_all(&self.output_buffer) {
 +        let written = {
 +            let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceWrite);
 +            self.network_file.write_all(&self.output_buffer)
 +        };
-+        if written.is_err() {
-             error!(
-                 "Dropped outboud packet on {} (failed to write to network file)",
-                 self.name
-@@ -783,7 +787,11 @@ impl LinkDevice for EthernetLink {
++        if let Err(err) = written {
+             if let Some(more) = self.write_failed.note(Instant::now()) {
+                 error!("Dropped outbound packet on {} (write to the driver: {err}){more}", self.name)
+             }
+@@ -788,7 +792,11 @@ impl LinkDevice for EthernetLink {
  
          let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
@@ -53,7 +53,7 @@ index 6f327817..cff42854 100644
                  // End of file: the driver closed its scheme.
                  Ok(0) => {
                      warn!("link {}: the network device ended; dropping it", self.name);
-@@ -806,6 +814,7 @@ impl LinkDevice for EthernetLink {
+@@ -811,6 +819,7 @@ impl LinkDevice for EthernetLink {
                      return None;
                  }
              };
@@ -62,10 +62,10 @@ index 6f327817..cff42854 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 6f04f9a4..9f2c2e8a 100644
+index 2d7b629f..a6a1fcb3 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
-@@ -17,6 +17,7 @@ mod logger;
+@@ -18,6 +18,7 @@ mod logger;
  mod port_set;
  mod router;
  mod scheme;
@@ -73,7 +73,7 @@ index 6f04f9a4..9f2c2e8a 100644
  
  /// How often netstack looks for adapters that came up after it started,
  /// or went away.
-@@ -141,6 +142,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -142,6 +143,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // and with parallel init dhcpd may start right after this (test 69).
      daemon.ready();
  
@@ -86,7 +86,7 @@ index 6f04f9a4..9f2c2e8a 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -176,7 +183,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -177,7 +184,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          .into_iter()
          .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
      {
@@ -108,7 +108,7 @@ index 6f04f9a4..9f2c2e8a 100644
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
                  for name in smolnetd.gone_devices() {
-@@ -223,6 +243,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -224,6 +244,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));
