@@ -5,6 +5,19 @@
 # cable or the server is back. Ctrl-C ends it at the U-Boot prompt.
 #
 # scripts/netboot.sh sets redox_server, redox_dir and redox_http before it.
+#
+# A card with the root filesystem on it (make-sdcard.sh --boot-version) has
+# the file redox-boot.txt next to this script, with one line:
+#   redox_version=<name>
+# Then everything comes from <redox_dir><name>/, so the kernel from the server
+# is always the one that belongs to the system on this card. An update of the
+# card writes the new name last.
+
+setenv redox_version
+if load ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} redox-boot.txt; then
+    env import -t ${scriptaddr} ${filesize} redox_version
+fi
+if test -n "${redox_version}"; then setenv redox_dir ${redox_dir}${redox_version}/; fi
 
 usb start
 setenv autoload no
@@ -39,6 +52,9 @@ while true; do
     else
         echo "  Redox cannot start: the server does not answer."
         echo "  Please check that the server is switched on."
+        if test -n "${redox_version}"; then
+            echo "  (If it is on: it may no longer have version ${redox_version}.)"
+        fi
     fi
     echo
     echo "  Trying again every 10 seconds. You can leave the Raspberry Pi switched on."

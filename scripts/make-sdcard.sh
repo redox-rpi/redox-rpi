@@ -44,7 +44,7 @@
 #   scripts/make-sdcard.sh --direct <harddrive.img> [--out <file>] [--data-size <MiB>]
 #                          [--card-root]
 #   all three also take [--family <name>]
-#   --local also takes [--live] and [--board pi4]
+#   --local also takes [--live], [--board pi4] and [--boot-version <name>]
 #
 #   --keymap <name>    keyboard layout at boot, written as KEYMAP=<name> into
 #                      cmdline.txt (#36): de for German. Default: none,
@@ -71,6 +71,14 @@
 #                      as BOOTAA64.EFI, which copies the root filesystem into
 #                      RAM, as network boot does; for boards without an SD
 #                      card driver in Redox (Pi 400, #299)
+#   --boot-version <name>
+#                      with --local: kernel and initfs come from the server,
+#                      everything else is on the card (#1320). boot.scr is
+#                      the one of --dir (netboot.sh --retry), which loads
+#                      <dir>/<name>/; the name is in redox-boot.txt on
+#                      partition 1. No Redox bootloader on the card. The root
+#                      is the last partition, so growfs grows it to the end
+#                      of the card
 #   --board pi4        a card for the Pi 4 family (Pi 400, Pi 4B, CM4): the
 #                      BCM2711 firmware files and config/config-pi4.txt
 #                      instead of the Pi 3 ones (test version, #299)
@@ -115,6 +123,7 @@ image=
 direct=
 family=
 live=
+boot_version=
 card_root=
 board=pi3
 keymap=
@@ -131,6 +140,7 @@ while [ $# -gt 0 ]; do
         --direct) direct="$2"; shift 2 ;;
         --family) family="$2"; shift 2 ;;
         --live) live=yes; shift ;;
+        --boot-version) boot_version="$2"; shift 2 ;;
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
@@ -152,6 +162,10 @@ case "$board" in
         FIRMWARE_FILES=("${PI4_FIRMWARE_FILES[@]}") ;;
     *) echo "unknown board: $board" >&2; exit 1 ;;
 esac
+if [ -n "$boot_version" ]; then
+    [ -n "$image" ] && [ -z "$live" ] || { echo "--boot-version needs --local, without --live" >&2; exit 1; }
+    [[ "$boot_version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "--boot-version: letters, digits and . _ + - only" >&2; exit 1; }
+fi
 if [ -n "$live" ]; then
     [ -n "$image" ] || { echo "--live needs --local" >&2; exit 1; }
     live_efi="$(find "$ROOT/upstream/redox/recipes/core/bootloader/target" -path '*stage/usr/lib/boot/bootloader-live.efi' | head -1)"
@@ -242,6 +256,7 @@ elif [ -n "$image" ]; then
     data_mib=$(((root_sectors + 2047) / 2048))
     [ "$out" != "$ROOT/build/sdcard-netboot.img" ] || out="$ROOT/build/sdcard-redox.img"
     bootscr="$tftp/$dir/boot-local.scr"
+    [ -z "$boot_version" ] || bootscr="$tftp/$dir/boot.scr"
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
 else
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
@@ -317,12 +332,18 @@ if [ -n "$direct" ]; then
     mcopy -i "$fat" "$fw/initramfs" ::initramfs
 elif [ -n "$image" ]; then
     mcopy -i "$fat" "$uboot" ::u-boot.bin
-    efi="$out.efi"
-    rm -rf "$efi"
-    mcopy -s -i "$image@@$((efi_start * 512))" ::EFI "$efi"
-    [ -z "$live" ] || cp "$live_efi" "$efi/BOOT/BOOTAA64.EFI"
-    mcopy -s -i "$fat" "$efi" ::EFI
-    rm -rf "$efi"
+    if [ -n "$boot_version" ]; then
+        echo "redox_version=$boot_version" > "$out.version"
+        mcopy -i "$fat" "$out.version" ::redox-boot.txt
+        rm -f "$out.version"
+    else
+        efi="$out.efi"
+        rm -rf "$efi"
+        mcopy -s -i "$image@@$((efi_start * 512))" ::EFI "$efi"
+        [ -z "$live" ] || cp "$live_efi" "$efi/BOOT/BOOTAA64.EFI"
+        mcopy -s -i "$fat" "$efi" ::EFI
+        rm -rf "$efi"
+    fi
     mcopy -i "$fat" "$bootscr" ::boot.scr
 else
     mcopy -i "$fat" "$uboot" ::u-boot.bin
