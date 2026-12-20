@@ -47,6 +47,8 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
   - `base/0033`: an error the card reports on a read or write command is an
     I/O error, and a write is done only when the card has stored it (CMD13
     until it is ready again).
+  - `base/0034`: the card runs at 25 MHz; before, at half of that. After
+    repeated transfer errors the clock is halved.
 
 With network boot the root filesystem runs from RAM
 (`bootloader-live.efi`). The second partition of a card in the slot is
