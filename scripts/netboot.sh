@@ -13,7 +13,7 @@
 #
 # Usage:
 #   scripts/netboot.sh --server <ip> [--board rpi|zero2w|qemu] [--dir <name>]
-#                      [--tftp-dir <dir>] [--image <file>]
+#                      [--tftp-dir <dir>] [--image <file>] [--card-root]
 #                      [--retry] [--keep-previous]
 #   scripts/netboot.sh --back --dir <name> [--tftp-dir <dir>]
 #
@@ -30,6 +30,10 @@
 #   --tftp-dir <dir>  TFTP root (default: build/tftp)
 #   --image <file>    disk image (default: the image from build-image.sh, for
 #                     zero2w the one from build-image.sh --zero2w)
+#   --card-root       the root filesystem is on the SD card (#1320): serve only
+#                     the kernel and the initfs of --image, in a small image
+#                     with the same RedoxFS UUID and the bootloader without
+#                     the live disk in it (scripts/boot-image.sh)
 #   --tftp-only       load everything over TFTP, not HTTP (default for zero2w:
 #                     U-Boot's r8152 driver fails to receive the HTTP transfer)
 #   --http            use HTTP, with TFTP as fallback (default for rpi, qemu)
@@ -64,6 +68,7 @@ REDOX="$ROOT/upstream/redox"
 
 server=""
 menu_delay=""
+card_root=no
 board=rpi
 tftp="$ROOT/build/tftp"
 dir=""
@@ -81,6 +86,7 @@ while [ $# -gt 0 ]; do
         --menu-delay) menu_delay="$2"; shift 2 ;;
         --tftp-only) http=0; shift ;;
         --http) http=1; shift ;;
+        --card-root) card_root=yes; shift ;;
         --tftp-blocksize) blocksize="$2"; shift 2 ;;
         --tftp-dir) tftp="$2"; shift 2 ;;
         --image) image="$2"; shift 2 ;;
@@ -138,6 +144,14 @@ fi
 bootloader="$(find "$REDOX/recipes/core/bootloader/target" -path '*stage/usr/lib/boot/bootloader-live.efi' | head -1)"
 [ -n "$bootloader" ] || { echo "bootloader-live.efi missing, run scripts/build-image.sh" >&2; exit 1; }
 
+full_image="$image"
+if [ "$card_root" = yes ]; then
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    "$ROOT/scripts/boot-image.sh" --image "$image" --out "$work/boot.img"
+    image="$work/boot.img"
+fi
+
 # U-Boot unpacks the image from gz_addr to img_addr: it must fit in between.
 if [ "$(wc -c < "$image")" -gt $((gz_addr - img_addr)) ]; then
     echo "$image is larger than $(((gz_addr - img_addr) >> 20)) MiB, the space U-Boot has for it" >&2
@@ -154,10 +168,14 @@ fi
 mkdir -p "$stage"
 rm -f "$stage/harddrive.img"
 gzip -9 -c "$image" > "$stage/harddrive.img.gz"
-cp "$bootloader" "$stage/bootloader-live.efi"
+if [ "$card_root" = yes ]; then
+    rm -f "$stage/bootloader-live.efi"
+else
+    cp "$bootloader" "$stage/bootloader-live.efi"
+fi
 
 # The build manifest goes with the image it describes (docs/versioning.md).
-manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$image" | cut -d' ' -f1)\"" \
+manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$full_image" | cut -d' ' -f1)\"" \
     "$ROOT"/build/manifests/*.toml 2>/dev/null | head -1 || true)"
 if [ -n "$manifest" ]; then
     cp "$manifest" "$stage/manifest.toml"
@@ -174,6 +192,7 @@ script="$stage/netboot.cmd"
     echo "if test -z \"\${redox_http}\"; then setenv redox_http $http_url; fi"
     echo "if test -z \"\${redox_img_addr}\"; then setenv redox_img_addr $img_addr; fi"
     echo "if test -z \"\${redox_gz_addr}\"; then setenv redox_gz_addr $gz_addr; fi"
+    echo "setenv redox_card_root $card_root"
     if [ -n "$blocksize" ]; then
         echo "if test -z \"\${tftpblocksize}\"; then setenv tftpblocksize $blocksize; fi"
     fi
@@ -240,7 +259,9 @@ EOF
 "$mkimage" -q -A arm64 -T script -C none -n "redox-rpi boot menu" -d "$stage/boot-local.cmd" "$stage/boot-local.scr"
 
 if [ -n "$keep_previous" ] && [ -d "$tftp/$dir" ]; then
-    if cmp -s "$stage/harddrive.img.gz" "$tftp/$dir/harddrive.img.gz"; then
+    # A --card-root image is made anew each time; its manifest tells.
+    if cmp -s "$stage/harddrive.img.gz" "$tftp/$dir/harddrive.img.gz" ||
+        cmp -s "$stage/manifest.toml" "$tftp/$dir/manifest.toml"; then
         # The same image again: what was before it stays .previous.
         mv "$tftp/$dir" "$tftp/$dir.old"
         mv "$stage" "$tftp/$dir"
