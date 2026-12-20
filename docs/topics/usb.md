@@ -145,7 +145,10 @@
   `/tmp/dwc2d-cycle`. A restart resets the core when a channel does not
   halt, else only every fourth time in a row: the reset can lose the
   onboard hub of the 3B+ (base `0260`,
-  [#1300](https://github.com/redox-rpi/redox-rpi/issues/1300)).
+  [#1300](https://github.com/redox-rpi/redox-rpi/issues/1300)). When it
+  does, more core resets do not help (Pi test 1144); dwc2d then has the hub
+  chip reset through its LAN_RUN line (base `0261`, `reset` to
+  `/scheme/rpi-firmware/usb_hub`).
   Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
 
 ## Next
