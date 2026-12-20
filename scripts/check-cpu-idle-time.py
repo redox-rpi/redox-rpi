@@ -2,7 +2,11 @@
 """Check for #1332: a CPU that runs one busy program alone must count as
 busy in /scheme/sys/stat, and the ondemand governor must see the load.
 
-Usage: check.py <redox-rpi clone> <address> <devsh port>
+Usage: scripts/check-cpu-idle-time.py <redox-rpi clone> <address> <devsh port>
+Needs an image with devshd; in QEMU:
+  DEVSH_PORT=12398 scripts/qemu-raspi3b.sh --usb-net --test --timeout 380 --expect NEVER_SEEN &
+  scripts/check-cpu-idle-time.py . 127.0.0.1 12398
+Kernel patch 0100 makes it pass; without it no CPU counts the loop as busy.
 Starts one busy loop in ion, then reads the per-CPU times in sys:stat twice,
 3 s apart. Pass: one CPU is at least 90 % busy over the 3 s. On the 3B+
 it also prints the governor's load and target (rpi-firmwared).

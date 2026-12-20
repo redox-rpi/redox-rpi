@@ -164,7 +164,6 @@ Wi-Fi or compiler.
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
 | [`clock-states`](../patches/experiments/clock-states/) | B | – | which firmware clocks run at idle |
-| [`cpu-idle-time`](../patches/experiments/cpu-idle-time/) | K | – | a CPU that runs one program alone counts as busy in `sys:stat`, so the governor raises the clock (#1332) |
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
