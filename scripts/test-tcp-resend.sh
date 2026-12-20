@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# #1293: netstack must send a lost TCP segment again, and acknowledge
+# #1293: netstack must send a lost TCP segment again, and soon acknowledge
 # received data although the program has nothing to send.
 #
 # In QEMU: scripts/tcp-resend-check.py plays a server on the guest's subnet
-# over QEMU's socket netdev. It sends a few bytes, and it ignores the first
-# two copies of the line the guest sends. Pass: the ACK comes within 1 s and
-# the line comes a third time.
+# over QEMU's socket netdev. It sends 20 short messages, and it ignores the
+# first two copies of the line the guest sends. Pass: at least 15 messages
+# are acknowledged within 100 ms, and the line comes a third time.
 #
 # With a TCP clock that stands still (v0.10.0) the line comes once and the
-# ACK only with the next data. nc runs in the background, because it would
-# then never end. Takes about 1 minute.
+# ACK only with the next data. With a netstack that does not set its timer
+# for what TCP has to do next, the ACKs take up to 500 ms. nc runs in the
+# background, because it would then never end. Takes about 1 minute.
 #
 # Usage:
 #   scripts/test-tcp-resend.sh [qemu-raspi3b.sh options, e.g. --image <img>]
@@ -30,9 +31,9 @@ peer=$!
 
 "$ROOT/scripts/qemu-raspi3b.sh" --usb-net-socket "$sock" --timeout 500 "$@" \
     --run 'echo 10.0.3.15/24 > /scheme/netcfg/ifaces/eth0/addr/set' \
-    --run "echo 'sleep 4; echo lost; sleep 32' > /tmp/feed" \
+    --run "echo 'sleep 10; echo lost; sleep 32' > /tmp/feed" \
     --run 'ion /tmp/feed | nc 10.0.3.2:5000 > /tmp/data ^> /tmp/nc-err &' \
-    --run 'sleep 45; echo RESEND-END' \
+    --run 'sleep 51; echo RESEND-END' \
     < /dev/null > "$ROOT/images/tcp-resend-qemu.out" 2>&1
 qemu_status=$?
 
