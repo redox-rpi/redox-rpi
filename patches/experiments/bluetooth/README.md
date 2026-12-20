@@ -62,16 +62,24 @@ Both halves share the chip and WL_ON:
 
   | Path | Read | Write |
   |---|---|---|
-  | `data` | received bytes (waits up to 100 ms, then 0 bytes) | sends the bytes |
+  | `data` | received bytes; see below | sends the bytes |
   | `baud` | baud rate (115200 at start) | sets it |
   | `clock` | core clock in Hz, then `firmware` or `hand` | a rate sets it by hand; `firmware <rate>` only without one; `firmware` alone gives control back |
   | `flow` | `auto-low` (start setting), `auto` or `none` | sets it |
-  | `status` | CTS, RTS, FIFO levels, registers, `lost` bytes | – |
+  | `status` | CTS, RTS, FIFO levels, registers, `lost` bytes, read `events`, `empty_reads` | – |
   | `lpo` | the 32 kHz sleep clock on GPIO 43 | – |
 
   The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud. The
   receive thread therefore only yields while the port is in use (half a
-  second after a read or write) and sleeps otherwise.
+  second after a write or a waiting read, 10 ms after a received byte) and
+  sleeps otherwise.
+
+  Only one program can have `data` open; the next one gets `EBUSY`. Opened
+  with `O_NONBLOCK`, a read without data gives `EAGAIN` at once, and a read
+  event comes when the first byte arrives in the empty buffer. A program
+  reads until `EAGAIN` and then waits for the event (`poll`, or an event
+  queue). Without `O_NONBLOCK` a read waits up to 100 ms and then returns 0
+  bytes; nothing else gets through to the driver in that time.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4):
 
   ```

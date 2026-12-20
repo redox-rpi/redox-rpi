@@ -30,6 +30,14 @@ done
     --run "bt up" \
     --run "bt info" \
     --run "bt scan 2" \
+    --run "bt scan 10" \
+    --run "echo B \$(grep empty_reads /scheme/btuart/status)" \
+    --run "bt scan 5" \
+    --run "echo C \$(grep empty_reads /scheme/btuart/status)" \
+    --run "grep lost /scheme/btuart/status" \
+    --run "bt scan 5 > /dev/null &" \
+    --run "sleep 1; cat /scheme/btuart/data" \
+    --run "wait" \
     --run "bt inquiry 2" \
     --run "bt cmd 1009" \
     --run "bt cmd fc99" \
@@ -56,6 +64,17 @@ check "address" "^address: 43:45:C0:00:1F:AC$"
 check "name" "^name: BCM4345C0$"
 check "LE scan finds the beacon" "^le 11:22:33:44:55:66 rssi -42 redox-beacon$"
 check "LE scan count, and the half report at the end does no harm" "^scan: 2 devices$"
+check "1000 reports in a row all arrive" "^scan: 1000 reports$"
+# Before `bt up` and after the 1000 reports.
+if [ "$(grep -cE "^lost 0" <<< "$log")" = 2 ]; then echo "PASS: no lost bytes"; else echo "FAIL: no lost bytes"; failed=1; fi
+# A reader that asked every 100 ms found nothing about 50 times in 5 s.
+before="$(sed -n 's/^B empty_reads //p' <<< "$log")"; after="$(sed -n 's/^C empty_reads //p' <<< "$log")"
+if [ -n "$before" ] && [ -n "$after" ] && [ $((after - before)) -lt 25 ]; then
+    echo "PASS: an idle scan sleeps until data comes ($((after - before)) empty reads in 5 s)"
+else
+    echo "FAIL: an idle scan sleeps until data comes (empty reads before '$before', after '$after')"; failed=1
+fi
+check "a second program cannot open the port" "cat:.*[Bb]usy"
 check "control characters in a name become dots" "^le 07:08:09:0A:0B:0C rssi -70 a\.\[2$"
 check "reset answered on the first try" "^reset: answered on try 1$"
 check "inquiry finds the PC" "^bredr FE:CA:EF:BE:ED:FE class 0a010c$"
