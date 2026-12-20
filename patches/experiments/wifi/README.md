@@ -1,14 +1,17 @@
 # Wi-Fi over SDIO (experiment `wifi`)
 
-Wi-Fi on the Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436 family),
-issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
-[#783](https://github.com/redox-rpi/redox-rpi/issues/783). Both boards wire
+Wi-Fi on the Pi 3B+ (CYW43455), the Pi Zero 2 W (CYW43436 family) and, as
+a first step, the Pi 400 (CYW43456,
+[#1199](https://github.com/redox-rpi/redox-rpi/issues/1199)); issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
+[#783](https://github.com/redox-rpi/redox-rpi/issues/783). All boards wire
 the chip to GPIO 34-39; ALT3 connects them to the Arasan controller, which
-is free because the SD card runs on sdhost (default since base `0027`).
+is free because the SD card runs on sdhost (default since base `0027`), on
+the Pi 400 on EMMC2.
 
 ```bash
 scripts/build-image.sh --experiment wifi            # Pi 3B+
 scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
+scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi   # Pi 400
 ```
 
 Since #915 the code is in the default base patches `0187`-`0205` (they
@@ -159,6 +162,15 @@ experiment adds that package and the `wlan0` section of
 - base `0214`: both `reload` files start the reload on the first read
   of a handle, not on open, so a tool that opens the path only to check
   it starts nothing; one `cat` gives one reload (#1004).
+- base `0242`: the Pi 400. Controller, pins and power line (`wifi_power`)
+  as on the 3B+; the pull-ups are in the BCM2711's own registers. The chip
+  has the CYW43455's ID `0x4345`, but revision 9: a CYW43456, which takes
+  `brcmfmac43456-sdio.*`. This firmware has no supplicant (it refuses
+  `sup_wpa`, Test 1078), and there is no second variant, so a WPA2 join
+  needs the handshake in the driver, which is not there yet.
+  `/usr/lib/drivers/bcm2835-sdiod once` as root
+  scans without any settings and prints what the firmware says about
+  itself: its capability list and the answer to `sup_wpa`.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
