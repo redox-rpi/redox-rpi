@@ -55,8 +55,8 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo B2; echo 7 | bt pair; echo B2 \$?" \
     --run "echo B3; echo | bt pair; echo B3 \$?" \
     --run "echo 2 | bt pair > /tmp/cancel &" \
-    --run "sleep 14; kill \$(ps | grep '/usr/bin/bt\$' | cut -d' ' -f1); echo B4 \$?" \
-    --run "sleep 3; grep -c Type /tmp/cancel; bt scan 2; echo B5; bt list" \
+    --run "sleep 14; kill \$(ps | grep '/usr/bin/bt\$' | cut -d' ' -f1); echo KILL \$?" \
+    --run "sleep 3; echo B4; grep -c Type /tmp/cancel; bt scan 2; echo B5; bt list" \
     --run "echo 'bt pair; bt list; cat $file/devices' > /tmp/user.ion; chmod 644 /tmp/user.ion; echo B6" \
     --run "su user < /tmp/user.ion" \
     --run "echo B7; bt forget 3; echo B7 \$?; bt forget 1; bt list" \
@@ -91,7 +91,7 @@ check "choose without a pairing is refused" B1 B2 "Invalid argument"
 check "a wrong number is refused" B2 B3 "^bt: there is no device with this number$"
 check "no number cancels" B3 B4 "^Number: bt: no device chosen$"
 check "the pairing to cancel showed its passkey" B4 B5 "^1$"
-check "and was killed" B3 B5 "^B4 0$"
+check "and was killed" B3 B4 "KILL 0$"
 check "a scan works after that and finds all three devices" B4 B5 "^scan: 3 devices$"
 never "and nothing was stored" B5 B6 "^3 "
 if [ "$(part B6 B7 | grep -c "^bt: only root may use Bluetooth$")" = 2 ]; then pass "a normal user can neither pair nor list"; else fail "a normal user can neither pair nor list"; fi

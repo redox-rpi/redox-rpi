@@ -93,13 +93,24 @@ fn print_line(line: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+/// How long btd may take to clean up after a request that was cancelled.
+const CLEAN_UP: Duration = Duration::from_secs(2);
+
 /// A session with btd; `None` if btd does not run.
 fn btd() -> io::Result<Option<File>> {
-    match File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(CONTROL) {
-        Ok(control) => Ok(Some(control)),
-        Err(err) if err.raw_os_error() == Some(libc::EBUSY) => Err(error("another bt is using btd".into())),
-        Err(err) if err.kind() == ErrorKind::PermissionDenied => Err(error("only root may use Bluetooth".into())),
-        Err(_) => Ok(None),
+    let started = Instant::now();
+    loop {
+        match File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(CONTROL) {
+            Ok(control) => return Ok(Some(control)),
+            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {
+                if started.elapsed() > CLEAN_UP {
+                    return Err(error("another bt is using btd".into()));
+                }
+                sleep(Duration::from_millis(100));
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth".into())),
+            Err(_) => return Ok(None),
+        }
     }
 }
 
