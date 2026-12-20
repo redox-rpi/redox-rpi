@@ -281,8 +281,9 @@ be drawn into the buffer still on screen and could tear.
   - Direct boot (`scripts/fw-direct-boot.sh` with this image, the stub
     from branch `graphics-fb`): the stub's 640x480 framebuffer is kept,
     handover, login prompt.
-  - QEMU shows red and blue swapped on every path, U-Boot's too: its
-    model reads the pixel order the other way round from the firmware.
+  - Red and blue were swapped on every path. This was first taken for an
+    error of QEMU's model; it was ours, the Pi showed it too (#1313, fixed
+    in base 0080).
 - QEMU, branch `graphics-fb2`, `v0.3.0-dev-178-gaddaafc+xb2e2`
   (2026-10-29): `rpi-fbd: 640x480 stride 640 at 0x3c100000, double
   buffered` (QEMU's GPU memory is 64 MiB), handover, login; the boot log

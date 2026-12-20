@@ -51,9 +51,10 @@ pub const POWER_USB_HCD: u32 = 3;
 /// SET_POWER_STATE: bit 0 on, bit 1 wait until the domain is stable.
 const POWER_ON_AND_WAIT: u32 = 3;
 
-/// Pixel order 1 ("RGB" in the firmware's words) gives the byte order
-/// B, G, R, x in memory: a little-endian 0x00RRGGBB, what Redox draws.
-const PIXEL_ORDER_RGB: u32 = 1;
+/// Pixel order 0 ("BGR" in the firmware's words) puts blue in the lowest
+/// byte: a little-endian 0x00RRGGBB, what Redox draws. Order 1 puts red
+/// there and shows red and blue exchanged (redox-rpi#1313).
+const PIXEL_ORDER_BGR: u32 = 0;
 /// The top byte of a pixel is not alpha: Redox leaves it at any value.
 const ALPHA_IGNORED: u32 = 2;
 /// When the firmware reports no display size.
@@ -231,7 +232,7 @@ pub fn setup(request: Request) -> Option<Framebuffer> {
     msg.tag(TAG_SET_VIRTUAL_SIZE, &[width, height], 2);
     msg.tag(TAG_SET_VIRTUAL_OFFSET, &[0, 0], 2);
     let depth = msg.tag(TAG_SET_DEPTH, &[32], 1);
-    let order = msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_RGB], 1);
+    let order = msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_BGR], 1);
     msg.tag(TAG_SET_ALPHA_MODE, &[ALPHA_IGNORED], 1);
     let alloc = msg.tag(TAG_ALLOCATE, &[4096], 2);
     let pitch = msg.tag(TAG_GET_PITCH, &[], 1);
@@ -246,7 +247,7 @@ pub fn setup(request: Request) -> Option<Framebuffer> {
     if word(depth) != 32 || base == 0 || width == 0 || height == 0 || pitch < width * 4 {
         return None;
     }
-    if word(order) != PIXEL_ORDER_RGB {
+    if word(order) != PIXEL_ORDER_BGR {
         println!("rpi-boot-stub: framebuffer pixel order {}, colours swapped", word(order));
     }
     if base % 4096 != 0 || size < pitch as u64 * height as u64 {

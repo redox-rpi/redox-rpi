@@ -86,7 +86,7 @@ into the bootloader's editor, helper `build/fbgui.py` on the build server
   `inputd -A 4`): 160 to 280 frames of 512x512 in 5 s, all blitted by DMA,
   so 30 to 57 frames per second, set by QEMU's slow DMA model; not a Pi
   number. Back on Orbital with `inputd -A 3`.
-- QEMU shows red and blue swapped (its pixel order quirk, as before).
+- Red and blue are swapped (not QEMU's error but ours, #1313).
 - `v0.3.0-dev-195-g671b427+xdf3e` (terminal and keyboard round):
   - **Keyboard:** `dwc2d`'s keyboard events reach Orbital and the focused
     window without changes: `echo Hi` (with Shift) typed into `orbterm`

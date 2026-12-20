@@ -298,7 +298,7 @@ The work started on branch [`graphics-fb`](https://github.com/redox-rpi/redox-rp
 
 - **Boot stub framebuffer (small step, done in QEMU):** `rpi-boot-stub`
   asks the firmware for a 32-bit framebuffer of the display size it chose
-  (same pixel order and alpha mode as U-Boot) and passes it in the
+  (pixel order "BGR", alpha ignored; #1313) and passes it in the
   `FRAMEBUFFER_*` variables. `vesad`, `fbcond` and the kernel's boot
   messages use it unchanged, so direct boot (#15) has a screen.
   `RPI_FB=1280x720` in `cmdline.txt` picks another size, `RPI_FB=off`

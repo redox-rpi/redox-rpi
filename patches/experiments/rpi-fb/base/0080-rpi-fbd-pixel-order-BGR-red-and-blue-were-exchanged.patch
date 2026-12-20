@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 20 Dec 2026 11:30:00 +0000
+Subject: [PATCH] rpi-fbd: pixel order BGR, red and blue were exchanged
+
+redox-rpi#1313. Redox draws 0x00RRGGBB in little-endian words, blue in the
+lowest byte. The firmware calls that "BGR" (order 0). Order 1 puts red in
+the lowest byte: pkg's red error line was dark blue on HDMI and Orbital's
+blue grey background brown. Screenshots (fbshot) read the buffer before
+the scanout and did not show it.
+
+The order is also set on the boot framebuffer that rpi-fbd keeps, so a
+bootloader that asked for the other one does not matter.
+---
+diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd/src/firmware.rs
+--- a/drivers/graphics/rpi-fbd/src/firmware.rs
++++ b/drivers/graphics/rpi-fbd/src/firmware.rs
+@@ -33,9 +33,9 @@
+ /// it for `FBIO_WAITFORVSYNC`.
+ const TAG_SET_VSYNC: u32 = 0x0004_800E;
+ 
+-/// "RGB" in the firmware's words: bytes B, G, R, x in memory, a
+-/// little-endian 0x00RRGGBB as Redox draws (the same as U-Boot asks for).
+-const PIXEL_ORDER_RGB: u32 = 1;
++/// "BGR" in the firmware words: blue in the lowest byte, a little-endian
++/// 0x00RRGGBB as Redox draws.
++const PIXEL_ORDER_BGR: u32 = 0;
+ const ALPHA_IGNORED: u32 = 2;
+ /// EDID base block plus at most this many extension blocks.
+ const EDID_MAX_EXTENSIONS: usize = 3;
+@@ -135,6 +135,14 @@
+         self.call(&mut msg).then(|| msg.words[i + 1] as usize)
+     }
+ 
++    /// Red and blue the way Redox draws them, on a framebuffer somebody else
++    /// asked for. False when the firmware keeps another order.
++    pub fn set_pixel_order(&self) -> bool {
++        let mut msg = Message::new();
++        let i = msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_BGR], 1);
++        self.call(&mut msg) && msg.words[i] == PIXEL_ORDER_BGR
++    }
++
+     /// A new 32-bit framebuffer of this size, with `buffers` screens one
+     /// below the other (2 for double buffering). The firmware scales it to
+     /// the monitor's mode, which stays the one it chose at power-on.
+@@ -144,7 +152,7 @@
+         let virt = msg.tag(TAG_SET_VIRTUAL_SIZE, &[width, height * buffers], 2);
+         msg.tag(TAG_SET_VIRTUAL_OFFSET, &[0, 0], 2);
+         let depth = msg.tag(TAG_SET_DEPTH, &[32], 1);
+-        msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_RGB], 1);
++        msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_BGR], 1);
+         msg.tag(TAG_SET_ALPHA_MODE, &[ALPHA_IGNORED], 1);
+         let alloc = msg.tag(TAG_ALLOCATE, &[4096], 2);
+         let pitch = msg.tag(TAG_GET_PITCH, &[], 1);
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -219,6 +219,9 @@
+                 "rpi-fbd: boot framebuffer {}x{} stride {} at {:#x}",
+                 mode.width, mode.height, mode.stride, mode.base
+             );
++            if !firmware.set_pixel_order() {
++                eprintln!("rpi-fbd: the firmware keeps its pixel order, colours may be wrong");
++            }
+             (Screen::map(mode), (mode.width, mode.height))
+         }
+         _ => {
