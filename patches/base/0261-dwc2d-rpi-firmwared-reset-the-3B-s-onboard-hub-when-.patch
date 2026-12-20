@@ -13,16 +13,16 @@ expander. rpi-firmwared pulses it when `reset` is written to
 /scheme/rpi-firmware/usb_hub, and dwc2d writes that when a core reset lost
 the device on the root port.
 ---
- drivers/rpi-firmwared/src/main.rs | 42 +++++++++++++++++++++++++++++++
- drivers/usb/dwc2d/src/aside.rs    | 17 +++++++++++++
- drivers/usb/dwc2d/src/main.rs     |  3 +++
- 3 files changed, 62 insertions(+)
+ drivers/rpi-firmwared/src/main.rs | 49 ++++++++++++++++++++++++++++++-
+ drivers/usb/dwc2d/src/aside.rs    | 17 +++++++++++
+ drivers/usb/dwc2d/src/main.rs     |  3 ++
+ 3 files changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 42502deb..21bdda61 100644
+index 42502deb..46517bf3 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -32,6 +32,10 @@
+@@ -32,12 +32,16 @@
  //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
  //! when the SoC gets too hot or the supply voltage too low. A thread checks
  //! the throttling flags every few seconds and logs when they change.
@@ -33,7 +33,14 @@ index 42502deb..21bdda61 100644
  
  use std::fmt::Write as _;
  use std::process;
-@@ -160,6 +164,22 @@ impl FirmwareScheme {
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use fdt::Fdt;
+ use redox_scheme::scheme::SchemeSync;
+@@ -160,6 +164,27 @@ impl FirmwareScheme {
                      _ => Err(log(format!("power LED: firmware refused GPIO {gpio}"))),
                  }
              }
@@ -48,7 +55,12 @@ index 42502deb..21bdda61 100644
 +                        _ => return Err(log(format!("USB hub: firmware refused GPIO {gpio}"))),
 +                    }
 +                    if state == 0 {
-+                        thread::sleep(USB_HUB_RESET);
++                        // Not a sleep: a service that sleeps while it
++                        // answers may not wake up (redox-rpi #1218).
++                        let start = Instant::now();
++                        while start.elapsed() < USB_HUB_RESET {
++                            std::hint::spin_loop();
++                        }
 +                    }
 +                }
 +                Ok(())
@@ -56,7 +68,7 @@ index 42502deb..21bdda61 100644
              "governor" => {
                  let mode = Mode::parse(value).ok_or(Error::new(EINVAL))?;
                  governor.set_mode(mode, mbox).map_err(log)?;
-@@ -236,6 +256,22 @@ fn arm_clock_max(mbox: &mut Mailbox) {
+@@ -236,6 +261,22 @@ fn arm_clock_max(mbox: &mut Mailbox) {
      }
  }
  
@@ -79,7 +91,7 @@ index 42502deb..21bdda61 100644
  /// What the low bits of the throttling flags mean.
  const THROTTLE_BITS: &[(u32, &str)] = &[
      (1 << 0, "undervoltage"),
-@@ -364,6 +400,12 @@ impl SchemeSync for FirmwareScheme {
+@@ -364,6 +405,12 @@ impl SchemeSync for FirmwareScheme {
          if !matches!(self.handles.get(dirfd)?, Handle::Root) {
              return Err(Error::new(EACCES));
          }
