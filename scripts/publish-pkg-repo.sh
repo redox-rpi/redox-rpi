@@ -18,12 +18,16 @@
 # earlier stay in the index; a new run replaces those it publishes again.
 #
 # The secret key is created once with
+#   cargo install --locked --root build/tools pkgar-keys --version 0.2.4 --features cli
 #   build/tools/bin/pkgar-keys gen --plaintext \
 #       --skey ~/.config/redox-rpi/pkg-key/id_ed25519.toml \
 #       --pkey ~/.config/redox-rpi/pkg-key/id_ed25519.pub.toml
 # and never leaves the build host. The pkgar tool is installed on the first
 # run (also in the nightly clone) with
 #   cargo install --locked --root build/tools pkgar --version 0.2.4 --features cli
+#
+# Outside the lab: docs/own-package.md shows this with a key and a folder of
+# your own (--key-dir, --flat, --out).
 #
 # Usage:
 #   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] [<package>...]
@@ -79,7 +83,7 @@ done
 [ ${#closures[@]} -gt 0 ] || [ -n "$image" ] || [ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
     redoxfs pkg-persist redox-fatfs2 reboot timesync mdnsd)
 [ -x "$pkgar" ] || cargo install -q --locked --root "$ROOT/build/tools" pkgar --version 0.2.4 --features cli
-[ -f "$key_dir/id_ed25519.toml" ] || { echo "no key in $key_dir, see the header of this script" >&2; exit 1; }
+[ -f "$key_dir/id_ed25519.toml" ] || { echo "no key in $key_dir; docs/own-package.md shows how to make one" >&2; exit 1; }
 build_pkey="$REDOX/build/id_ed25519.pub.toml"
 [ -f "$build_pkey" ] || { echo "$build_pkey missing, run scripts/build-image.sh" >&2; exit 1; }
 # Build ID of the newest image (its manifest), for repo.toml.
