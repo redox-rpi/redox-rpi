@@ -32,6 +32,11 @@ while test $tries -lt 20
     echo "desktop-boot: starting the desktop"
     orbital /usr/bin/desktop-runas user /usr/bin/desktop-ready &> /tmp/desktop.log
     echo "desktop-boot: the desktop ended"
+    tail -n 5 /tmp/desktop.log
+    cp /tmp/desktop.log /tmp/desktop.log.old
+    for prog in [oomnotice orbterm cosmic-files cosmic-edit viewer sopwith tuxtype tuxpaint Ri_li netsurf-fb gamepad-test]
+        pkill -f "^(/usr)?/bin/$prog"
+    end
     if test -f /tmp/desktop.action
         let action = $(cat /tmp/desktop.action)
         if test "$action" = poweroff
@@ -59,12 +64,9 @@ export LAUNCHER_EXIT_LABEL="Desktop neu starten"
 # The language of the COSMIC apps; the games set their own.
 export LANG=de_DE.UTF-8
 oomnotice &!
-launcher &
-wait
-for prog in [tuxtype tuxpaint Ri_li netsurf netsurf-fb gamepad-test]
-    pkill -f "^/usr/bin/$prog"
-end
-/usr/bin/desktop-quit
+# Become the launcher: the session ends when it ends. Not `launcher &` and
+# `wait`: ion can take a background job for ended while it still runs.
+exec launcher
 """
 
 [[files]]
