@@ -1,4 +1,4 @@
-From 833fe707294873291063a0abca54a7335e2d3c41 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 10:10:02 +0000
 Subject: [PATCH] init: no RUST_BACKTRACE=1 for the services and the login
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/init/src/main.rs b/init/src/main.rs
-index c2aff750..ac961b94 100644
+index 4c173160..3df707bc 100644
 --- a/init/src/main.rs
 +++ b/init/src/main.rs
 @@ -44,7 +44,7 @@ impl InitConfig {
@@ -34,5 +34,5 @@ index c2aff750..ac961b94 100644
          }
      }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

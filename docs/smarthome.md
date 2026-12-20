@@ -7,12 +7,9 @@ of Redox first, [time.md](time.md) the timers used here.
 
 ## What is where
 
-All of it is on branch `mqtt` (built on branch `timerd`), issue
-[#49](https://github.com/redox-rpi/redox-rpi/issues/49), planned for v0.8.0.
-It passed in QEMU against a Mosquitto broker. On a real Pi, publishing and
-subscribing work (test #58); `ha-bridge` failed its first test (#65)
-because a connection to a broker that does not answer hung. That is fixed
-on the branch and waits for the next Pi test. Encrypted connections (TLS)
+All of it is on branch `mqtt` (built on branch `timerd`), not on the
+release card. Its state and test results are in issue
+[#49](https://github.com/redox-rpi/redox-rpi/issues/49). Encrypted connections (TLS)
 are on branch `mqtt-tls`, see [below](#encrypted-connections-tls).
 
 | Experiment | What it adds |

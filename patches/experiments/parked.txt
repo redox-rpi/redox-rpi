@@ -4,3 +4,4 @@
 # Remove the line in the pull request that makes the experiment apply again.
 boot-time      base patch 0111 (#614) broke it; refreshed on the upstream bump (#309, #696)
 driver-status  base patch 0111 (#614) broke it; refreshed on the upstream bump (#309, #696)
+kernel-tlb-debug  debug patches for #207; upstream rewrote the page fault code and ordered.rs (#790); refresh when the diagnosis is needed again

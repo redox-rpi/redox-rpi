@@ -1,0 +1,77 @@
+From 239e882846e17b500a802f9ce801a1f64434e699 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:40:07 +0000
+Subject: [PATCH] pkg: a package installed again records the remote it comes
+ from (redox-rpi#1141)
+
+PackageState::install() kept the remote of the existing entry and only
+took the new hash. A package replaced by one from another remote then
+had a header signed with that remote key, but was recorded under the old
+remote, and the next update checked the header with the old key:
+"pkgar error: Dryoc Error: authentication failed".
+
+Record the remote the package comes from now; keep manual and
+dependents.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pkg-lib/src/package_state.rs | 30 ++++++++++++++++++++++--------
+ 1 file changed, 22 insertions(+), 8 deletions(-)
+
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index 6c6995d..2daaaa4 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -154,20 +154,19 @@ impl PackageState {
+                 continue;
+             }
+ 
+-            let (manual, dependents, remote) = if let Some(existing) = self.installed.get(&pkg.name)
+-            {
+-                (
+-                    existing.manual,
+-                    existing.dependents.clone(),
+-                    existing.remote.clone(),
+-                )
++            // The remote is always the one this package comes from now. A package installed
++            // again from another remote has a header signed with that remote's key, and the
++            // next update checks the header with the key of the remote recorded here
++            // (redox-rpi#1141). Only manual and dependents carry over.
++            let (manual, dependents) = if let Some(existing) = self.installed.get(&pkg.name) {
++                (existing.manual, existing.dependents.clone())
+             } else {
+                 (
+                     false,
+                     unsatisfied_deps.remove(&pkg.name).unwrap_or_default(),
+-                    rpkg.remote.to_string(),
+                 )
+             };
++            let remote = rpkg.remote.to_string();
+ 
+             let new_state = InstallState::from_package(pkg, remote, manual, dependents);
+ 
+@@ -409,6 +408,21 @@ mod tests {
+         assert_eq!(db.installed[&cpkg("nano")].manual, true);
+     }
+ 
++    #[test]
++    fn test_reinstall_records_the_new_remote() {
++        let mut db = mock_empty_db();
++        let nano = mock_package("nano", vec![]);
++        assert_eq!(db.install(&[nano.clone()]), vec![]);
++        db.mark_as_manual(true, &[cpkg("nano")]);
++
++        let mut from_other = nano;
++        from_other.remote = "other".into();
++        assert_eq!(db.install(&[from_other]), vec![]);
++
++        assert_eq!(db.installed[&cpkg("nano")].remote, "other");
++        assert_eq!(db.installed[&cpkg("nano")].manual, true);
++    }
++
+     #[test]
+     fn test_install_missing_dependency() {
+         let mut db = mock_empty_db();
+-- 
+2.53.0
+

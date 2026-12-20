@@ -1,4 +1,4 @@
-From aa42ec1ed802daa8d51f681049db64e131fe83f9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 11:00:06 +0100
 Subject: [PATCH] dwc2d: switch a hub port off and on on request, for hotplug
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 128 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 0f4dfe3..279d8eb 100644
+index 0f4dfe3b..279d8eb9 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -155,6 +155,44 @@ impl Dwc2 {
@@ -70,7 +70,7 @@ index 0f4dfe3..279d8eb 100644
      pub fn root_connected(&self) -> bool {
          self.read(HPRT0) & HPRT0_CONN_STS != 0
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index 06ebceb..1b97738 100644
+index 06ebceb8..1b977380 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -270,7 +270,11 @@ impl Bus {
@@ -150,7 +150,7 @@ index 06ebceb..1b97738 100644
      /// to enumerate.
      pub fn give_up_root(&mut self) {
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 3972850..28cc7aa 100644
+index 39728500..28cc7aa2 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -385,6 +385,10 @@ impl Timer {

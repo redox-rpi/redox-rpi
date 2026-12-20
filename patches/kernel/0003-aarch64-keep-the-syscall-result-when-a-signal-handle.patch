@@ -1,4 +1,4 @@
-From f08051ae202f100f3927566b98184a8cef71990b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 07:29:45 +0000
 Subject: [PATCH] aarch64: keep the syscall result when a signal handler is set
@@ -37,7 +37,7 @@ index 793a6191..29ac806c 100644
  
              ty => {
 diff --git a/src/context/signal.rs b/src/context/signal.rs
-index 07953e04..cd6215c6 100644
+index 5ec26470..5ca64b36 100644
 --- a/src/context/signal.rs
 +++ b/src/context/signal.rs
 @@ -8,6 +8,20 @@ use crate::{
@@ -62,5 +62,5 @@ index 07953e04..cd6215c6 100644
      let context_lock = context::current();
      let context = context_lock.upgradeable_read(token.token());
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

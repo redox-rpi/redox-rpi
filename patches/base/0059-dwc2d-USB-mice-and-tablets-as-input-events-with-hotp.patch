@@ -1,4 +1,4 @@
-From 600bde65289ba1ea28edb8e8898b6480bd508bdb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:59:57 +0100
 Subject: [PATCH] dwc2d: USB mice and tablets as input events, with hotplug
@@ -704,5 +704,5 @@ index 00000000..1dc70c7f
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

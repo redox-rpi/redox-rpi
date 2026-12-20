@@ -10,13 +10,17 @@
 //! sequential reads and writes do not walk the cluster chain again. fatfsd
 //! stays in the foreground, start it with `&`.
 
+mod dates;
+
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::process;
+use std::rc::Rc;
 
-use fatfs::{Dir, FileSystem, FsOptions};
+use fatfs::{DateTime, Dir, FileSystem, FsOptions};
 use redox_scheme::scheme::{register_sync_scheme, SchemeState, SchemeSync};
 use redox_scheme::{CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket};
 use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
@@ -28,7 +32,7 @@ use syscall::flag::{
     O_TRUNC,
 };
 use syscall::schemev2::NewFdFlags;
-use syscall::data::Stat;
+use syscall::data::{Stat, TimeSpec};
 
 /// The disk device with byte access on top of whole-block reads and writes.
 /// The block size is the device's `st_blksize` (512 on SD cards and most USB
@@ -139,7 +143,55 @@ impl Seek for Disk {
     }
 }
 
-type FatFile = fatfs::File<'static, Disk>;
+/// The disk, shared by the crate and `set_modified`. Every user seeks before
+/// it reads or writes.
+#[derive(Clone)]
+struct SharedDisk(Rc<RefCell<Disk>>);
+
+impl Read for SharedDisk {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.borrow_mut().read(buf)
+    }
+}
+
+impl Write for SharedDisk {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+impl Seek for SharedDisk {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.0.borrow_mut().seek(from)
+    }
+}
+
+type FatFile = fatfs::File<'static, SharedDisk>;
+
+// futimens puts these in TimeSpec.tv_nsec (sys/stat.h):
+/// The current time.
+const UTIME_NOW: i32 = 0x3fffffff;
+/// Leave this time as it is.
+const UTIME_OMIT: i32 = 0x3ffffffe;
+
+/// Size of a directory entry, and where the modification time and date
+/// are in it.
+const ENTRY_SIZE: u64 = 32;
+const ENTRY_MODIFIED: u64 = 22;
+
+/// What a directory says about a file or directory.
+struct Found {
+    is_dir: bool,
+    size: u64,
+    /// Seconds since 1970; 0 for the root directory, which has no date.
+    mtime: i64,
+    /// Where its directory entry is on the disk; None for the root directory.
+    entry: Option<u64>,
+}
 
 enum Handle {
     Root,
@@ -150,7 +202,8 @@ enum Handle {
 
 struct FatScheme {
     /// Leaked, so open files (which borrow it) can live in the handles.
-    fs: &'static FileSystem<Disk>,
+    fs: &'static FileSystem<SharedDisk>,
+    disk: SharedDisk,
     name: String,
     handles: BTreeMap<usize, Handle>,
     next_id: usize,
@@ -190,7 +243,7 @@ fn join(base: &str, path: &str) -> String {
 }
 
 impl FatScheme {
-    fn dir(&self, path: &str) -> Result<Dir<'_, Disk>> {
+    fn dir(&self, path: &str) -> Result<Dir<'_, SharedDisk>> {
         let root = self.fs.root_dir();
         if path.is_empty() {
             Ok(root)
@@ -199,19 +252,45 @@ impl FatScheme {
         }
     }
 
-    /// (is a directory, size) of `path`, or ENOENT.
-    fn lookup(&self, path: &str) -> Result<(bool, u64)> {
+    fn lookup(&self, path: &str) -> Result<Found> {
         if path.is_empty() {
-            return Ok((true, 0));
+            return Ok(Found { is_dir: true, size: 0, mtime: 0, entry: None });
         }
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         for entry in self.dir(parent)?.iter() {
             let entry = entry.map_err(io_err)?;
             if entry.file_name().eq_ignore_ascii_case(name) {
-                return Ok((entry.is_dir(), entry.len()));
+                return Ok(Found {
+                    is_dir: entry.is_dir(),
+                    size: entry.len(),
+                    mtime: dates::to_unix(entry.modified()),
+                    // The iterator has just read this entry, up to its end.
+                    entry: Some(self.disk.0.borrow().pos - ENTRY_SIZE),
+                });
             }
         }
         Err(Error::new(ENOENT))
+    }
+
+    /// Writes the modification time into the directory entry of `path`. The
+    /// crate can do this for files only.
+    fn set_modified(&mut self, path: &str, date: DateTime) -> Result<()> {
+        let Some(pos) = self.lookup(path)?.entry else {
+            return Ok(()); // the root directory has no date
+        };
+        // Open files keep a copy of their entry.
+        self.close_files(path);
+        let DateTime { date, time } = date;
+        let time = time.hour << 11 | time.min << 5 | time.sec / 2;
+        let date = (date.year - 1980) << 9 | date.month << 5 | date.day;
+        let mut bytes = [0; 4];
+        bytes[..2].copy_from_slice(&time.to_le_bytes());
+        bytes[2..].copy_from_slice(&date.to_le_bytes());
+        let mut disk = self.disk.0.borrow_mut();
+        disk.seek(SeekFrom::Start(pos + ENTRY_MODIFIED))
+            .and_then(|_| disk.write_all(&bytes))
+            .and_then(|_| disk.flush())
+            .map_err(io_err)
     }
 
     fn path(&self, id: usize) -> Result<&str> {
@@ -288,11 +367,11 @@ impl SchemeSync for FatScheme {
         let path = join(self.path(dirfd)?, path);
         let handle = match self.lookup(&path) {
             Ok(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(Error::new(EEXIST)),
-            Ok((true, _)) => Handle::Dir(path),
-            Ok((false, _)) if flags & O_DIRECTORY != 0 && flags & O_STAT == 0 => {
+            Ok(found) if found.is_dir => Handle::Dir(path),
+            Ok(_) if flags & O_DIRECTORY != 0 && flags & O_STAT == 0 => {
                 return Err(Error::new(ENOTDIR))
             }
-            Ok((false, _)) => {
+            Ok(_) => {
                 let writable = flags & O_ACCMODE != O_RDONLY;
                 if flags & O_TRUNC != 0 && writable {
                     self.close_files(&path);
@@ -322,7 +401,7 @@ impl SchemeSync for FatScheme {
 
     fn unlinkat(&mut self, dirfd: usize, path: &str, flags: usize, _ctx: &CallerCtx) -> Result<()> {
         let path = join(self.path(dirfd)?, path);
-        let (is_dir, _) = self.lookup(&path)?;
+        let is_dir = self.lookup(&path)?.is_dir;
         if is_dir != (flags & AT_REMOVEDIR != 0) {
             return Err(Error::new(if is_dir { EISDIR } else { ENOTDIR }));
         }
@@ -388,7 +467,7 @@ impl SchemeSync for FatScheme {
 
     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
         let path = self.path(id)?.to_string();
-        Ok(self.lookup(&path)?.1)
+        Ok(self.lookup(&path)?.size)
     }
 
     fn ftruncate(&mut self, id: usize, len: u64, _ctx: &CallerCtx) -> Result<()> {
@@ -411,16 +490,45 @@ impl SchemeSync for FatScheme {
 
     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
         let path = self.path(id)?.to_string();
-        let (is_dir, size) = self.lookup(&path)?;
+        let Found { is_dir, size, mtime, .. } = self.lookup(&path)?;
         *stat = Stat {
             st_mode: if is_dir { MODE_DIR | 0o755 } else { MODE_FILE | 0o644 },
             st_nlink: 1,
             st_size: size,
             st_blksize: 512,
             st_blocks: size.div_ceil(512),
+            st_mtime: mtime as u64,
             ..Default::default()
         };
         Ok(())
+    }
+
+    /// FAT has no owner and no mode. Accepted without effect, so `cp -p` and
+    /// `cp -a` end well, as with Linux's mount option `quiet`.
+    fn fchmod(&mut self, id: usize, _mode: u16, _ctx: &CallerCtx) -> Result<()> {
+        self.path(id).map(|_| ())
+    }
+
+    fn fchown(&mut self, id: usize, _uid: u32, _gid: u32, _ctx: &CallerCtx) -> Result<()> {
+        self.path(id).map(|_| ())
+    }
+
+    /// Sets the modification time. The access time is accepted but not stored.
+    fn futimens(&mut self, id: usize, times: &[TimeSpec], _ctx: &CallerCtx) -> Result<()> {
+        let path = self.path(id)?.to_string();
+        let [atime, mtime] = times else {
+            return Err(Error::new(EINVAL));
+        };
+        for time in [atime, mtime] {
+            if !matches!(time.tv_nsec, UTIME_NOW | UTIME_OMIT | 0..=999_999_999) {
+                return Err(Error::new(EINVAL));
+            }
+        }
+        match mtime.tv_nsec {
+            UTIME_OMIT => Ok(()),
+            UTIME_NOW => self.set_modified(&path, dates::from_unix(dates::now())),
+            _ => self.set_modified(&path, dates::from_unix(mtime.tv_sec)),
+        }
     }
 
     fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
@@ -475,14 +583,23 @@ impl SchemeSync for FatScheme {
     }
 }
 
+impl FatScheme {
+    fn new(disk: Disk, name: &str) -> io::Result<FatScheme> {
+        let disk = SharedDisk(Rc::new(RefCell::new(disk)));
+        let options = FsOptions::new().time_provider(&dates::Clock);
+        let fs = Box::leak(Box::new(FileSystem::new(disk.clone(), options)?));
+        Ok(FatScheme { fs, disk, name: name.to_string(), handles: BTreeMap::new(), next_id: 1 })
+    }
+}
+
 fn run(disk: &str, name: &str) -> io::Result<()> {
     let disk_file = Disk::open(disk)?;
     let block = disk_file.block.len();
-    let fs: &'static FileSystem<Disk> = Box::leak(Box::new(FileSystem::new(disk_file, FsOptions::new())?));
+    let mut scheme = FatScheme::new(disk_file, name)?;
+    let fs = scheme.fs;
     eprintln!("fatfsd: {} {:?}, label {:?}, {} byte blocks", disk, fs.fat_type(), fs.volume_label(), block);
 
     let socket = Socket::create()?;
-    let mut scheme = FatScheme { fs, name: name.to_string(), handles: BTreeMap::new(), next_id: 1 };
     let mut state = SchemeState::new();
     register_sync_scheme(&socket, name, &mut scheme).map_err(io::Error::from)?;
     eprintln!("fatfsd: serving /scheme/{name}");
@@ -516,5 +633,72 @@ fn main() {
     if let Err(err) = run(&args[1], &args[2]) {
         eprintln!("fatfsd: {}: {err}", args[1]);
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dates of files and directories, at the root and below, with short and
+    /// long names, in directories of many clusters; nothing else changes.
+    fn dates_on(size: u64, kind: fatfs::FatType) {
+        let path = std::env::temp_dir().join(format!("fatfsd-{}-{kind:?}", process::id()));
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let open = || Disk::open(path.to_str().unwrap()).unwrap();
+        fatfs::format_volume(open(), fatfs::FormatVolumeOptions::new().fat_type(kind)).unwrap();
+
+        let mut names = Vec::new();
+        let mut scheme = FatScheme::new(open(), "t").unwrap();
+        for dir in ["", "sub/", "sub/A directory with a long name/"] {
+            for n in 0..60 {
+                names.push(format!("{dir}F{n}"));
+                names.push(format!("{dir}a file with a long name, {n}.text"));
+            }
+            for name in &names[names.len() - 120..] {
+                scheme.fs.root_dir().create_file(name).unwrap().write_all(name.as_bytes()).unwrap();
+            }
+            if dir != "sub/A directory with a long name/" {
+                let next = if dir.is_empty() { "sub" } else { "sub/A directory with a long name" };
+                scheme.fs.root_dir().create_dir(next).unwrap();
+                names.push(next.to_string());
+            }
+        }
+        for name in &names {
+            assert!((dates::now() - scheme.lookup(name).unwrap().mtime).abs() < 60, "{name}: new");
+        }
+        let date = |n: usize| 1_577_919_600 + 86_400 * n as i64;
+        for (n, name) in names.iter().enumerate() {
+            scheme.set_modified(name, dates::from_unix(date(n))).unwrap();
+        }
+        scheme.set_modified("", dates::from_unix(0)).unwrap();
+        drop(scheme);
+
+        let scheme = FatScheme::new(open(), "t").unwrap();
+        for (n, name) in names.iter().enumerate() {
+            let found = scheme.lookup(name).unwrap();
+            assert_eq!(found.mtime, date(n), "{name}");
+            if !found.is_dir {
+                let mut text = String::new();
+                scheme.fs.root_dir().open_file(name).unwrap().read_to_string(&mut text).unwrap();
+                assert_eq!(&text, name);
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn dates_fat12() {
+        dates_on(4 << 20, fatfs::FatType::Fat12);
+    }
+
+    #[test]
+    fn dates_fat16() {
+        dates_on(32 << 20, fatfs::FatType::Fat16);
+    }
+
+    #[test]
+    fn dates_fat32() {
+        dates_on(64 << 20, fatfs::FatType::Fat32);
     }
 }

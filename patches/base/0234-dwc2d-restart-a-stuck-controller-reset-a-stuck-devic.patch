@@ -1,0 +1,869 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 29 Nov 2026 11:43:04 +0000
+Subject: [PATCH 1/2] dwc2d: restart a stuck controller, reset a stuck device
+ (#835)
+
+After hours every transfer timed out ("channel halt") until a power
+cycle. A timed-out channel is now stopped and waited on until it halts;
+timeouts are counted. Timeouts in a row across devices, or a channel
+that does not halt, mean the controller is stuck: one log line with the
+counts and a register dump, all devices go, the channels and root port
+are set up anew (every other time with a core reset), and the devices
+are enumerated again. While it stays stuck, restarts follow after 2, 4,
+8 ... s, at most every 5 minutes, with one summary line per minute.
+A device that keeps timing out while others answer gets its hub port
+switched off and on, three times, then it is dropped until replugged.
+Counts in /tmp/dwc2d-wakeups (line usb). For tests /tmp/dwc2d-cycle
+takes restart, stall, stall keep, stall <address> and stall off.
+---
+ drivers/usb/dwc2d/src/aside.rs     |   8 +-
+ drivers/usb/dwc2d/src/dwc2.rs      | 111 +++++++++++-
+ drivers/usb/dwc2d/src/enumerate.rs |  68 +++++++-
+ drivers/usb/dwc2d/src/health.rs    | 260 +++++++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/hid.rs       |   4 +
+ drivers/usb/dwc2d/src/main.rs      | 142 +++++++++++++++-
+ drivers/usb/dwc2d/src/regs.rs      |   3 +
+ drivers/usb/dwc2d/src/wakeups.rs   |   1 +
+ 8 files changed, 579 insertions(+), 18 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/health.rs
+
+diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
+index 21b74a60..7ca2f643 100644
+--- a/drivers/usb/dwc2d/src/aside.rs
++++ b/drivers/usb/dwc2d/src/aside.rs
+@@ -66,7 +66,13 @@ static INPUT_LOG_ON: AtomicBool = AtomicBool::new(false);
+ /// ([`crate::INPUT_LOG`]).
+ pub fn spawn_files() {
+     let _ = thread::Builder::new().name("dwc2d-files".into()).stack_size(THREAD_STACK).spawn(|| loop {
+-        if let Ok(request) = std::fs::read_to_string(crate::CYCLE_REQUEST) {
++        // An empty file may be one the shell has created but not written
++        // yet: it is read again a second later.
++        if let Ok(request) = std::fs::read_to_string(crate::CYCLE_REQUEST).map(|r| r.trim().to_string()) {
++            if request.is_empty() {
++                thread::sleep(Duration::from_secs(1));
++                continue;
++            }
+             let _ = std::fs::remove_file(crate::CYCLE_REQUEST);
+             *CYCLE.lock().unwrap() = Some(request);
+         }
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index fd2ae059..0618d0b5 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
+ use common::dma::Dma;
+ 
+ use crate::regs::*;
++use crate::health;
+ 
+ /// The Pi's DMA masters see RAM through the VideoCore bus, where it is
+ /// aliased (uncached) at 0xC000_0000. QEMU's raspi machines alias it there too.
+@@ -132,7 +133,12 @@ impl Dwc2 {
+             })?;
+             delay(Duration::from_millis(1));
+         }
++        self.setup_host()
++    }
+ 
++    /// The setup after a core reset (or instead of one): host mode, FIFOs,
++    /// DMA, no interrupts.
++    fn setup_host(&mut self) -> Result<(), Error> {
+         // Force host mode; the switch takes up to 25 ms.
+         let usbcfg = self.read(GUSBCFG);
+         self.write(
+@@ -180,15 +186,91 @@ impl Dwc2 {
+         self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+     }
+ 
++    /// Bring a stuck controller back (#835): stop every channel, then, with
++    /// `reset`, a core soft reset even when the AHB master does not get idle
++    /// (as Linux does), and the same setup as at start. The root port's power
++    /// goes on again (a core reset switches it off on the Pi); the devices
++    /// are enumerated anew by the next rescan. Without `reset` the core keeps
++    /// its state: a core reset can lose the 3B+'s onboard hub (#576).
++    pub fn recover(&mut self, reset: bool) -> Result<(), Error> {
++        for ch in 0..self.channels {
++            self.stop_channel(ch);
++        }
++        self.write(GAHBCFG, 0);
++        if reset {
++            let _ = self.wait("AHB idle", Duration::from_millis(100), |s| {
++                s.read(GRSTCTL) & GRSTCTL_AHB_IDLE != 0
++            });
++            self.write(GRSTCTL, GRSTCTL_CSFT_RST);
++            self.wait("core reset", Duration::from_millis(100), |s| {
++                s.read(GRSTCTL) & GRSTCTL_CSFT_RST == 0
++            })?;
++            self.wait("AHB idle after reset", Duration::from_millis(100), |s| {
++                s.read(GRSTCTL) & GRSTCTL_AHB_IDLE != 0
++            })?;
++            delay(Duration::from_millis(1));
++        }
++        self.setup_host()?;
++        self.power_port();
++        Ok(())
++    }
++
++    /// The controller's state in one line, for the log of a restart.
++    pub fn dump(&self) -> String {
++        let mut s = format!(
++            "GINTSTS {:#x} HPRT0 {:#x} HFNUM {:#x} GRSTCTL {:#x} GNPTXSTS {:#x} HPTXSTS {:#x} HAINT {:#x}",
++            self.read(GINTSTS),
++            self.read(HPRT0),
++            self.read(HFNUM),
++            self.read(GRSTCTL),
++            self.read(GNPTXSTS),
++            self.read(HPTXSTS),
++            self.read(HAINT),
++        );
++        for ch in 0..self.channels {
++            let c = self.read(hcchar(ch));
++            if c != 0 {
++                s += &format!("; ch{ch} HCCHAR {c:#x} HCINT {:#x} HCTSIZ {:#x}", self.read(hcint(ch)), self.read(hctsiz(ch)));
++            }
++        }
++        s
++    }
++
++    /// The device address of a channel's last transfer.
++    fn channel_address(&self, ch: usize) -> u8 {
++        ((self.read(hcchar(ch)) >> HCCHAR_DEVADDR_SHIFT) & 0x7F) as u8
++    }
++
++    /// Stop a channel whose transfer timed out and wait until it halts, so
++    /// the next transfer does not start on a channel that is still busy
++    /// (#835: every later request on channel 0 failed). A channel that does
++    /// not halt means the controller is stuck.
++    fn stop_channel(&self, ch: usize) {
++        let value = self.read(hcchar(ch));
++        if value & HCCHAR_CHENA != 0 {
++            self.write(hcchar(ch), value | HCCHAR_CHDIS);
++            if self
++                .wait("channel halt", Duration::from_millis(10), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
++                .is_err()
++            {
++                health::halt_failed();
++            }
++        }
++        self.write(hcint(ch), u32::MAX);
++    }
++
+     /// Stop a channel started with [`Dwc2::start`], e.g. a receive transfer
+     /// to a device that went away, and wait until it halts.
+     pub fn halt(&self, ch: usize) {
+         let value = self.read(hcchar(ch));
+         if value & HCCHAR_CHENA != 0 {
+             self.write(hcchar(ch), value | HCCHAR_CHDIS);
+-            let _ = self.wait("channel halt", Duration::from_millis(100), |s| {
+-                s.read(hcint(ch)) & HCINT_CH_HLTD != 0
+-            });
++            if self
++                .wait("channel halt", Duration::from_millis(100), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
++                .is_err()
++            {
++                health::halt_failed();
++            }
+         }
+         self.write(hcint(ch), u32::MAX);
+     }
+@@ -204,6 +286,7 @@ impl Dwc2 {
+     /// get it too. On real hardware it is harmless: the device is about to
+     /// be reset, or is gone and the packet times out.
+     pub fn halt_device(&self, address: u8) {
++        let _unstalled = health::Unstalled::new();
+         let mut setup = None;
+         for ch in 0..self.channels {
+             let value = self.read(hcchar(ch));
+@@ -331,6 +414,9 @@ impl Dwc2 {
+     /// Program a host channel for one transfer and enable it. The channel
+     /// works on its own from here; see [`Dwc2::poll`].
+     pub fn start(&self, ch: usize, phase: &Phase) {
++        if health::stalled(phase.dev_addr) {
++            return;
++        }
+         let mps = phase.max_packet as usize;
+         let packets = phase.len.div_ceil(mps).max(1) as u32;
+ 
+@@ -354,13 +440,14 @@ impl Dwc2 {
+         let start = Instant::now();
+         loop {
+             let status = self.read(hcint(ch));
+-            if status & HCINT_CH_HLTD != 0 {
++            if status & HCINT_CH_HLTD != 0 && !health::stalled(phase.dev_addr) {
+                 self.write(hcint(ch), u32::MAX);
++                health::answered(phase.dev_addr);
+                 return Ok(status);
+             }
+             if start.elapsed() > timeout {
+-                let value = self.read(hcchar(ch));
+-                self.write(hcchar(ch), value | HCCHAR_CHDIS);
++                health::timeout(phase.dev_addr);
++                self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+             std::hint::spin_loop();
+@@ -370,6 +457,9 @@ impl Dwc2 {
+     /// Program and enable a channel for a single packet, as [`Dwc2::packet`]
+     /// does, without waiting for it.
+     fn start_packet(&self, ch: usize, phase: &Phase, hcsplt_value: u32) {
++        if health::stalled(phase.dev_addr) {
++            return;
++        }
+         self.write(hcint(ch), u32::MAX);
+         self.write(hcsplt(ch), hcsplt_value);
+         self.write(
+@@ -551,7 +641,12 @@ impl Dwc2 {
+         if status & HCINT_CH_HLTD == 0 {
+             return None;
+         }
++        let address = self.channel_address(ch);
++        if health::stalled(address) {
++            return None;
++        }
+         self.write(hcint(ch), u32::MAX);
++        health::answered(address);
+ 
+         if status & HCINT_STALL != 0 {
+             return Some(Err(Error::Stall));
+@@ -578,8 +673,8 @@ impl Dwc2 {
+             }
+             if start.elapsed() > timeout {
+                 // Halt the channel so it can be reused.
+-                let value = self.read(hcchar(ch));
+-                self.write(hcchar(ch), value | HCCHAR_CHDIS);
++                health::timeout(phase.dev_addr);
++                self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+             std::hint::spin_loop();
+diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
+index acf86c0a..ff71c215 100644
+--- a/drivers/usb/dwc2d/src/enumerate.rs
++++ b/drivers/usb/dwc2d/src/enumerate.rs
+@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
+ use common::dma::Dma;
+ 
+ use crate::dwc2::{delay, Dwc2, Error, Speed};
++use crate::health;
+ 
+ const CLASS_HUB: u8 = 0x09;
+ 
+@@ -153,10 +154,16 @@ impl Bus {
+                     delay(Duration::from_millis(10));
+                 }
+                 Err(err) => {
+-                    println!(
+-                        "dwc2d: request {:02x?} to address {address} (max packet {max_packet}, {speed:?} speed) failed: {err:?}",
+-                        *self.setup
+-                    );
++                    // While timeouts pile up (a stuck controller), they are
++                    // counted, and one summary line follows (#835).
++                    if matches!(err, Error::Timeout(_)) && health::quiet() {
++                        health::SUPPRESSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                    } else {
++                        println!(
++                            "dwc2d: request {:02x?} to address {address} (max packet {max_packet}, {speed:?} speed) failed: {err:?}",
++                            *self.setup
++                        );
++                    }
+                     return Err(err);
+                 }
+             }
+@@ -417,11 +424,39 @@ impl Bus {
+         removed.push(address);
+     }
+ 
++    /// Forget every device, before the controller is restarted; returns
++    /// their addresses.
++    pub fn forget_all(&mut self) -> Vec<u8> {
++        let removed: Vec<u8> = self.devices.iter().map(|d| d.address).collect();
++        // Stop their channels as on unplugging (QEMU otherwise goes on
++        // retrying a NAKed poll into the reset and aborts).
++        for &address in &removed {
++            self.hc.halt_device(address);
++        }
++        self.devices.clear();
++        self.hubs.clear();
++        self.tts.clear();
++        self.failed.clear();
++        removed
++    }
++
++    /// Drop a device that keeps timing out (and what is behind it), and
++    /// leave its port alone until the device is plugged in anew.
++    pub fn drop_device(&mut self, address: u8, removed: &mut Vec<u8>) {
++        let parent = self.devices.iter().find(|d| d.address == address).map(|d| d.parent);
++        if let Some(parent) = parent {
++            self.remove(address, removed);
++            self.failed.insert(parent);
++        }
++    }
++
+     /// Enumerate the device on the root port, after a reset of the port.
+     /// On failure the root port is tried again only after a new connection.
+     pub fn enumerate_root(&mut self) -> Result<(), Error> {
+         let speed = self.hc.reset_port()?;
+-        println!("dwc2d: device on root port, {:?} speed", speed);
++        if !health::quiet() {
++            println!("dwc2d: device on root port, {:?} speed", speed);
++        }
+         self.enumerate(speed, 0, None, None)
+     }
+ 
+@@ -473,6 +508,11 @@ impl Bus {
+         self.devices.iter().find(|d| d.address == address)?.parent
+     }
+ 
++    /// Whether the device on the root port failed to enumerate.
++    pub fn root_failed(&self) -> bool {
++        self.failed.contains(&None)
++    }
++
+     /// Leave the root port alone until its device is unplugged: it failed
+     /// to enumerate.
+     pub fn give_up_root(&mut self) {
+@@ -505,7 +545,11 @@ impl Bus {
+             self.failed.clear();
+         } else if root && !root_device && !self.failed.contains(&None) {
+             if let Err(err) = self.enumerate_root() {
+-                println!("dwc2d: root port: {err:?}");
++                if health::quiet() {
++                    health::SUPPRESSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                } else {
++                    println!("dwc2d: root port: {err:?}");
++                }
+                 self.failed.insert(None);
+             }
+         }
+@@ -519,8 +563,16 @@ impl Bus {
+                 if !self.hubs.iter().any(|h| h.address == hub.address) {
+                     break;
+                 }
+-                if let Err(err) = self.scan_port(hub, port, &mut changes.removed) {
+-                    println!("dwc2d: hub {} port {port}: {err:?}", hub.address);
++                match self.scan_port(hub, port, &mut changes.removed) {
++                    // Timeouts piling up: the other ports would only add a
++                    // second each; the first port still tells each rescan
++                    // whether the hub answers (#835).
++                    Err(Error::Timeout(_)) if health::quiet() => {
++                        health::SUPPRESSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                        break;
++                    }
++                    Err(err) => println!("dwc2d: hub {} port {port}: {err:?}", hub.address),
++                    Ok(()) => {}
+                 }
+             }
+         }
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+new file mode 100644
+index 00000000..63fc1ba9
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -0,0 +1,260 @@
++//! Whether the controller still answers (#835). Every transfer that ends,
++//! with data, a NAK, a stall or an error, counts as an answer; a transfer
++//! whose channel does not halt in time counts as a timeout. Timeouts in a
++//! row across devices mean the controller is stuck, timeouts of one device
++//! while the others answer mean that device is. The counts go to
++//! `/tmp/dwc2d-wakeups` (line `usb`).
++//!
++//! For tests, [`stall`] makes transfers time out without touching the
++//! controller: to all devices until the next restart (or for good), or to
++//! one device until it is forgotten.
++
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++/// Timeouts in a row, across at least two devices, after which the
++/// controller counts as stuck. #835: every request of a rescan (two hubs,
++/// eight ports) and the network adapter's reads timed out, for hours.
++const STUCK_ACROSS_DEVICES: u32 = 4;
++/// Timeouts in a row, with nothing answering for [`STUCK_AFTER`], after
++/// which the controller counts as stuck even when they all went to one
++/// device (a hub on the root port, the only device). A working hub answers
++/// every rescan (each second); a stalled keyboard alone times out ten times
++/// a second, and is a device to reset, not a stuck controller.
++const STUCK_IN_ROW: u32 = 4;
++const STUCK_AFTER: Duration = Duration::from_secs(3);
++/// Timeouts in a row of one device, while others answer, after which that
++/// device counts as stuck.
++const DEVICE_STUCK: u32 = 5;
++
++pub static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
++pub static HALT_FAILURES: AtomicU64 = AtomicU64::new(0);
++pub static RESTARTS: AtomicU64 = AtomicU64::new(0);
++pub static DEVICE_RESETS: AtomicU64 = AtomicU64::new(0);
++/// Log lines about timeouts left out while the controller looks stuck.
++pub static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
++
++static IN_ROW: AtomicU32 = AtomicU32::new(0);
++/// A channel did not halt after it was told to stop.
++static HALT_FAILED: AtomicBool = AtomicBool::new(false);
++/// Whether any device has timeouts in [`State::device`], so that an answer
++/// takes the lock only then.
++static DEVICE_TIMEOUTS: AtomicBool = AtomicBool::new(false);
++
++/// Restarts in a row: the log lines of failed enumerations are counted in
++/// [`SUPPRESSED`] instead of printed, one line per restart says enough.
++static RESTARTING: AtomicBool = AtomicBool::new(false);
++
++static STALL_ALL: AtomicBool = AtomicBool::new(false);
++static STALL_KEEP: AtomicBool = AtomicBool::new(false);
++/// The end of a `stall keep <seconds>`, in ms since [`epoch`]; 0: none.
++static STALL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
++static STALL_DEVICE: AtomicU8 = AtomicU8::new(0);
++/// Test stalls are paused while [`Unstalled`] lives.
++static STALL_PAUSED: AtomicBool = AtomicBool::new(false);
++
++struct State {
++    /// Devices with a timeout in the current row, as bits by address.
++    row_devices: u128,
++    /// The first timeout of the current row.
++    row_start: Option<Instant>,
++    /// Timeouts in a row per device, by address.
++    device: [u32; 128],
++}
++
++static STATE: Mutex<State> = Mutex::new(State { row_devices: 0, row_start: None, device: [0; 128] });
++
++pub enum Verdict {
++    Healthy,
++    /// The controller is stuck, with the reason.
++    Stuck(&'static str),
++    /// This device keeps timing out while others answer.
++    Device(u8),
++}
++
++/// A transfer to `address` ended without the channel halting in time.
++pub fn timeout(address: u8) {
++    TIMEOUTS.fetch_add(1, Relaxed);
++    IN_ROW.fetch_add(1, Relaxed);
++    let mut state = STATE.lock().unwrap();
++    state.row_start.get_or_insert_with(Instant::now);
++    state.row_devices |= 1u128 << (address & 0x7F);
++    state.device[usize::from(address & 0x7F)] += 1;
++    DEVICE_TIMEOUTS.store(true, Relaxed);
++}
++
++/// A transfer to `address` ended: the controller works.
++pub fn answered(address: u8) {
++    if IN_ROW.load(Relaxed) != 0 {
++        IN_ROW.store(0, Relaxed);
++        let mut state = STATE.lock().unwrap();
++        state.row_devices = 0;
++        state.row_start = None;
++    }
++    if DEVICE_TIMEOUTS.load(Relaxed) {
++        let mut state = STATE.lock().unwrap();
++        state.device[usize::from(address & 0x7F)] = 0;
++        DEVICE_TIMEOUTS.store(state.device.iter().any(|&n| n != 0), Relaxed);
++    }
++}
++
++/// A channel did not halt after it was told to stop.
++pub fn halt_failed() {
++    HALT_FAILURES.fetch_add(1, Relaxed);
++    HALT_FAILED.store(true, Relaxed);
++}
++
++pub fn verdict() -> Verdict {
++    if HALT_FAILED.load(Relaxed) {
++        return Verdict::Stuck("a channel did not halt");
++    }
++    let in_row = IN_ROW.load(Relaxed);
++    let state = STATE.lock().unwrap();
++    if in_row >= STUCK_IN_ROW && state.row_start.is_some_and(|t| t.elapsed() >= STUCK_AFTER) {
++        return Verdict::Stuck("nothing answered for 3 s");
++    }
++    if in_row >= STUCK_ACROSS_DEVICES && state.row_devices.count_ones() >= 2 {
++        return Verdict::Stuck("transfers to several devices time out");
++    }
++    // Only while others answer: then fewer timeouts are in the current row
++    // than this device has.
++    match state.device.iter().position(|&n| n >= DEVICE_STUCK && in_row < n) {
++        Some(address) => Verdict::Device(address as u8),
++        None => Verdict::Healthy,
++    }
++}
++
++/// Whether timeouts are piling up: their log lines are then counted in
++/// [`SUPPRESSED`] instead of printed, one summary line follows.
++pub fn quiet() -> bool {
++    IN_ROW.load(Relaxed) >= 2 || HALT_FAILED.load(Relaxed) || RESTARTING.load(Relaxed)
++}
++
++/// Whether the controller is being restarted again and again (see
++/// [`RESTARTING`]).
++pub fn set_restarting(on: bool) {
++    RESTARTING.store(on, Relaxed);
++}
++
++fn epoch() -> Instant {
++    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++    *EPOCH.get_or_init(Instant::now)
++}
++
++fn now_ms() -> u64 {
++    epoch().elapsed().as_millis() as u64
++}
++
++/// Start over after a controller restart (a test stall for good stays).
++pub fn reset() {
++    IN_ROW.store(0, Relaxed);
++    HALT_FAILED.store(false, Relaxed);
++    let mut state = STATE.lock().unwrap();
++    state.row_devices = 0;
++    state.row_start = None;
++    state.device = [0; 128];
++    DEVICE_TIMEOUTS.store(false, Relaxed);
++    if !STALL_KEEP.load(Relaxed) {
++        STALL_ALL.store(false, Relaxed);
++    }
++    STALL_DEVICE.store(0, Relaxed);
++}
++
++/// A device was removed: its timeouts no longer count.
++pub fn forget(address: u8) {
++    STATE.lock().unwrap().device[usize::from(address & 0x7F)] = 0;
++    let _ = STALL_DEVICE.compare_exchange(address, 0, Relaxed, Relaxed);
++}
++
++/// The counts, for the log and `/tmp/dwc2d-wakeups`.
++pub fn summary() -> String {
++    format!(
++        "timeouts {} halt-failures {} restarts {} device-resets {} suppressed {}",
++        TIMEOUTS.load(Relaxed),
++        HALT_FAILURES.load(Relaxed),
++        RESTARTS.load(Relaxed),
++        DEVICE_RESETS.load(Relaxed),
++        SUPPRESSED.load(Relaxed)
++    )
++}
++
++/// Test stalls, from `/tmp/dwc2d-cycle`: `stall` (every device, until the
++/// next restart), `stall keep` (every device, also after restarts),
++/// `stall keep <seconds>` (the same, ending by itself), `stall <address>`
++/// (one device, until it is forgotten), `stall off`. Returns false for
++/// anything else.
++pub fn stall(words: &str) -> bool {
++    match words.split_whitespace().collect::<Vec<_>>()[..] {
++        [] => STALL_ALL.store(true, Relaxed),
++        ["keep"] => {
++            STALL_UNTIL_MS.store(0, Relaxed);
++            STALL_KEEP.store(true, Relaxed);
++            STALL_ALL.store(true, Relaxed);
++        }
++        ["keep", seconds] => {
++            let Ok(seconds) = seconds.parse::<u64>() else {
++                return false;
++            };
++            STALL_UNTIL_MS.store((now_ms() + seconds * 1000).max(1), Relaxed);
++            STALL_KEEP.store(true, Relaxed);
++            STALL_ALL.store(true, Relaxed);
++        }
++        ["off"] => {
++            STALL_UNTIL_MS.store(0, Relaxed);
++            STALL_KEEP.store(false, Relaxed);
++            STALL_ALL.store(false, Relaxed);
++            STALL_DEVICE.store(0, Relaxed);
++        }
++        [address] => match address.parse::<u8>() {
++            Ok(address @ 1..=127) => STALL_DEVICE.store(address, Relaxed),
++            _ => return false,
++        },
++        _ => return false,
++    }
++    true
++}
++
++/// Whether transfers to `address` are stalled for a test: the channel is
++/// not started, so the transfer times out.
++pub fn stalled(address: u8) -> bool {
++    if STALL_PAUSED.load(Relaxed) {
++        return false;
++    }
++    if STALL_ALL.load(Relaxed) && !stall_over() {
++        return true;
++    }
++    address != 0 && STALL_DEVICE.load(Relaxed) == address
++}
++
++/// Ends a `stall keep <seconds>` whose time is up; also called by every
++/// rescan, when no transfers ask.
++pub fn stall_over() -> bool {
++    let until = STALL_UNTIL_MS.load(Relaxed);
++    if until == 0 || now_ms() < until {
++        return false;
++    }
++    if STALL_UNTIL_MS.swap(0, Relaxed) != 0 {
++        STALL_KEEP.store(false, Relaxed);
++        STALL_ALL.store(false, Relaxed);
++        println!("dwc2d: test: stall over");
++    }
++    true
++}
++
++/// Pauses test stalls while it lives: for the packets that clean up a
++/// device's channels before a reset (QEMU aborts without them).
++pub struct Unstalled(());
++
++impl Unstalled {
++    pub fn new() -> Self {
++        STALL_PAUSED.store(true, Relaxed);
++        Self(())
++    }
++}
++
++impl Drop for Unstalled {
++    fn drop(&mut self) {
++        STALL_PAUSED.store(false, Relaxed);
++    }
++}
+diff --git a/drivers/usb/dwc2d/src/hid.rs b/drivers/usb/dwc2d/src/hid.rs
+index 3c39ee7e..852a6e62 100644
+--- a/drivers/usb/dwc2d/src/hid.rs
++++ b/drivers/usb/dwc2d/src/hid.rs
+@@ -126,6 +126,10 @@ impl InterruptPoll {
+                 }
+                 None if started.elapsed() < PENDING_LIMIT => return None,
+                 None => {
++                    // On a working controller an interrupt poll ends within
++                    // a frame or two (data, NAK or error): this one is a
++                    // timeout (#835).
++                    crate::health::timeout(phase.dev_addr);
+                     hc.halt(ch);
+                     self.pending = None;
+                     self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 05a1c406..d85954be 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -20,6 +20,7 @@ mod dwc2;
+ mod wakeups;
+ mod ecm;
+ mod enumerate;
++mod health;
+ mod hid;
+ mod hidreport;
+ mod inputs;
+@@ -474,6 +475,21 @@ impl Timer {
+ /// reads on the LAN7800, a few control transfers each (#126).
+ const LINK_INTERVAL: Duration = Duration::from_secs(5);
+ 
++/// A stuck controller (#835) is restarted at once, then again after 2, 4,
++/// 8 ... s while it stays stuck, at most every 5 minutes; dwc2d never gives
++/// up. While it waits, one summary line per minute.
++const RESTART_PAUSE_FIRST: Duration = Duration::from_secs(2);
++const RESTART_PAUSE_MAX: Duration = Duration::from_secs(300);
++const STUCK_LOG_EVERY: Duration = Duration::from_secs(60);
++/// After a restart, the controller counts as working again once the
++/// devices are back and nothing got stuck for this long.
++const HEALTHY_AFTER: Duration = Duration::from_secs(60);
++/// A device that keeps timing out while the others answer gets its port
++/// switched off and on this many times (counted again after
++/// [`DEVICE_RESET_FORGET`]), then it is dropped until it is plugged in anew.
++const DEVICE_RESET_TRIES: u32 = 3;
++const DEVICE_RESET_FORGET: Duration = Duration::from_secs(600);
++
+ /// How often to look for devices plugged in or removed.
+ const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
+ /// A test without a person writes a port to this file; the next rescan
+@@ -642,6 +658,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     if !inputs.is_empty() || irq_file.is_none() {
+         timer.arm(Duration::ZERO);
+     }
++    let mut restarts_in_row = 0u32;
++    let mut next_restart = Instant::now();
++    let mut pending_restart = false;
++    let mut last_stuck_log = Instant::now();
++    let mut healthy_since = Instant::now();
++    let mut device_resets: std::collections::HashMap<(u8, u16), (u32, Instant)> = std::collections::HashMap::new();
+     let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
+     events
+         .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
+@@ -693,11 +715,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+             Source::Hotplug => {
+                 hotplug.fired();
+                 let mut cycled = Vec::new();
++                let mut restart_request = false;
+                 let t = Instant::now();
+                 if let Ok(request) = aside::cycle_request() {
+                     let net = scheme.adapter_mut();
+                     let request = request.trim();
++                    // `restart` restarts the controller, `stall ...` makes
++                    // transfers time out (see health::stall), for tests.
++                    restart_request = request == "restart";
++                    let stall = request.strip_prefix("stall").map(str::trim);
+                     let port = match request {
++                        _ if restart_request || stall.is_some() => None,
+                         "network" => net.active.and_then(|a| bus.port_of(a)),
+                         "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
+                         "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
+@@ -720,16 +748,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                                 println!("dwc2d: cycle: {err:?}");
+                             }
+                         }
++                        None if restart_request => {}
++                        None if stall.is_some_and(health::stall) => println!("dwc2d: test: {request}"),
+                         None => println!("dwc2d: cycle: no port for {request:?}"),
+                     }
+                 }
+                 wake.part(0, t.elapsed());
+                 let t = Instant::now();
+-                let mut changes = bus.scan();
++                health::stall_over();
++                // A stuck controller is not asked for ports until its restart.
++                let stuck_before = matches!(health::verdict(), health::Verdict::Stuck(_));
++                let mut changes = if stuck_before || restart_request || pending_restart {
++                    Default::default()
++                } else {
++                    bus.scan()
++                };
+                 wake.part(1, t.elapsed());
+                 changes.removed.extend(cycled);
++
++                // #835: a stuck controller does not come back by itself:
++                // restart it, and find the devices again.
++                let verdict = health::verdict();
++                let stuck = match verdict {
++                    health::Verdict::Stuck(reason) => Some(reason),
++                    _ => None,
++                };
++                let now = Instant::now();
++                // A restart that left nothing on a connected root port
++                // (enumeration failed without transfers) is tried again too.
++                let empty = restarts_in_row > 0
++                    && hc.root_connected()
++                    && (bus.devices.is_empty() || bus.root_failed());
++                if restart_request || pending_restart || ((stuck.is_some() || empty) && now >= next_restart) {
++                    restarts_in_row += 1;
++                    // Every other restart resets the core too.
++                    let reset = restarts_in_row % 2 == 0;
++                    let reason = match stuck {
++                        Some(reason) => reason,
++                        None if restart_request => "restart requested",
++                        None if pending_restart => "the device on the root port keeps timing out",
++                        None => "no devices after the last restart",
++                    };
++                    println!(
++                        "dwc2d: controller stuck ({reason}), restart {restarts_in_row} ({}): {}; {}",
++                        if reset { "core reset" } else { "channels and root port" },
++                        health::summary(),
++                        hc.dump()
++                    );
++                    health::RESTARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                    changes.removed.extend(bus.forget_all());
++                    match hc.recover(reset) {
++                        Ok(()) => {
++                            if irq_file.is_some() {
++                                hc.enable_rx_interrupt(RX_CHANNEL);
++                            }
++                        }
++                        Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
++                    }
++                    health::reset();
++                    health::set_restarting(restarts_in_row >= 2);
++                    device_resets.clear();
++                    pending_restart = false;
++                    let pause = RESTART_PAUSE_FIRST * 2u32.pow(restarts_in_row.min(9) - 1);
++                    next_restart = Instant::now() + pause.min(RESTART_PAUSE_MAX);
++                    last_stuck_log = Instant::now();
++                    healthy_since = Instant::now();
++                } else if let Some(reason) = stuck.or(empty.then_some("no devices after the last restart")) {
++                    if last_stuck_log.elapsed() >= STUCK_LOG_EVERY {
++                        println!(
++                            "dwc2d: controller still stuck ({reason}), next restart in {} s; {}",
++                            next_restart.saturating_duration_since(now).as_secs(),
++                            health::summary()
++                        );
++                        last_stuck_log = now;
++                    }
++                } else if let health::Verdict::Device(address) = verdict {
++                    health::DEVICE_RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                    health::forget(address);
++                    match bus.port_of(address) {
++                        Some((hub, port)) => {
++                            let entry = device_resets.entry((hub, port)).or_insert((0, now));
++                            if now.duration_since(entry.1) >= DEVICE_RESET_FORGET {
++                                entry.0 = 0;
++                            }
++                            entry.0 += 1;
++                            entry.1 = now;
++                            let tries = entry.0;
++                            if tries <= DEVICE_RESET_TRIES {
++                                println!(
++                                    "dwc2d: device at address {address} keeps timing out, hub {hub} port {port} off and on (try {tries}); {}",
++                                    health::summary()
++                                );
++                                let net = scheme.adapter_mut();
++                                if net.active == Some(address) {
++                                    net.remove(address);
++                                }
++                                let mut cycled = Vec::new();
++                                if let Err(err) = bus.cycle_port(hub, port, &mut cycled) {
++                                    println!("dwc2d: cycle: {err:?}");
++                                }
++                                changes.removed.extend(cycled);
++                            } else {
++                                println!(
++                                    "dwc2d: device at address {address} keeps timing out, dropped until it is plugged in anew on hub {hub} port {port}"
++                                );
++                                bus.drop_device(address, &mut changes.removed);
++                            }
++                        }
++                        // On the root port: the controller's port is reset
++                        // with a restart.
++                        None => pending_restart = true,
++                    }
++                } else if restarts_in_row > 0
++                    && (!bus.devices.is_empty() || !hc.root_connected())
++                    && healthy_since.elapsed() >= HEALTHY_AFTER
++                {
++                    println!("dwc2d: USB works again after {restarts_in_row} restart(s); {}", health::summary());
++                    restarts_in_row = 0;
++                    health::set_restarting(false);
++                }
+                 let net = scheme.adapter_mut();
+                 for &address in &changes.removed {
++                    health::forget(address);
+                     net.remove(address);
+                     inputs.remove(address);
+                 }
+diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
+index 54825659..3ab35e18 100644
+--- a/drivers/usb/dwc2d/src/regs.rs
++++ b/drivers/usb/dwc2d/src/regs.rs
+@@ -8,6 +8,7 @@ pub const GAHBCFG: usize = 0x008;
+ pub const GUSBCFG: usize = 0x00C;
+ pub const GRSTCTL: usize = 0x010;
+ pub const GINTSTS: usize = 0x014;
++pub const GNPTXSTS: usize = 0x02C;
+ pub const GINTMSK: usize = 0x018;
+ pub const GRXFSIZ: usize = 0x024;
+ pub const GNPTXFSIZ: usize = 0x028;
+@@ -40,6 +41,8 @@ pub const GHWCFG2_NUM_HOST_CHAN_MASK: u32 = 0xF;
+ pub const HCFG: usize = 0x400;
+ pub const HFIR: usize = 0x404;
+ pub const HFNUM: usize = 0x408;
++pub const HPTXSTS: usize = 0x410;
++pub const HAINT: usize = 0x414;
+ pub const HAINTMSK: usize = 0x418;
+ pub const HPRT0: usize = 0x440;
+ 
+diff --git a/drivers/usb/dwc2d/src/wakeups.rs b/drivers/usb/dwc2d/src/wakeups.rs
+index 2841d11d..31615832 100644
+--- a/drivers/usb/dwc2d/src/wakeups.rs
++++ b/drivers/usb/dwc2d/src/wakeups.rs
+@@ -52,6 +52,7 @@ impl Wakeups {
+             for (i, name) in PARTS.iter().enumerate() {
+                 text += &format!("hotplug {name} busy {} ms\n", self.parts[i].as_millis());
+             }
++            text += &format!("usb {}\n", crate::health::summary());
+             let _ = std::fs::write(FILE, text);
+         }
+     }
+-- 
+2.53.0
+
