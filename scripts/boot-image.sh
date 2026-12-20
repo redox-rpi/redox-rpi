@@ -14,14 +14,14 @@
 #
 # Usage: scripts/boot-image.sh --image <harddrive.img> --out <boot.img>
 #
-# Needs a build in this clone (the host tools and the bootloader) and mtools.
+# Needs a build in this clone (the host tools) and mtools. The bootloader is
+# the one of the full image, so the image may come from another clone.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ar="$ROOT/upstream/redox/build/fstools/bin/redoxfs-ar"
 tool="$ROOT/tools/redoxfs-file/target/release/redoxfs-file"
-loader="$(find "$ROOT/upstream/redox/recipes/core/bootloader/target" -path '*stage/usr/lib/boot/bootloader.efi' | head -1)"
 
 image="" out=""
 while [ $# -gt 0 ]; do
@@ -33,7 +33,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$image" ] && [ -n "$out" ] || { echo "usage: $0 --image <harddrive.img> --out <boot.img>" >&2; exit 1; }
 [ -x "$ar" ] || { echo "$ar missing, run scripts/build-image.sh" >&2; exit 1; }
-[ -n "$loader" ] || { echo "bootloader.efi missing, run scripts/build-image.sh" >&2; exit 1; }
 cargo build -q --release --manifest-path "$ROOT/tools/redoxfs-file/Cargo.toml"
 
 work="$(mktemp -d)"
@@ -43,6 +42,10 @@ for file in kernel initfs; do
     "$tool" "$image" get "usr/lib/boot/$file" "$work/fs/usr/lib/boot/$file" > /dev/null
 done
 uuid="$("$tool" "$image" uuid)"
+efi_start=$(sfdisk -d "$image" | awk -F'[=,]' '/name="EFI"/ {gsub(/ /,"",$2); print $2}')
+[ -n "$efi_start" ] || { echo "no EFI partition in $image" >&2; exit 1; }
+loader="$work/bootloader.efi"
+mcopy -i "$image@@$((efi_start * 512))" ::EFI/BOOT/BOOTAA64.EFI "$loader"
 
 # Room for RedoxFS itself, then whole MiB.
 mib=$(($(du -sm --apparent-size "$work/fs" | cut -f1) + 8))
