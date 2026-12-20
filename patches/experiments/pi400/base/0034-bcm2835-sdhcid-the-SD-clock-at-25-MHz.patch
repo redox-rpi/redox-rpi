@@ -1,0 +1,46 @@
+From 21b4ce62272b3492c6896388d882a81d6e7b9250 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:34:04 +0100
+Subject: [PATCH] bcm2835-sdhcid: the SD clock at 25 MHz, not half of it
+
+An SDHCI 3.0 controller divides its clock by twice the value in the divisor
+field. The driver wrote the whole divisor there, so the card ran at half the
+clock it asked for: 12.5 MHz instead of 25 MHz with the 100 MHz of the
+Pi 400, and 200 kHz instead of 400 kHz during the init (redox-rpi #307).
+
+The value is rounded up, so the card never runs faster than asked.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index 7adb57ce..35b9ddd8 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -529,14 +529,15 @@ impl SdHostCtrl {
+         }
+         let mut d;
+         if self.host_spec_ver > HOST_SPEC_V2 {
+-            d = c;
++            // SDHCI 3.0 divides by twice this value. Round up: the card must
++            // not run faster than `freq`.
++            d = self.base_clock.div_ceil(2 * freq).clamp(1, 0x3ff);
+         } else {
+             d = 1 << s;
+-        }
+-
+-        if d <= 2 {
+-            d = 2;
+-            s = 0;
++            if d <= 2 {
++                d = 2;
++                s = 0;
++            }
+         }
+         self.sd_clock = if self.host_spec_ver > HOST_SPEC_V2 {
+             self.base_clock / (2 * d)
+-- 
+2.54.0 (Apple Git-157)
+
