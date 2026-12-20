@@ -40,10 +40,24 @@ echo test > /scheme/boot/test.txt
 - Any Redox disk scheme works, e.g. a USB stick from `usbscsid` as
   `fatfsd /scheme/disk.usb-<…>-scsi/0p0 usb0` ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)).
 - Supported: open, create, read, write, truncate, `stat`, directory
-  listing, unlink and rmdir. Not supported: rename, timestamps (the crate's
-  `chrono` feature is off), permissions (FAT has none, files show as 0644,
-  directories as 0755).
+  listing, unlink, rmdir and setting the modification date. Not supported:
+  rename. FAT has no owner and no permissions: files show as 0644,
+  directories as 0755, and `chmod` and `chown` are accepted without effect,
+  so that `cp -p` and `cp -a` end without an error.
+- Dates are local time (`/etc/localtime`), as on other systems, in steps of
+  2 seconds, rounded down. Dates before 1980 become 1980-01-01, dates after
+  2107 the last one of 2107. New and written files get the current time. The
+  access date is not changed, and the root directory has no date.
 - FAT is case-insensitive; lookups ignore the case of ASCII letters.
+
+## Tests
+
+```bash
+cd tools/redox-fatfs2 && RUSTC_BOOTSTRAP=1 cargo test    # on Linux
+```
+
+They set dates on FAT12, FAT16 and FAT32 volumes in a temporary file.
+`redox-scheme` needs unstable Rust features, hence `RUSTC_BOOTSTRAP`.
 
 ## Licences
 

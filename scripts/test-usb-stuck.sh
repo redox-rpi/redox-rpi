@@ -4,6 +4,8 @@
 #
 # 1. `restart`: the controller is restarted; keyboard and network card come
 #    back (devshd answers, a key pressed arrives).
+# 1b. Two restarts in a row go without a core reset, which can lose the
+#    onboard hub of the 3B+ (#1300); `restart core` does one.
 # 2. `stall`: every transfer times out until the next restart; dwc2d sees
 #    the controller stuck, restarts it, and the network comes back.
 # 3. `stall keep 150`: the stall survives restarts for 150 s; restarts
@@ -118,6 +120,18 @@ type_text "a"
 check "keyboard back after the restart" wait_log "$n" "dwc2d: keyboard: usage 0x04 down" 10
 devsh "rm /tmp/dwc2d-input-log" > /dev/null
 check "USB works again after a minute" wait_log "$n" "USB works again after 1 restart" 90
+
+echo "== 1b. three restarts in a row, the third with a core reset"
+n=$(lines)
+cycle restart
+wait_devsh 20
+cycle restart
+check "second restart in a row without a core reset" wait_log "$n" "restart 2 \\(channels and root port\\)" 15
+wait_devsh 20
+cycle "restart core"
+check "core reset on request" wait_log "$n" "restart 3 \\(core reset\\)" 15
+check "devshd back after the core reset" wait_devsh 20
+check "USB works again after three restarts" wait_log "$n" "USB works again after 3 restart" 90
 
 echo "== 2. stall until the next restart"
 n=$(lines)
