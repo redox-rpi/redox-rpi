@@ -1,4 +1,4 @@
-From 8bad9f870be19bfaf5649abea384f31ea5e1b0af Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 13:42:42 +0100
 Subject: [PATCH] setgroups on Redox: succeed for root instead of ENOSYS
@@ -17,11 +17,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index b3230f8..061e7ed 100644
+index ab065dc5..ceb00380 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -1277,10 +1277,19 @@ impl Pal for Sys {
-         Ok(())
+@@ -1311,10 +1311,19 @@ impl Pal for Sys {
+         res
      }
  
 -    unsafe fn setgroups(size: size_t, list: *const gid_t) -> Result<()> {

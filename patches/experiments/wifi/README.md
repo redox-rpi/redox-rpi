@@ -171,7 +171,8 @@ experiment adds that package and the `wlan0` section of
   current name shown, a new name typed visibly, the passphrase without
   echo, Wi-Fi on) and `net-setup wifi on|off`. Changes take effect at the
   next boot. It shows the network name (#942), never the passphrase.
-- `wifi-set` (in `tools/net-setup/`, the same as `net-setup wifi`): asks for the network name and the
+- `wifi-set` (in `tools/net-setup/`): starts `net-setup wifi` on the Pi's
+  own screen. Elsewhere it asks for the network name and the
   passphrase with the terminal echo off and writes them with
   `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`
   (mode 600; comments and other sections stay). It prints only the
@@ -201,6 +202,11 @@ only byte counts:
   the serial log (the logger keeps reading the console; the script writes
   to the tty and reads the log). At the end it checks that neither value
   reached the log.
+- `--apply` (both ways): then `net-setup apply` on the Pi, so the Wi-Fi
+  driver and dhcpd read the settings at once and the Pi joins without a
+  reboot. The output of net-setup (it names the network) stays in a file
+  on the Pi that is removed; the script prints `net-setup apply: applied`,
+  `partly` (the Wi-Fi driver or dhcpd is not running) or `failed`.
 
 ## On the Pi
 

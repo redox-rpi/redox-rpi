@@ -1,0 +1,85 @@
+From b74cd996dd524b1fe88d4090da9775d2245158b6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:39:27 +0000
+Subject: [PATCH] pkg: remove keeps a dependency that another package still
+ needs
+
+`pkg remove <a>` took along every dependency of <a> that was not installed
+by hand, also one another installed package needs. That package, as a
+dependent of the library, was then removed too: with two games sharing
+liborbital, removing one removed both.
+
+Take a dependency along only when everything that depends on it goes too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pkg-lib/src/package_state.rs | 46 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index 2daaaa4..0a47f86 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -222,7 +222,15 @@ impl PackageState {
+                 .dependencies
+                 .iter()
+                 .filter(|&dep| {
+-                    !remove_set.contains(dep) && self.installed.get(dep).is_some_and(|p| !p.manual)
++                    // A package that others still need stays: taking it along would
++                    // take them along too, as its dependents.
++                    !remove_set.contains(dep)
++                        && self.installed.get(dep).is_some_and(|p| {
++                            !p.manual
++                                && p.dependents
++                                    .iter()
++                                    .all(|d| remove_set.contains(d) || !self.installed.contains_key(d))
++                        })
+                 })
+                 .cloned()
+                 .collect();
+@@ -522,6 +530,42 @@ mod tests {
+         assert_eq!(db.get_installed_list(), vec![cpkg("libiconv")]);
+     }
+ 
++    // As Library::uninstall: repeat until nothing is left to resolve.
++    fn uninstall_all(db: &mut PackageState, name: &str) {
++        let mut packages = vec![cpkg(name)];
++        for _ in 0..100 {
++            packages = db.uninstall(&packages);
++            if packages.is_empty() {
++                return;
++            }
++        }
++        panic!("unresolved: {:?}", packages);
++    }
++
++    #[test]
++    fn test_uninstall_keeps_shared_dependency() {
++        let mut db = mock_empty_db();
++        let sopwith = mock_package("sopwith", vec!["sdl2"]);
++        let sdl2 = mock_package("sdl2", vec!["liborbital"]);
++        let rili = mock_package("ri-li", vec!["liborbital", "sdl1"]);
++        let sdl1 = mock_package("sdl1", vec![]);
++        let liborbital = mock_package("liborbital", vec![]);
++        let missing = db.install(&[sopwith, sdl2, rili, sdl1, liborbital]);
++        assert_eq!(missing, vec![]);
++        db.mark_as_manual(true, &vec![cpkg("sopwith"), cpkg("ri-li")]);
++
++        // liborbital stays with ri-li, which still needs it
++        uninstall_all(&mut db, "sopwith");
++        assert_eq!(
++            db.get_installed_list(),
++            vec![cpkg("liborbital"), cpkg("ri-li"), cpkg("sdl1")]
++        );
++
++        // the last user takes it along
++        uninstall_all(&mut db, "ri-li");
++        assert_eq!(db.get_installed_list(), vec![]);
++    }
++
+     #[test]
+     fn test_toml_integration() -> Result<(), PackageError> {
+         const TOML_DATA: &str = r#"
+-- 
+2.53.0
+

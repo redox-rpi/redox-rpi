@@ -1,4 +1,4 @@
-From f4d1834aff3dcc4ed73941bb43d70c4160bcad52 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 14:37:59 +0000
 Subject: [PATCH] memory: report an out of memory kill with its reason
@@ -18,14 +18,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/context/context.rs |  5 +++++
  src/memory/mod.rs      |  2 ++
- src/scheme/proc.rs     | 26 ++++++++++++++++++++++++++
- 3 files changed, 33 insertions(+)
+ src/scheme/proc.rs     | 26 +++++++++++++++++++++++++-
+ 3 files changed, 32 insertions(+), 1 deletion(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index aad81b8f..221ace0f 100644
+index 3a14a57a..7fe5d1b2 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
-@@ -168,6 +168,10 @@ pub struct Context {
+@@ -169,6 +169,10 @@ pub struct Context {
      /// writes ForceKill to its own status handle): it is a normal exit, so its status
      /// reads Dead, not ForceKilled.
      pub exiting_itself: bool,
@@ -36,7 +36,7 @@ index aad81b8f..221ace0f 100644
      pub fmap_ret: Option<Frame>,
      /// A Stop came while the context waited for a scheme page (`AwaitingMmap`). The page
      /// fault takes effect first, then the context stops before it returns to user space.
-@@ -260,6 +264,7 @@ impl Context {
+@@ -262,6 +266,7 @@ impl Context {
              being_sigkilled: false,
              stop_pending: false,
              exiting_itself: false,
@@ -45,10 +45,10 @@ index aad81b8f..221ace0f 100644
  
              euid: 0,
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index 7337293a..4598c0fe 100644
+index ebf5b35b..2f2e03c2 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
-@@ -1517,6 +1517,7 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
+@@ -1482,6 +1482,7 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
              crate::cpu_id()
          );
          guard.being_sigkilled = true;
@@ -56,7 +56,7 @@ index 7337293a..4598c0fe 100644
          guard.pid
      };
  
-@@ -1534,6 +1535,7 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
+@@ -1499,6 +1500,7 @@ fn kill_current_process(reason: &str, token: &mut CleanLockToken) {
              }
              ctxt.status = context::Status::Runnable;
              ctxt.being_sigkilled = true;
@@ -65,10 +65,10 @@ index 7337293a..4598c0fe 100644
          };
          context::wakeup_context(context_lock, cpu_id, &mut token.downgrade());
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 1b817110..b92382f3 100644
+index 6efd4411..21205ec9 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -166,6 +166,10 @@ struct Handle {
+@@ -167,6 +167,10 @@ struct Handle {
  }
  pub struct ProcScheme;
  
@@ -79,21 +79,28 @@ index 1b817110..b92382f3 100644
  static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
  static HANDLES: RwLock<L1, HashMap<usize, Handle>> =
      RwLock::new(HashMap::with_hasher(DefaultHashBuilder::new()));
-@@ -1559,6 +1563,28 @@ impl ContextHandle {
+@@ -1582,14 +1586,34 @@ impl ContextHandle {
+             } // TODO: Replace write() with SYS_SENDFD?
              ContextHandle::Status { .. } => {
                  let status = {
-                     let context = context.read(token.token());
+-                    let (status, being_sigkilled, exiting_itself) = {
++                    let (status, being_sigkilled, exiting_itself, oom_killed) = {
+                         let context = context.read(token.token());
+                         (
+                             context.status.clone(),
+                             context.being_sigkilled,
+                             context.exiting_itself,
++                            context.oom_killed,
+                         )
+                     };
 +                    // Killed by the out of memory killer: ForceKilled, followed by
 +                    // the reason, so procmgr can tell it from a SIGKILL. A reader
 +                    // that reads only the status word sees a plain ForceKilled
 +                    // (redox-rpi#791).
-+                    if context.oom_killed
-+                        && context.being_sigkilled
-+                        && !context.exiting_itself
-+                        && matches!(
-+                            context.status,
-+                            Status::Runnable | Status::Dead { excp: None }
-+                        )
++                    if oom_killed
++                        && being_sigkilled
++                        && !exiting_itself
++                        && matches!(status, Status::Runnable | Status::Dead { excp: None })
 +                    {
 +                        let (status, reason) =
 +                            buf.split_at(size_of::<usize>()).ok_or(Error::new(EINVAL))?;
@@ -105,9 +112,9 @@ index 1b817110..b92382f3 100644
 +                        )?;
 +                        return Ok(size_of::<usize>() + len);
 +                    }
-                     match context.status {
+                     match status {
                          // A thread that ended itself exited normally (Dead below).
                          Status::Runnable | Status::Dead { excp: None }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

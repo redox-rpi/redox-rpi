@@ -1,4 +1,4 @@
-From 7b8e6a09446b511cdaa505b37c70d5cc42a855a2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 22:01:30 +0000
 Subject: [PATCH] ioctl: DRM sync objects (create, destroy, wait, reset,
@@ -77,10 +77,10 @@ index a5360102..3c62eace 100644
  define_ioctl_data! {
      struct drm_mode_fb_cmd2, DrmModeFbCmd2 {
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 1114f91c..39765b52 100644
+index 4c76a47f..aa351b16 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
-@@ -170,6 +170,11 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+@@ -171,6 +171,11 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
              dev.read_write_ioctl::<drm_mode_obj_get_properties>(buf, MODE_OBJ_GET_PROPERTIES)
          },
          0xBB => unsafe { dev.write_ioctl::<drm_mode_cursor2>(buf, MODE_CURSOR2) },
@@ -93,5 +93,5 @@ index 1114f91c..39765b52 100644
          0xD0 => unsafe { dev.read_write_ioctl::<drm_mode_closefb>(buf, MODE_CLOSE_FB) },
          0xD1 => unsafe { dev.write_ioctl::<drm_set_client_name>(buf, SET_CLIENT_NAME) },
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

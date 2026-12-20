@@ -1,4 +1,4 @@
-From 29cc7d7f7a1a18318929076500d7fb03ea9286cb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 09:41:47 +0000
 Subject: [PATCH] aarch64: mark signals sent to a thread like x86_64, keep the
@@ -11,12 +11,13 @@ instead of a stale sa_tmp_rt_inf. The action lookup masks the number.
 The process standard signal path loaded the sender from sender_infos
 but never stored it in sa_tmp_id_inf, so si_pid and si_uid came from an
 earlier signal.
+
 ---
  redox-rt/src/arch/aarch64.rs | 10 +++++++---
  1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/redox-rt/src/arch/aarch64.rs b/redox-rt/src/arch/aarch64.rs
-index cd2e08b..de94185 100644
+index 08c9bf1e..2fae1f05 100644
 --- a/redox-rt/src/arch/aarch64.rs
 +++ b/redox-rt/src/arch/aarch64.rs
 @@ -225,6 +225,7 @@ asmfunction!(__relibc_internal_sigentry: ["
@@ -59,5 +60,5 @@ index cd2e08b..de94185 100644
      ldxp x2, x3, [x2]
      clrex
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -1,4 +1,4 @@
-From 3267fa127cf270dcde4e904d3ba49c7a312d9b35 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 16:01:44 +0000
 Subject: [PATCH] dwc2d: mice poll like keyboards; small helper thread stacks
@@ -396,5 +396,5 @@ index b2c60179..f9e81567 100644
          }
      }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

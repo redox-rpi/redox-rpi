@@ -1,0 +1,7 @@
+# Experiment ddc (#1257): only the package ddc of experiment rpi-fb (#958):
+# ddcd, which serves /scheme/ddc, the `ddc` tool and ddcd's init service.
+# For images without rpi-fb, such as the nightly stable image, so that a
+# test can switch the monitor's input (`ddc set input <n>`). Only root may
+# use /scheme/ddc here; rpi-fb also opens it to the group display.
+[packages]
+ddc = "source"
