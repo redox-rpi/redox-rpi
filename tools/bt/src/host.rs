@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use bt_hci::cmd::le::{LeSetAddrResolutionEnable, LeSetResolvablePrivateAddrTimeout};
+use bt_hci::cmd::le::{LeClearResolvingList, LeSetAddrResolutionEnable, LeSetResolvablePrivateAddrTimeout};
 use bt_hci::cmd::{self, AsyncCmd, Cmd, Opcode, SyncCmd};
 use bt_hci::controller::{Controller, ControllerCmdAsync, ControllerCmdSync, ExternalController};
 use bt_hci::param::Error as Refused;
@@ -28,12 +28,12 @@ use crate::store::Device;
 pub type Pool = DefaultPacketPool;
 type Port = ExternalController<SerialTransport<NoopRawMutex, Reader, Writer>, 10>;
 
-/// Commands that may be missing. Both came after Bluetooth 4.1, the Pi 3B+'s
+/// Commands that may be missing. They came after Bluetooth 4.1, the Pi 3B+'s
 /// chip refused one of them, and TrouBLE stops when it cannot send them. The
-/// first sets the lifetime of private addresses, and we use none. The second
-/// lets the chip recognize devices that change their address; the
+/// first sets the lifetime of private addresses, and we use none. The others
+/// let the chip recognize devices that change their address; the
 /// [session](crate::session) does that itself.
-const OPTIONAL: [Opcode; 2] = [LeSetResolvablePrivateAddrTimeout::OPCODE, LeSetAddrResolutionEnable::OPCODE];
+const OPTIONAL: [Opcode; 3] = [LeSetResolvablePrivateAddrTimeout::OPCODE, LeSetAddrResolutionEnable::OPCODE, LeClearResolvingList::OPCODE];
 
 /// The chip as TrouBLE sees it: an [`OPTIONAL`] command always succeeds.
 pub struct Chip<'a> {

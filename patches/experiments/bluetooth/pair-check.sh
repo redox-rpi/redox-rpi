@@ -99,7 +99,8 @@ for name in gamepad both; do
 done
 
 # The lasting session: `watch <name> <what the partner does> <partner options>`
-# runs it with the keys of the first pairing and gives the partner one command.
+# runs it with the keys of the first pairing (or the key file KEYS) and gives
+# the partner one command.
 watch() {
     local name=$1 act=$2 options=$3 partner host
     port=$((port + 1))
@@ -108,7 +109,7 @@ watch() {
     python3 "$DIR/partner/partner.py" --port "$port" --running --keys "$work/device" --do "$work/do" $options > "$it" 2>&1 &
     partner=$!
     for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
-    timeout 60 "$pair_host" "127.0.0.1:$port" "$work/keys" watch > "$out" 2>&1 &
+    timeout 60 "$pair_host" "127.0.0.1:$port" "$work/${KEYS:-keys}" watch > "$out" 2>&1 &
     host=$!
     for _ in $(seq 150); do grep -q "^device 1 connected" "$out" && break; sleep 0.1; done
     sleep 1
@@ -135,4 +136,11 @@ count "is connected at the second try, and at the first one after it slept" "$ou
 count "it asked both times" "$it" "asks for encryption" 3
 watch chip_reset "reset" ""
 count "the session ends when the chip is reset" "$out" "^error the chip was reset" 1
+# A second device in the same list: TrouBLE then tells the chip about both at
+# once, with another command.
+cp "$work/keys" "$work/two"
+run second none "--kinds quiet,both --keys $work/device" two pair
+check_stored "a second device is stored" two 2
+KEYS=two watch both_come "sleep 3" "--kinds keyboard,both"
+count "two paired devices are both connected" "$out" "^connected 2$" 2
 exit $failed
