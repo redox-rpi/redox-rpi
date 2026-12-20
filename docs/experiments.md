@@ -185,6 +185,7 @@ Wi-Fi or compiler.
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
+| [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |

@@ -86,6 +86,10 @@ Checks, in this order:
                 for the silent one and within the same limits (#1061); after
                 the name server is set back, an unknown name gives "Name
                 does not resolve" again
+  service-sleep #1218: sleeptest (experiment service-sleep, a test
+                experiment): a service that sleeps 1 ms in each read answers
+                200 reads, none later than 5 s. A lost wake-up leaves the
+                caller waiting. Skip without /usr/bin/sleeptest
   launcher-sopwith
                 #335, REQ-GFX-2: the launcher entry
                 /usr/share/ui/apps/68_sopwith names /usr/bin/sopwith and
@@ -938,6 +942,16 @@ def check_bugreport(sh, check):
     check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
 
 
+def check_service_sleep(sh, check):
+    if not has(sh, "/usr/bin/sleeptest"):
+        check("service-sleep", None, "no /usr/bin/sleeptest (experiment service-sleep)")
+        return
+    out = sh.run("sleeptest; echo SLEEP-RC $?", timeout=60)
+    text = "; ".join(l.strip() for l in out if "sleeptest:" in l) or "no output"
+    ok = any(l.strip() == "SLEEP-RC 0" for l in out)
+    check("service-sleep", ok, text, raw=None if ok else out)
+
+
 def check_oom(sh, check):
     if not has(sh, "/usr/bin/oomtest"):
         check("oom", None, "no /usr/bin/oomtest (experiment oom-test)")
@@ -1085,6 +1099,7 @@ def main():
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
+            ("service-sleep", lambda: check_service_sleep(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
