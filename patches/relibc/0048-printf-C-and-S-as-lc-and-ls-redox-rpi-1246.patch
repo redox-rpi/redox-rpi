@@ -1,0 +1,119 @@
+From 00b03d5e6208ff0c8d974b2387bc6bf0667f9fee Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:23:08 +0000
+Subject: [PATCH] printf: %C and %S as %lc and %ls (redox-rpi #1246)
+
+%C and %S are the XSI synonyms of %lc and %ls, which glibc and musl
+also accept. The format parser rejected them as unknown conversions, so
+the whole printf failed and the line was lost (Tux Typing's keyboard
+debug lines, redox-rpi #921). They now take a wint_t and a wchar_t
+string and write UTF-8 like %lc and %ls.
+
+Test: tests/stdio/printf-wide checks %C and %S against %lc and %ls,
+with width and with a non-ASCII character.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/stdio/printf.rs |  9 ++++++
+ tests/Makefile.tests.mk    |  1 +
+ tests/stdio/printf-wide.c  | 56 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 66 insertions(+)
+ create mode 100644 tests/stdio/printf-wide.c
+
+diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
+index e4394270..bb509245 100644
+--- a/src/header/stdio/printf.rs
++++ b/src/header/stdio/printf.rs
+@@ -717,6 +717,15 @@ impl<'a, T: c_str::Kind> Iterator for PrintfIter<'a, T> {
+             'g' | 'G' => FmtKind::AnyNotation,
+             's' => FmtKind::String,
+             'c' => FmtKind::Char,
++            // XSI: %C is %lc and %S is %ls, as in glibc and musl.
++            'C' => {
++                intkind = IntKind::Long;
++                FmtKind::Char
++            }
++            'S' => {
++                intkind = IntKind::Long;
++                FmtKind::String
++            }
+             'p' => FmtKind::Pointer,
+             'n' => FmtKind::GetWritten,
+             'm' if T::IS_THIN_NOT_WIDE => {
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 0bfe0473..6a9d2778 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -323,6 +323,7 @@ VARIED_NAMES=\
+ 	unistd/pathconf \
+ 	unistd/setid \
+ 	unistd/setuid-drop \
++	stdio/printf-wide \
+ 	unistd/sysconf \
+ 	pthread/main \
+ 	pthread/cleanup \
+diff --git a/tests/stdio/printf-wide.c b/tests/stdio/printf-wide.c
+new file mode 100644
+index 00000000..d2b66912
+--- /dev/null
++++ b/tests/stdio/printf-wide.c
+@@ -0,0 +1,56 @@
++/*
++ * printf's %C and %S are the XSI synonyms of %lc and %ls: the same wide
++ * character and wide string, written as UTF-8 (redox-rpi #1246). Before,
++ * relibc rejected them and the whole printf failed.
++ */
++#include <locale.h>
++#include <stdio.h>
++#include <string.h>
++#include <wchar.h>
++
++static int failed = 0;
++
++static void expect(const char *what, const char *got, const char *want)
++{
++    if (strcmp(got, want) != 0) {
++        printf("FAIL %s: got \"%s\", want \"%s\"\n", what, got, want);
++        failed = 1;
++    } else {
++        printf("ok %s: \"%s\"\n", what, got);
++    }
++}
++
++int main(void)
++{
++    char buf[64];
++    char ref[64];
++    int n;
++
++    /* UTF-8 output for non-ASCII characters (glibc needs it; relibc always
++       writes UTF-8 and may not know the name). */
++    setlocale(LC_ALL, "C.UTF-8");
++
++    n = snprintf(buf, sizeof(buf), "[%C]", (wint_t)L'a');
++    expect("%C ASCII", n < 0 ? "(error)" : buf, "[a]");
++
++    n = snprintf(buf, sizeof(buf), "[%C]", (wint_t)0x00fc);
++    snprintf(ref, sizeof(ref), "[%lc]", (wint_t)0x00fc);
++    expect("%C equals %lc", n < 0 ? "(error)" : buf, ref);
++    expect("%C u-umlaut", buf, "[\xc3\xbc]");
++
++    n = snprintf(buf, sizeof(buf), "[%S]", L"Tux");
++    expect("%S ASCII", n < 0 ? "(error)" : buf, "[Tux]");
++
++    n = snprintf(buf, sizeof(buf), "[%S]", L"\x00fc" L"ber");
++    snprintf(ref, sizeof(ref), "[%ls]", L"\x00fc" L"ber");
++    expect("%S equals %ls", n < 0 ? "(error)" : buf, ref);
++
++    n = snprintf(buf, sizeof(buf), "[%5C|%-3S]", (wint_t)L'x', L"ab");
++    expect("%C %S with width", n < 0 ? "(error)" : buf, "[    x|ab ]");
++
++    /* tuxtype's line: the key and its name in one printf */
++    n = snprintf(buf, sizeof(buf), "Adding key %C %S", (wint_t)L'q', L"q");
++    expect("tuxtype line", n < 0 ? "(error)" : buf, "Adding key q q");
++
++    return failed;
++}
+-- 
+2.53.0
+
