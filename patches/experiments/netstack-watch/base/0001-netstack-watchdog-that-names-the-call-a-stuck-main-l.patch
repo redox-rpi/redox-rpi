@@ -24,10 +24,10 @@ received frames, so a watchdog that does not run shows too.
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 2e64f2e8..8f375ebd 100644
+index 6f327817..cff42854 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -281,7 +281,11 @@ impl EthernetLink {
+@@ -284,7 +284,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
@@ -40,7 +40,7 @@ index 2e64f2e8..8f375ebd 100644
              error!(
                  "Dropped outboud packet on {} (failed to write to network file)",
                  self.name
-@@ -777,7 +781,11 @@ impl LinkDevice for EthernetLink {
+@@ -783,7 +787,11 @@ impl LinkDevice for EthernetLink {
  
          let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
@@ -50,10 +50,10 @@ index 2e64f2e8..8f375ebd 100644
 +                self.network_file.read(&mut input_buffer)
 +            };
 +            let len = match read {
-                 Ok(len) => len,
-                 Err(e) => {
-                     if e.kind() != ErrorKind::WouldBlock {
-@@ -792,6 +800,7 @@ impl LinkDevice for EthernetLink {
+                 // End of file: the driver closed its scheme.
+                 Ok(0) => {
+                     warn!("link {}: the network device ended; dropping it", self.name);
+@@ -806,6 +814,7 @@ impl LinkDevice for EthernetLink {
                      return None;
                  }
              };
@@ -62,7 +62,7 @@ index 2e64f2e8..8f375ebd 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 4dedcb2c..cd1854d9 100644
+index 6f04f9a4..9f2c2e8a 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -17,6 +17,7 @@ mod logger;
@@ -71,9 +71,9 @@ index 4dedcb2c..cd1854d9 100644
  mod scheme;
 +mod watch;
  
- /// How often netstack looks for adapters that came up after it started.
- const ADAPTER_SCAN: std::time::Duration = std::time::Duration::from_secs(2);
-@@ -129,6 +130,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+ /// How often netstack looks for adapters that came up after it started,
+ /// or went away.
+@@ -141,6 +142,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // and with parallel init dhcpd may start right after this (test 69).
      daemon.ready();
  
@@ -86,7 +86,7 @@ index 4dedcb2c..cd1854d9 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -153,7 +160,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -176,7 +183,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          .into_iter()
          .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
      {
@@ -107,8 +107,8 @@ index 4dedcb2c..cd1854d9 100644
 +        let _ = match source {
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
-                 while let Ok(adapter) = new_adapters.try_recv() {
-@@ -176,6 +196,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+                 for name in smolnetd.gone_devices() {
+@@ -223,6 +243,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));
@@ -118,7 +118,7 @@ index 4dedcb2c..cd1854d9 100644
  }
 diff --git a/netstack/src/watch.rs b/netstack/src/watch.rs
 new file mode 100644
-index 00000000..e2abd7a6
+index 00000000..e9c688fb
 --- /dev/null
 +++ b/netstack/src/watch.rs
 @@ -0,0 +1,244 @@
@@ -367,5 +367,5 @@ index 00000000..e2abd7a6
 +    });
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
