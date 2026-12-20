@@ -36,6 +36,10 @@ Changes to upstream's recipe `web/netsurf` (`recipes/web/netsurf` here):
   Before, NetSurf stopped with "The given URL was not able to be parsed".
   `file:///...` on the command line does not help in Redox's shell, which
   turns that word into `///...`; in NetSurf's address bar it works.
+- `schedule-wait.patch`: NetSurf lays a page out in steps of ten elements
+  and goes back to its event loop between them. The loop took its waiting
+  time from a clock read before the step, so after every step of more than
+  1 ms it slept 10 to 20 ms. A fast PC never gets there, a Pi nearly always.
 
 **Size:** the package is 3.8 MB; with its dependencies about 57 MB
 installed (openssl3 24.5, liborbital 9.7, libjpeg 4.3, curl 3.5 MB; see
