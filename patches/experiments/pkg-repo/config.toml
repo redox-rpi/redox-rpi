@@ -15,8 +15,9 @@
 pkgutils = "source"
 # The packages of our repository need libz.so.1. A program built from source
 # that uses zlib (sshd, tcc, a patched curl) would bring zlib from source too,
-# which has only the static library, and pkg does not replace a package that
-# is installed already (#1319). Checked by scripts/check-pkg-libs.py.
+# which has only the static library, and pkg does not replace an installed
+# package that another one only depends on (#1319; "pkg install zlib" by name
+# does). Checked by scripts/check-pkg-libs.py.
 zlib = "binary"
 
 [[files]]
