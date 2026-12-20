@@ -79,7 +79,8 @@
 #                      everything else is on the card (#1320). boot.scr is
 #                      the one of --dir (netboot.sh --retry), which loads
 #                      <dir>/<name>/; the name is in redox-boot.txt on
-#                      partition 1. No Redox bootloader on the card. The root
+#                      partition 1. When the server is missing, the card
+#                      starts its own kernel (redox-bootloader.efi). The root
 #                      is the last partition, so growfs grows it to the end
 #                      of the card
 #   --board pi4        a card for the Pi 4 family (Pi 400, Pi 4B, CM4): the
@@ -342,6 +343,10 @@ elif [ -n "$image" ]; then
         echo "redox_version=$boot_version" > "$out.version"
         mcopy -i "$fat" "$out.version" ::redox-boot.txt
         rm -f "$out.version"
+        # Without the server boot.scr starts the kernel on the card with it.
+        mcopy -i "$image@@$((efi_start * 512))" ::EFI/BOOT/BOOTAA64.EFI "$out.efi"
+        mcopy -i "$fat" "$out.efi" ::redox-bootloader.efi
+        rm -f "$out.efi"
     else
         efi="$out.efi"
         rm -rf "$efi"

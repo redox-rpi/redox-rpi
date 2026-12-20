@@ -1,8 +1,10 @@
 # U-Boot script: boot.scr on the card of a Pi in daily use
 # (scripts/netboot.sh --retry). Fetches netboot.scr from the server and runs
 # it. When anything on the way fails, it says what to look at, on the screen
-# too, and tries again every 10 seconds, so the Pi starts by itself once the
-# cable or the server is back. Ctrl-C ends it at the U-Boot prompt.
+# too. A card with the root filesystem on it then starts its own kernel and
+# initfs. Any other card has nothing to start: the Pi tries again every
+# 10 seconds, so it starts by itself once the cable or the server is back.
+# Ctrl-C ends it at the U-Boot prompt.
 #
 # scripts/netboot.sh sets redox_server, redox_dir and redox_http before it.
 #
@@ -11,8 +13,16 @@
 #   redox_version=<name>
 # Then everything comes from <redox_dir><name>/, so the kernel from the server
 # is always the one that belongs to the system on this card. An update of the
-# card writes the new name last.
+# card writes the new name last. Such a card also has redox-bootloader.efi. It
+# is not in EFI/BOOT, where U-Boot might start it without asking the server.
 
+# Give up after a few seconds, not after a minute: DHCP after 8, a server that
+# does not send after 3 (an address that nobody has: CONFIG_ARP_TIMEOUT).
+setenv bootpretryperiod 8000
+setenv tftptimeout 1000
+setenv tftptimeoutcountmax 3
+
+setenv redox_card ${devtype} ${devnum}:${distro_bootpart}
 setenv redox_version
 if load ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} redox-boot.txt; then
     env import -t ${scriptaddr} ${filesize} redox_version
@@ -29,14 +39,9 @@ while true; do
     if dhcp; then
         setenv redox_step server
         setenv serverip ${redox_server}
-        setenv redox_script no
-        if test "${redox_http}" != none; then
-            if wget ${scriptaddr} ${redox_http}${redox_dir}netboot.scr; then setenv redox_script yes; fi
-        fi
-        if test "${redox_script}" = no; then
-            if tftpboot ${scriptaddr} ${redox_dir}netboot.scr; then setenv redox_script yes; fi
-        fi
-        if test "${redox_script}" = yes; then
+        # Only over TFTP: it is small, and HTTP would double the wait.
+        if tftpboot ${scriptaddr} ${redox_dir}netboot.scr; then
+            setenv redox_step image
             # Comes back only when the image or the bootloader did not load.
             setenv redox_menu_done
             source ${scriptaddr}
@@ -47,16 +52,24 @@ while true; do
     cls
     echo
     if test "${redox_step}" = network; then
-        echo "  Redox cannot start: no network."
-        echo "  Please check the network cable, at the Raspberry Pi and at the other end."
-    else
-        echo "  Redox cannot start: the server does not answer."
-        echo "  Please check that the server is switched on."
+        echo "  No network. Please check the network cable, at the Raspberry Pi and"
+        echo "  at the other end."
+    elif test "${redox_step}" = server; then
+        echo "  The server does not answer. Please check that it is switched on."
         if test -n "${redox_version}"; then
             echo "  (If it is on: it may no longer have version ${redox_version}.)"
         fi
+    else
+        echo "  The server's files for Redox did not load."
     fi
     echo
+    if load ${redox_card} ${kernel_addr_r} redox-bootloader.efi; then
+        echo "  Starting Redox from the SD card."
+        echo
+        sleep 3
+        bootefi ${kernel_addr_r} ${fdtcontroladdr}
+    fi
+    echo "  Redox cannot start."
     echo "  Trying again every 10 seconds. You can leave the Raspberry Pi switched on."
     echo
     sleep 10
