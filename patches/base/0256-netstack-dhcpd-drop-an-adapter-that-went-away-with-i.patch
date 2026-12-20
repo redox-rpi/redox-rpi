@@ -334,19 +334,19 @@ index 507c14be..3e8816a2 100644
  
      #[allow(clippy::type_complexity)]
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 2e64f2e8..6f327817 100644
+index 0d3db677..10851fe3 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -84,6 +84,8 @@ pub struct EthernetLink {
-     /// The multicast groups last given, so the list can be written again
-     /// when IPv6 is switched on or off.
-     multicast_groups: Vec<IpAddress>,
+@@ -89,6 +89,8 @@ pub struct EthernetLink {
+     /// driver did not take them.
+     queue_full: Drops,
+     write_failed: Drops,
 +    /// The network file failed or ended: the driver is gone.
 +    gone: bool,
  }
  
  /// The interface identifier from a MAC address (modified EUI-64, RFC 4291).
-@@ -241,6 +243,7 @@ impl EthernetLink {
+@@ -246,6 +248,7 @@ impl EthernetLink {
              waiting_packets,
              hardware_address: None,
              ip_address: None,
@@ -354,7 +354,7 @@ index 2e64f2e8..6f327817 100644
              input_buffer: vec![0u8; Self::MTU],
              output_buffer: Vec::with_capacity(Self::MTU),
              arp_state: Default::default(),
-@@ -774,14 +777,25 @@ impl LinkDevice for EthernetLink {
+@@ -779,14 +782,25 @@ impl LinkDevice for EthernetLink {
  
      fn recv(&mut self, now: Instant) -> Option<&[u8]> {
          let hardware_address = self.hardware_address?;
@@ -381,7 +381,7 @@ index 2e64f2e8..6f327817 100644
                      } else {
                          // No packet to read but we check if we have arp or a
                          // router solicitation to send
-@@ -835,6 +849,10 @@ impl LinkDevice for EthernetLink {
+@@ -840,6 +854,10 @@ impl LinkDevice for EthernetLink {
          &self.name
      }
  
@@ -423,10 +423,10 @@ index 2da706a5..1f501472 100644
          self.inner.iter().map(|b| b.as_ref())
      }
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 4dedcb2c..6f04f9a4 100644
+index 96ffaf48..2d7b629f 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
-@@ -18,12 +18,24 @@ mod port_set;
+@@ -19,12 +19,24 @@ mod port_set;
  mod router;
  mod scheme;
  
@@ -453,7 +453,7 @@ index 4dedcb2c..6f04f9a4 100644
      if first.is_empty() {
          // A USB adapter (the LAN7800 of the Pi 3B+) comes up after netstack
          // starts; the scan below picks it up, so this is no warning.
-@@ -135,11 +147,22 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -136,11 +148,22 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // /scheme asks the namespace manager, and the namespace manager asks
      // netstack when a program opens one of its schemes: if the main loop
      // did the listing, both would wait for each other for good.
@@ -479,7 +479,7 @@ index 4dedcb2c..6f04f9a4 100644
                  return;
              }
          }
-@@ -156,16 +179,40 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -157,16 +180,40 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          let _ = match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
@@ -530,10 +530,10 @@ index 4dedcb2c..6f04f9a4 100644
                  smolnetd.on_time_event()
              }
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index d9e2d8ad..c2e64cac 100644
+index 07a2ca84..12130a0a 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -203,6 +203,37 @@ impl Smolnetd {
+@@ -201,6 +201,37 @@ impl Smolnetd {
          self.multicast = None;
      }
  
