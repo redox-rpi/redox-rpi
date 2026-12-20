@@ -34,6 +34,8 @@
 #                     the kernel and the initfs of --image, in a small image
 #                     with the same RedoxFS UUID and the bootloader without
 #                     the live disk in it (scripts/boot-image.sh)
+#   --manifest <toml> the build manifest of --image, when its hash is no longer
+#                     the one in build/manifests/ (after redoxfs-file uuid)
 #   --tftp-only       load everything over TFTP, not HTTP (default for zero2w:
 #                     U-Boot's r8152 driver fails to receive the HTTP transfer)
 #   --http            use HTTP, with TFTP as fallback (default for rpi, qemu)
@@ -69,6 +71,7 @@ REDOX="$ROOT/upstream/redox"
 server=""
 menu_delay=""
 card_root=no
+manifest=""
 board=rpi
 tftp="$ROOT/build/tftp"
 dir=""
@@ -87,6 +90,7 @@ while [ $# -gt 0 ]; do
         --tftp-only) http=0; shift ;;
         --http) http=1; shift ;;
         --card-root) card_root=yes; shift ;;
+        --manifest) manifest="$2"; shift 2 ;;
         --tftp-blocksize) blocksize="$2"; shift 2 ;;
         --tftp-dir) tftp="$2"; shift 2 ;;
         --image) image="$2"; shift 2 ;;
@@ -175,7 +179,8 @@ else
 fi
 
 # The build manifest goes with the image it describes (docs/versioning.md).
-manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$full_image" | cut -d' ' -f1)\"" \
+[ -z "$manifest" ] || [ -f "$manifest" ] || { echo "$manifest missing" >&2; exit 1; }
+[ -n "$manifest" ] || manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$full_image" | cut -d' ' -f1)\"" \
     "$ROOT"/build/manifests/*.toml 2>/dev/null | head -1 || true)"
 if [ -n "$manifest" ]; then
     cp "$manifest" "$stage/manifest.toml"

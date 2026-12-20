@@ -71,6 +71,9 @@
 #                      as BOOTAA64.EFI, which copies the root filesystem into
 #                      RAM, as network boot does; for boards without an SD
 #                      card driver in Redox (Pi 400, #299)
+#   --manifest <toml>  the build manifest of the image, when its hash is no
+#                      longer the one in build/manifests/ (after
+#                      redoxfs-file uuid)
 #   --boot-version <name>
 #                      with --local: kernel and initfs come from the server,
 #                      everything else is on the card (#1320). boot.scr is
@@ -124,6 +127,7 @@ direct=
 family=
 live=
 boot_version=
+manifest=
 card_root=
 board=pi3
 keymap=
@@ -141,6 +145,7 @@ while [ $# -gt 0 ]; do
         --family) family="$2"; shift 2 ;;
         --live) live=yes; shift ;;
         --boot-version) boot_version="$2"; shift 2 ;;
+        --manifest) manifest="$2"; shift 2 ;;
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
@@ -162,6 +167,7 @@ case "$board" in
         FIRMWARE_FILES=("${PI4_FIRMWARE_FILES[@]}") ;;
     *) echo "unknown board: $board" >&2; exit 1 ;;
 esac
+[ -z "$manifest" ] || [ -f "$manifest" ] || { echo "$manifest missing" >&2; exit 1; }
 if [ -n "$boot_version" ]; then
     [ -n "$image" ] && [ -z "$live" ] || { echo "--boot-version needs --local, without --live" >&2; exit 1; }
     [[ "$boot_version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "--boot-version: letters, digits and . _ + - only" >&2; exit 1; }
@@ -392,7 +398,7 @@ fi
 
 # The build manifest goes with the image it describes (docs/versioning.md).
 if [ -n "$image$direct" ]; then
-    manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$image$direct" | cut -d' ' -f1)\"" \
+    [ -n "$manifest" ] || manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$image$direct" | cut -d' ' -f1)\"" \
         "$ROOT"/build/manifests/*.toml 2>/dev/null | head -1 || true)"
     if [ -n "$manifest" ]; then
         cp "$manifest" "$out.manifest.toml"
