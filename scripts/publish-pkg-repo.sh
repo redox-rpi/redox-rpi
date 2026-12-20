@@ -37,8 +37,9 @@
 #   --image publishes every package installed in the image (the
 #   [installed] table of its /etc/pkg/packages.toml) and afterwards checks
 #   that each one's blake3 in repo.toml is the image's, so `pkg update` on a
-#   card of that image replaces nothing (#1135). Use it for a release with
-#   the image of the same build.
+#   card of that image replaces nothing (#1135), and that the published
+#   packages find their shared libraries on it (check-pkg-libs.py, #1319).
+#   Use it for a release with the image of the same build.
 #
 #   --closure (repeatable) publishes the package and everything it depends on, at any
 #   depth (`depends` in each package's .toml), so that a card gets the whole
@@ -225,4 +226,9 @@ if [ -n "$image" ]; then
     done
     [ "$bad" = 0 ] || exit 1
     echo "image check: ${#image_packages[@]} installed packages, every hash as in repo.toml"
+    published=()
+    for name in "${!done_names[@]}"; do
+        [ -f "$pkgdir/$name.pkgar" ] && published+=("$name")
+    done
+    "$ROOT/scripts/check-pkg-libs.py" --pkgar "$pkgar" --image "$image" "$out" "${published[@]}"
 fi
