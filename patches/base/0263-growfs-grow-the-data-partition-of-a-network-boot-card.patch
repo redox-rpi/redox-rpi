@@ -1,0 +1,94 @@
+From f540decd8fa251b3fc91aa56f47607b49b151297 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:26:54 +0100
+Subject: [PATCH] growfs: grow the data partition of a network-boot card that
+ asks for it (redox-rpi #1320)
+
+A network boot leaves the card alone, because the root filesystem is not
+on it. A card made with make-sdcard.sh --grow-data has a RedoxFS uuid of
+its own on the last partition; growfs grows that one on any boot, so one
+small card image fits every card size. Other network-boot cards keep
+their size.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/storage/growfs/src/main.rs | 28 +++++++++++++++-------------
+ 1 file changed, 15 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/storage/growfs/src/main.rs b/drivers/storage/growfs/src/main.rs
+index 37a466e..59d484b 100644
+--- a/drivers/storage/growfs/src/main.rs
++++ b/drivers/storage/growfs/src/main.rs
+@@ -19,8 +19,9 @@
+ //! Usage: `growfs <uuid>`, with the bootloader's `REDOXFS_UUID`. The card is
+ //! only touched when one of its partitions holds the RedoxFS with that uuid,
+ //! that is when the root filesystem is on the card. A network boot, whose
+-//! root is elsewhere, leaves the card and its data partition alone, and so
+-//! does a boot without a uuid.
++//! root is elsewhere, leaves the card and its data partition alone, with one
++//! exception: a last partition with the RedoxFS uuid `GROW_UUID`
++//! (`scripts/make-sdcard.sh --grow-data`) asks to be grown on any boot.
+ 
+ use std::fs::{File, OpenOptions};
+ use std::io::{Read, Seek, SeekFrom, Write};
+@@ -37,6 +38,8 @@ const MIN_GROWTH: u64 = 64 << 20;
+ const BLOCK_SIZE: u64 = 4096;
+ const HEADER_RING: u64 = 256;
+ const SIGNATURE: &[u8; 8] = b"RedoxFS\0";
++/// The data partition of a network-boot card that is to use the whole card.
++const GROW_UUID: &str = "7265646f-7872-7069-2d64-617461000002";
+ 
+ struct Partition {
+     /// Position in the MBR, which is also the disk scheme's `p<n>`.
+@@ -51,13 +54,12 @@ struct RedoxFs {
+ }
+ 
+ fn main() {
+-    let Some(wanted) = env::args()
++    // Without a root uuid (a network boot may have none) only a card that
++    // asks for it is grown; an empty one matches no RedoxFS.
++    let wanted = env::args()
+         .nth(1)
+-        .filter(|uuid| !uuid.is_empty() && !uuid.starts_with('$'))
+-    else {
+-        // No root uuid (network boot without one): nothing to decide on.
+-        process::exit(0);
+-    };
++        .filter(|uuid| !uuid.starts_with('$'))
++        .unwrap_or_default();
+     let disk = match OpenOptions::new().read(true).write(true).open(DISK) {
+         Ok(disk) => disk,
+         // No SD card driver or no card: nothing to grow.
+@@ -81,7 +83,8 @@ fn run(mut disk: File, wanted: &str) -> Result<(), String> {
+     }
+     let parts = partitions(&mbr);
+ 
+-    // Only a card that holds the root filesystem.
++    // Only a card that holds the root filesystem, or whose last partition
++    // asks for it.
+     let mut root_here = false;
+     for part in &parts {
+         if let Some(fs) = redoxfs_header(&mut disk, part.start * SECTOR)? {
+@@ -90,16 +93,15 @@ fn run(mut disk: File, wanted: &str) -> Result<(), String> {
+             }
+         }
+     }
+-    if !root_here {
+-        return Ok(());
+-    }
+-
+     let Some(part) = parts.iter().max_by_key(|part| part.start) else {
+         return Ok(());
+     };
+     let Some(fs) = redoxfs_header(&mut disk, part.start * SECTOR)? else {
+         return Ok(());
+     };
++    if !root_here && !uuid_matches(&fs.uuid, GROW_UUID) {
++        return Ok(());
++    }
+ 
+     // 1. The partition. MBR sector counts are 32 bits (2 TiB); keep the end
+     // on a 4 KiB boundary.
+-- 
+2.54.0 (Apple Git-157)
+
