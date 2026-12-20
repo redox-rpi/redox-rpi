@@ -4,7 +4,7 @@
 # partner/partner.py plays with Bumble.
 #
 # Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/pair-check.sh
-#        PAIR_PORT: the first of twelve TCP ports (default 12500)
+#        PAIR_PORT: the check uses the eleven TCP ports after it (default 12500)
 
 set -uo pipefail
 
@@ -70,6 +70,9 @@ check_stored "its key is stored" keys 1
 run again none "--keys $work/device" keys reconnect
 check "comes back with the stored key" "$out" "^encrypted$"
 if grep -q ": pairing" "$it"; then echo "FAIL: without a new pairing"; failed=1; else echo "PASS: without a new pairing"; fi
+run quiet right "--kinds quiet" keys3 pair
+check "a keyboard that leaves the asking to us gets a passkey too" "$out" "^passkey [0-9]{6}$"
+check "and is paired" "$it" "^quiet: paired, authenticated True$"
 run private right "--private --keys $work/device2" keys2 pair
 check "paired with a device that changes its address" "$out" "^paired$"
 run private_again none "--private --keys $work/device2" keys2 reconnect

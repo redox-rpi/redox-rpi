@@ -11,6 +11,7 @@ The chip listens on TCP, as H4 (the UART framing).
 
 --kinds, one device each, named "Test <kind>":
   keyboard   asks for a passkey
+  quiet      a keyboard that leaves it to the host to ask for a passkey
   nopasskey  a keyboard that claims it cannot
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
@@ -105,11 +106,11 @@ async def start_device(link, index, kind, args):
     device = Device.from_config_with_hci(config, chip, chip)
     if args.keys:
         device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
-    asks = kind == "keyboard"
-    io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if asks else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
+    types = kind in ("keyboard", "quiet")
+    io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if types else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
     device.pairing_config_factory = lambda connection: PairingConfig(
         sc=True,
-        mitm=asks,
+        mitm=kind == "keyboard",
         bonding=True,
         delegate=Person(kind, args.passkey, io),
         identity_address_type=PairingConfig.AddressType.RANDOM,
@@ -117,6 +118,7 @@ async def start_device(link, index, kind, args):
 
     looks_like, report_id, report_map = {
         "keyboard": (0x03C1, 1, KEYBOARD_MAP),
+        "quiet": (0x03C1, 1, KEYBOARD_MAP),
         "nopasskey": (0x03C1, 1, KEYBOARD_MAP),
         "gamepad": (0x03C4, 2, GAMEPAD_MAP),
         "both": (0x03C4, 2, GAMEPAD_MAP + KEYBOARD_MAP),

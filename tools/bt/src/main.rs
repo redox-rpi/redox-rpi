@@ -65,7 +65,11 @@ fn ask_btd(mut control: File, request: &str, mut show: impl FnMut(&str) -> io::R
                     Some(err) => return Err(error(err.to_string())),
                     None => {
                         if let Some(answer) = show(line)? {
-                            control.write_all(answer.as_bytes())?;
+                            match control.write_all(answer.as_bytes()) {
+                                // Too late: btd has given up, its next line says why.
+                                Err(err) if err.kind() == ErrorKind::InvalidInput => {}
+                                result => result?,
+                            }
                         }
                     }
                 },
