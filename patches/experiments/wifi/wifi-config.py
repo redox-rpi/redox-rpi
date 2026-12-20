@@ -52,6 +52,8 @@ TAKEN = re.compile(rb"net-setup: network name (\d+) bytes, passphrase (\d+) byte
 # net-setup prints the new state after `Now:`; without the Wi-Fi driver and
 # dhcpd there is none, only the two lines that say so.
 DONE = re.compile(rb"(?:^|[\r\n])Now:|is not running.*is not running", re.S)
+# The driver's state after it, first word only: `joined`, `joining`, `off`, …
+WIFI_STATE = re.compile(rb"[\r\n]  Wi-Fi  (\w+)")
 # net-setup waits up to 45 s for the join.
 JOIN_WAIT = 60
 WAIT = 20
@@ -220,6 +222,8 @@ def over_serial(tty, log_path, values):
             text, done = log.wait_for(DONE, JOIN_WAIT)
             if done:
                 applied = "partly" if b"is not running" in text else "applied"
+                text, state = log.wait_for(WIFI_STATE, 2)
+                print(f"Wi-Fi: {state.group(1).decode() if state else 'unknown'}")
     finally:
         os.close(fd)
     leaked = any(v in text for v in values.values())
