@@ -17,20 +17,23 @@ no value lands in the shell history; the terminal echoes what it is sent,
 and that output is read and thrown away. The file is then made mode 600.
 
 Over the serial console (--serial) a root shell must be at its prompt. The
-script runs `wifi-set` on the Pi, which reads both values with the echo
-switched off and writes them with `wifi = "on"` into /etc/net/config.toml
-(the driver takes them at the next boot), and sends each value only after its prompt has appeared in
-the serial log: the logger keeps reading the console, this script only
-writes to the tty and reads the log file. Without the prompt it sends
-nothing. At the end it checks that neither value reached the log.
+script runs `net-setup wifi hidden` on the Pi (#1311), which reads both
+values with the echo switched off, writes them with `wifi = "on"` into
+/etc/net/config.toml and makes the Wi-Fi driver and dhcpd read them, so the
+Pi joins without a reboot. The script sends each value only after its
+prompt has appeared in the serial log: the logger keeps reading the
+console, this script only writes to the tty and reads the log file. Without
+the prompt it sends nothing. At the end it checks that neither value
+reached the log. Images before v0.11.0 have no such option: use the script
+of their version.
 
-With --apply it then runs `net-setup apply` on the Pi, which makes the
-Wi-Fi driver and dhcpd read the settings again: the Pi joins the network
-without a reboot. The output of net-setup (it names the network) goes to
-a file on the Pi that is removed again; only one line comes back:
-`APPLY applied` (Wi-Fi driver and dhcpd), `APPLY partly` (one of them is
-not running, e.g. no Wi-Fi driver in QEMU) or `APPLY failed` (no net-setup
-apply in the image).
+With --apply over devshd it then runs `net-setup apply` on the Pi, which
+makes the Wi-Fi driver and dhcpd read the settings again. The output of
+net-setup (it names the network) goes to a file on the Pi that is removed
+again; only one line comes back. Over the serial console --apply changes
+nothing. Both ways the script ends with `net-setup apply: applied` (Wi-Fi
+driver and dhcpd), `partly` (one of them is not running, e.g. no Wi-Fi
+driver in QEMU) or `failed`.
 """
 
 import os
@@ -43,9 +46,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../scripts"))
 
 TARGET = "/etc/net/wifi"
 SET_TARGET = "/etc/net/config.toml"
-SSID_PROMPT = b"wifi-set: network name (not shown): "
-PSK_PROMPT = b"wifi-set: passphrase (not shown, empty for an open network): "
-WRITTEN = re.compile(rb"wifi-set: \S+ written: network name (\d+) bytes, passphrase (\d+) bytes")
+SSID_PROMPT = b"net-setup: network name (not shown): "
+PSK_PROMPT = b"net-setup: passphrase (not shown, empty for an open network): "
+TAKEN = re.compile(rb"net-setup: network name (\d+) bytes, passphrase (\d+) bytes")
+# net-setup prints the new state after `Now:`; without the Wi-Fi driver and
+# dhcpd there is none, only the two lines that say so.
+DONE = re.compile(rb"(?:^|[\r\n])Now:|is not running.*is not running", re.S)
+# net-setup waits up to 45 s for the join.
+JOIN_WAIT = 60
 WAIT = 20
 APPLY_CMD = (
     "net-setup apply > /tmp/wifi-apply.out ^> /tmp/wifi-apply.out; "
@@ -190,35 +198,34 @@ def send(fd, data):
         time.sleep(0.02)
 
 
-def over_serial(tty, log_path, values, apply=False):
+def over_serial(tty, log_path, values):
     log = Log(log_path)
     fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
     try:
-        send(fd, b"wifi-set\r")
+        send(fd, b"net-setup wifi hidden\r")
         _, found = log.wait_for(SSID_PROMPT)
         if not found:
-            print("wifi-set did not ask for the network name; nothing sent")
+            print("net-setup did not ask for the network name; nothing sent (an image before v0.11.0?)")
             return 1
         send(fd, values["ssid"] + b"\r")
         _, found = log.wait_for(PSK_PROMPT)
         if not found:
-            print("wifi-set did not ask for the passphrase; passphrase not sent")
+            print("net-setup did not ask for the passphrase; passphrase not sent")
             send(fd, b"\x03")
             return 1
         send(fd, values.get("psk", b"") + b"\r")
-        text, found = log.wait_for(WRITTEN)
-        applied = None
-        if apply and found:
-            send(fd, APPLY_CMD.encode() + b"\r")
-            _, result = log.wait_for(APPLY_RESULT, 60)
-            applied = result.group(1).decode() if result else "no answer"
-            text = log.since()
+        text, found = log.wait_for(TAKEN)
+        applied = "failed"
+        if found:
+            text, done = log.wait_for(DONE, JOIN_WAIT)
+            if done:
+                applied = "partly" if b"is not running" in text else "applied"
     finally:
         os.close(fd)
     leaked = any(v in text for v in values.values())
     sizes = (len(values["ssid"]), len(values.get("psk", b"")))
     if not found:
-        print(f"{SET_TARGET}: no confirmation from wifi-set; values in the log: {'YES' if leaked else 'no'}")
+        print(f"{SET_TARGET}: no confirmation from net-setup; values in the log: {'YES' if leaked else 'no'}")
         return 1
     got = (int(found.group(1)), int(found.group(2)))
     print(
@@ -242,7 +249,7 @@ def main():
     with open(path) as f:
         values = read_settings(f.read())
     if args[0] == "--serial":
-        return over_serial(tty, log_path, values, apply)
+        return over_serial(tty, log_path, values)
     return over_devsh(host, int(port), values, apply)
 
 
