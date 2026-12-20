@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 05:25:56 +0000
+Subject: [PATCH] dwc2d, rpi-firmwared: reset the 3B+'s onboard hub when it is
+ lost (redox-rpi #1300)
+
+After a core reset the onboard hub of the Pi 3B+ sometimes stays off the
+bus. More core resets did not bring it back in 10 minutes, only a reboot
+did (redox-rpi/pi-tests 1144).
+
+The hub chip has its own reset line, LAN_RUN, on the firmware's GPIO
+expander. rpi-firmwared pulses it when `reset` is written to
+/scheme/rpi-firmware/usb_hub, and dwc2d writes that when a core reset lost
+the device on the root port.
+---
+ drivers/rpi-firmwared/src/main.rs | 49 ++++++++++++++++++++++++++++++-
+ drivers/usb/dwc2d/src/aside.rs    | 17 +++++++++++
+ drivers/usb/dwc2d/src/main.rs     |  3 ++
+ 3 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 42502deb..46517bf3 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -32,12 +32,16 @@
+ //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
+ //! when the SoC gets too hot or the supply voltage too low. A thread checks
+ //! the throttling flags every few seconds and logs when they change.
++//!
++//! Writing `reset` to `/scheme/rpi-firmware/usb_hub` resets the onboard USB
++//! hub and Ethernet chip of the Pi 3B+ (its LAN_RUN line). The file is
++//! write-only, so the directory does not list it. Other boards do not have it.
+ 
+ use std::fmt::Write as _;
+ use std::process;
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use fdt::Fdt;
+ use redox_scheme::scheme::SchemeSync;
+@@ -160,6 +164,27 @@ impl FirmwareScheme {
+                     _ => Err(log(format!("power LED: firmware refused GPIO {gpio}"))),
+                 }
+             }
++            USB_HUB => {
++                if value != "reset" {
++                    return Err(Error::new(EINVAL));
++                }
++                let gpio = usb_hub_gpio(mbox).ok_or(Error::new(ENOENT))?;
++                for state in [0, 1] {
++                    match mbox.set_property(TAG_SET_GPIO_STATE, &[gpio, state]).map_err(log)?[..] {
++                        [] | [0, ..] => {}
++                        _ => return Err(log(format!("USB hub: firmware refused GPIO {gpio}"))),
++                    }
++                    if state == 0 {
++                        // Not a sleep: a service that sleeps while it
++                        // answers may not wake up (redox-rpi #1218).
++                        let start = Instant::now();
++                        while start.elapsed() < USB_HUB_RESET {
++                            std::hint::spin_loop();
++                        }
++                    }
++                }
++                Ok(())
++            }
+             "governor" => {
+                 let mode = Mode::parse(value).ok_or(Error::new(EINVAL))?;
+                 governor.set_mode(mode, mbox).map_err(log)?;
+@@ -236,6 +261,22 @@ fn arm_clock_max(mbox: &mut Mailbox) {
+     }
+ }
+ 
++/// The file that resets the onboard hub: write-only, not listed.
++const USB_HUB: &str = "usb_hub";
++/// How long the hub is held in reset.
++const USB_HUB_RESET: Duration = Duration::from_millis(10);
++
++/// The firmware GPIO of LAN_RUN: pin 3 of the GPIO expander (128 + 3) on the
++/// Pi 3B+ (its name in Linux's devicetree). Low holds the LAN7515, the
++/// onboard hub with Ethernet, in reset.
++fn usb_hub_gpio(mbox: &mut Mailbox) -> Option<u32> {
++    let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).ok()?[..] else {
++        return None;
++    };
++    // New-style code (bit 23), type 0x0d: Pi 3 Model B+.
++    (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(131)
++}
++
+ /// What the low bits of the throttling flags mean.
+ const THROTTLE_BITS: &[(u32, &str)] = &[
+     (1 << 0, "undervoltage"),
+@@ -364,6 +405,12 @@ impl SchemeSync for FirmwareScheme {
+         if !matches!(self.handles.get(dirfd)?, Handle::Root) {
+             return Err(Error::new(EACCES));
+         }
++        if path.trim_matches('/') == USB_HUB && flags & O_WRONLY != 0 {
++            return Ok(OpenResult::ThisScheme {
++                number: self.handles.insert(Handle::Setting(USB_HUB)),
++                flags: NewFdFlags::POSITIONED,
++            });
++        }
+         let path = path.trim_matches('/');
+         let handle = if path.is_empty() {
+             Handle::Dir
+diff --git a/drivers/usb/dwc2d/src/aside.rs b/drivers/usb/dwc2d/src/aside.rs
+index 7ca2f643..9891d93b 100644
+--- a/drivers/usb/dwc2d/src/aside.rs
++++ b/drivers/usb/dwc2d/src/aside.rs
+@@ -81,6 +81,23 @@ pub fn spawn_files() {
+     });
+ }
+ 
++/// Resets the onboard hub of the Pi 3B+ through rpi-firmwared. After a core
++/// reset the hub sometimes stays off the bus, and only its own reset line
++/// brings it back (redox-rpi #1300). Other boards do not have the file.
++pub fn reset_onboard_hub() {
++    let _ = thread::Builder::new().name("dwc2d-hub".into()).stack_size(THREAD_STACK).spawn(|| {
++        match std::fs::OpenOptions::new()
++            .write(true)
++            .open("/scheme/rpi-firmware/usb_hub")
++            .and_then(|mut file| io::Write::write_all(&mut file, b"reset"))
++        {
++            Ok(()) => println!("dwc2d: onboard hub reset"),
++            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
++            Err(err) => println!("dwc2d: onboard hub not reset: {err}"),
++        }
++    });
++}
++
+ /// The request written to the cycle file since the last call, if any.
+ pub fn cycle_request() -> Result<String, ()> {
+     CYCLE.lock().unwrap().take().ok_or(())
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 91e171ae..c9e6a619 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -901,6 +901,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         }
+                         Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
+                     }
++                    if lost {
++                        aside::reset_onboard_hub();
++                    }
+                     health::reset();
+                     health::set_restarting(restarts_in_row >= 2);
+                     device_resets.clear();
+-- 
+2.53.0
+

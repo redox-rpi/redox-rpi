@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 19 Dec 2026 18:22:52 +0000
+Subject: [PATCH] Clear old data between the end of a file and a write behind
+ it
+
+A file that was shortened keeps its old data behind the new size: in the
+last record it keeps, and in the inline data of a small file. A write
+that starts behind the end (lseek, pwrite) only raised the size, so the
+gap read as the old data instead of zeroes, also after a remount. No
+error was reported. Growing a file with ftruncate cleared the rest of
+the last record, but not the inline data of a file shortened to 0.
+
+Grow the node to the offset first, as ftruncate does, and clear inline
+data from the old size on also when that is 0 (redox-rpi #1275).
+---
+ src/transaction.rs | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/src/transaction.rs b/src/transaction.rs
+index 805b136..a9bfe96 100644
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -1890,7 +1890,8 @@ impl<'a, D: Disk> Transaction<'a, D> {
+             let mut offset = old_size;
+             while offset < size {
+                 let start = offset % record_level.bytes();
+-                if start == 0 {
++                // Inline data behind the size may be old, so it is always cleared
++                if start == 0 && !node.data().has_inline_data() {
+                     // We don't have to write completely zero records as read will interpret
+                     // null record pointers as zero records
+                     offset = size;
+@@ -1901,7 +1902,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
+                 } else {
+                     record_level.bytes()
+                 };
+-                self.write_node_inner(node, &mut offset, &zeroes[start as usize..end as usize])
++                self.write_node_inner_at(node, &mut offset, &zeroes[start as usize..end as usize])
+                     .await?;
+             }
+             assert_eq!(offset, size);
+@@ -2053,6 +2054,27 @@ impl<'a, D: Disk> Transaction<'a, D> {
+         node: &mut TreeData<Node>,
+         offset: &mut u64,
+         buf: &[u8],
++    ) -> Result<bool> {
++        // A write behind the end leaves a gap, which must read as zeroes. The last
++        // record and inline data can hold old data behind the size, so clear it.
++        let mut node_changed = false;
++        if *offset > node.data().size() {
++            node_changed = self.truncate_node_inner(node, *offset).await?;
++        }
++
++        if self.write_node_inner_at(node, offset, buf).await? {
++            node_changed = true;
++        }
++
++        Ok(node_changed)
++    }
++
++    /// Write `buf` at `offset`, which must not be behind the end of the node.
++    async fn write_node_inner_at(
++        &mut self,
++        node: &mut TreeData<Node>,
++        offset: &mut u64,
++        buf: &[u8],
+     ) -> Result<bool> {
+         let mut node_changed = false;
+ 
+-- 
+2.53.0
+

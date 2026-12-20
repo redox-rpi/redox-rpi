@@ -54,10 +54,9 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   `/scheme/libc/tty`, which relibc opens through `$TTY`; `login` and
   devshd set it. Before, `sudo` in an SSH session stopped with "a terminal
   is required to authenticate".
-- base `0041`: `netstack` reports a listening TCP socket readable only
-  when a connection waits. smoltcp's `may_recv()` is false in Listen, so
-  the socket was always readable and the listening `sshd` used a whole CPU
-  in its poll loop.
+- base `0041` and `0046` (a listening socket is readable only when a
+  connection waits; several connections can wait) are now one default
+  patch, base `0254` (#1269).
 - base `0042`: when the PTY master closes (the SSH session ends), `ptyd`
   sends SIGHUP and SIGCONT to every process group that was in front on
   that terminal, and `tcgetattr` on it fails with EIO, as on Linux. It
@@ -70,7 +69,7 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   checks the terminal after each read, and a panic hook turns a panic
   while the terminal is gone into exit 129.
 - `tools/polltest`: listens on a port and shows whether `poll` reports it
-  readable without a connection (base `0041`).
+  readable without a connection (base `0254`).
 
 Patch numbers start at 0040 so they do not collide with the default
 patches: relibc `0040`–`0043` were `0001`–`0004` and base `0040` was
