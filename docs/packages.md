@@ -171,7 +171,6 @@ pkg install rpi-desktop sopwith
 desktop
 ```
 
-<<<<<<< ours
 Each game is one package that brings its launcher entry
 (`/usr/share/ui/apps/<number>_<name>`) and installs alone
 ([#1265](https://github.com/redox-rpi/redox-rpi/issues/1265)):
@@ -196,7 +195,6 @@ install and 66 MB without the downloads. An update that needs more stops
 with "No space left on device" and leaves the installed packages as they
 were. The root partition is to grow with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
-=======
 ### An image you built yourself
 
 `pkg install rpi-desktop` on a plain build says `Package
@@ -214,20 +212,28 @@ scripts/build-image.sh --release-netboot --release v0.10.0 \
     --experiment rpi-fb --experiment desktop-via-pkg --experiment sound \
     --experiment wifi --experiment pkg-hold --experiment pkg-repo
 scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/harddrive.img \
-    --card-root --out my-card.img
+    --card-root --root-free 1024 --out my-card.img
 ```
 
 - The tag and the name after `--release` belong together: the packages of
   v0.10.0 are built for the system of v0.10.0.
 - `rpi-fb` (display) and `sound` are what the desktop and the games need.
+- `--root-free 1024` leaves 1 GB for packages. Without it the card has 128 MB
+  free like the release card: the desktop and the games fit, but not after
+  a `pkg update` in the same session, whose downloads stay until the next
+  start ([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)).
+- **`pkg update` replaces your own builds** with the release's packages when
+  their hashes differ, also the kernel and the drivers. To keep yours, write
+  the package's name alone into `/etc/pkg/hold`: `relibc` instead of
+  `relibc github.com`. `pkg` then says `relibc is held` and leaves it.
 - Without `--release`, `pkg-repo` names the build server of the lab
   instead and needs its address.
 - With changes of your own, commit them first, and do not pass the card on
   as a redox-rpi release: its banner says `v0.10.0`.
 
 To check the card: `cat /etc/pkg.d/40_redox-rpi` shows the `flat` line, and
-`pkg search rpi` lists `rpi-desktop` and `rpi-games`.
->>>>>>> theirs
+`pkg search rpi` lists `rpi-desktop` and `rpi-games`. Tried in QEMU on
+2026-12-20 with these commands: both packages install.
 
 ## Things to check for a port
 
