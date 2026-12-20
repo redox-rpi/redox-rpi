@@ -1,0 +1,34 @@
+# Experiment home-on-card: home directories on the SD card's data partition
+# for images whose root is in RAM (network boot), see README.md.
+
+[packages]
+home-on-card = "source"
+
+# Before the login and the desktop: init starts the units in the order of
+# their names, one at a time, and waits for a oneshot. The tool always ends
+# with status 0 and after 20 s at the latest if the card does not mount.
+[[files]]
+path = "/usr/lib/init.d/02_home-on-card.service"
+data = """
+[unit]
+description = "Home directories on the SD card"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "home-on-card"
+type = "oneshot"
+"""
+
+# home-on-card has mounted the data partition already. The unit stays,
+# because others name it in requires_weak.
+[[files]]
+path = "/usr/lib/init.d/60_data.service"
+data = """
+[unit]
+description = "Data partition on the SD card (mounted by home-on-card)"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "true"
+type = "oneshot"
+"""

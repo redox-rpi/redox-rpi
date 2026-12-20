@@ -153,6 +153,7 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`home-on-card`](../patches/experiments/home-on-card/) | P | – | home directories on the SD card when the root is in RAM |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 

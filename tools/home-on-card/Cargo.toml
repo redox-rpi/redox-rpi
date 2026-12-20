@@ -1,0 +1,8 @@
+[package]
+name = "home-on-card"
+description = "Keep the home directories on the SD card's data partition when the root is in RAM"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
