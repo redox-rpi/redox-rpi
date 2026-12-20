@@ -118,6 +118,63 @@ from `netboot.sh`), so they no longer network-boot by accident. The menu needs
 a U-Boot with `bootmenu` (since #243); an older one on a card boots the
 default without showing it.
 
+## A Pi in daily use: system on the card, kernel from the server
+
+For a Pi that people use every day, and not for tests
+([#1320](https://github.com/redox-rpi/redox-rpi/issues/1320)). The server
+gives only the kernel and the initfs; the system, the programs and the home
+directories are on the SD card. So the system is not limited to 256 MiB, it
+does not take RAM, and files stay. Written for the Pi 400 (`--board pi4`),
+which needs a card driver in the image (experiment `pi400`).
+
+One image makes both sides, and they must come from the same one:
+
+```sh
+img=<harddrive.img>; v=<version>; m=<its manifest in build/manifests/>
+tools/redoxfs-file/target/release/redoxfs-file $img uuid 7265646f-7872-7069-2d72-6f6f74000001
+for d in daily daily/$v; do
+    scripts/netboot.sh --server <server-ip> --board pi4 --dir $d --tftp-dir /srv/tftp \
+        --retry --card-root --image $img --manifest $m
+done
+scripts/make-sdcard.sh --local $img --board pi4 --data-size 0 --dir daily \
+    --tftp-dir /srv/tftp --boot-version $v --manifest $m --out build/daily.img
+```
+
+- **The same UUID on every card.** The initfs finds the root by it, so the
+  kernel of a later version also finds cards that are in use already.
+  Setting it changes the image's hash; `--manifest` names the manifest that
+  belongs to it. Set it in a copy of the image.
+- **A directory of its own** (`daily` here), which no test and no nightly
+  build writes to. Below it is one directory for each version. `boot.scr`
+  on the card comes from `daily/`, everything else from `daily/<version>/`.
+- **The card** has two partitions: FAT32 (63 MiB) with the Pi firmware,
+  U-Boot and `boot.scr`, and the root. The root grows to the end of the card
+  at the first start, with one restart in between.
+- **One card image for several Pis.** Each Pi has its own MAC address, so
+  the router gives each its own IP address. They all have the same host
+  name: leave out the experiment `mdns`, or change `/etc/hostname`.
+
+### Without the server
+
+When the cable is out, the server is off or the files are missing, the
+screen says which of these it is, and the Pi starts the kernel and the initfs
+on the card (`redox-bootloader.efi` on partition 1, and `usr/lib/boot` on the
+root). It asks the server again at the next start. U-Boot waits about 16 s
+for a server that is off.
+
+A network-boot card without a system (`netboot.sh --retry` alone, without
+`--boot-version`) has nothing to start. It shows the same message and tries
+again every 10 seconds.
+
+### Which version a card starts
+
+`redox-boot.txt` on partition 1 names it, in one line: `redox_version=<version>`.
+Keep a version's directory on the server as long as a card names it.
+
+For a directory without versions, `netboot.sh --keep-previous` keeps the image
+before as `<dir>.previous`, and `netboot.sh --back --dir <dir>` exchanges the
+two.
+
 ## What the Pi loads
 
 Three places decide it:
