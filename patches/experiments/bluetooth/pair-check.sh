@@ -92,7 +92,7 @@ for name in wrong nopasskey cancel; do
 done
 run gamepad none "--kinds gamepad" gamepad pair
 check "a gamepad pairs without a passkey" "$out" "^paired$"
-run both none "--kinds both" both pair
+run both none "--kinds both --keys $work/deviceboth" both pair
 check "a gamepad with a keyboard inside pairs" "$out" "^paired$"
 for name in gamepad both; do
     if [ "$(sed -n 2p "$work/$name" | cut -d' ' -f5)" = 0 ]; then echo "PASS: rule 2: $name is stored as paired without a passkey"; else echo "FAIL: rule 2: $name is stored as paired without a passkey"; failed=1; fi
@@ -100,7 +100,7 @@ done
 
 # The lasting session: `watch <name> <what the partner does> <partner options>`
 # runs it with the keys of the first pairing (or the key file KEYS) and gives
-# the partner one command.
+# the partner commands.
 watch() {
     local name=$1 act=$2 options=$3 partner host
     port=$((port + 1))
@@ -109,7 +109,7 @@ watch() {
     python3 "$DIR/partner/partner.py" --port "$port" --running --keys "$work/device" --do "$work/do" $options > "$it" 2>&1 &
     partner=$!
     for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
-    timeout 60 "$pair_host" "127.0.0.1:$port" "$work/${KEYS:-keys}" watch > "$out" 2>&1 &
+    timeout 60 "$pair_host" "127.0.0.1:$port" "$work/${KEYS:-keys}" watch ${HOST:-} > "$out" 2>&1 &
     host=$!
     for _ in $(seq 150); do grep -q "^device 1 connected" "$out" && break; sleep 0.1; done
     sleep 1
@@ -143,4 +143,34 @@ run second none "--kinds quiet,both --keys $work/device" two pair
 check_stored "a second device is stored" two 2
 KEYS=two watch both_come "sleep 3" "--kinds keyboard,both"
 count "two paired devices are both connected" "$out" "^connected 2$" 2
+
+# The keys of a connected keyboard.
+keys() { sed -n 's/^key //p' "$out" | tr '\n' ' '; }
+same() { if [ "$2" = "$3" ]; then echo "PASS: $1"; else echo "FAIL: $1 ($2, not $3)"; failed=1; fi; }
+WATCH=4 watch typing "type keyboard aB" ""
+same "keys and shift arrive in their order" "$(keys)" "04 down 04 up e1 down 05 down e1 up 05 up "
+text="The quick brown fox jumps over the lazy dog. 0123456789"
+WATCH=8 watch fast "type keyboard $text$text" ""
+count "fast typing loses nothing" "$out" "^key ([0-9a-d].) down" "$((2 * ${#text}))"
+count "and no key stays down" "$out" "^key ([0-9a-d].) up" "$((2 * ${#text}))"
+HOST=slow WATCH=12 watch busy "type keyboard $text" ""
+count "nor does it when the computer is busy" "$out" "^key ([0-9a-d].) down" "${#text}"
+count "and then no key stays down either" "$out" "^key ([0-9a-d].) up" "${#text}"
+WATCH=5 watch held "hold keyboard x 2" ""
+n="$(grep -c "^key 1b down" "$out")"
+if [ "$n" -ge 35 ] && [ "$n" -le 48 ]; then echo "PASS: a held key repeats ($n times in 2 s)"; else echo "FAIL: a held key repeats ($n times in 2 s)"; failed=1; fi
+same "until it is let go" "$(keys | grep -o "1b up $")" "1b up "
+WATCH=10 watch gone $'down keyboard X\nsleep 3\ntype keyboard x' ""
+same "a disconnect lets go of all keys" "$(keys)" "e1 down 1b down 1b up e1 up 1b down 1b up "
+WATCH=4 watch reset_held $'down keyboard X\nreset' ""
+same "a reset of the chip too" "$(keys)" "e1 down 1b down 1b up e1 up "
+KEYS=both WATCH=8 watch rule2 $'type both ls\nsleep 2\ntype both ls' "--kinds both --keys $work/deviceboth"
+count "rule 2: keys of a device without a passkey are ignored" "$out" "^key" 0
+count "rule 2: and logged once per connection" "$out" "^device 1 sends keys, but it was paired without a passkey: ignored$" 2
+WATCH=8 watch timing $'type keyboard a\nsleep 2\ntype keyboard a' "--wish 50"
+count "a device gets the timing it asks for" "$it" "^keyboard: timing agreed$" 2
+same "and types with it" "$(keys)" "04 down 04 up 04 down 04 up "
+run pair_timing right "--wish 50" keys4 pair
+check "also while it is being paired" "$it" "^keyboard: timing agreed$"
+check "and the pairing succeeds" "$out" "^paired$"
 exit $failed
