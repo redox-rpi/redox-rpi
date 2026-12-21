@@ -145,6 +145,7 @@ tools/bt-firmware/*                     firmware
 tools/net-setup/*                       network,zero2w
 tools/redoxfs-file/*                    sdcard
 tools/reboot/*                          boot
+tools/usbmountd/*                       usb
 tools/tcc-bench/*                       tcc
 .github/workflows/relibc.yml            relibc,ci
 .github/workflows/*                     ci
