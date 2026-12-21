@@ -7,6 +7,11 @@
 //! - `sendfd-huge` (#1056): sendfd on stdout with a 768 MiB payload of
 //!   untouched memory as the fd list. The kernel copied the whole list into
 //!   its heap, which grew until `map_heap` panicked. Expected: EINVAL.
+//! - `regs-float-new` (#1055): reads and writes `regs/float` of a new thread
+//!   that has not run yet (proc fd `new-thread`, never started). The kernel
+//!   panicked in `get_fx_regs`/`set_fx_regs` ("TODO: make … always work").
+//!   Expected: the read gives the whole register set, all zero (a new
+//!   thread starts with cleared FP/SIMD registers), and the write succeeds.
 //!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
@@ -22,6 +27,12 @@ extern "C" {
     fn redox_cur_thrfd_v0() -> usize;
     /// relibc: dup with a path, as an error-muxed result.
     fn redox_dup_v1(fd: usize, buf: *const u8, len: usize) -> usize;
+    /// relibc: this process's proc handle.
+    fn redox_cur_procfd_v0() -> usize;
+}
+
+fn dup(fd: usize, name: &[u8]) -> syscall::Result<usize> {
+    syscall::Error::demux(unsafe { redox_dup_v1(fd, name.as_ptr(), name.len()) })
 }
 
 fn say(mode: &str, msg: &str) {
@@ -97,13 +108,52 @@ fn sendfd_huge(mode: &str) -> i32 {
     }
 }
 
+fn regs_float_new(mode: &str) -> i32 {
+    // The new thread is never started; it ends with this process.
+    let proc_fd = unsafe { redox_cur_procfd_v0() };
+    let thr = match dup(proc_fd, b"new-thread") {
+        Ok(fd) => fd,
+        Err(e) => {
+            say(mode, &format!("setup: dup(proc fd, new-thread) failed: {e}"));
+            return 2;
+        }
+    };
+    let regs = match dup(thr, b"regs/float") {
+        Ok(fd) => fd,
+        Err(e) => {
+            say(mode, &format!("setup: dup(thread fd, regs/float) failed: {e}"));
+            return 2;
+        }
+    };
+    // aarch64 FloatRegisters: 32 x 128-bit registers, fpcr, fpsr (528 bytes).
+    let mut buf = [0u8; 1024];
+    let n = match syscall::read(regs, &mut buf) {
+        Ok(n) => n,
+        Err(e) => {
+            say(mode, &format!("read of regs/float failed: {e}"));
+            return 1;
+        }
+    };
+    if n < 512 || buf[..n].iter().any(|&b| b != 0) {
+        say(mode, &format!("read gave {n} bytes, not a zeroed register set"));
+        return 1;
+    }
+    if let Err(e) = syscall::write(regs, &buf[..n]) {
+        say(mode, &format!("write of regs/float failed: {e}"));
+        return 1;
+    }
+    say(mode, &format!("read {n} zero bytes and wrote them back, as expected"));
+    0
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
         "sendfd-empty" => sendfd_empty(&mode),
         "sendfd-huge" => sendfd_huge(&mode),
+        "regs-float-new" => regs_float_new(&mode),
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new");
             64
         }
     };
