@@ -59,7 +59,16 @@ struct Disk {
     dirty: BTreeMap<u64, Dirty>,
     /// Blocks read for a part of them (FAT, directories), at most [`CLEAN`].
     clean: BTreeMap<u64, Vec<u8>>,
-    /// Writes to the disk.
+    /// Bytes on the disk; 0 if it does not say.
+    len: u64,
+    /// Read ahead: where it starts, and the bytes. The crate reads a file
+    /// cluster by cluster, and most clusters follow each other.
+    ahead: (u64, Vec<u8>),
+    /// Where the last read of whole blocks ended.
+    read_end: u64,
+    /// Writes to the disk, and reads of whole blocks.
+    #[cfg(test)]
+    reads: Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
     writes: Rc<std::cell::Cell<usize>>,
 }
@@ -73,8 +82,8 @@ struct Dirty {
 const CLEAN: usize = 64;
 /// `dirty` goes to the disk when it holds this many bytes.
 const DIRTY_BYTES: usize = 1 << 20;
-/// Longest single write: the driver of a USB stick does nothing else
-/// meanwhile.
+/// Longest single write, and what a file read in order is read ahead: the
+/// driver of a USB stick does nothing else meanwhile.
 const RUN_BYTES: usize = 64 << 10;
 
 /// Exit status when the disk went away, for usbmountd.
@@ -114,7 +123,8 @@ fn is_gone(err: &io::Error) -> bool {
 
 impl Disk {
     fn open(path: &str) -> io::Result<Disk> {
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        let len = file.seek(SeekFrom::End(0)).unwrap_or(0);
         let size = match file.metadata()?.blksize() {
             n @ 512..=65536 if n.is_power_of_two() => n as usize,
             _ => 512,
@@ -125,6 +135,11 @@ impl Disk {
             size,
             dirty: BTreeMap::new(),
             clean: BTreeMap::new(),
+            len,
+            ahead: (0, Vec::new()),
+            read_end: 0,
+            #[cfg(test)]
+            reads: Rc::default(),
             #[cfg(test)]
             writes: Rc::default(),
         })
@@ -145,6 +160,42 @@ impl Disk {
             self.clean.insert(n, data);
         }
         Ok(&self.clean[&n])
+    }
+
+    /// Reads whole blocks at `pos`, at least one; returns how many bytes.
+    fn read_whole(&mut self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let have = pos
+            .checked_sub(self.ahead.0)
+            .and_then(|skip| self.ahead.1.get(usize::try_from(skip).ok()?..))
+            .map_or(0, |ahead| {
+                let n = ahead.len().min(buf.len());
+                buf[..n].copy_from_slice(&ahead[..n]);
+                n
+            });
+        if have > 0 {
+            self.read_end = pos + have as u64;
+            return Ok(have);
+        }
+        #[cfg(test)]
+        self.reads.set(self.reads.get() + 1);
+        let left = self.len.saturating_sub(pos).min(RUN_BYTES as u64) as usize;
+        self.ahead.1.clear();
+        self.file.seek(SeekFrom::Start(pos)).or_else(|e| Disk::check(Err(e)).map(|()| 0))?;
+        if pos == self.read_end && buf.len() < left {
+            let mut ahead = std::mem::take(&mut self.ahead.1);
+            ahead.resize(left / self.size * self.size, 0);
+            if self.file.read_exact(&mut ahead).is_ok() {
+                buf.copy_from_slice(&ahead[..buf.len()]);
+                self.ahead = (pos, ahead);
+                self.read_end = pos + buf.len() as u64;
+                return Ok(buf.len());
+            }
+            // A bad block further on is no error of this read.
+            self.file.seek(SeekFrom::Start(pos)).or_else(|e| Disk::check(Err(e)).map(|()| 0))?;
+        }
+        Disk::check(self.file.read_exact(buf))?;
+        self.read_end = pos + buf.len() as u64;
+        Ok(buf.len())
     }
 
     /// Writes the dirty blocks, neighbours together. After an error they are
@@ -200,9 +251,7 @@ impl Read for Disk {
                 if self.dirty.range(n..n + (whole / size) as u64).next().is_some() {
                     self.write_back()?;
                 }
-                let part = &mut buf[done..done + whole];
-                Disk::check(self.file.seek(SeekFrom::Start(pos)).and_then(|_| self.file.read_exact(part)))?;
-                done += whole;
+                done += self.read_whole(pos, &mut buf[done..done + whole])?;
                 continue;
             }
             let len = (size - skip).min(buf.len() - done);
@@ -218,6 +267,7 @@ impl Write for Disk {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let size = self.size;
         let mut done = 0;
+        self.ahead.1.clear();
         while done < buf.len() {
             let pos = self.pos + done as u64;
             let n = pos / size as u64;
@@ -1178,7 +1228,9 @@ mod tests {
         }
         s.disk.0.borrow_mut().flush().unwrap();
         let s = FatScheme::new(open(), "t").unwrap();
+        let reads = s.disk.0.borrow().reads.clone();
         check(&s, "big pieces");
+        assert!(reads.get() <= 2 * data.len().div_ceil(RUN_BYTES), "{} reads", reads.get());
         check(&s, "odd pieces");
         s.unmount().unwrap();
         std::fs::remove_file(&path).unwrap();
