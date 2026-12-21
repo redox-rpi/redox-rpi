@@ -1,0 +1,2849 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 11:57:17 +0000
+Subject: [PATCH] wpa2-psk: the station's WPA2 handshake as a library without
+ I/O
+
+For Wi-Fi firmware without a supplicant, such as the Pi 400's CYW43456
+(redox-rpi #1203): EAPOL frames go in, answers and keys come out. WPA2-PSK
+with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
+---
+ Cargo.lock                                 | 295 ++++++-
+ Cargo.toml                                 |   1 +
+ drivers/net/wpa2-psk/Cargo.toml            |  16 +
+ drivers/net/wpa2-psk/src/crypto.rs         | 145 ++++
+ drivers/net/wpa2-psk/src/frame.rs          | 176 ++++
+ drivers/net/wpa2-psk/src/lib.rs            | 395 +++++++++
+ drivers/net/wpa2-psk/src/tests.rs          | 917 +++++++++++++++++++++
+ drivers/net/wpa2-psk/tests/access-point.py | 113 +++
+ drivers/net/wpa2-psk/tests/freed-memory.rs | 139 ++++
+ drivers/net/wpa2-psk/tests/handshakes.rs   |  77 ++
+ drivers/net/wpa2-psk/tests/handshakes.txt  | 265 ++++++
+ 11 files changed, 2532 insertions(+), 7 deletions(-)
+ create mode 100644 drivers/net/wpa2-psk/Cargo.toml
+ create mode 100644 drivers/net/wpa2-psk/src/crypto.rs
+ create mode 100644 drivers/net/wpa2-psk/src/frame.rs
+ create mode 100644 drivers/net/wpa2-psk/src/lib.rs
+ create mode 100644 drivers/net/wpa2-psk/src/tests.rs
+ create mode 100644 drivers/net/wpa2-psk/tests/access-point.py
+ create mode 100644 drivers/net/wpa2-psk/tests/freed-memory.rs
+ create mode 100644 drivers/net/wpa2-psk/tests/handshakes.rs
+ create mode 100644 drivers/net/wpa2-psk/tests/handshakes.txt
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 038172e1..786fcefe 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -57,6 +57,29 @@ dependencies = [
+  "thiserror",
+ ]
+ 
++[[package]]
++name = "aes"
++version = "0.9.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
++dependencies = [
++ "cipher",
++ "cpubits",
++ "cpufeatures",
++ "zeroize",
++]
++
++[[package]]
++name = "aes-kw"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "41ac571010bd60765c56085a4f1d412012a9be2663b1a2f2b19b49318653fd0d"
++dependencies = [
++ "aes",
++ "const-oid",
++ "zeroize",
++]
++
+ [[package]]
+ name = "ahash"
+ version = "0.8.12"
+@@ -247,6 +270,46 @@ version = "0.23.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+ 
++[[package]]
++name = "bcm2835-audiohwd"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_event",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
++[[package]]
++name = "bcm2835-gpiod"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
++[[package]]
++name = "bcm2835-i2cd"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
+ [[package]]
+ name = "bcm2835-sdhcid"
+ version = "0.1.0"
+@@ -254,12 +317,53 @@ dependencies = [
+  "common",
+  "daemon",
+  "driver-block",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libredox 0.2.0",
+  "redox_event",
+  "redox_syscall 0.9.5",
+ ]
+ 
++[[package]]
++name = "bcm2835-sdhostd"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "driver-block",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox_event",
++ "redox_syscall 0.9.5",
++]
++
++[[package]]
++name = "bcm2835-sdiod"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "driver-network",
++ "fdt 0.2.0-alpha1",
++ "redox-scheme",
++ "redox_event",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++ "toml",
++]
++
++[[package]]
++name = "bcm2835-spid"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
+ [[package]]
+ name = "bit_field"
+ version = "0.10.4"
+@@ -303,6 +407,16 @@ dependencies = [
+  "generic-array",
+ ]
+ 
++[[package]]
++name = "block-buffer"
++version = "0.12.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
++dependencies = [
++ "hybrid-array",
++ "zeroize",
++]
++
+ [[package]]
+ name = "block-padding"
+ version = "0.1.5"
+@@ -400,6 +514,16 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "cipher"
++version = "0.5.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
++dependencies = [
++ "crypto-common",
++ "inout",
++]
++
+ [[package]]
+ name = "clap"
+ version = "4.6.9"
+@@ -440,6 +564,12 @@ version = "1.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+ 
++[[package]]
++name = "cmov"
++version = "0.5.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
++
+ [[package]]
+ name = "cobs"
+ version = "0.3.0"
+@@ -490,12 +620,24 @@ dependencies = [
+  "psf-rs",
+ ]
+ 
++[[package]]
++name = "const-oid"
++version = "0.10.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
++
+ [[package]]
+ name = "core-foundation-sys"
+ version = "0.8.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+ 
++[[package]]
++name = "cpubits"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
++
+ [[package]]
+ name = "cpufeatures"
+ version = "0.3.1"
+@@ -544,6 +686,24 @@ version = "0.8.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+ 
++[[package]]
++name = "crypto-common"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
++dependencies = [
++ "hybrid-array",
++]
++
++[[package]]
++name = "ctutils"
++version = "0.4.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
++dependencies = [
++ "cmov",
++]
++
+ [[package]]
+ name = "cursor-icon"
+ version = "1.2.0"
+@@ -596,6 +756,10 @@ name = "dhcpd"
+ version = "0.0.0"
+ dependencies = [
+  "fdt 0.2.0-alpha1",
++ "redox-scheme",
++ "redox_event",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
+  "serde",
+  "toml",
+ ]
+@@ -609,6 +773,19 @@ dependencies = [
+  "generic-array",
+ ]
+ 
++[[package]]
++name = "digest"
++version = "0.11.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
++dependencies = [
++ "block-buffer 0.12.2",
++ "const-oid",
++ "crypto-common",
++ "ctutils",
++ "zeroize",
++]
++
+ [[package]]
+ name = "display-types"
+ version = "0.5.1"
+@@ -724,7 +901,10 @@ dependencies = [
+  "daemon",
+  "driver-network",
+  "fdt 0.2.0-alpha1",
+- "libredox",
++ "inputd",
++ "libredox 0.2.0",
++ "orbclient",
++ "redox_event",
+  "redox_syscall 0.9.5",
+ ]
+ 
+@@ -882,6 +1062,11 @@ dependencies = [
+  "toml",
+ ]
+ 
++[[package]]
++name = "fdt"
++version = "0.2.0-alpha1"
++source = "git+https://github.com/repnop/fdt.git?rev=059bb23#059bb2383873f8001959456e36ec123228f67642"
++
+ [[package]]
+ name = "fdt"
+ version = "0.2.0-alpha3"
+@@ -1045,6 +1230,10 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "growfs"
++version = "0.1.0"
++
+ [[package]]
+ name = "hash32"
+ version = "0.3.1"
+@@ -1102,6 +1291,15 @@ dependencies = [
+  "thiserror",
+ ]
+ 
++[[package]]
++name = "hmac"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
++dependencies = [
++ "digest 0.11.3",
++]
++
+ [[package]]
+ name = "home"
+ version = "0.5.12"
+@@ -1124,13 +1322,22 @@ dependencies = [
+  "amlserde",
+  "common",
+  "daemon",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libredox 0.2.0",
+  "log",
+  "redox_syscall 0.9.5",
+  "ron",
+ ]
+ 
++[[package]]
++name = "hybrid-array"
++version = "0.4.16"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
++dependencies = [
++ "typenum",
++]
++
+ [[package]]
+ name = "iana-time-zone"
+ version = "0.1.65"
+@@ -1245,6 +1452,15 @@ dependencies = [
+  "toml",
+ ]
+ 
++[[package]]
++name = "inout"
++version = "0.2.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
++dependencies = [
++ "hybrid-array",
++]
++
+ [[package]]
+ name = "inputd"
+ version = "0.1.0"
+@@ -1252,6 +1468,7 @@ dependencies = [
+  "anyhow",
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox 0.2.0",
+  "log",
+  "orbclient",
+@@ -1674,6 +1891,16 @@ version = "0.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+ 
++[[package]]
++name = "pbkdf2"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
++dependencies = [
++ "digest 0.11.3",
++ "hmac",
++]
++
+ [[package]]
+ name = "pci_types"
+ version = "0.10.1"
+@@ -1690,7 +1917,7 @@ version = "0.1.0"
+ dependencies = [
+  "common",
+  "daemon",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libc",
+  "libredox 0.2.0",
+  "log",
+@@ -1937,7 +2164,9 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+ name = "randd"
+ version = "0.1.0"
+ dependencies = [
++ "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox 0.2.0",
+  "rand_chacha",
+  "rand_core 0.5.1",
+@@ -2069,7 +2298,7 @@ version = "0.1.0"
+ dependencies = [
+  "anyhow",
+  "common",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libc",
+  "libredox 0.2.0",
+  "qemu-exit",
+@@ -2131,6 +2360,19 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "rpi-firmwared"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
+ [[package]]
+ name = "rtcd"
+ version = "0.1.0"
+@@ -2331,14 +2573,25 @@ dependencies = [
+  "serde_core",
+ ]
+ 
++[[package]]
++name = "sha1"
++version = "0.11.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest 0.11.3",
++]
++
+ [[package]]
+ name = "sha2"
+ version = "0.8.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a256f46ea78a0c0d9ff00077504903ac881a1dafdc20da66545699e7776b3e69"
+ dependencies = [
+- "block-buffer",
+- "digest",
++ "block-buffer 0.7.3",
++ "digest 0.8.1",
+  "fake-simd",
+  "opaque-debug",
+ ]
+@@ -2485,6 +2738,17 @@ dependencies = [
+  "numtoa",
+ ]
+ 
++[[package]]
++name = "testnetd"
++version = "0.1.0"
++dependencies = [
++ "daemon",
++ "driver-network",
++ "libredox 0.2.0",
++ "redox_event",
++ "redox_syscall 0.9.5",
++]
++
+ [[package]]
+ name = "thiserror"
+ version = "2.0.21"
+@@ -3040,6 +3304,17 @@ version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+ 
++[[package]]
++name = "wpa2-psk"
++version = "0.1.0"
++dependencies = [
++ "aes-kw",
++ "hmac",
++ "pbkdf2",
++ "sha1",
++ "zeroize",
++]
++
+ [[package]]
+ name = "xhcid"
+ version = "0.1.0"
+@@ -3098,6 +3373,12 @@ dependencies = [
+  "scheme-utils",
+ ]
+ 
++[[package]]
++name = "zeroize"
++version = "1.9.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
++
+ [[package]]
+ name = "zmij"
+ version = "1.0.23"
+diff --git a/Cargo.toml b/Cargo.toml
+index 79e59b34..6f870fb1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -54,6 +54,7 @@
+     "drivers/net/ixgbed",
+     "drivers/net/rtl8139d",
+     "drivers/net/testnetd",
++    "drivers/net/wpa2-psk",
+     "drivers/net/rtl8168d",
+     "drivers/net/virtio-netd",
+ 
+diff --git a/drivers/net/wpa2-psk/Cargo.toml b/drivers/net/wpa2-psk/Cargo.toml
+new file mode 100644
+index 00000000..2bd1207d
+--- /dev/null
++++ b/drivers/net/wpa2-psk/Cargo.toml
+@@ -0,0 +1,16 @@
++[package]
++name = "wpa2-psk"
++description = "The station's side of the WPA2-PSK handshake, without I/O"
++version = "0.1.0"
++edition = "2021"
++license = "MIT"
++
++[dependencies]
++aes-kw = { version = "0.3.1", features = ["zeroize"] }
++hmac = { version = "0.13", features = ["zeroize"] }
++pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
++sha1 = { version = "0.11", features = ["zeroize"] }
++zeroize = "1.9"
++
++[lints]
++workspace = true
+diff --git a/drivers/net/wpa2-psk/src/crypto.rs b/drivers/net/wpa2-psk/src/crypto.rs
+new file mode 100644
+index 00000000..12116eb7
+--- /dev/null
++++ b/drivers/net/wpa2-psk/src/crypto.rs
+@@ -0,0 +1,145 @@
++//! The key derivations of WPA2. The primitives are the RustCrypto crates';
++//! here is only how 802.11 puts them together.
++
++use std::fmt;
++
++use aes_kw::KwAes128;
++use hmac::{Hmac, KeyInit, Mac as _};
++use sha1::Sha1;
++use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
++
++use crate::Mac;
++
++/// Bytes that are wiped when dropped, are compared in constant time and do
++/// not show up in `{:?}`.
++#[derive(Clone)]
++pub struct Secret<const N: usize>(pub [u8; N]);
++
++impl<const N: usize> Zeroize for Secret<N> {
++    fn zeroize(&mut self) {
++        self.0.zeroize();
++    }
++}
++
++impl<const N: usize> Drop for Secret<N> {
++    fn drop(&mut self) {
++        self.zeroize();
++    }
++}
++
++impl<const N: usize> ZeroizeOnDrop for Secret<N> {}
++
++impl<const N: usize> Secret<N> {
++    fn from_slice(bytes: &[u8]) -> Secret<N> {
++        let mut secret = Secret([0; N]);
++        secret.0.copy_from_slice(bytes);
++        secret
++    }
++}
++
++impl<const N: usize> fmt::Debug for Secret<N> {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        f.write_str("(secret)")
++    }
++}
++
++impl<const N: usize> PartialEq for Secret<N> {
++    fn eq(&self, other: &Secret<N>) -> bool {
++        self.0
++            .iter()
++            .zip(&other.0)
++            .fold(0, |diff, (a, b)| diff | (a ^ b))
++            == 0
++    }
++}
++
++impl<const N: usize> Eq for Secret<N> {}
++
++/// The pairwise master key: what passphrase and network name give.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Pmk(pub(crate) Secret<32>);
++
++impl Pmk {
++    /// Slow on purpose (8192 rounds of HMAC), so do it once per network. None unless the passphrase has 8 to 63 printable ASCII
++    /// characters and the name 1 to 32 bytes.
++    /// A key of 64 hex digits in place of a passphrase is not supported.
++    pub fn from_passphrase(passphrase: &[u8], ssid: &[u8]) -> Option<Pmk> {
++        let printable = passphrase.iter().all(|c| (0x20..=0x7e).contains(c));
++        if !(8..=63).contains(&passphrase.len()) || !printable || !(1..=32).contains(&ssid.len()) {
++            return None;
++        }
++        let mut pmk = Secret([0; 32]);
++        pbkdf2::pbkdf2_hmac::<Sha1>(passphrase, ssid, 4096, &mut pmk.0);
++        Some(Pmk(pmk))
++    }
++}
++
++/// The pairwise transient key, in its three parts.
++pub struct Ptk {
++    /// For the MIC of EAPOL frames.
++    pub kck: Secret<16>,
++    /// For the encrypted part of EAPOL frames.
++    pub kek: Secret<16>,
++    /// For the data.
++    pub tk: Secret<16>,
++}
++
++impl Ptk {
++    pub fn derive(pmk: &Pmk, ap: &Mac, station: &Mac, anonce: &[u8; 32], snonce: &[u8; 32]) -> Ptk {
++        let mut data = Vec::with_capacity(76);
++        data.extend_from_slice(ap.min(station));
++        data.extend_from_slice(ap.max(station));
++        data.extend_from_slice(anonce.min(snonce));
++        data.extend_from_slice(anonce.max(snonce));
++        let ptk = prf::<48>(&pmk.0 .0, b"Pairwise key expansion", &data);
++        Ptk {
++            kck: Secret::from_slice(&ptk.0[..16]),
++            kek: Secret::from_slice(&ptk.0[16..32]),
++            tk: Secret::from_slice(&ptk.0[32..]),
++        }
++    }
++}
++
++fn hmac_sha1(key: &[u8], parts: &[&[u8]]) -> Hmac<Sha1> {
++    let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC takes a key of any length");
++    for part in parts {
++        mac.update(part);
++    }
++    mac
++}
++
++/// The PRF of IEEE 802.11 (12.7.1.2): HMAC-SHA1 over label, a zero byte, data
++/// and a counter, as often as it takes.
++pub fn prf<const N: usize>(key: &[u8], label: &[u8], data: &[u8]) -> Secret<N> {
++    let mut out = Secret([0; N]);
++    for (i, chunk) in out.0.chunks_mut(20).enumerate() {
++        let mut block = hmac_sha1(key, &[label, &[0], data, &[i as u8]])
++            .finalize()
++            .into_bytes();
++        chunk.copy_from_slice(&block[..chunk.len()]);
++        block.as_mut_slice().zeroize();
++    }
++    out
++}
++
++/// The MIC of an EAPOL frame: the first 16 bytes of HMAC-SHA1.
++pub fn mic(kck: &Secret<16>, parts: &[&[u8]]) -> [u8; 16] {
++    let full = hmac_sha1(&kck.0, parts).finalize().into_bytes();
++    let mut mic = [0; 16];
++    mic.copy_from_slice(&full[..16]);
++    mic
++}
++
++/// Checks a MIC in constant time.
++pub fn mic_ok(kck: &Secret<16>, parts: &[&[u8]], mic: &[u8; 16]) -> bool {
++    hmac_sha1(&kck.0, parts).verify_truncated_left(mic).is_ok()
++}
++
++/// AES key unwrap (RFC 3394). None if it was not wrapped with `kek`.
++pub fn unwrap(kek: &Secret<16>, wrapped: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
++    let mut plain = Zeroizing::new(vec![0; wrapped.len().checked_sub(8)?]);
++    KwAes128::new(&kek.0.into())
++        .unwrap_key(wrapped, &mut plain)
++        .ok()?;
++    Some(plain)
++}
+diff --git a/drivers/net/wpa2-psk/src/frame.rs b/drivers/net/wpa2-psk/src/frame.rs
+new file mode 100644
+index 00000000..3d080ae0
+--- /dev/null
++++ b/drivers/net/wpa2-psk/src/frame.rs
+@@ -0,0 +1,176 @@
++//! EAPOL-Key frames (IEEE 802.11, 12.7.2) and the key data in them.
++
++use zeroize::Zeroizing;
++
++use crate::crypto::{self, Secret};
++
++/// Key information: HMAC-SHA1-128 for the MIC, AES key wrap for the data.
++const INFO_VERSION: u16 = 7;
++const INFO_VERSION_AES: u16 = 2;
++pub const INFO_PAIRWISE: u16 = 1 << 3;
++pub const INFO_INSTALL: u16 = 1 << 6;
++pub const INFO_ACK: u16 = 1 << 7;
++pub const INFO_MIC: u16 = 1 << 8;
++pub const INFO_SECURE: u16 = 1 << 9;
++pub const INFO_ERROR: u16 = 1 << 10;
++pub const INFO_REQUEST: u16 = 1 << 11;
++pub const INFO_ENCRYPTED: u16 = 1 << 12;
++
++/// 802.1X header: version, type, length.
++const HEADER: usize = 4;
++const TYPE_KEY: u8 = 3;
++const DESCRIPTOR_RSN: u8 = 2;
++/// Where the fields are, from the start of the header.
++const REPLAY: usize = HEADER + 5;
++const NONCE: usize = REPLAY + 8;
++const RSC: usize = NONCE + 32 + 16;
++const MIC: usize = RSC + 8 + 8;
++const DATA_LENGTH: usize = MIC + 16;
++const DATA: usize = DATA_LENGTH + 2;
++
++const ELEMENT_RSN: u8 = 0x30;
++/// Also the first byte of the padding.
++const ELEMENT_VENDOR: u8 = 0xdd;
++const KDE_GROUP_KEY: [u8; 4] = [0x00, 0x0f, 0xac, 1];
++
++/// A key frame whose lengths fit. Nothing in it can be trusted before
++/// [`KeyFrame::mic_ok`].
++pub struct KeyFrame<'a> {
++    /// The frame as its header says, without what may follow it.
++    bytes: &'a [u8],
++    pub info: u16,
++    pub key_length: u16,
++    pub replay: u64,
++    pub nonce: [u8; 32],
++    /// The packet number of the group key, 48 bits.
++    pub rsc: u64,
++    mic: [u8; 16],
++    data: &'a [u8],
++}
++
++fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
++    bytes.get(at..at + N)?.try_into().ok()
++}
++
++impl<'a> KeyFrame<'a> {
++    pub fn parse(bytes: &'a [u8]) -> Option<KeyFrame<'a>> {
++        let length = u16::from_be_bytes(array(bytes, 2)?) as usize;
++        // Short frames come with padding behind them.
++        let bytes = bytes.get(..HEADER + length)?;
++        if bytes[1] != TYPE_KEY || *bytes.get(HEADER)? != DESCRIPTOR_RSN {
++            return None;
++        }
++        let info = u16::from_be_bytes(array(bytes, HEADER + 1)?);
++        if info & INFO_VERSION != INFO_VERSION_AES {
++            return None;
++        }
++        let mut rsc = array::<8>(bytes, RSC)?;
++        rsc[6..].fill(0);
++        let data_length = u16::from_be_bytes(array(bytes, DATA_LENGTH)?) as usize;
++        Some(KeyFrame {
++            bytes,
++            info,
++            key_length: u16::from_be_bytes(array(bytes, HEADER + 3)?),
++            replay: u64::from_be_bytes(array(bytes, REPLAY)?),
++            nonce: array(bytes, NONCE)?,
++            rsc: u64::from_le_bytes(rsc),
++            mic: array(bytes, MIC)?,
++            data: bytes.get(DATA..DATA + data_length)?,
++        })
++    }
++
++    /// The MIC covers the whole frame, with zeros in its own place.
++    pub fn mic_ok(&self, kck: &Secret<16>) -> bool {
++        let parts = [&self.bytes[..MIC], &[0; 16], &self.bytes[DATA_LENGTH..]];
++        crypto::mic_ok(kck, &parts, &self.mic)
++    }
++}
++
++/// Builds a frame from the station: message 2 and 4, and the answer to a new
++/// group key.
++pub fn answer(info: u16, replay: u64, nonce: &[u8; 32], data: &[u8], kck: &Secret<16>) -> Vec<u8> {
++    let mut frame = vec![0; DATA];
++    // 802.1X-2001, which every access point takes.
++    frame[0] = 1;
++    frame[1] = TYPE_KEY;
++    frame[2..4].copy_from_slice(&((DATA - HEADER + data.len()) as u16).to_be_bytes());
++    frame[HEADER] = DESCRIPTOR_RSN;
++    frame[HEADER + 1..HEADER + 3].copy_from_slice(&(info | INFO_VERSION_AES).to_be_bytes());
++    frame[REPLAY..NONCE].copy_from_slice(&replay.to_be_bytes());
++    frame[NONCE..NONCE + 32].copy_from_slice(nonce);
++    frame[DATA_LENGTH..DATA].copy_from_slice(&(data.len() as u16).to_be_bytes());
++    frame.extend_from_slice(data);
++    let mic = crypto::mic(kck, &[&frame]);
++    frame[MIC..DATA_LENGTH].copy_from_slice(&mic);
++    frame
++}
++
++/// The opened key data: a list of elements, all of them whole.
++pub struct KeyData(Zeroizing<Vec<u8>>);
++
++impl KeyData {
++    /// Only for a frame whose MIC is right.
++    pub fn open(frame: &KeyFrame, kek: &Secret<16>) -> Option<KeyData> {
++        let data = KeyData(crypto::unwrap(kek, frame.data)?);
++        let mut rest = &data.0[..];
++        while let Some(next) = element(rest)? {
++            rest = next.2;
++        }
++        Some(data)
++    }
++
++    fn elements(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
++        let mut rest = &self.0[..];
++        std::iter::from_fn(move || {
++            let (whole, body, next) = element(rest)??;
++            rest = next;
++            Some((whole, body))
++        })
++    }
++
++    /// The RSN element. None if there is not exactly one.
++    pub fn rsn(&self) -> Option<&[u8]> {
++        let mut all = self.elements().filter(|(whole, _)| whole[0] == ELEMENT_RSN);
++        let (whole, _) = all.next()?;
++        all.next().is_none().then_some(whole)
++    }
++
++    /// The group key and its index. None if there is not exactly one, or if
++    /// it is none for CCMP.
++    pub fn group_key(&self) -> Option<(u8, Secret<16>)> {
++        let mut all = self.elements().filter_map(|(whole, body)| {
++            (whole[0] == ELEMENT_VENDOR)
++                .then(|| body.strip_prefix(&KDE_GROUP_KEY))
++                .flatten()
++        });
++        // Key index and flags, a reserved byte, the key.
++        let body = all.next()?;
++        if all.next().is_some() || body.len() != 2 + 16 {
++            return None;
++        }
++        let index = body[0] & 3;
++        let mut key = Secret([0; 16]);
++        key.0.copy_from_slice(&body[2..]);
++        (index != 0).then_some((index, key))
++    }
++}
++
++/// An element: the whole of it, its body, and what follows.
++type Element<'a> = (&'a [u8], &'a [u8], &'a [u8]);
++
++/// Splits off the first element. Some(None) at the end, where the padding for
++/// the key wrap (0xdd, then zeros) may be; None if a length does not fit.
++fn element(data: &[u8]) -> Option<Option<Element<'_>>> {
++    match data {
++        [] => Some(None),
++        [ELEMENT_VENDOR, zeros @ ..] if zeros.len() < 8 && zeros.iter().all(|b| *b == 0) => {
++            Some(None)
++        }
++        [_, length, rest @ ..] => {
++            let length = *length as usize;
++            let body = rest.get(..length)?;
++            Some(Some((&data[..2 + length], body, &rest[length..])))
++        }
++        _ => None,
++    }
++}
+diff --git a/drivers/net/wpa2-psk/src/lib.rs b/drivers/net/wpa2-psk/src/lib.rs
+new file mode 100644
+index 00000000..4c5b9db3
+--- /dev/null
++++ b/drivers/net/wpa2-psk/src/lib.rs
+@@ -0,0 +1,395 @@
++//! The station's side of WPA2-PSK with CCMP: the 4-way handshake and the
++//! group key handshake of IEEE 802.11, for Wi-Fi firmware without a
++//! supplicant of its own (redox-rpi #1203).
++//!
++//! There is no I/O in here. EAPOL frames go in, and what comes out says what
++//! the driver has to do: send an answer, set keys. The frames come from the
++//! air before anybody is authenticated, so every one of them counts as
++//! hostile until its MIC has been checked.
++//!
++//! How it treats them:
++//! - Nothing is kept from message 1, which has no MIC. The pairwise key comes
++//!   from the ANonce in message 3, which has one. So a forged message 1 in the
++//!   middle of a handshake cannot spoil it.
++//! - The replay counter moves only with a frame whose MIC is right.
++//! - The same key is never handed out twice. A repeated message 3 gets its
++//!   answer and nothing else (KRACK, CVE-2017-13077 and following).
++//! - The encrypted part is opened only after the MIC was right.
++
++#![forbid(unsafe_code)]
++
++mod crypto;
++mod frame;
++
++#[cfg(test)]
++mod tests;
++
++use std::fmt;
++
++pub use crypto::Pmk;
++use crypto::{Ptk, Secret};
++use frame::{
++    KeyData, KeyFrame, INFO_ACK, INFO_ENCRYPTED, INFO_ERROR, INFO_INSTALL, INFO_MIC, INFO_PAIRWISE,
++    INFO_REQUEST, INFO_SECURE,
++};
++
++/// A MAC address.
++pub type Mac = [u8; 6];
++
++/// The usual RSN element of a station: CCMP for both keys, PSK, no
++/// capabilities.
++pub const STATION_RSN: [u8; 22] = [
++    0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0,
++];
++
++/// There are no good random numbers (yet).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NoRandom;
++
++/// A CCMP key for the driver to set. It is wiped when dropped, and `{:?}`
++/// does not show it. It has a place of its own in memory, so that moving an
++/// [`Action`] around leaves no copy behind.
++#[derive(Debug, PartialEq, Eq)]
++pub struct Key(Box<Secret<16>>);
++
++impl Key {
++    pub fn bytes(&self) -> &[u8; 16] {
++        &self.0 .0
++    }
++}
++
++/// What the driver has to do, in this order.
++#[derive(Debug, PartialEq, Eq)]
++pub enum Action {
++    /// Send this EAPOL frame to the access point, and wait until it is out
++    /// before the next action: message 4 goes out under the old keys.
++    Send(Vec<u8>),
++    /// Set the pairwise key (index 0), with the packet numbers at zero.
++    SetPairwise(Key),
++    /// Set the group key at `index` (1 to 3). Frames with a packet number up
++    /// to `rsc` are old.
++    SetGroup { index: u8, key: Key, rsc: u64 },
++}
++
++/// Why a frame was dropped. Nothing has changed then, and the handshake can
++/// still go on.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Ignored {
++    /// Not an EAPOL-Key frame of WPA2, or its lengths do not fit.
++    Malformed,
++    /// A key frame that has no place here, such as one from a station.
++    Unexpected,
++    /// Not protected, though the keys are set.
++    Unprotected,
++    /// The replay counter is not higher than the last one.
++    Replayed,
++    /// The MIC is wrong.
++    BadMic,
++    /// No random numbers for the SNonce. The access point sends message 1
++    /// again, so a later one can succeed.
++    NoRandom,
++}
++
++/// Why the handshake must end. The frame came from somebody who knows the
++/// passphrase, but must not be accepted: the driver has to leave the network.
++/// Until [`Station::associated`] every other frame gets the same answer.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Failed {
++    /// The encrypted part cannot be opened or read.
++    BadKeyData,
++    /// The RSN element is not the one in the beacon: somebody changed it.
++    RsnMismatch,
++    /// No usable group key in it.
++    NoGroupKey,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Outcome {
++    /// Do these. With `SetPairwise` among them, the join is complete after
++    /// the last one.
++    Do(Vec<Action>),
++    Ignored(Ignored),
++    Failed(Failed),
++}
++
++/// What stays after a finished 4-way handshake. The temporal key is the
++/// driver's alone by then.
++struct Installed {
++    anonce: [u8; 32],
++    kck: Secret<16>,
++    kek: Secret<16>,
++}
++
++/// One connection to one access point.
++pub struct Station {
++    pmk: Pmk,
++    ap: Mac,
++    station: Mac,
++    /// The RSN element from the access point's beacon or probe response.
++    ap_rsn: Vec<u8>,
++    /// The RSN element the station sent in its association request.
++    own_rsn: Vec<u8>,
++    /// Of the handshake under way. It stays the same until message 3 came.
++    snonce: Option<[u8; 32]>,
++    /// The replay counter of the last frame with a right MIC.
++    replay: Option<u64>,
++    installed: Option<Installed>,
++    failed: Option<Failed>,
++    /// The group keys handed out, by index, to know a repeated one.
++    group: [Option<Secret<16>>; 4],
++}
++
++impl fmt::Debug for Station {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        f.debug_struct("Station")
++            .field("replay", &self.replay)
++            .field("installed", &self.installed.is_some())
++            .finish_non_exhaustive()
++    }
++}
++
++impl Station {
++    /// `ap_rsn` is the whole RSN element from the beacon, with its first two
++    /// bytes. `own_rsn` is the one in the association request, byte for byte
++    /// ([`STATION_RSN`], if the driver has the choice): the access point
++    /// compares it with message 2 and refuses another one. After a new
++    /// association, call [`Station::associated`].
++    pub fn new(pmk: Pmk, ap: Mac, station: Mac, ap_rsn: &[u8], own_rsn: &[u8]) -> Station {
++        Station {
++            pmk,
++            ap,
++            station,
++            ap_rsn: ap_rsn.to_vec(),
++            own_rsn: own_rsn.to_vec(),
++            snonce: None,
++            replay: None,
++            installed: None,
++            failed: None,
++            group: Default::default(),
++        }
++    }
++
++    /// Starts over for a new association, maybe with another access point of
++    /// the network. The replay counter starts again too, as the access
++    /// point's does; old frames do not fit any more, because the next
++    /// handshake has a new SNonce.
++    ///
++    /// Call this before the first EAPOL frame of the new association goes to
++    /// [`Station::receive`]. A driver that gets message 1 before the news of
++    /// the association has to hold it back; otherwise the answer to it is
++    /// forgotten here, and message 3 does not fit.
++    pub fn associated(&mut self, ap: Mac, ap_rsn: &[u8], own_rsn: &[u8]) {
++        self.ap = ap;
++        self.ap_rsn = ap_rsn.to_vec();
++        self.own_rsn = own_rsn.to_vec();
++        self.snonce = None;
++        self.replay = None;
++        self.installed = None;
++        self.failed = None;
++        self.group = Default::default();
++    }
++
++    /// Whether the keys are set.
++    pub fn connected(&self) -> bool {
++        self.installed.is_some()
++    }
++
++    /// Takes one EAPOL frame from the access point: the bytes after the
++    /// EtherType 0x888e. `protected` says whether it came encrypted with the
++    /// pairwise key; one under the group key can be from any station, so it
++    /// does not count. `random`
++    /// fills a buffer with numbers nobody can guess, or says that it cannot.
++    pub fn receive(
++        &mut self,
++        bytes: &[u8],
++        protected: bool,
++        random: &mut dyn FnMut(&mut [u8]) -> Result<(), NoRandom>,
++    ) -> Outcome {
++        if let Some(failed) = self.failed {
++            return Outcome::Failed(failed);
++        }
++        let Some(frame) = KeyFrame::parse(bytes) else {
++            return Outcome::Ignored(Ignored::Malformed);
++        };
++        if frame.info & (INFO_ACK | INFO_ERROR | INFO_REQUEST) != INFO_ACK {
++            return Outcome::Ignored(Ignored::Unexpected);
++        }
++        if self.replay.is_some_and(|last| frame.replay <= last) {
++            return Outcome::Ignored(Ignored::Replayed);
++        }
++        let result = match (frame.info & INFO_PAIRWISE != 0, frame.info & INFO_MIC != 0) {
++            (true, false) => self.message_1(&frame, protected, random),
++            (true, true) => self.message_3(&frame, protected),
++            (false, true) => self.group_message_1(&frame, protected),
++            (false, false) => Err(Outcome::Ignored(Ignored::Unexpected)),
++        };
++        match result {
++            Ok(actions) => Outcome::Do(actions),
++            Err(outcome) => {
++                if let Outcome::Failed(failed) = outcome {
++                    self.failed = Some(failed);
++                    self.installed = None;
++                    self.snonce = None;
++                }
++                outcome
++            }
++        }
++    }
++
++    fn message_1(
++        &mut self,
++        frame: &KeyFrame,
++        protected: bool,
++        random: &mut dyn FnMut(&mut [u8]) -> Result<(), NoRandom>,
++    ) -> Result<Vec<Action>, Outcome> {
++        if frame.info & (INFO_INSTALL | INFO_ENCRYPTED) != 0 || frame.key_length != 16 {
++            return Err(Outcome::Ignored(Ignored::Unexpected));
++        }
++        if self.installed.is_some() && !protected {
++            return Err(Outcome::Ignored(Ignored::Unprotected));
++        }
++        let snonce = match self.snonce {
++            Some(snonce) => snonce,
++            None => {
++                let mut snonce = [0; 32];
++                if random(&mut snonce).is_err() || snonce == [0; 32] {
++                    return Err(Outcome::Ignored(Ignored::NoRandom));
++                }
++                *self.snonce.insert(snonce)
++            }
++        };
++        let ptk = self.ptk(&frame.nonce, &snonce);
++        let info = INFO_PAIRWISE | INFO_MIC | frame.info & INFO_SECURE;
++        Ok(vec![Action::Send(frame::answer(
++            info,
++            frame.replay,
++            &snonce,
++            &self.own_rsn,
++            &ptk.kck,
++        ))])
++    }
++
++    fn message_3(&mut self, frame: &KeyFrame, protected: bool) -> Result<Vec<Action>, Outcome> {
++        let wanted = INFO_INSTALL | INFO_SECURE | INFO_ENCRYPTED;
++        if frame.info & wanted != wanted || frame.key_length != 16 {
++            return Err(Outcome::Ignored(Ignored::Unexpected));
++        }
++        // Message 4 got lost and the access point asks again. It may have no
++        // key yet, so this one may come unprotected. The pairwise key stays;
++        // the group key may be a new one by now.
++        if let Some(installed) = self.installed.as_ref().filter(|i| i.anonce == frame.nonce) {
++            if frame.mic_ok(&installed.kck) {
++                self.replay = Some(frame.replay);
++                let (index, key) = self.open_message_3(frame, &installed.kek)?;
++                let mut actions = vec![Action::Send(message_4(frame, &installed.kck))];
++                actions.extend(self.set_group(index, key, frame.rsc));
++                return Ok(actions);
++            }
++            // Not a repetition: a new handshake with the old ANonce. Its
++            // SNonce is new, so its key is too.
++        }
++        if self.installed.is_some() && !protected {
++            return Err(Outcome::Ignored(Ignored::Unprotected));
++        }
++        let Some(snonce) = self.snonce else {
++            return Err(Outcome::Ignored(Ignored::Unexpected));
++        };
++        let ptk = self.ptk(&frame.nonce, &snonce);
++        if !frame.mic_ok(&ptk.kck) {
++            return Err(Outcome::Ignored(Ignored::BadMic));
++        }
++        self.replay = Some(frame.replay);
++
++        let (index, key) = self.open_message_3(frame, &ptk.kek)?;
++        let Ptk { kck, kek, tk } = ptk;
++        let mut actions = vec![
++            Action::Send(message_4(frame, &kck)),
++            Action::SetPairwise(Key(Box::new(tk))),
++        ];
++        actions.extend(self.set_group(index, key, frame.rsc));
++        self.installed = Some(Installed {
++            anonce: frame.nonce,
++            kck,
++            kek,
++        });
++        self.snonce = None;
++        Ok(actions)
++    }
++
++    /// The group key and its index from a message 3 whose MIC is right.
++    fn open_message_3(
++        &self,
++        frame: &KeyFrame,
++        kek: &Secret<16>,
++    ) -> Result<(u8, Secret<16>), Outcome> {
++        let data = KeyData::open(frame, kek).ok_or(Outcome::Failed(Failed::BadKeyData))?;
++        if data.rsn() != Some(&self.ap_rsn[..]) {
++            return Err(Outcome::Failed(Failed::RsnMismatch));
++        }
++        data.group_key().ok_or(Outcome::Failed(Failed::NoGroupKey))
++    }
++
++    fn group_message_1(
++        &mut self,
++        frame: &KeyFrame,
++        protected: bool,
++    ) -> Result<Vec<Action>, Outcome> {
++        let wanted = INFO_SECURE | INFO_ENCRYPTED;
++        let Some(installed) = &self.installed else {
++            return Err(Outcome::Ignored(Ignored::Unexpected));
++        };
++        if frame.info & wanted != wanted {
++            return Err(Outcome::Ignored(Ignored::Unexpected));
++        }
++        if !protected {
++            return Err(Outcome::Ignored(Ignored::Unprotected));
++        }
++        if !frame.mic_ok(&installed.kck) {
++            return Err(Outcome::Ignored(Ignored::BadMic));
++        }
++        self.replay = Some(frame.replay);
++        let data =
++            KeyData::open(frame, &installed.kek).ok_or(Outcome::Failed(Failed::BadKeyData))?;
++        let (index, key) = data
++            .group_key()
++            .ok_or(Outcome::Failed(Failed::NoGroupKey))?;
++        let answer = frame::answer(
++            INFO_MIC | INFO_SECURE,
++            frame.replay,
++            &[0; 32],
++            &[],
++            &installed.kck,
++        );
++        let mut actions = vec![Action::Send(answer)];
++        actions.extend(self.set_group(index, key, frame.rsc));
++        Ok(actions)
++    }
++
++    /// None if this very key is set already: setting it again would let old
++    /// broadcasts through a second time.
++    fn set_group(&mut self, index: u8, key: Secret<16>, rsc: u64) -> Option<Action> {
++        if self.group.iter().flatten().any(|old| *old == key) {
++            return None;
++        }
++        self.group[index as usize] = Some(key.clone());
++        Some(Action::SetGroup {
++            index,
++            key: Key(Box::new(key)),
++            rsc,
++        })
++    }
++
++    fn ptk(&self, anonce: &[u8; 32], snonce: &[u8; 32]) -> Ptk {
++        Ptk::derive(&self.pmk, &self.ap, &self.station, anonce, snonce)
++    }
++}
++
++fn message_4(message_3: &KeyFrame, kck: &Secret<16>) -> Vec<u8> {
++    frame::answer(
++        INFO_PAIRWISE | INFO_MIC | INFO_SECURE,
++        message_3.replay,
++        &[0; 32],
++        &[],
++        kck,
++    )
++}
+diff --git a/drivers/net/wpa2-psk/src/tests.rs b/drivers/net/wpa2-psk/src/tests.rs
+new file mode 100644
+index 00000000..bf62b377
+--- /dev/null
++++ b/drivers/net/wpa2-psk/src/tests.rs
+@@ -0,0 +1,917 @@
++//! Published vectors, and what an attacker or a bad link can do to a
++//! handshake. Whole handshakes against a separate implementation are in
++//! tests/handshakes.rs.
++
++use aes_kw::KwAes128;
++use hmac::{KeyInit, Mac as _};
++use zeroize::Zeroize;
++
++use super::*;
++
++const AP: Mac = [2, 0, 0, 0, 0, 1];
++const OWN: Mac = [2, 0, 0, 0, 0, 2];
++
++fn unhex(s: &str) -> Vec<u8> {
++    let s: String = s.split_whitespace().collect();
++    (0..s.len())
++        .step_by(2)
++        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
++        .collect()
++}
++
++fn pmk() -> Pmk {
++    Pmk(Secret([7; 32]))
++}
++
++fn station() -> Station {
++    Station::new(pmk(), AP, OWN, &STATION_RSN, &STATION_RSN)
++}
++
++/// Simple random numbers, the same in every run.
++struct Numbers(u64);
++
++impl Numbers {
++    fn next(&mut self) -> u64 {
++        self.0 ^= self.0 << 13;
++        self.0 ^= self.0 >> 7;
++        self.0 ^= self.0 << 17;
++        self.0
++    }
++
++    fn below(&mut self, n: usize) -> usize {
++        (self.next() % n as u64) as usize
++    }
++
++    fn fill(&mut self, out: &mut [u8]) {
++        out.iter_mut().for_each(|b| *b = self.next() as u8);
++    }
++}
++
++/// The access point.
++struct Ap {
++    anonce: [u8; 32],
++    replay: u64,
++    ptk: Option<Ptk>,
++}
++
++impl Ap {
++    fn new() -> Ap {
++        Ap {
++            anonce: [0x11; 32],
++            replay: 0,
++            ptk: None,
++        }
++    }
++
++    /// A frame with everything free to choose.
++    fn frame(&mut self, info: u16, data: &[u8]) -> Vec<u8> {
++        self.replay += 1;
++        self.frame_at(self.replay, info, data)
++    }
++
++    fn frame_at(&self, replay: u64, info: u16, data: &[u8]) -> Vec<u8> {
++        let none = Secret([0; 16]);
++        let kck = self.ptk.as_ref().map_or(&none, |ptk| &ptk.kck);
++        let mut frame = frame::answer(info, replay, &self.anonce, data, kck);
++        frame[8] = 16; // key length
++        self.sign(&mut frame);
++        if info & INFO_MIC == 0 {
++            frame[81..97].fill(0);
++        }
++        frame
++    }
++
++    fn sign(&self, frame: &mut [u8]) {
++        if let Some(ptk) = &self.ptk {
++            frame[81..97].fill(0);
++            let mic = crypto::mic(&ptk.kck, &[&*frame]);
++            frame[81..97].copy_from_slice(&mic);
++        }
++    }
++
++    fn wrap(&self, data: &[u8]) -> Vec<u8> {
++        let mut data = data.to_vec();
++        if !data.len().is_multiple_of(8) {
++            data.push(0xdd);
++            data.resize(data.len().next_multiple_of(8), 0);
++        }
++        let mut out = vec![0; data.len() + 8];
++        KwAes128::new(&self.ptk.as_ref().unwrap().kek.0.into())
++            .wrap_key(&data, &mut out)
++            .unwrap();
++        out
++    }
++
++    fn message_1(&mut self) -> Vec<u8> {
++        self.frame(INFO_PAIRWISE | INFO_ACK, &[])
++    }
++
++    /// Reads the SNonce out of message 2.
++    fn message_2(&mut self, frame: &[u8]) {
++        let snonce = frame[17..49].try_into().unwrap();
++        self.ptk = Some(Ptk::derive(&pmk(), &AP, &OWN, &self.anonce, &snonce));
++        assert!(KeyFrame::parse(frame)
++            .unwrap()
++            .mic_ok(&self.ptk.as_ref().unwrap().kck));
++    }
++
++    fn message_3(&mut self, data: &[u8]) -> Vec<u8> {
++        let data = self.wrap(data);
++        self.frame(M3, &data)
++    }
++
++    fn group_message_1(&mut self, data: &[u8]) -> Vec<u8> {
++        let data = self.wrap(data);
++        self.frame(G1, &data)
++    }
++}
++
++const M3: u16 = INFO_PAIRWISE | INFO_ACK | INFO_MIC | INFO_INSTALL | INFO_SECURE | INFO_ENCRYPTED;
++const G1: u16 = INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED;
++
++fn gtk(index: u8, byte: u8) -> Vec<u8> {
++    let mut kde = vec![0xdd, 22, 0, 0x0f, 0xac, 1, index, 0];
++    kde.extend([byte; 16]);
++    kde
++}
++
++fn m3_data(index: u8, byte: u8) -> Vec<u8> {
++    [&STATION_RSN[..], &gtk(index, byte)].concat()
++}
++
++/// Gives the station a frame, with random numbers from `numbers`.
++fn give(station: &mut Station, numbers: &mut Numbers, frame: &[u8], protected: bool) -> Outcome {
++    station.receive(frame, protected, &mut |out| {
++        numbers.fill(out);
++        Ok(())
++    })
++}
++
++fn sent(outcome: Outcome) -> Vec<u8> {
++    match outcome {
++        Outcome::Do(mut actions) if actions.len() == 1 => match actions.remove(0) {
++            Action::Send(frame) => frame,
++            other => panic!("{other:?}"),
++        },
++        other => panic!("{other:?}"),
++    }
++}
++
++/// Which keys an outcome sets: (pairwise, index of the group key).
++fn keys(outcome: &Outcome) -> (bool, Option<u8>) {
++    let Outcome::Do(actions) = outcome else {
++        return (false, None);
++    };
++    (
++        actions.iter().any(|a| matches!(a, Action::SetPairwise(_))),
++        actions.iter().find_map(|a| match a {
++            Action::SetGroup { index, .. } => Some(*index),
++            _ => None,
++        }),
++    )
++}
++
++/// A station in the middle of a handshake: message 2 has gone out.
++fn half() -> (Station, Ap, Numbers) {
++    let (mut station, mut ap, mut numbers) = (station(), Ap::new(), Numbers(99));
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, false)));
++    (station, ap, numbers)
++}
++
++/// A connected station, and the message 3 that did it.
++fn joined() -> (Station, Ap, Numbers, Vec<u8>) {
++    let (mut station, mut ap, mut numbers) = half();
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++    assert!(station.connected());
++    (station, ap, numbers, m3)
++}
++
++// Published vectors
++
++#[test]
++fn hmac_sha1_rfc_2202() {
++    for (key, data, want) in [
++        (
++            vec![0x0b; 20],
++            b"Hi There".to_vec(),
++            "b617318655057264e28bc0b6fb378c8ef146be00",
++        ),
++        (
++            b"Jefe".to_vec(),
++            b"what do ya want for nothing?".to_vec(),
++            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
++        ),
++        (
++            vec![0xaa; 20],
++            vec![0xdd; 50],
++            "125d7342b9ac11cd91a39af48aa17b4f63f175d3",
++        ),
++        (
++            vec![0xaa; 80],
++            b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(),
++            "aa4ae5e15272d00e95705637ce8a3b55ed402112",
++        ),
++    ] {
++        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
++        mac.update(&data);
++        assert_eq!(mac.finalize().into_bytes()[..], unhex(want));
++    }
++}
++
++#[test]
++fn key_wrap_rfc_3394() {
++    let kek = Secret(std::array::from_fn(|i| i as u8));
++    let plain = unhex("00112233445566778899aabbccddeeff");
++    let mut wrapped = unhex("1fa68b0a8112b447 aef34bd8fb5a7b82 9d3e862371d2cfe5");
++    assert_eq!(crypto::unwrap(&kek, &wrapped).unwrap()[..], plain);
++    wrapped[3] ^= 1;
++    assert!(crypto::unwrap(&kek, &wrapped).is_none());
++    for length in [0, 7, 8, 15, 17] {
++        assert!(crypto::unwrap(&kek, &vec![0; length]).is_none(), "{length}");
++    }
++}
++
++#[test]
++fn passphrase_80211_annex_j() {
++    for (passphrase, ssid, want) in [
++        (
++            &b"password"[..],
++            &b"IEEE"[..],
++            "f42c6fc52df0ebef9ebb4b90b38a5f90 2e83fe1b135a70e23aed762e9710a12e",
++        ),
++        (
++            b"ThisIsAPassword",
++            b"ThisIsASSID",
++            "0dc0d6eb90555ed6419756b9a15ec3e3 209b63df707dd508d14581f8982721af",
++        ),
++        (
++            &[b'a'; 32],
++            &[b'Z'; 32],
++            "becb93866bb8c3832cb777c2f559807c 8c59afcb6eae734885001300a981cc62",
++        ),
++    ] {
++        assert_eq!(
++            Pmk::from_passphrase(passphrase, ssid).unwrap().0 .0[..],
++            unhex(want)
++        );
++    }
++}
++
++#[test]
++fn prf_80211_annex_j() {
++    assert_eq!(
++        prf_512(&[0x0b; 20], b"prefix", b"Hi There"),
++        unhex(
++            "bcd4c650b30b9684951829e0d75f9d54 b862175ed9f00606e17d8da35402ffee
++             75df78c3d31e0f889f012120c0862beb 67753e7439ae242edb8373698356cf5a"
++        )
++    );
++    assert_eq!(
++        prf_512(b"Jefe", b"prefix", b"what do ya want for nothing?"),
++        unhex(
++            "51f4de5b33f249adf81aeb713a3c20f4 fe631446fabdfa58244759ae58ef9009
++             a99abf4eac2ca5fa87e692c440eb4002 3e7babb206d61de7b92f41529092b8fc"
++        )
++    );
++}
++
++fn prf_512(key: &[u8], label: &[u8], data: &[u8]) -> Vec<u8> {
++    crypto::prf::<64>(key, label, data).0.to_vec()
++}
++
++#[test]
++fn passphrases_and_names_out_of_range() {
++    for (passphrase, ssid) in [
++        (&b"7 chars"[..], &b"n"[..]),
++        (&[b'a'; 64], b"n"),
++        (b"tab\tinside", b"n"),
++        (b"\xc3\xa4\xc3\xb6\xc3\xbc\xc3\x9f!", b"n"),
++        (b"8letters", b""),
++        (b"8letters", &[b'n'; 33]),
++    ] {
++        assert!(Pmk::from_passphrase(passphrase, ssid).is_none());
++    }
++}
++
++// Repeated and old frames
++
++#[test]
++fn repeated_message_3_sets_no_key() {
++    let (mut station, mut ap, mut numbers, m3) = joined();
++    // The very same frame: its counter is used up.
++    assert_eq!(
++        give(&mut station, &mut numbers, &m3, true),
++        Outcome::Ignored(Ignored::Replayed)
++    );
++    // The access point asks again, encrypted or not: message 4, no key.
++    for protected in [true, false] {
++        let again = ap.message_3(&m3_data(1, 0xaa));
++        let m4 = sent(give(&mut station, &mut numbers, &again, protected));
++        let m4 = KeyFrame::parse(&m4).unwrap();
++        assert!(m4.mic_ok(&ap.ptk.as_ref().unwrap().kck));
++        assert_eq!(m4.replay, ap.replay);
++    }
++}
++
++#[test]
++fn repeated_message_3_with_a_new_group_key() {
++    // Message 4 got lost, and the access point renewed its group key before
++    // it asked again: without the new one no broadcast would come through.
++    for protected in [true, false] {
++        let (mut station, mut ap, mut numbers, _) = joined();
++        let again = ap.message_3(&m3_data(2, 0xbb));
++        let outcome = give(&mut station, &mut numbers, &again, protected);
++        assert_eq!(keys(&outcome), (false, Some(2)));
++        let again = ap.message_3(&m3_data(2, 0xbb));
++        sent(give(&mut station, &mut numbers, &again, protected));
++    }
++}
++
++#[test]
++fn renewal_with_the_same_anonce() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let old = ap.ptk.as_ref().unwrap().tk.clone();
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, true)));
++    let m3 = ap.message_3(&m3_data(2, 0xbb));
++    let outcome = give(&mut station, &mut numbers, &m3, true);
++    assert_eq!(keys(&outcome), (true, Some(2)));
++    assert!(old != ap.ptk.as_ref().unwrap().tk);
++}
++
++#[test]
++fn nothing_goes_on_after_a_failure() {
++    let (mut station, mut ap, mut numbers) = half();
++    let bad = ap.message_3(&gtk(1, 0xaa));
++    let failed = Outcome::Failed(Failed::RsnMismatch);
++    assert_eq!(give(&mut station, &mut numbers, &bad, false), failed);
++    let good = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(give(&mut station, &mut numbers, &good, false), failed);
++    assert!(!station.connected());
++
++    // A connected station is not connected any more.
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let bad = ap.group_message_1(&gtk(0, 0xbb));
++    assert_eq!(
++        give(&mut station, &mut numbers, &bad, true),
++        Outcome::Failed(Failed::NoGroupKey)
++    );
++    assert!(!station.connected());
++    // A new association starts over.
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
++    let m1 = Ap::new().message_1();
++    sent(give(&mut station, &mut numbers, &m1, false));
++}
++
++#[test]
++fn message_2_has_the_element_of_the_association_request() {
++    let mut own = STATION_RSN;
++    own[20] = 0x0c;
++    let mut station = Station::new(pmk(), AP, OWN, &STATION_RSN, &own);
++    let m1 = Ap::new().message_1();
++    let m2 = sent(give(&mut station, &mut Numbers(99), &m1, false));
++    assert_eq!(m2[99..], own);
++}
++
++#[test]
++fn repeated_message_3_after_a_new_message_1() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    // An attacker who can make the link look protected sends message 1
++    // between message 3 and its repetition.
++    let mut forger = Ap {
++        anonce: [0x66; 32],
++        replay: 50,
++        ..Ap::new()
++    };
++    let m1 = forger.message_1();
++    sent(give(&mut station, &mut numbers, &m1, true));
++    let again = ap.message_3(&m3_data(1, 0xaa));
++    sent(give(&mut station, &mut numbers, &again, true));
++}
++
++#[test]
++fn old_counters_are_dropped() {
++    let (mut station, ap, mut numbers, _) = joined();
++    let last = ap.replay;
++    let data = ap.wrap(&gtk(2, 0xbb));
++    for replay in 0..=last {
++        for (info, data) in [
++            (G1, &data[..]),
++            (M3, &data[..]),
++            (INFO_PAIRWISE | INFO_ACK, &[]),
++        ] {
++            let frame = ap.frame_at(replay, info, data);
++            assert_eq!(
++                give(&mut station, &mut numbers, &frame, true),
++                Outcome::Ignored(Ignored::Replayed)
++            );
++        }
++    }
++    let frame = ap.frame_at(last + 1, G1, &data);
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &frame, true)),
++        (false, Some(2))
++    );
++}
++
++#[test]
++fn only_a_right_mic_moves_the_counter() {
++    let (mut station, mut ap, mut numbers) = half();
++    // Message 1 and a message 3 with a wrong MIC, both with the highest
++    // counter there is.
++    let m1 = ap.frame_at(u64::MAX, INFO_PAIRWISE | INFO_ACK, &[]);
++    sent(give(&mut station, &mut numbers, &m1, false));
++    let mut bad = ap.frame_at(u64::MAX, M3, &ap.wrap(&m3_data(1, 0xaa)));
++    bad[90] ^= 1;
++    assert_eq!(
++        give(&mut station, &mut numbers, &bad, false),
++        Outcome::Ignored(Ignored::BadMic)
++    );
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++}
++
++#[test]
++fn new_anonce_in_the_middle() {
++    // Forged: the handshake with the real access point still completes.
++    let (mut station, mut ap, mut numbers) = half();
++    let mut forger = Ap {
++        anonce: [0x66; 32],
++        ..Ap::new()
++    };
++    let m1 = forger.message_1();
++    sent(give(&mut station, &mut numbers, &m1, false));
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++
++    // Real: the access point itself starts over with a new one.
++    let (mut station, mut ap, mut numbers) = half();
++    ap.anonce = [0x22; 32];
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, false)));
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++}
++
++#[test]
++fn rejoin_starts_the_counter_again() {
++    let (mut station, mut ap, mut numbers, old_m3) = joined();
++    let frame = ap.group_message_1(&gtk(2, 0xbb));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &frame, true)),
++        (false, Some(2))
++    );
++
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
++    assert!(!station.connected());
++    // Frames of the old connection: there is no handshake they belong to.
++    assert_eq!(
++        give(&mut station, &mut numbers, &old_m3, false),
++        Outcome::Ignored(Ignored::Unexpected)
++    );
++    assert_eq!(
++        give(&mut station, &mut numbers, &frame, false),
++        Outcome::Ignored(Ignored::Unexpected)
++    );
++
++    // The access point starts at 1 again, here even with the same ANonce.
++    let mut ap = Ap::new();
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, false)));
++    // The old message 3 does not fit the new SNonce.
++    assert_eq!(
++        give(&mut station, &mut numbers, &old_m3, false),
++        Outcome::Ignored(Ignored::BadMic)
++    );
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++}
++
++#[test]
++fn rejoin_in_the_middle_of_a_handshake() {
++    let (mut station, mut ap, mut numbers) = half();
++    let old_m3 = ap.message_3(&m3_data(1, 0xaa));
++    station.associated(AP, &STATION_RSN, &STATION_RSN);
++    let m1 = Ap::new().message_1();
++    sent(give(&mut station, &mut numbers, &m1, false));
++    // It belongs to the SNonce of the connection before.
++    assert_eq!(
++        give(&mut station, &mut numbers, &old_m3, false),
++        Outcome::Ignored(Ignored::BadMic)
++    );
++}
++
++#[test]
++fn every_handshake_has_its_own_snonce() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let mut seen = vec![];
++    for _ in 0..5 {
++        ap.anonce[0] += 1;
++        let m1 = ap.message_1();
++        let m2 = sent(give(&mut station, &mut numbers, &m1, true));
++        assert!(!seen.contains(&m2[17..49].to_vec()));
++        seen.push(m2[17..49].to_vec());
++        ap.message_2(&m2);
++        let m3 = ap.message_3(&m3_data(1, seen.len() as u8));
++        assert_eq!(
++            keys(&give(&mut station, &mut numbers, &m3, true)),
++            (true, Some(1))
++        );
++    }
++}
++
++// The group key
++
++#[test]
++fn group_key_renewal() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    for (index, byte) in [(2, 0xbb), (1, 0xcc), (2, 0xdd)] {
++        let frame = ap.group_message_1(&gtk(index, byte));
++        assert_eq!(
++            keys(&give(&mut station, &mut numbers, &frame, true)),
++            (false, Some(index))
++        );
++        // The answer got lost: answer again, set nothing.
++        let frame = ap.group_message_1(&gtk(index, byte));
++        let answer = sent(give(&mut station, &mut numbers, &frame, true));
++        let answer = KeyFrame::parse(&answer).unwrap();
++        assert!(answer.mic_ok(&ap.ptk.as_ref().unwrap().kck));
++        assert_eq!(answer.replay, ap.replay);
++    }
++    // The one before comes back, at its old index or at another.
++    for index in [1, 3] {
++        let frame = ap.group_message_1(&gtk(index, 0xcc));
++        sent(give(&mut station, &mut numbers, &frame, true));
++    }
++}
++
++#[test]
++fn group_key_before_the_handshake() {
++    let (mut station, mut ap, mut numbers) = half();
++    let frame = ap.group_message_1(&gtk(1, 0xbb));
++    assert_eq!(
++        give(&mut station, &mut numbers, &frame, true),
++        Outcome::Ignored(Ignored::Unexpected)
++    );
++}
++
++#[test]
++fn unprotected_frames_after_the_keys() {
++    let (mut station, mut ap, mut numbers, _) = joined();
++    let m1 = ap.message_1();
++    assert_eq!(
++        give(&mut station, &mut numbers, &m1, false),
++        Outcome::Ignored(Ignored::Unprotected)
++    );
++    let frame = ap.group_message_1(&gtk(2, 0xbb));
++    assert_eq!(
++        give(&mut station, &mut numbers, &frame, false),
++        Outcome::Ignored(Ignored::Unprotected)
++    );
++    ap.anonce = [0x22; 32];
++    let m3 = ap.message_3(&m3_data(1, 0xbb));
++    assert_eq!(
++        give(&mut station, &mut numbers, &m3, false),
++        Outcome::Ignored(Ignored::Unprotected)
++    );
++}
++
++// Broken frames
++
++#[test]
++fn another_rsn_element_than_in_the_beacon() {
++    let mut other = STATION_RSN;
++    other[13] = 2; // TKIP as a pairwise key
++    let twice = [&STATION_RSN[..], &STATION_RSN].concat();
++    for rsn in [&other[..], &STATION_RSN[..0], &twice] {
++        let (mut station, mut ap, mut numbers) = half();
++        let m3 = ap.message_3(&[rsn, &gtk(1, 0xaa)].concat());
++        assert_eq!(
++            give(&mut station, &mut numbers, &m3, false),
++            Outcome::Failed(Failed::RsnMismatch)
++        );
++        assert!(!station.connected());
++    }
++}
++
++#[test]
++fn group_keys_that_are_none() {
++    let mut short = gtk(1, 0xaa);
++    short[1] -= 1;
++    short.pop();
++    for kde in [
++        vec![],
++        gtk(0, 0xaa),
++        short,
++        [gtk(1, 0xaa), gtk(2, 0xbb)].concat(),
++    ] {
++        let (mut station, mut ap, mut numbers) = half();
++        let m3 = ap.message_3(&[&STATION_RSN[..], &kde].concat());
++        assert_eq!(
++            give(&mut station, &mut numbers, &m3, false),
++            Outcome::Failed(Failed::NoGroupKey)
++        );
++        assert!(!station.connected());
++    }
++}
++
++#[test]
++fn lengths_that_do_not_fit() {
++    let (_, mut ap, _) = half();
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    // Cut off anywhere.
++    for length in 0..m3.len() {
++        let (mut station, _, mut numbers) = half();
++        assert_eq!(
++            give(&mut station, &mut numbers, &m3[..length], false),
++            Outcome::Ignored(Ignored::Malformed)
++        );
++        // With a header that says so: too short, or the MIC is wrong.
++        if length >= 4 {
++            let mut cut = m3[..length].to_vec();
++            cut[2..4].copy_from_slice(&(length as u16 - 4).to_be_bytes());
++            assert!(matches!(
++                give(&mut station, &mut numbers, &cut, false),
++                Outcome::Ignored(Ignored::Malformed | Ignored::BadMic)
++            ));
++        }
++        assert!(!station.connected());
++    }
++    // The key data length past the end, up to the highest.
++    for length in [m3.len() as u16 - 98, 0x7fff, 0xffff] {
++        let (mut station, _, mut numbers) = half();
++        let mut long = m3.clone();
++        long[97..99].copy_from_slice(&length.to_be_bytes());
++        assert_eq!(
++            give(&mut station, &mut numbers, &long, false),
++            Outcome::Ignored(Ignored::Malformed)
++        );
++    }
++    // Padding behind the frame, as Ethernet has it, does no harm.
++    let (mut station, _, mut numbers) = half();
++    let padded = [&m3[..], &[0; 9]].concat();
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &padded, false)),
++        (true, Some(1))
++    );
++}
++
++#[test]
++fn frames_of_other_kinds() {
++    for info in 0..=u16::MAX {
++        // Right MIC, right counter, only the flags differ.
++        if info & (M3 | INFO_ERROR | INFO_REQUEST | 7) == M3 | 2 || info & (INFO_MIC | 7) == 2 {
++            continue;
++        }
++        let (mut station, ap, mut numbers) = half();
++        let mut frame = ap.frame_at(9, M3, &ap.wrap(&m3_data(1, 0xaa)));
++        frame[5..7].copy_from_slice(&info.to_be_bytes());
++        ap.sign(&mut frame);
++        assert!(
++            matches!(
++                give(&mut station, &mut numbers, &frame, false),
++                Outcome::Ignored(_)
++            ),
++            "{info:04x}"
++        );
++    }
++}
++
++#[test]
++fn changed_frames_set_no_key() {
++    let (_, mut ap, _) = half();
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    let mut changes = Numbers(0xfeed);
++    let (mut waiting, _, mut numbers) = half();
++    let (mut connected, mut ap, _, _) = joined();
++    let g1 = ap.group_message_1(&gtk(2, 0xbb));
++    for _ in 0..300_000 {
++        for (station, frame) in [(&mut waiting, &m3), (&mut connected, &g1)] {
++            let mut changed = frame.clone();
++            for _ in 0..=changes.below(4) {
++                match changes.below(4) {
++                    0 if changed.len() > 1 => changed.truncate(changes.below(changed.len())),
++                    1 => changed.insert(changes.below(changed.len() + 1), changes.next() as u8),
++                    _ if !changed.is_empty() => {
++                        let at = changes.below(changed.len());
++                        changed[at] ^= 1 << changes.below(8);
++                    }
++                    _ => {}
++                }
++            }
++            // What lies behind the frame is padding.
++            if changed.starts_with(frame) {
++                continue;
++            }
++            let outcome = give(station, &mut numbers, &changed, true);
++            assert_eq!(keys(&outcome), (false, None), "{changed:02x?}");
++            assert!(!matches!(outcome, Outcome::Failed(_)));
++        }
++    }
++    // Both still work after all that.
++    assert_eq!(
++        keys(&give(&mut waiting, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++    assert_eq!(
++        keys(&give(&mut connected, &mut numbers, &g1, true)),
++        (false, Some(2))
++    );
++}
++
++#[test]
++fn random_key_data_with_a_right_mic() {
++    // Somebody who knows the passphrase: no panic, and a key only where the
++    // data really has one.
++    let mut changes = Numbers(0xbeef);
++    let (_, mut ap, _) = half();
++    for round in 0..50_000 {
++        let (mut station, _, mut numbers) = half();
++        let mut data = m3_data(1, 0xaa);
++        if round % 2 == 0 {
++            data = vec![0; 8 * (2 + changes.below(12))];
++            changes.fill(&mut data);
++        } else {
++            for _ in 0..=changes.below(3) {
++                let at = changes.below(data.len());
++                data[at] = changes.next() as u8;
++            }
++        }
++        let m3 = ap.message_3(&data);
++        let outcome = give(&mut station, &mut numbers, &m3, false);
++        match keys(&outcome) {
++            (true, Some(index)) => {
++                assert!((1..=3).contains(&index) && data.starts_with(&STATION_RSN));
++            }
++            (pairwise, _) => assert!(!pairwise && matches!(outcome, Outcome::Failed(_))),
++        }
++        // Not wrapped at all.
++        let frame = ap.frame(M3, &data);
++        let (mut station, _, mut numbers) = half();
++        assert_eq!(
++            give(&mut station, &mut numbers, &frame, false),
++            Outcome::Failed(Failed::BadKeyData)
++        );
++    }
++}
++
++/// What an access point may do next to a connection, in any order.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Step {
++    Message3,
++    Group,
++    /// A frame from before, as it was.
++    Replay,
++    /// A frame from before with a high replay counter and one bit changed.
++    Changed,
++}
++
++/// 20,000 connections with renewals, repetitions, replays and changed frames
++/// in random order (by the Quality review of #1206). No key may come out
++/// twice, and both sides always have the same ones.
++#[test]
++fn random_connections_set_no_key_twice() {
++    let mut choice = Numbers(0x5eed_1206);
++    let (mut joins, mut renewals, mut repeats_with_a_new_key) = (0, 0, 0);
++    for _ in 0..20_000 {
++        let (mut station, mut ap, mut numbers) = (station(), Ap::new(), Numbers(choice.next() | 1));
++        choice.fill(&mut ap.anonce);
++        let (mut pairwise, mut group) = (vec![], vec![]);
++        let mut old: Vec<Vec<u8>> = vec![];
++        let (mut byte, mut index) = (1u8, 1u8);
++        for _ in 0..choice.below(40) + 5 {
++            let connected = station.connected();
++            let protected = connected || choice.below(5) != 0;
++            let step = match choice.below(8) {
++                0 | 1 => {
++                    // Message 1, now and then with the ANonce from before.
++                    if choice.below(2) == 0 {
++                        choice.fill(&mut ap.anonce);
++                    }
++                    let m1 = ap.message_1();
++                    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, protected)));
++                    continue;
++                }
++                2..=4 if ap.ptk.is_some() => Step::Message3,
++                5 if connected => Step::Group,
++                6 if !old.is_empty() => Step::Replay,
++                7 if !old.is_empty() => Step::Changed,
++                _ => continue,
++            };
++            let honest = matches!(step, Step::Message3 | Step::Group);
++            if honest && choice.below(3) == 0 {
++                byte += 1;
++                index = 3 - index;
++            }
++            let frame = match step {
++                Step::Message3 => ap.message_3(&m3_data(index, byte)),
++                Step::Group => ap.group_message_1(&gtk(index, byte)),
++                Step::Replay => old[choice.below(old.len())].clone(),
++                Step::Changed => {
++                    let mut frame = old[choice.below(old.len())].clone();
++                    frame[9] = 0x7f;
++                    let at = choice.below(frame.len());
++                    frame[at] ^= 1 << choice.below(8);
++                    frame
++                }
++            };
++            let outcome = give(&mut station, &mut numbers, &frame, protected);
++            let actions = match outcome {
++                Outcome::Do(actions) => actions,
++                Outcome::Ignored(_) => {
++                    old.extend(honest.then_some(frame));
++                    continue;
++                }
++                Outcome::Failed(_) => panic!("{outcome:?} after {step:?}"),
++            };
++            assert!(honest, "{step:?} was accepted");
++            old.push(frame);
++            let tk = ap.ptk.as_ref().unwrap().tk.0;
++            let mut renewed = false;
++            for action in actions {
++                match action {
++                    Action::SetPairwise(key) => {
++                        assert!(!pairwise.contains(key.bytes()), "pairwise key twice");
++                        pairwise.push(*key.bytes());
++                        renewed = true;
++                        *(if connected { &mut renewals } else { &mut joins }) += 1;
++                    }
++                    Action::SetGroup { key, .. } => {
++                        assert!(!group.contains(key.bytes()), "group key twice");
++                        group.push(*key.bytes());
++                        repeats_with_a_new_key += u32::from(step == Step::Message3 && !renewed);
++                    }
++                    Action::Send(_) => {}
++                }
++            }
++            assert_eq!(pairwise.last(), Some(&tk), "different pairwise keys");
++            assert_eq!(group.last(), Some(&[byte; 16]), "different group keys");
++        }
++    }
++    assert!(joins > 10_000 && renewals > 10_000 && repeats_with_a_new_key > 1_000);
++}
++
++// Random numbers and secrets
++
++#[test]
++fn no_answer_without_random_numbers() {
++    let (mut station, mut ap, mut numbers) = (station(), Ap::new(), Numbers(99));
++    let m1 = ap.message_1();
++    let none = Outcome::Ignored(Ignored::NoRandom);
++    assert_eq!(station.receive(&m1, false, &mut |_| Err(NoRandom)), none);
++    // A source that says it worked and did nothing.
++    assert_eq!(station.receive(&m1, false, &mut |_| Ok(())), none);
++    // They are there when the access point asks again.
++    let m1 = ap.message_1();
++    ap.message_2(&sent(give(&mut station, &mut numbers, &m1, false)));
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    assert_eq!(
++        keys(&give(&mut station, &mut numbers, &m3, false)),
++        (true, Some(1))
++    );
++}
++
++#[test]
++fn debug_output_has_no_secrets() {
++    let (mut station, mut ap, mut numbers) = half();
++    let m3 = ap.message_3(&m3_data(1, 0xaa));
++    let outcome = give(&mut station, &mut numbers, &m3, false);
++    let Outcome::Do(actions) = &outcome else {
++        panic!()
++    };
++    // The frame in Send goes over the air anyway; the rest is secret.
++    let text = format!("{:?} {:?} {station:?} {:?}", actions[1], actions[2], pmk());
++    assert_eq!(
++        text,
++        "SetPairwise(Key((secret))) SetGroup { index: 1, key: Key((secret)), rsc: 0 } \
++         Station { replay: Some(2), installed: true, .. } Pmk((secret))"
++    );
++}
++
++#[test]
++fn secrets_are_wiped() {
++    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
++    // Every key is a `Secret`; opened key data is a `Zeroizing`.
++    let mut secret = Secret([0xaa; 16]);
++    wiped_on_drop(&secret);
++    wiped_on_drop(&pmk().0);
++    secret.zeroize();
++    assert_eq!(secret.0, [0; 16]);
++}
+diff --git a/drivers/net/wpa2-psk/tests/access-point.py b/drivers/net/wpa2-psk/tests/access-point.py
+new file mode 100644
+index 00000000..803adbb0
+--- /dev/null
++++ b/drivers/net/wpa2-psk/tests/access-point.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""The access point's side of WPA2-PSK, to check the library against.
++
++Written from IEEE 802.11 on its own, with other crypto (Python's hmac and
++hashlib, AES key wrap from OpenSSL through `cryptography`), so that a mistake
++in the library does not show up on both sides. It writes whole handshakes with
++fixed nonces to handshakes.txt, which tests/handshakes.rs plays back:
++
++    python3 -I access-point.py > handshakes.txt
++
++All names, passphrases and addresses are made up.
++"""
++
++import hashlib
++import hmac
++import struct
++
++from cryptography.hazmat.primitives.keywrap import aes_key_wrap
++
++RSN = bytes.fromhex("30140100000fac040100000fac040100000fac020000")
++# An access point with a mixed list of key types and some capabilities.
++RSN_AP2 = bytes.fromhex("30180100000fac040100000fac040200000fac02000fac062800")
++
++
++def stream(seed, count):
++    """Numbers that are the same in every run."""
++    out = b""
++    while len(out) < count:
++        out += hashlib.sha256(f"{seed}/{len(out)}".encode()).digest()
++    return out[:count]
++
++
++def pairwise(pmk, aa, spa, anonce, snonce):
++    text = b"Pairwise key expansion\0"
++    text += b"".join(sorted([aa, spa])) + b"".join(sorted([anonce, snonce]))
++    blocks = [hmac.new(pmk, text + bytes([n]), hashlib.sha1).digest() for n in range(3)]
++    ptk = b"".join(blocks)
++    return ptk[0:16], ptk[16:32], ptk[32:48]
++
++
++def eapol(version, info, key_length, replay, nonce, rsc, data, kck):
++    body = struct.pack(">BHHQ32s16sQ8s", 2, info, key_length, replay, nonce, b"",
++                       0, b"")
++    body = body[:61] + struct.pack("<Q", rsc) + body[69:]
++    tail = struct.pack(">H", len(data)) + data
++    head = struct.pack(">BBH", version, 3, len(body) + 16 + len(tail)) + body
++    mic = bytes(16)
++    if kck is not None:
++        mic = hmac.new(kck, head + mic + tail, hashlib.sha1).digest()[:16]
++    return head + mic + tail
++
++
++def wrap(kek, data):
++    if len(data) % 8 or len(data) < 16:
++        data += b"\xdd"
++        data += bytes(-len(data) % 8)
++    return aes_key_wrap(kek, data)
++
++
++def group_kde(index, gtk):
++    return b"\xdd\x16\x00\x0f\xac\x01" + bytes([index, 0]) + gtk
++
++
++def line(kind, value):
++    print(kind, value.hex() if isinstance(value, bytes) else value)
++
++
++def case(name, passphrase, ssid, aa, spa, rsn, version, index, first_replay):
++    pmk = hashlib.pbkdf2_hmac("sha1", passphrase, ssid, 4096, 32)
++    print(f"\n# {name}")
++    line("passphrase", passphrase)
++    line("ssid", ssid)
++    line("ap", aa)
++    line("station", spa)
++    line("rsn", rsn)
++    replay = first_replay
++    old_rekey = False
++    # The second round is a new pairwise key on the same connection.
++    for turn in range(2):
++        anonce, snonce = stream(f"{name}/a{turn}", 32), stream(f"{name}/s{turn}", 32)
++        kck, kek, tk = pairwise(pmk, aa, spa, anonce, snonce)
++        secure = 0x200 if turn else 0
++        line("snonce", snonce)
++        line("receive", eapol(version, 0x008a | secure, 16, replay, anonce, 0, b"", None))
++        line("send", eapol(1, 0x010a | secure, 0, replay, snonce, 0, RSN, kck))
++        replay += 1
++        gtk, rsc = stream(f"{name}/g{turn}", 16), 0x010203040506 + turn
++        data = wrap(kek, rsn + group_kde(index, gtk))
++        line("receive", eapol(version, 0x13ca, 16, replay, anonce, rsc, data, kck))
++        line("send", eapol(1, 0x030a, 0, replay, bytes(32), 0, b"", kck))
++        line("pairwise", tk)
++        line("group", f"{index} {gtk.hex()} {rsc}")
++        for renewal in range(2):
++            replay += 1
++            index = 3 - index
++            gtk = stream(f"{name}/g{turn}.{renewal}", 16)
++            data = wrap(kek, group_kde(index, gtk))
++            line("receive", eapol(version, 0x1382, 16, replay, bytes(32), renewal, data, kck))
++            line("send", eapol(1, 0x0302, 0, replay, bytes(32), 0, b"", kck))
++            line("group", f"{index} {gtk.hex()} {renewal}")
++        replay += 1
++
++
++def main():
++    low, high = bytes.fromhex("020000000001"), bytes.fromhex("0200000000fe")
++    print("# Written by access-point.py; do not edit.")
++    case("ap first", b"correct horse", b"example", low, high, RSN, 2, 1, 1)
++    case("station first", b"~" * 63, b"\xff" * 32, high, low, RSN_AP2, 1, 2, 0)
++    for n in range(6):
++        case(f"nonces {n}", b"8letters", b"n", low, high, RSN, 2, 1, 2**63 + n)
++
++
++main()
+diff --git a/drivers/net/wpa2-psk/tests/freed-memory.rs b/drivers/net/wpa2-psk/tests/freed-memory.rs
+new file mode 100644
+index 00000000..0fe5ae86
+--- /dev/null
++++ b/drivers/net/wpa2-psk/tests/freed-memory.rs
+@@ -0,0 +1,139 @@
++//! No key may stay behind in memory that is given back. An allocator looks
++//! through every block that is freed for the keys in handshakes.txt. Alone in
++//! its file, because the allocator is for the whole program.
++
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::sync::atomic::Ordering::SeqCst;
++use std::sync::atomic::{AtomicU64, AtomicUsize};
++
++use wpa2_psk::{Action, Outcome, Pmk, Station, STATION_RSN};
++
++/// The keys to look for, each in two halves.
++static KEYS: [[AtomicU64; 2]; 64] = [const { [const { AtomicU64::new(0) }; 2] }; 64];
++static COUNT: AtomicUsize = AtomicUsize::new(0);
++static FOUND: AtomicUsize = AtomicUsize::new(0);
++
++struct Search;
++
++/// # Safety
++/// `block` must point to `size` bytes that can be read.
++unsafe fn search(block: *const u8, size: usize) {
++    let count = COUNT.load(SeqCst);
++    if count == 0 || size < 16 {
++        return;
++    }
++    for at in 0..=size - 16 {
++        // SAFETY: `at` + 16 is within the block.
++        let halves = unsafe { block.add(at).cast::<[u64; 2]>().read_unaligned() };
++        for key in &KEYS[..count] {
++            if key[0].load(SeqCst) == halves[0] && key[1].load(SeqCst) == halves[1] {
++                FOUND.fetch_add(1, SeqCst);
++            }
++        }
++    }
++}
++
++// SAFETY: the system's allocator does the work. Blocks start as zeros, so
++// `search` reads no uninitialised memory. `realloc` is the default one, which
++// goes through `alloc` and `dealloc`.
++unsafe impl GlobalAlloc for Search {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        // SAFETY: the caller's promise about `layout` is passed on.
++        unsafe { System.alloc_zeroed(layout) }
++    }
++
++    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
++        // SAFETY: the block is still whole; then it goes back where it came
++        // from.
++        unsafe {
++            search(block, layout.size());
++            System.dealloc(block, layout);
++        }
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Search = Search;
++
++fn unhex(s: &str) -> Vec<u8> {
++    (0..s.len())
++        .step_by(2)
++        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
++        .collect()
++}
++
++/// A frame to give to a station, and what it needs for that.
++struct Step {
++    case: usize,
++    snonce: Vec<u8>,
++    frame: Vec<u8>,
++}
++
++#[test]
++fn no_key_in_freed_memory() {
++    let mut stations = vec![];
++    let mut steps = vec![];
++    let mut keys = vec![];
++    let (mut passphrase, mut ssid, mut snonce) = (vec![], vec![], vec![]);
++    let (mut ap, mut own) = ([0; 6], [0; 6]);
++    for line in include_str!("handshakes.txt").lines() {
++        let Some((kind, value)) = line.split_once(' ').filter(|(kind, _)| *kind != "#") else {
++            continue;
++        };
++        match kind {
++            "passphrase" => passphrase = unhex(value),
++            "ssid" => ssid = unhex(value),
++            "ap" => ap = unhex(value).try_into().unwrap(),
++            "station" => own = unhex(value).try_into().unwrap(),
++            "rsn" => {
++                let pmk = Pmk::from_passphrase(&passphrase, &ssid).unwrap();
++                stations.push(Station::new(pmk, ap, own, &unhex(value), &STATION_RSN));
++            }
++            "snonce" => snonce = unhex(value),
++            "receive" => steps.push(Step {
++                case: stations.len() - 1,
++                snonce: snonce.clone(),
++                frame: unhex(value),
++            }),
++            "pairwise" => keys.push(unhex(value)),
++            "group" => keys.push(unhex(value.split(' ').nth(1).unwrap())),
++            _ => {}
++        }
++    }
++    for (place, key) in KEYS.iter().zip(&keys) {
++        place[0].store(u64::from_ne_bytes(key[..8].try_into().unwrap()), SeqCst);
++        place[1].store(u64::from_ne_bytes(key[8..].try_into().unwrap()), SeqCst);
++    }
++    assert!(keys.len() <= KEYS.len());
++    COUNT.store(keys.len(), SeqCst);
++
++    // The search works: this copy is freed without being wiped.
++    drop(keys[0].clone());
++    assert_eq!(FOUND.swap(0, SeqCst), 1);
++
++    let mut set = 0;
++    for step in &steps {
++        let station = &mut stations[step.case];
++        let protected = station.connected();
++        let outcome = station.receive(&step.frame, protected, &mut |out| {
++            out.copy_from_slice(&step.snonce);
++            Ok(())
++        });
++        let Outcome::Do(actions) = outcome else {
++            panic!("{outcome:?}")
++        };
++        // As a driver does it: one action after the other is taken out.
++        for action in actions {
++            match action {
++                Action::SetPairwise(key) | Action::SetGroup { key, .. } => {
++                    assert!(keys.iter().any(|k| k[..] == key.bytes()[..]));
++                    set += 1;
++                }
++                Action::Send(_) => {}
++            }
++        }
++    }
++    assert_eq!(set, keys.len());
++    drop(stations);
++    assert_eq!(FOUND.load(SeqCst), 0, "freed blocks with a key in them");
++}
+diff --git a/drivers/net/wpa2-psk/tests/handshakes.rs b/drivers/net/wpa2-psk/tests/handshakes.rs
+new file mode 100644
+index 00000000..26e7638f
+--- /dev/null
++++ b/drivers/net/wpa2-psk/tests/handshakes.rs
+@@ -0,0 +1,77 @@
++//! Plays back the handshakes of access-point.py, an access point written
++//! separately and with other crypto: every answer and every key has to be the
++//! one it expects.
++
++use wpa2_psk::{Action, Outcome, Pmk, Station, STATION_RSN};
++
++fn unhex(s: &str) -> Vec<u8> {
++    assert!(s.len().is_multiple_of(2));
++    (0..s.len())
++        .step_by(2)
++        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
++        .collect()
++}
++
++fn mac(s: &str) -> [u8; 6] {
++    unhex(s).try_into().unwrap()
++}
++
++#[test]
++fn handshakes_of_the_other_implementation() {
++    let mut cases = 0;
++    let (mut passphrase, mut ssid, mut ap, mut own) = (vec![], vec![], [0; 6], [0; 6]);
++    let mut station = None;
++    let mut snonce = vec![];
++    let mut pending = vec![].into_iter();
++    let text = include_str!("handshakes.txt");
++    for line in text
++        .lines()
++        .filter(|l| !l.is_empty() && !l.starts_with('#'))
++    {
++        let (kind, value) = line.split_once(' ').unwrap();
++        match kind {
++            "passphrase" => passphrase = unhex(value),
++            "ssid" => ssid = unhex(value),
++            "ap" => ap = mac(value),
++            "station" => own = mac(value),
++            "rsn" => {
++                cases += 1;
++                let pmk = Pmk::from_passphrase(&passphrase, &ssid).unwrap();
++                station = Some(Station::new(pmk, ap, own, &unhex(value), &STATION_RSN));
++            }
++            "snonce" => snonce = unhex(value),
++            "receive" => {
++                assert_eq!(pending.next(), None, "more than expected");
++                let station = station.as_mut().unwrap();
++                let protected = station.connected();
++                let mut random = |out: &mut [u8]| {
++                    out.copy_from_slice(&snonce);
++                    Ok(())
++                };
++                match station.receive(&unhex(value), protected, &mut random) {
++                    Outcome::Do(actions) => pending = actions.into_iter(),
++                    other => panic!("{other:?} for {line}"),
++                }
++            }
++            "send" => assert_eq!(pending.next(), Some(Action::Send(unhex(value)))),
++            "pairwise" => match pending.next() {
++                Some(Action::SetPairwise(key)) => assert_eq!(key.bytes()[..], unhex(value)),
++                other => panic!("{other:?} for {line}"),
++            },
++            "group" => {
++                let mut want = value.split(' ');
++                match pending.next() {
++                    Some(Action::SetGroup { index, key, rsc }) => {
++                        assert_eq!(index.to_string(), want.next().unwrap());
++                        assert_eq!(key.bytes()[..], unhex(want.next().unwrap()));
++                        assert_eq!(rsc.to_string(), want.next().unwrap());
++                    }
++                    other => panic!("{other:?} for {line}"),
++                }
++            }
++            _ => panic!("{line}"),
++        }
++    }
++    assert_eq!(pending.next(), None, "more than expected");
++    assert_eq!(cases, 8);
++}
+diff --git a/drivers/net/wpa2-psk/tests/handshakes.txt b/drivers/net/wpa2-psk/tests/handshakes.txt
+new file mode 100644
+index 00000000..e6f0aff6
+--- /dev/null
++++ b/drivers/net/wpa2-psk/tests/handshakes.txt
+@@ -0,0 +1,265 @@
++# Written by access-point.py; do not edit.
++
++# ap first
++passphrase 636f727265637420686f727365
++ssid 6578616d706c65
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce 336d0445b41ad5d7380a23d007d88e418cee5063eb9951fb75cf32f00fb70999
++receive 0203005f02008a00100000000000000001edcfe901af4837928d5889a150fe3697d65240db8cbf15f9cffefa2c9b92684e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a00000000000000000001336d0445b41ad5d7380a23d007d88e418cee5063eb9951fb75cf32f00fb7099900000000000000000000000000000000000000000000000000000000000000001c29d214c1eaf9b6f14ee6cd580e9097001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00100000000000000002edcfe901af4837928d5889a150fe3697d65240db8cbf15f9cffefa2c9b92684e0000000000000000000000000000000006050403020100000000000000000000c9c523016e9dce94270965b9d42ab9e8003864b0f650a8d8653cb31ff9daedb8201e607379ab5abe2c1270196deec8e8821e974d536e57732388ab23825afb4a1cb38d98d1a405ca7f5e
++send 0103005f02030a000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000032c97bff16f9b0e46dea9cea44f9d9140000
++pairwise 20f8f04ce1d4aa4fca4783997413830a
++group 1 b87b95e9ed3f295bd06af9698177f9f1 1108152157446
++receive 0203007f0213820010000000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c88658129d0472fc8da44b878becc41f002027293c301c3577d49e5fd5a6980604141bd385e1b9987b15b9481b639c012c3c
++send 0103005f02030200000000000000000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006db6452ba7012c50c20c83de7501fd730000
++group 2 2909573e2bb28033187045adca4ed44b 0
++receive 0203007f0213820010000000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000275aa3c1d8ee5e4465a13bf08a2d9f8b00204c38e3e286d3b46d6a2151fb515447dd5ace6f728aaafaf47197b5c53a997434
++send 0103005f0203020000000000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000713ae8dbe49c1aeb919cfcaac7a902ee0000
++group 1 4e93f37e6e6b46aa1a12d23214c11f42 1
++snonce 0b8daac093acd6f0ba1b88b80cf67fbba9f64ba5151d391472a486f6ec5b0dc0
++receive 0203005f02028a001000000000000000052e52ddfab4774e2a3b1e4a96ff79e1ca1fb5333c440c00fd965f6edbd3eb25af0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a000000000000000000050b8daac093acd6f0ba1b88b80cf67fbba9f64ba5151d391472a486f6ec5b0dc00000000000000000000000000000000000000000000000000000000000000000aca813f9e329c54149c6cf60715522e9001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca001000000000000000062e52ddfab4774e2a3b1e4a96ff79e1ca1fb5333c440c00fd965f6edbd3eb25af0000000000000000000000000000000007050403020100000000000000000000041437231e21017f18dd5378bf3ae7be0038db85829f51920a38123e7a5cdaaa95966bc740684b389d790b6f7ff444d80273a13ae62ff608d2b76c2095d0839e117b2213b0e9fae476dc
++send 0103005f02030a0000000000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a675c7dfda50230e61603a498dd250d90000
++pairwise 78ee98d94571c88dc97a48b29502f7c0
++group 1 72bea032c8b24a5d3dcaf1b7c79b0646 1108152157447
++receive 0203007f02138200100000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002df7528741915c97e50119752cae323400206c2095c6d23e48415e58644218be90305581d6eac061539a6eee706a30304399
++send 0103005f020302000000000000000000070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a175b07c59774ee117a43aeb9b4eed0000
++group 2 2b0a39d02f123bf3f4b2f0963455b7e8 0
++receive 0203007f021382001000000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000017503449ebc5fe7aca589db4b963f13d0020761421e08a61c9d8fa5503b55dd11843ce5cd7cc40ff08635f5b7520864558fe
++send 0103005f0203020000000000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f95661e8e62b86b691ff9fd2ae993cb60000
++group 1 11374d66b8c8e599022b348c64913d25 1
++
++# station first
++passphrase 7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e
++ssid ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
++ap 0200000000fe
++station 020000000001
++rsn 30180100000fac040100000fac040200000fac02000fac062800
++snonce 8f81b1d3a6cac5475fe6513e8ac12fb5bb6f29fd4c8a80b7bbdd91289903c7fe
++receive 0103005f02008a0010000000000000000018703338bac6a328fc4d28f393e41f603084a3a462cedde58078b67844f7b0310000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a000000000000000000008f81b1d3a6cac5475fe6513e8ac12fb5bb6f29fd4c8a80b7bbdd91289903c7fe0000000000000000000000000000000000000000000000000000000000000000195bbe212cb59dc31ff87922834e2a50001630140100000fac040100000fac040100000fac020000
++receive 0103009f0213ca0010000000000000000118703338bac6a328fc4d28f393e41f603084a3a462cedde58078b67844f7b031000000000000000000000000000000000605040302010000000000000000000099aabde8fb6f8e8a86a850c1e71c55650040d52d6ab4c174ec7bc790f4acc86c8a8eab9a524c6e81a9f6ac36c76c4a5f162c7fba5788d0daa044457bc27ec86fd98b6271edee8bfe72144783c2e7ed426465
++send 0103005f02030a00000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009017a2d5180d0ba3943007f0b98d834d0000
++pairwise 533266ab938d85b3276b5b4f3c47ec55
++group 2 ab9a014c9817697728e4edcd8a34e937 1108152157446
++receive 0103007f0213820010000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000dbfd23e526fef5b9737d60360530515600203b3f8d4cf71d1a028a3036cc60aa94c9ab15a7f75b9632839e493691caf487ee
++send 0103005f0203020000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d95519c6eea59d2c6d3935c2eca9312f0000
++group 1 31525aea7d9dd366c6d060b796772257 0
++receive 0103007f0213820010000000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000216a7890bf1a4251ef16ff2216a84bcb00200c372686dbc99fe62c1d3a5784674cb071c62135211112162c48f9478a71e3bb
++send 0103005f02030200000000000000000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005b26961f2c5fc4c00ba19eca049b2c680000
++group 2 9b11d7a390404a5ce639ea30eeaac811 1
++snonce 3851729b3ea8d13e93f17d7793f1d7edb1d5df7c5e18fd632d546a879106e392
++receive 0103005f02028a0010000000000000000483bbd03d0b6f10ae417b4efd0335cba03992e1394462cbd55760dd7ec391f28c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a000000000000000000043851729b3ea8d13e93f17d7793f1d7edb1d5df7c5e18fd632d546a879106e3920000000000000000000000000000000000000000000000000000000000000000f9767f922094e387e11bbd91180ae311001630140100000fac040100000fac040100000fac020000
++receive 0103009f0213ca0010000000000000000583bbd03d0b6f10ae417b4efd0335cba03992e1394462cbd55760dd7ec391f28c0000000000000000000000000000000007050403020100000000000000000000ff566bd702c297acafb13182d61ab81100406eb9a321b1483b8ba913f2d9e37edd0ddb1b475017398881de1fa62edf44491a5ce9f724628809874ccae7580194f4005c8648901c2f16202b0127e84d7163ca
++send 0103005f02030a000000000000000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000041ffcbafb8b31c48348c9c052b5676d90000
++pairwise 051f675b04ec6ed0b48021308bb1f060
++group 2 3f5cda96a0b0dde9050ab2fa5e582331 1108152157447
++receive 0103007f02138200100000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008066b2c53dbc1151dfab70de988eeaf60020b3d85e193badbb086b9aac05bc36454f6ca78dce312e9c29588bf55878fe7e6f
++send 0103005f0203020000000000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0fc48fc081758bd908cdf4688197cfb0000
++group 1 289d6a3b3e63c1dd4ffb202073ed4343 0
++receive 0103007f021382001000000000000000070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000091bc06089c1cc46c5551bb597dd1ab7800202203110c768d5a804f5083645cb64468da972ef5d4614b9a89a723feeaa64f9a
++send 0103005f0203020000000000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b7dfdcd88735523f5040106ebb03730f0000
++group 2 c9b6c07cacceaf2abf76fdd036c2edc9 1
++
++# nonces 0
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce 8ed9ac451602b1853042ca22e5a2e69a462c89b5ae1f22ad2db3950bc520d109
++receive 0203005f02008a001080000000000000009578640b7530a127a28d496ea5149cc5ae2481270033ec495a5440447ae6af200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a000080000000000000008ed9ac451602b1853042ca22e5a2e69a462c89b5ae1f22ad2db3950bc520d1090000000000000000000000000000000000000000000000000000000000000000317bb6f80ada16a5c31aa99744dc4816001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca001080000000000000019578640b7530a127a28d496ea5149cc5ae2481270033ec495a5440447ae6af20000000000000000000000000000000000605040302010000000000000000000064da27b1a8e0242a7291261e71617b150038adfd3b10a0c88e48087d78cba03ebe24fb98c12505817307348d494e903dbd6ab661f18200a3f02c9d524c081e2900a9593748d89c99d097
++send 0103005f02030a000080000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000025309e741fd01a929f70edf07639b4f40000
++pairwise 04f8312b41719e774f5142a6563a5c8c
++group 1 bb636fb4b9a861a607115891803114d3 1108152157446
++receive 0203007f021382001080000000000000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008a65822ddeb666e378ebca6ea8d931d0020e8161a2692a48f28e777e81a74e70d3062bdbadfeae1409925f6534e51667f29
++send 0103005f02030200008000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008fef3de131d981dfc6f23899229997c00000
++group 2 fb4bc8cd1237f58735682d5a7f084b3a 0
++receive 0203007f0213820010800000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000760fe1b676597231d8cfcce13329108d00207ddc70cdbbc03020adb54ff21a2db640363c42095cf97d67e257e5cb84e28707
++send 0103005f0203020000800000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c36cd9ca91a4ba3ad962fce22bf508dd0000
++group 1 c9979158b37994d960e358fb36b454b5 1
++snonce 9744d78dc21228628f27ea58cc365e67c7373ed89a820740f2f8f632a9a14c9a
++receive 0203005f02028a00108000000000000004d9f8464c2e3518312778ceda7bd377bcf7afe513f9f7ea8c2b10594f0fa0eb570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a000080000000000000049744d78dc21228628f27ea58cc365e67c7373ed89a820740f2f8f632a9a14c9a00000000000000000000000000000000000000000000000000000000000000003c98b45ac3eeef02010a7ca851ab558a001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00108000000000000005d9f8464c2e3518312778ceda7bd377bcf7afe513f9f7ea8c2b10594f0fa0eb570000000000000000000000000000000007050403020100000000000000000000f9d858747e1672035acb1748b8f6fbab0038b8477208b3f4a9f63f8c244eb188196b061633c9da24918a2ace8cc885bbbfc65453a9667271d5c6adf351c6ab8b53d47a60b04d99eaae6a
++send 0103005f02030a00008000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001943ee83d8c7d2ec85535af58fdf9ea40000
++pairwise 82c24bb826d54b008e7811542d98a6f1
++group 1 fd3fc2b7ba89af0ad2791a5f3475a877 1108152157447
++receive 0203007f02138200108000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002112fbb056ef91d469ad76d5e8e5f6490020fa3e2bd58d34ce792e769750f61b27adceca87c5b008637db61087f1932b1ce7
++send 0103005f0203020000800000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ad1a273263b30905f921c78e216404a80000
++group 2 ea1ea80ddb830ff0fc09f29851a83630 0
++receive 0203007f0213820010800000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000a78e6ab856c6a0b23f8f9f5cdd0d39fa002011f1782d0417a1732ff012c3abcefa9a4fc41f4aae45f1ac1326c83adfdd2324
++send 0103005f0203020000800000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f087161ca32f12bf4963391e0fa4439a0000
++group 1 60efe1d88207913bc02fd0c7cfbd1a64 1
++
++# nonces 1
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce 7479aab5b3642a8e4f80d2b21397b91b67a6a091212c771ef4c152eff1776bdf
++receive 0203005f02008a00108000000000000001bf8eb78bf9a66a944ab6f9254f2c825ec8b5fd3588fc3990324e1db2e173acf40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a000080000000000000017479aab5b3642a8e4f80d2b21397b91b67a6a091212c771ef4c152eff1776bdf00000000000000000000000000000000000000000000000000000000000000004bb70d06aee804e4f4962b8b21aeb0cf001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00108000000000000002bf8eb78bf9a66a944ab6f9254f2c825ec8b5fd3588fc3990324e1db2e173acf40000000000000000000000000000000006050403020100000000000000000000298c1a59d28275b8bce0412dc960cb6900384ce6c1fcb9db5e8ea56f58e21e70d69c4025fc7ce7f9079e83b578da5ed66cf72842a9b5fd0114cf55f3dd34a7df3d298b7408e5891cde0a
++send 0103005f02030a0000800000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c51dd07a10d06602c8487ecebab44ea00000
++pairwise c2f52b0be803de3fa5185dc6f512fbfc
++group 1 4af28a8657f6df85b191385c7ea7d459 1108152157446
++receive 0203007f02138200108000000000000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003e4942e8ee1f382b90e525902247480d0020d39c1486b9bcde7a27a49eb683cc139379a09ea84934a60eea94c771f2840aba
++send 0103005f02030200008000000000000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007c89b128fcb94fe906f573358427d9eb0000
++group 2 78e29296a6114ab6d32b5d0faf57a724 0
++receive 0203007f0213820010800000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000575c9cabda1ca246d390d83611113a5c0020eee4da86cbf793bd4f0b159ce2239d667ba0bbfc38b04e1029cf55d40353a431
++send 0103005f020302000080000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000090bc6dc5f7b2f4ee1ff25ee80247e6360000
++group 1 8bc708782388b480108b307b0bf2fee9 1
++snonce 2976063d0bc81690d9dccef5c51ab785ad20514f4f7d8bd85850f26ab311def0
++receive 0203005f02028a00108000000000000005e72e2977d5164d0ca96d68d8d17000290697a0914abc3821a782826e54f8a0d30000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a000080000000000000052976063d0bc81690d9dccef5c51ab785ad20514f4f7d8bd85850f26ab311def00000000000000000000000000000000000000000000000000000000000000000bc9f1a6d1245a1d8c5749b4451123ee9001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00108000000000000006e72e2977d5164d0ca96d68d8d17000290697a0914abc3821a782826e54f8a0d3000000000000000000000000000000000705040302010000000000000000000061afcdf3fff0a34deec76e4b831644e600385d56a4174bf501cb13d5370715b261f7012f92e6578c9afbbff6b7165c20f15000f95d5a42996ed8f998325471dfec1d907b84bfb7f12fa0
++send 0103005f02030a0000800000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000bb665d7398e499c489482a202fa8f7100000
++pairwise f75ea41eeb9df4059adf1ed86de945cd
++group 1 131d11c1c50f746ea0d3042ff2f2f7c5 1108152157447
++receive 0203007f021382001080000000000000070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000098fb761c9110f3665284d4304e30c38b0020ccc139d3000cc99419ef6baa782a70b5c245de867a49f8b27499167dba614b14
++send 0103005f02030200008000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005f2df4a2d687808e4e62fa2894da00850000
++group 2 e1aebcc2be20684162fc3a6c0ae35e44 0
++receive 0203007f021382001080000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000031566654d4028e2b8e0a4c09bd24ef3600203546c43cad3af46af5cf8028f91a2463075e206e81135aa85e032dda7d600438
++send 0103005f0203020000800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000cf40934011188cc2d7a1429f8dd30cfe0000
++group 1 978b025c8743ff8415140948e80c7534 1
++
++# nonces 2
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce b6eb485501c5d89046af04b85a97ef2ab0aa53725289497c61f4d292328ac4af
++receive 0203005f02008a0010800000000000000267e2191626cf13bbf696811766e684db28bfec1f99f3cc6b41e6c125080a524b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a00008000000000000002b6eb485501c5d89046af04b85a97ef2ab0aa53725289497c61f4d292328ac4af0000000000000000000000000000000000000000000000000000000000000000581823dbf16219cfdc8ef32a015589af001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca0010800000000000000367e2191626cf13bbf696811766e684db28bfec1f99f3cc6b41e6c125080a524b0000000000000000000000000000000006050403020100000000000000000000fed510d92cdd49d3823774aef0d8c89f0038d291a982a320834c1b9629591060384dbf819dc7cfe127384e45ee5dfab9d28e94fefda498d945c47df46f198a3a8ba4d74789bd5b8f42d5
++send 0103005f02030a00008000000000000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008a3b795059e5de76306232d41bbe03dd0000
++pairwise cff8e7a97fcd5219d6069b4c2e11502f
++group 1 c70e45175aaed399e7c94a81e989a796 1108152157446
++receive 0203007f02138200108000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008377d904887af14c6b8fe30476958af40020a51fbb7a00d3483e724e037beec113bb4853834a966558d9291e8dac8d70bd00
++send 0103005f02030200008000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006f16664386486bc5d4f99c46ba5cd0230000
++group 2 f0b7c7dde2b5fd96a3f211a34ef76f4d 0
++receive 0203007f02138200108000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000001f1910eea81773448942d73ce126a8880020e1e79ee9171193b26e5b349d268343752e7643282395b5258dca87601d7c4240
++send 0103005f0203020000800000000000000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000343c802e79cdaa4baba888b80859964f0000
++group 1 cd9db6e764ca0ff65ff0e69783388343 1
++snonce 81e5ec4ccc3d9d9b99026f38cd4d819255381ce356e8da2aa4b4083c56fb23fe
++receive 0203005f02028a0010800000000000000612991ffdfab07437793b8d58e820b5760fc30e7c4a05d72bfb3551a672e31e0c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a0000800000000000000681e5ec4ccc3d9d9b99026f38cd4d819255381ce356e8da2aa4b4083c56fb23fe0000000000000000000000000000000000000000000000000000000000000000ebfd2d5bce585ccf49ef870e9c23482a001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca0010800000000000000712991ffdfab07437793b8d58e820b5760fc30e7c4a05d72bfb3551a672e31e0c00000000000000000000000000000000070504030201000000000000000000004a58ba06f3f67cc4a6324aa3605c2fc40038481892881f4bf876bdcb7d3a7801ba0c25583f42def4cc452dcb4843b6d7e26b0bd95fc55d4c65dcf7c5a1ebbb8fa6755ed11a4e4c0b9cfe
++send 0103005f02030a0000800000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fa7e4d880e936e53027b78e09fa0ae8b0000
++pairwise 371be68e4c28e3b32738eb14f42c5ea9
++group 1 299c396c8dfee598a8a55bffb1e2a5a4 1108152157447
++receive 0203007f0213820010800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d0c720b9572c158aac9f5297f4fabee50020e1dde3c9d9c1e54d684a9066dcfbe466b4dfcb445a2a7084b69c9c28b116c347
++send 0103005f0203020000800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a6d516d6635a60d9926a1fb4d1e9ddcc0000
++group 2 3e0305d024e1a5eb89c7e34f3e1ac941 0
++receive 0203007f0213820010800000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000681a56cd6233846a7d0a6ba3f78c1d80002058b7b193ec32fca12fb88c17336c80aa9ac8d06c4b9c8ab48083ab1326537640
++send 0103005f0203020000800000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f04a2f9f578d7d9da441d79372d699e50000
++group 1 8c17435d857428415ff9dbeb3f69ad0d 1
++
++# nonces 3
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce d2db89b1e882f10bbbf493a68131c64f88ba7a2f0c73f2150c698b8f59d1dd0e
++receive 0203005f02008a00108000000000000003a16fce3255ce02c7cfb03b3954955d5e3ace85366389297cc6e7432e4f2708aa0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a00008000000000000003d2db89b1e882f10bbbf493a68131c64f88ba7a2f0c73f2150c698b8f59d1dd0e0000000000000000000000000000000000000000000000000000000000000000ed33408c87126a15efdf844702e86610001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00108000000000000004a16fce3255ce02c7cfb03b3954955d5e3ace85366389297cc6e7432e4f2708aa00000000000000000000000000000000060504030201000000000000000000007fa9b9422535af63c3886249cfe0581c00381c6c0251283f8e9b197a256facf5b2e85ab1dd9a5452a5d2c1198cb22ea68b23bda9bbf40ff8bb2981f5f2819207f661f0129d36ad01918f
++send 0103005f02030a000080000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000034513dc640e55bc4c0946286eac2a6730000
++pairwise 979c3fac9fdce573dc5a0510d0416cf3
++group 1 62406540660cff18849701cfe0e85abd 1108152157446
++receive 0203007f02138200108000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009d4ae6984407529232edd202963ed975002009f69ac36dc2dc0fd2cc2ffb67cdf45a0f9d145d55d61de81c2ea58b3bf2193e
++send 0103005f02030200008000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006e05522aaa3d2ff1c37c7c44c7b9ffdc0000
++group 2 180535dadf05a04f8ef5e3ce4e5b5ea1 0
++receive 0203007f0213820010800000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000aedcefb6a2af000decd7aba5fbcd11fd002069404191f718e0e26ac52fd11414ab67e9fc630a7bd911b9af496a4373b47c5e
++send 0103005f0203020000800000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fb60414b4c0211f3140d906d01bc84ab0000
++group 1 cd4f3b348bbeeb70ff48bd6dfb23fd88 1
++snonce 6ef2efba8a04f3b5c5839b40393fccbd409ac4e3b9ed4489ba375548bac1b1b3
++receive 0203005f02028a00108000000000000007213efa7b25997fc92c46346d37e5ab90395bb5fd1bcc221f52fda43ebfbb427f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a000080000000000000076ef2efba8a04f3b5c5839b40393fccbd409ac4e3b9ed4489ba375548bac1b1b300000000000000000000000000000000000000000000000000000000000000007cee7ab5fecf4fd4eee6066b20d36010001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca00108000000000000008213efa7b25997fc92c46346d37e5ab90395bb5fd1bcc221f52fda43ebfbb427f0000000000000000000000000000000007050403020100000000000000000000c3155788aac869fd777966ec44ce5aea00380e991c77a6e0cfa0c60609dbf47e54b7ca2b12e80d0b2268fb46c0e5222edbcd1bf39fccb35b14811309a1cae7a18b7cdede4074ca7ec9c8
++send 0103005f02030a0000800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000215d1705919412454910c8ff1e72437d0000
++pairwise 83544050a6fe7fb62dc6bd197ce289b0
++group 1 4325b2fd499ff80478b828cf5e070dae 1108152157447
++receive 0203007f021382001080000000000000090000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000098ee7cd116dd1bc8d1f042efb083fdc50020da9dbdafc1ec3ffc8b2d3231ec2f76b681a61fd997009b38b66e3cce7ef3138f
++send 0103005f0203020000800000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f9932335c172639fdbbf2c9f06c0292b0000
++group 2 ca6dfc4a2b6b5ff41586f79cfe658896 0
++receive 0203007f0213820010800000000000000a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000009d86a2d44146919ffe5a697813a8fe750020fe2d4179c3a106ebffc10319dac0256ede87f4b2d80c73eb8979a7bbf9b11c66
++send 0103005f0203020000800000000000000a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002f941f297f33f7b623e1072952a5ec3c0000
++group 1 9f5d52158a6a31110c71a16f4f0f13a0 1
++
++# nonces 4
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce 3d5baf037a394d077f33ae6ed7c0ced629f753b771e4043294cf222e35055a42
++receive 0203005f02008a0010800000000000000462b8d4f6477670bf02ea5a48855710762a2d486dbad91e2e1566a2e5c773eb890000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a000080000000000000043d5baf037a394d077f33ae6ed7c0ced629f753b771e4043294cf222e35055a420000000000000000000000000000000000000000000000000000000000000000c745b03b5f783ea72d48f71ac8037bcb001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca0010800000000000000562b8d4f6477670bf02ea5a48855710762a2d486dbad91e2e1566a2e5c773eb890000000000000000000000000000000006050403020100000000000000000000138e910e62a61895badcb82bd15ab29b003896bd3bd08ffc24daa5d1442f74374362d59e412219d0270fa5abfab76b63f057d6d4c916f6ed58317e2d4c900e28438b69d799375e1dda62
++send 0103005f02030a0000800000000000000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fec40a7b19fac7517b8571305a29076d0000
++pairwise a5623e7e9cebd5f95162bf5ecba8f10b
++group 1 64e7690bf1e938b741671f6fd4bae2ce 1108152157446
++receive 0203007f0213820010800000000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c48b06652da9d2decf41cc3ad276f69b0020eeb8c96a7846be2e60ce4cc5cd1a71761aa34267337153800c2444c388673150
++send 0103005f020302000080000000000000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000083d6641a65bbe8bccd35fbfe426971d90000
++group 2 b44c41f18c3438c8203af1b4c9cb9b6d 0
++receive 0203007f0213820010800000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000836959e2188e78c25b078c5b82b692910020d9cd32c4ae47f270894c1bf084fd7a785f1aa6f5c291837f06956a49c2620f23
++send 0103005f020302000080000000000000070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000014783d54c84252f40f53e544412459390000
++group 1 d46e17d9ad45558265d930cead6bc45f 1
++snonce a38f4c47a3bd123b22a6455669aa6e527aa337686f90df11dea1ac6ffb9ad5f2
++receive 0203005f02028a001080000000000000089d2e96327f8058738db25e7a698c023c3157fc0ad8b577dca55aa889188f4c6d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a00008000000000000008a38f4c47a3bd123b22a6455669aa6e527aa337686f90df11dea1ac6ffb9ad5f200000000000000000000000000000000000000000000000000000000000000002a0b45528dfd7d8610d9e1f545c88b79001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca001080000000000000099d2e96327f8058738db25e7a698c023c3157fc0ad8b577dca55aa889188f4c6d0000000000000000000000000000000007050403020100000000000000000000545add997f0b3a22a7430519e296513200381c3d2b09c5a283ee8071f8a63b3eadd08fdd57bed3a2a98e8179e3e05d4d595f23bbb2e3de6ad210357b76a1d5b836eb1e392d409ea9d04e
++send 0103005f02030a0000800000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f173b76472962809ee90fec33d120cd00000
++pairwise 50cf52531b88009eaa459e230446274c
++group 1 c39405af0b00d36dce39de99d751f9ae 1108152157447
++receive 0203007f0213820010800000000000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000086fae263372c49e81875140906ecc18a00206b940c5f5bbcbd024b81558f5c89b78a0cbf50a234f9a3b43afa1fcb087230fd
++send 0103005f0203020000800000000000000a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004d66187a2b221fd8c616981cfd8413700000
++group 2 a2e99fd4359194a45c6b4eb39dd265fe 0
++receive 0203007f0213820010800000000000000b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000513b8729f5bbafd47e525c86f2aa31aa0020d4295042131de4ca4b7c5d2947d871ed484f94a063dedb63bc51aa4a7061cb3d
++send 0103005f0203020000800000000000000b000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004534b25e594859fbaeeb1115b744cc540000
++group 1 3b0ac8d9ec56c6fd763df1342eb3e7b8 1
++
++# nonces 5
++passphrase 386c657474657273
++ssid 6e
++ap 020000000001
++station 0200000000fe
++rsn 30140100000fac040100000fac040100000fac020000
++snonce 80cf8b51ff84458d5f8a72cbff01a43bbcf30a0e49c9ff6c48b5f7dad80a689c
++receive 0203005f02008a001080000000000000052bd2e344d28be074181b5c085e042bcae0ec2d3091d7d0a23f0ab0d3f4cdc5ef0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502010a0000800000000000000580cf8b51ff84458d5f8a72cbff01a43bbcf30a0e49c9ff6c48b5f7dad80a689c0000000000000000000000000000000000000000000000000000000000000000e7b6e07efee48c1272302cdeb9f90498001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca001080000000000000062bd2e344d28be074181b5c085e042bcae0ec2d3091d7d0a23f0ab0d3f4cdc5ef0000000000000000000000000000000006050403020100000000000000000000fac1227574a2ad79d084bd32d25fac9e0038c233bf4af0fa7bba6a7f3eee5db7f6b40f0711113b473600b455c765b1dde8925115986cdeeb7b67de302c19742f912f3c1fb6ea2a3a0a95
++send 0103005f02030a00008000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008d8c30385bf1997a10413bae588e08750000
++pairwise 0278f6fc9413f8fe8e2dd75e5edefc4f
++group 1 7045b458db87f871be468433471cb3d3 1108152157446
++receive 0203007f0213820010800000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e883817435d4416ef3efba925122319c002076567e57519cf69509a055c295e671ee14f34951417e06f527293c872a41dd7e
++send 0103005f02030200008000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006bfa5b45eb8903a7f4ec4fa4e764bc6d0000
++group 2 66408b4bbf71676d014ceddfd5b877ab 0
++receive 0203007f0213820010800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000a0c96c20fdcd3f08837ee8983bb971e30020b9c6a7b6429ba4a7ae05eca4b12dd369fd2dc88d1523654e502188799216ce8a
++send 0103005f0203020000800000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e541f8378a5e39dd2f75ea9ddf9212e50000
++group 1 1a0b23890ab59be12eabca2a8a7865e7 1
++snonce ad7288cb3c175e82de943890a81ef1610e74923e70ab5fc1a35fb34b2afd03f5
++receive 0203005f02028a0010800000000000000966e0aec3c17bea0cf3bbba9baf89d78b25cded786aeb80e0e21c08ab8ef65d730000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
++send 0103007502030a00008000000000000009ad7288cb3c175e82de943890a81ef1610e74923e70ab5fc1a35fb34b2afd03f50000000000000000000000000000000000000000000000000000000000000000aa145d89b18f0728d85fa095a5cfce2f001630140100000fac040100000fac040100000fac020000
++receive 020300970213ca0010800000000000000a66e0aec3c17bea0cf3bbba9baf89d78b25cded786aeb80e0e21c08ab8ef65d7300000000000000000000000000000000070504030201000000000000000000004aee93b8743e281722cbbc14e9bc2fb80038b77371f1d4223cec63d039101a120e9a10a93cda204c329178f1e9f83bfa7e135567ea162f8219c77a83ebb010f77e99e02b16ec09c2636a
++send 0103005f02030a0000800000000000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000098505fcc9036539c36933ed27a49dfb30000
++pairwise 39b07e85a8cd50a381676599391b7d5e
++group 1 6288675c2abd427b817ee00c8f5f72b2 1108152157447
++receive 0203007f0213820010800000000000000b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000edc9d208f44a53a50f141212b7008183002039fe466f1225e064832814279e0bb0223e605a634840464cc76dc2704978238c
++send 0103005f0203020000800000000000000b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c28738f29b66a07627eaf57d71b2dd450000
++group 2 ff6c24fe596860994d3d236dbf071f52 0
++receive 0203007f0213820010800000000000000c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000006daaaa712de4d967b00685f120a2d4470020d6664dfa683c1261a80a0aa30dfdbe81f635a97d760331fcb3da978fcb76142f
++send 0103005f0203020000800000000000000c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000079021b75eec9a6f2b27ecec5ee89b30b0000
++group 1 5825e5bd4d5b0b25dd6c57035bacebfa 1
+-- 
+2.53.0
+

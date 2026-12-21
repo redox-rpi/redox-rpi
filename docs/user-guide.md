@@ -279,8 +279,8 @@ if an output can be heard; otherwise the boot log says why it was skipped.
 To switch it off:
 
 ```sh
-echo off > /etc/startup-sound              # SD-card image
-echo off > /scheme/data/startup-sound      # network or direct boot
+echo off > /etc/startup-sound              # SD card
+echo off > /scheme/data/startup-sound      # with a data partition (network boot)
 ```
 
 ```sh
@@ -295,8 +295,8 @@ no chime and no `tone` or `volume`. On such an image with the redox-rpi
 package repository, `pkg install startup-sound` adds them; they start at
 the next boot (on a card root they stay).
 
-`volume` keeps the volume across reboots (in `/etc/audio-volume`, or on
-network and direct boot in `/scheme/data/audio-volume`).
+`volume` keeps the volume across reboots (in `/etc/audio-volume`, or with
+a data partition, as for network boot, in `/scheme/data/audio-volume`).
 
 ## Where the logs are
 

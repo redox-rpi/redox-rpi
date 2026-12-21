@@ -7,6 +7,7 @@ name: base host tests
 # nothing until its experiment lands.
 #
 #   dwc2-gadget   USB device mode for dwc2d, experiment usb-gadget (#1167)
+#   wpa2-psk      the WPA2 handshake for Wi-Fi drivers, patches/base (#1203)
 
 on:
   push:
@@ -56,3 +57,21 @@ jobs:
         if: steps.base.outputs.skip != '1'
         working-directory: base
         run: cargo test -p dwc2-gadget --target x86_64-unknown-linux-gnu
+
+  wpa2-psk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out base with the patches
+        run: |
+          rev="$(awk '$1 == "base" { print $2 }' config/upstream.lock)"
+          git init -q base
+          git -C base fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/base.git "$rev"
+          git -C base checkout -q FETCH_HEAD
+          git -C base -c user.name=redox-rpi -c user.email=redox-rpi@localhost am -q "$PWD"/patches/base/*.patch
+
+      - name: cargo test -p wpa2-psk
+        working-directory: base
+        run: cargo test --release --locked -p wpa2-psk --target x86_64-unknown-linux-gnu

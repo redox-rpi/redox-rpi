@@ -1,0 +1,48 @@
+# ffmpeg for decode measurements (#1261): upstream's ffmpeg6 source, without
+# SDL, Mesa and everything the benchmark does not need. The clips come from
+# make-clips.sh (generated test pictures); build the experiment after it.
+[source]
+tar = "https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz"
+blake3 = "4879074c357102f85932673044c57c144b0c188ae58edec2a115965536ee340f"
+
+[build]
+template = "custom"
+compiler = "gcc-no-lto"
+script = """
+DYNAMIC_INIT
+ARCH="${TARGET%%-*}"
+# The target name redox is unknown to ffmpeg's configure: `none` with
+# pthreads and the C library's functions detected as usual.
+COOKBOOK_CONFIGURE_FLAGS=(
+    --enable-cross-compile
+    --target-os=none
+    --arch="${ARCH}"
+    --cpu=cortex-a53
+    --cross-prefix="${TARGET}-"
+    --prefix=/usr
+    --disable-doc
+    --disable-autodetect
+    --enable-pthreads
+    --disable-network
+    --disable-everything
+    --enable-decoder=h264,hevc,rawvideo
+    --enable-parser=h264,hevc
+    --enable-demuxer=mov,h264,hevc
+    --enable-encoder=rawvideo,wrapped_avframe
+    --enable-muxer=null,md5,framemd5
+    --enable-protocol=file,pipe
+    --enable-filter=scale,format,null
+    --disable-ffplay
+    --disable-ffprobe
+)
+"${COOKBOOK_SOURCE}/configure" "${COOKBOOK_CONFIGURE_FLAGS[@]}"
+grep -E "HAVE_(NEON|ARMV8|PTHREADS|INLINE_ASM|GETRUSAGE|SYSCONF) " config.h
+"${COOKBOOK_MAKE}" -j"${COOKBOOK_MAKE_JOBS}" ffmpeg
+mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/ffmpeg-bench"
+cp -v ffmpeg "${COOKBOOK_STAGE}/usr/bin/ffmpeg-bench"
+# The cookbook gets only recipe.toml; the other files stay in the experiment.
+EXP="${COOKBOOK_ROOT}/../../patches/experiments/ffmpeg-bench"
+cp -v "${EXP}/files/ffmpeg-bench-run" "${COOKBOOK_STAGE}/usr/bin/"
+chmod 755 "${COOKBOOK_STAGE}/usr/bin/ffmpeg-bench-run"
+cp -v "${EXP}"/clips/* "${COOKBOOK_STAGE}/usr/share/ffmpeg-bench/"
+"""

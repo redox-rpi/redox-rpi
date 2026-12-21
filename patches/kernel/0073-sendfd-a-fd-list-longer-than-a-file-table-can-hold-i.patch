@@ -1,0 +1,38 @@
+From 44fcf9a0d83db8edc14715d1edd78f42d21e8d9c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:09:31 +0000
+Subject: [PATCH] sendfd: a fd list longer than a file table can hold is EINVAL
+
+call_fdwrite copied the whole payload into a kernel Vec, one entry per
+8 bytes, before it looked at any fd. A process could pass hundreds of
+MiB of untouched memory as the list; the kernel heap grew until
+map_heap found no frame and panicked (redox-rpi#1056).
+
+A file table holds at most CONTEXT_MAX_FILES fds in each of its two
+halves, so a longer list cannot be valid: return EINVAL before copying.
+The copy is now at most 1 MiB.
+---
+ src/syscall/fs.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/syscall/fs.rs b/src/syscall/fs.rs
+index 1031ded..6bc54d9 100644
+--- a/src/syscall/fs.rs
++++ b/src/syscall/fs.rs
+@@ -368,6 +368,13 @@ fn call_fdwrite(
+     metadata: &[u64],
+     token: &mut CleanLockToken,
+ ) -> Result<usize> {
++    // A file table has at most CONTEXT_MAX_FILES fds in each of its two
++    // halves (lower and upper), so a longer list cannot be valid. Check
++    // before the list is copied into a kernel Vec: a payload of hundreds of
++    // MiB grew the kernel heap until map_heap panicked (redox-rpi#1056).
++    if payload.len() / size_of::<usize>() > 2 * crate::context::CONTEXT_MAX_FILES {
++        return Err(Error::new(EINVAL));
++    }
+     let payload_chunks = payload.in_exact_chunks(size_of::<usize>());
+     let fds = payload_chunks
+         .map(|chunk| {
+-- 
+2.53.0
+

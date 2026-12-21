@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 22:00:00 +0100
+Subject: [PATCH] scheduler: a CPU that runs one context on alone is not idle
+
+When no other context should run, schedule() returns AllContextsIdle
+also while the previous context runs on, and switch_inner() then set
+the CPU state to Idle. The context kept running, but its time was
+counted as idle in sys:stat until the next real switch. A CPU that one
+busy program keeps busy alone looked idle, and the ondemand governor in
+rpi-firmwared left the ARM clock at its minimum (redox-rpi #1332).
+
+Set the CPU idle only when its current context is the idle context.
+---
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -242,7 +242,19 @@
+                 if sleeper_due && try_direct_switch_back(percpu, schedule_time, token) {
+                     return SwitchResult::Switched;
+                 }
+-                percpu.stats.set_state(cpu_stats::CpuState::Idle);
++                // No other context to run. Only the idle context makes the CPU
++                // idle: a context that runs on alone keeps its state, or its
++                // time counts as idle in sys:stat until the next switch, and
++                // the CPU looks idle while one program keeps it busy (#1332).
++                let running_idle = percpu
++                    .switch_internals
++                    .current_ctxt
++                    .borrow()
++                    .as_ref()
++                    .is_none_or(|current| Arc::ptr_eq(current, &*percpu.switch_internals.idle_context()));
++                if running_idle {
++                    percpu.stats.set_state(cpu_stats::CpuState::Idle);
++                }
+ 
+                 return SwitchResult::AllContextsIdle;
+             }
+-- 
+2.43.0

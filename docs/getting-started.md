@@ -119,9 +119,9 @@ messages and `Super` + `F2` goes back to the login.
 
 **The system runs from the card.** Changes to it (a new password, files in
 `/home`, installed packages) are kept after a reboot. Only `/tmp` is
-emptied at every start. The system partition has about 128 MB free; large
-files go to the card's data partition, `/scheme/data`, which has the rest
-of the card.
+emptied at every start. On the first start the system partition grows to the
+whole card, and the board restarts once by itself. (Up to v0.10.0 it had
+about 128 MB free, and the rest of the card was at `/scheme/data`.)
 
 ## 5. Log in
 
@@ -223,7 +223,7 @@ network. Setting that up needs your own build machine:
 | What you see | What to do |
 |---|---|
 | Nothing at all on the screen | Check the card was written completely; try the serial console, which shows the earliest messages. Colour square and nothing else: the card has no boot files, write it again. |
-| A file is gone after a reboot | `/tmp` is emptied at every start; keep files in `/home` or `/scheme/data`. |
+| A file is gone after a reboot | `/tmp` is emptied at every start; keep files in `/home`. |
 | No sound | Sound goes only to HDMI, so the screen needs speakers; the jack is silent ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)). |
 | The keyboard does nothing | Plug it in before power-on, then power off and on again. Or log in on the serial console. |
 | The serial console shows nothing or garbage | Swap TX and RX; check 115200 baud and that GND is connected. |

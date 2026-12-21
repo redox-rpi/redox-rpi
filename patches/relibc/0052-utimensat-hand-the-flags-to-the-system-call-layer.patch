@@ -1,0 +1,86 @@
+From 03c76c352f5b16cf848a1434d72077d79ba5cfbe Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 00:36:41 +0000
+Subject: [PATCH] utimensat: hand the flags to the system call layer
+
+The function opened the path with flag & AT_SYMLINK_NOFOLLOW as the open
+flags. That value means something else there, so the times of a symbolic
+link went to its target. Sys::utimensat, which utimes and utime already
+use, translates the AT_ flags and opens with O_PATH, so a file without
+read permission works too. The test covers UTIME_OMIT, UTIME_NOW and
+links (redox-rpi #1232).
+---
+ src/header/sys_stat/mod.rs | 11 ++++-------
+ tests/sys_stat/utimensat.c | 29 +++++++++++++++++++++++++++++
+ 2 files changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/src/header/sys_stat/mod.rs b/src/header/sys_stat/mod.rs
+index 21f60c33..9f1c65e5 100644
+--- a/src/header/sys_stat/mod.rs
++++ b/src/header/sys_stat/mod.rs
+@@ -5,8 +5,7 @@
+ use crate::{
+     c_str::CStr,
+     error::ResultExt,
+-    fs::File,
+-    header::{fcntl::AT_SYMLINK_NOFOLLOW, time::timespec},
++    header::time::timespec,
+     out::Out,
+     platform::{
+         Pal, Sys,
+@@ -265,9 +264,7 @@ pub unsafe extern "C" fn utimensat(
+ ) -> c_int {
+     let path = unsafe { CStr::from_ptr(path) };
+     let times = unsafe { times.cast::<[timespec; 2]>().as_ref() };
+-    match File::openat(fd, path, flag & AT_SYMLINK_NOFOLLOW) {
+-        Ok(fd) => Sys::futimens(*fd, times).map(|()| 0),
+-        Err(e) => Err(e),
+-    }
+-    .or_minus_one_errno()
++    Sys::utimensat(fd, path, times, flag)
++        .map(|()| 0)
++        .or_minus_one_errno()
+ }
+diff --git a/tests/sys_stat/utimensat.c b/tests/sys_stat/utimensat.c
+index 4f091536..cf27f02b 100644
+--- a/tests/sys_stat/utimensat.c
++++ b/tests/sys_stat/utimensat.c
+@@ -29,6 +29,35 @@ int main() {
+     UNEXP_IF(utimensat_atime, st.st_atime, != times[0].tv_sec);
+     UNEXP_IF(utimensat_mtime, st.st_mtime, != times[1].tv_sec);
+ 
++    // UTIME_OMIT keeps a time, UTIME_NOW sets the current one
++    times[0].tv_nsec = UTIME_OMIT;
++    times[1].tv_nsec = UTIME_NOW;
++    utime_status = utimensat(AT_FDCWD, test_file, times, 0);
++    ERROR_IF(utimensat, utime_status, == -1);
++    stat_status = stat(test_file, &st);
++    ERROR_IF(stat, stat_status, == -1);
++    UNEXP_IF(utimensat_omit, st.st_atime, != 100);
++    UNEXP_IF(utimensat_now, st.st_mtime, < time(NULL) - 60);
++
++    // AT_SYMLINK_NOFOLLOW sets the times of the link, not of its target
++    const char *test_link = "utimensat.lnk";
++    unlink(test_link);
++    int link_status = symlink(test_file, test_link);
++    ERROR_IF(symlink, link_status, == -1);
++    times[0].tv_sec = 300;
++    times[0].tv_nsec = 0;
++    times[1].tv_sec = 400;
++    times[1].tv_nsec = 0;
++    utime_status = utimensat(AT_FDCWD, test_link, times, AT_SYMLINK_NOFOLLOW);
++    ERROR_IF(utimensat, utime_status, == -1);
++    stat_status = lstat(test_link, &st);
++    ERROR_IF(lstat, stat_status, == -1);
++    UNEXP_IF(utimensat_link, st.st_mtime, != 400);
++    stat_status = stat(test_file, &st);
++    ERROR_IF(stat, stat_status, == -1);
++    UNEXP_IF(utimensat_target, st.st_mtime, == 400);
++    unlink(test_link);
++
+     int unlink_status = unlink(test_file);
+     ERROR_IF(unlink, unlink_status, == -1);
+ 
+-- 
+2.53.0
+

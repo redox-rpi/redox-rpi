@@ -1,0 +1,46 @@
+From ca7ece7559c52fa9f9591c0b931444e11ce04141 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:59:09 +0000
+Subject: [PATCH] signal: the control page bounds match the sighandler write
+
+The sighandler write of the proc scheme (validate_off) accepts an offset
+when the struct ends at or before the page end (off + size <= PAGE_SIZE).
+Context::sigcontrol_raw asserted the strict off + size < PAGE_SIZE, so a
+thread control struct in the last bytes of its page (offset 4096 - 312)
+passed the write and panicked the kernel at the next use, for example
+in nanosleep (redox-rpi#1053). It also checked the proc control offset
+against the size of Sigcontrol instead of SigProcControl.
+
+Use <= and each struct's own size, as the write does.
+---
+ src/context/context.rs | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/context/context.rs b/src/context/context.rs
+index 221ace0..e40c334 100644
+--- a/src/context/context.rs
++++ b/src/context/context.rs
+@@ -474,12 +474,16 @@ impl Context {
+         Some((for_thread, for_proc, self.sig.as_ref()?))
+     }
+     pub fn sigcontrol_raw(sig: &SignalState) -> (&Sigcontrol, &SigProcControl) {
+-        let check = |off| {
++        // The same bounds as validate_off in the sighandler write of the
++        // proc scheme: each struct fits in its page, and may end at the
++        // page end. A strict `<` here made an offset that the write
++        // accepted panic the kernel (redox-rpi#1053).
++        let check = |off: u16, size: usize| {
+             assert_eq!(usize::from(off) % align_of::<usize>(), 0);
+-            assert!(usize::from(off).saturating_add(size_of::<Sigcontrol>()) < PAGE_SIZE);
++            assert!(usize::from(off).saturating_add(size) <= PAGE_SIZE);
+         };
+-        check(sig.procctl_off);
+-        check(sig.threadctl_off);
++        check(sig.procctl_off, size_of::<SigProcControl>());
++        check(sig.threadctl_off, size_of::<Sigcontrol>());
+ 
+         let for_thread = unsafe {
+             &*(RmmA::phys_to_virt(sig.thread_control.get().base()).data() as *const Sigcontrol)
+-- 
+2.53.0
+

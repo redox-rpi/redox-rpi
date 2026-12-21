@@ -1,0 +1,33 @@
+From 22c4620245c40d8da41783e6c874f849a560e3bd Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 22:00:55 +0000
+Subject: [PATCH] init: boot milestone "initfs ready" before the switch to the
+ root filesystem
+
+Once every unit of the initfs has started, init writes
+"milestone: initfs ready" to /scheme/debug. Kernel patch 0091 stamps it
+like the firmware's lines; with SERIAL=quiet in cmdline.txt it is one
+line on the serial console, otherwise it goes to the log only
+(redox-rpi #619, step 2).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ init/src/main.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/init/src/main.rs b/init/src/main.rs
+index a61a7546..e31d9c86 100644
+--- a/init/src/main.rs
++++ b/init/src/main.rs
+@@ -150,6 +150,11 @@ fn main() {
+         .schedule_start_and_report_errors(&mut unit_store, UnitId("90_initfs.target".to_owned()));
+     scheduler.step(&mut unit_store, &mut init_config);
+ 
++    // Boot milestone (redox-rpi #619): every unit of the initfs has started.
++    // The kernel stamps the line; with SERIAL=quiet it goes to the serial
++    // console as `[  N ms] redox: initfs ready`, otherwise only to the log.
++    let _ = fs::write("/scheme/debug", "milestone: initfs ready\n");
++
+     switch_root(
+         &mut unit_store,
+         &mut init_config,

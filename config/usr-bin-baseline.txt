@@ -1,0 +1,36 @@
+# Programs in /usr/bin that cannot start yet, accepted for now (#1231).
+# Checked by scripts/check-usr-bin.py; a program not on this list that
+# cannot start fails the check. Remove each as its interpreter is added:
+# part 1 of #1231 adds bash and sed, which gives /bin/sh and /bin/bash and
+# makes all the bz*/lz*/xz*/zstd*/wcurl/curl-config scripts run; then only
+# c_rehash (needs perl, not shipped) stays here.
+
+# need /bin/sh (part 1: bash provides sh -> bash)
+bzcmp
+bzdiff
+bzegrep
+bzfgrep
+bzgrep
+bzless
+bzmore
+curl-config
+wcurl
+zstdgrep
+zstdless
+# need /bin/bash (part 1: bash)
+lzcmp
+lzdiff
+lzegrep
+lzfgrep
+lzgrep
+lzless
+lzmore
+xzcmp
+xzdiff
+xzegrep
+xzfgrep
+xzgrep
+xzless
+xzmore
+# needs perl (not shipped; niche OpenSSL cert helper)
+c_rehash

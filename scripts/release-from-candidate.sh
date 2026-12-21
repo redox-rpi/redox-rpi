@@ -86,7 +86,11 @@ cp "$manifest" "build/manifests/release-netboot-$build_id-$version.toml"
 
 echo "== card"
 card="$out/redox-rpi-$version.img"
-scripts/make-sdcard.sh --direct "$image" --card-root --family redox-rpi --out "$card" > "$work/card.log" 2>&1 \
+# No partition 3 on the candidate's card: made with --data-size 0, the root
+# grows to the whole card (#1252).
+data=()
+[ -n "$(partx -g -o START -n 3 "$oldcard" 2>/dev/null)" ] || data=(--data-size 0)
+scripts/make-sdcard.sh --direct "$image" --card-root "${data[@]}" --family redox-rpi --out "$card" > "$work/card.log" 2>&1 \
     || { tail -20 "$work/card.log"; die "make-sdcard.sh failed"; }
 cmp "$manifest" "$card.manifest.toml"
 

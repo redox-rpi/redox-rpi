@@ -36,12 +36,20 @@ echo test > /scheme/boot/test.txt
   (`st_blksize` from driver-block: 512 bytes on SD cards and most USB
   sticks, 4096 on some).
 - When the disk goes away (`ENODEV` or `ENXIO`, e.g. an unplugged USB
-  stick), fatfsd exits and its scheme disappears.
-- Any Redox disk scheme works, e.g. a USB stick from `usbscsid` as
-  `fatfsd /scheme/disk.usb-<…>-scsi/0p0 usb0` ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)).
+  stick), fatfsd exits with status 2 and its scheme disappears.
+- `SIGTERM` unmounts: fatfsd updates the FAT32 free-space info and the
+  volume's dirty flag, has the device write out its cache (`fsync`), removes
+  its scheme name and exits with status 0. `pkill fatfsd` is a clean unmount.
+- `rename` works as in POSIX: over an existing file or an empty directory,
+  and into another directory. For a moved directory fatfsd corrects `..`,
+  which the crate leaves at the old parent.
+- Whole blocks of a read or write go to the disk in one request, up to one
+  FAT cluster.
+- Any Redox disk scheme works. USB sticks are mounted with it by themselves
+  with the experiment [`usb-fat`](../usb-fat/)
+  ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)).
 - Supported: open, create, read, write, truncate, `stat`, directory
-  listing, unlink, rmdir and setting the modification date. Not supported:
-  rename. FAT has no owner and no permissions: files show as 0644,
+  listing, unlink, rmdir, rename and setting the modification date. FAT has no owner and no permissions: files show as 0644,
   directories as 0755, and `chmod` and `chown` are accepted without effect,
   so that `cp -p` and `cp -a` end without an error.
 - Dates are local time (`/etc/localtime`), as on other systems, in steps of
@@ -56,7 +64,8 @@ echo test > /scheme/boot/test.txt
 cd tools/redox-fatfs2 && RUSTC_BOOTSTRAP=1 cargo test    # on Linux
 ```
 
-They set dates on FAT12, FAT16 and FAT32 volumes in a temporary file.
+They set dates and rename files and directories on FAT12, FAT16 and FAT32
+volumes in a temporary file.
 `redox-scheme` needs unstable Rust features, hence `RUSTC_BOOTSTRAP`.
 
 ## Licences
@@ -74,9 +83,11 @@ No GPL code. fatfsd itself is MIT, like the other tools.
 
 ## Open
 
-- The FAT dirty flag: `fatfs` sets it on the first write and clears it
-  only at unmount, and fatfsd never unmounts. Linux may report the
-  partition as not cleanly unmounted (`fsck.vfat` fixes it).
+- The FAT dirty flag: `fatfs` sets it on the first write and clears it only
+  at unmount. A fatfsd that is not stopped with `SIGTERM` before the power
+  goes leaves it set, and Linux may report the partition as not cleanly
+  unmounted (`fsck.vfat` fixes it).
+- A rename that changes only the case of a name does nothing (the crate).
 - One fatfsd per partition. Two programs writing the same partition, for
   example fatfsd and a second mount, break the filesystem.
 - A service that mounts the boot partition at start, once the scheme name

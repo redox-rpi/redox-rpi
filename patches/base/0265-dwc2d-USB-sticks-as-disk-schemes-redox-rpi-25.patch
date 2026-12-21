@@ -1,0 +1,942 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:19:45 +0000
+Subject: [PATCH] dwc2d: USB sticks as disk schemes (redox-rpi #25)
+
+A bulk-only SCSI interface (class 8, subclass 6, protocol 0x50) found at
+boot or plugged in later is served through driver-block's DiskScheme as
+disk.usb-dwc2+<ports>-scsi, named like upstream's usbscsid: 0 is the whole
+stick, 0p0, 0p1, ... its partitions. Several sticks at once, each with its
+own scheme. When a stick is unplugged, or the controller is restarted
+(#835), its scheme goes away and open handles fail.
+
+Reads and writes go out as READ and WRITE (10, or 16 for large disks) in
+chunks of up to 64 KiB (32 KiB at full speed: at most 1023 packets per
+transfer), with the bulk-only recovery steps. A command is sent up to three
+times after a unit attention or a failed transfer; a stick that does not
+answer gives ENODEV, a write-protected one EROFS. A stick that is not ready
+yet is asked again with every rescan, so keyboard and network do not wait.
+
+The bulk transfers use host channel 0 like the control transfers: dwc2d
+waits for both, so they never overlap, and the input functions keep their
+five channels (#450).
+
+driver-block: fsync on a disk calls the new Disk::flush (default: nothing);
+dwc2d sends SYNCHRONIZE CACHE.
+
+Not supported: a full-speed stick behind a high-speed hub (no split bulk
+transfers).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock                              |   1 +
+ drivers/storage/driver-block/src/lib.rs |  19 +
+ drivers/usb/dwc2d/Cargo.toml            |   1 +
+ drivers/usb/dwc2d/src/dwc2.rs           |  14 +-
+ drivers/usb/dwc2d/src/enumerate.rs      |  16 +
+ drivers/usb/dwc2d/src/main.rs           | 127 +++++-
+ drivers/usb/dwc2d/src/storage.rs        | 495 ++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/wakeups.rs        |   8 +-
+ 8 files changed, 665 insertions(+), 16 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/storage.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 786fcefe..ed3b0f29 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -899,6 +899,7 @@ version = "0.1.0"
+ dependencies = [
+  "common",
+  "daemon",
++ "driver-block",
+  "driver-network",
+  "fdt 0.2.0-alpha1",
+  "inputd",
+diff --git a/drivers/storage/driver-block/src/lib.rs b/drivers/storage/driver-block/src/lib.rs
+index 82510490..85cb8977 100644
+--- a/drivers/storage/driver-block/src/lib.rs
++++ b/drivers/storage/driver-block/src/lib.rs
+@@ -90,6 +90,11 @@ pub trait Disk {
+     async fn read(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize>;
+     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize>;
+ 
++    /// Write out the device's own cache, for `fsync`.
++    async fn flush(&mut self) -> syscall::Result<()> {
++        Ok(())
++    }
++
+     #[expect(unused_variables, reason = "not yet implemented")]
+     async unsafe fn read_dma(
+         &mut self,
+@@ -127,6 +132,10 @@ impl<T: Disk + ?Sized> Disk for Box<T> {
+     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize> {
+         (**self).write(block, buffer).await
+     }
++
++    async fn flush(&mut self) -> syscall::Result<()> {
++        (**self).flush().await
++    }
+ }
+ 
+ pub struct DiskWrapper<T> {
+@@ -667,6 +676,16 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+         }
+     }
+ 
++    async fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
++        match *self.handles.get(id)? {
++            Handle::Disk(number) | Handle::Partition(number, _) => {
++                let disk = self.disks.get_mut(&number).ok_or(Error::new(EBADF))?;
++                disk.disk_mut().flush().await
++            }
++            Handle::List(_) | Handle::SchemeRoot => Ok(()),
++        }
++    }
++
+     async fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         Ok(match *self.handles.get_mut(id)? {
+             Handle::List(ref handle) => handle.len() as u64,
+diff --git a/drivers/usb/dwc2d/Cargo.toml b/drivers/usb/dwc2d/Cargo.toml
+index de3a4ea5..0e10948c 100644
+--- a/drivers/usb/dwc2d/Cargo.toml
++++ b/drivers/usb/dwc2d/Cargo.toml
+@@ -8,6 +8,7 @@ edition = "2021"
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
++driver-block = { path = "../../storage/driver-block" }
+ driver-network = { path = "../../net/driver-network" }
+ inputd = { path = "../../inputd" }
+ 
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index b0ce8e7a..6919922c 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -586,11 +586,14 @@ impl Dwc2 {
+         })
+     }
+ 
+-    /// Bytes moved by the last transfer on a channel and the data PID for
+-    /// the next one.
++    /// Bytes moved by the last transfer on a channel, which completed, and
++    /// the data PID for the next one. The controller counts HCTSIZ's size
++    /// down to what is missing for IN only; a complete OUT transfer has sent
++    /// everything (QEMU counts for both).
+     fn moved(&self, ch: usize, len: usize) -> (usize, u32) {
+         let hctsiz_value = self.read(hctsiz(ch));
+-        let remaining = (hctsiz_value & 0x7FFFF) as usize;
++        let dir_in = self.read(hcchar(ch)) & HCCHAR_EPDIR_IN != 0;
++        let remaining = if dir_in { (hctsiz_value & 0x7FFFF) as usize } else { 0 };
+         (len.saturating_sub(remaining), (hctsiz_value >> HCTSIZ_PID_SHIFT) & 0x3)
+     }
+ 
+@@ -738,10 +741,7 @@ impl Dwc2 {
+         {
+             return Some(Err(Error::Transfer(status)));
+         }
+-        let hctsiz_value = self.read(hctsiz(ch));
+-        let remaining = (hctsiz_value & 0x7FFFF) as usize;
+-        let next_pid = (hctsiz_value >> HCTSIZ_PID_SHIFT) & 0x3;
+-        Some(Ok((len.saturating_sub(remaining), next_pid)))
++        Some(Ok(self.moved(ch, len)))
+     }
+ 
+     /// Run one transfer on a channel and wait for it. Returns the bytes
+diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
+index ff71c215..a85fab5b 100644
+--- a/drivers/usb/dwc2d/src/enumerate.rs
++++ b/drivers/usb/dwc2d/src/enumerate.rs
+@@ -503,6 +503,22 @@ impl Bus {
+         Ok(())
+     }
+ 
++    /// The ports from the root to a device, e.g. `1.3` for port 3 of the hub
++    /// on port 1 of the root hub; `0` for the device on the root port.
++    pub fn port_path(&self, address: u8) -> String {
++        let mut ports = Vec::new();
++        let mut current = address;
++        while let Some((hub, port)) = self.port_of(current) {
++            ports.push(port.to_string());
++            current = hub;
++        }
++        if ports.is_empty() {
++            return "0".to_string();
++        }
++        ports.reverse();
++        ports.join(".")
++    }
++
+     /// The hub and port a device is plugged into.
+     pub fn port_of(&self, address: u8) -> Option<(u8, u16)> {
+         self.devices.iter().find(|d| d.address == address)?.parent
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index d2b4ec61..2e367a31 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -3,8 +3,8 @@
+ //!
+ //! Brings up the controller, enumerates the devices behind the root port and
+ //! hubs, and runs network adapters (CDC Ethernet, LAN7800, LAN9514, RTL8152/8153), a boot
+-//! protocol keyboards, mice and gamepads directly in this process (several at
+-//! once, see inputs.rs). It does not offer the USB scheme to class drivers yet.
++//! protocol keyboards, mice and gamepads (several at once, see inputs.rs) and
++//! USB sticks as disk schemes (storage.rs) directly in this process. It does not offer the USB scheme to class drivers yet.
+ 
+ use std::fs::{File, OpenOptions};
+ use std::io::{Read, Write};
+@@ -31,7 +31,9 @@ mod record;
+ mod regs;
+ mod rtl8152;
+ mod smsc95xx;
++mod storage;
+ 
++use driver_block::{DiskScheme, ExecutorTrait, FuturesExecutor};
+ use driver_network::{NetworkAdapter, NetworkScheme};
+ use dwc2::Dwc2;
+ use ecm::Ecm;
+@@ -41,6 +43,7 @@ use lan78xx::Lan78xx;
+ use inputs::Inputs;
+ use rtl8152::Rtl8152;
+ use smsc95xx::Smsc95xx;
++use storage::{Stick, StorageFunction};
+ 
+ /// A network adapter on the bus, initialized. It receives only while the
+ /// network stack uses it.
+@@ -284,6 +287,8 @@ enum Found {
+     /// A keyboard, mice or gamepads, or both in one device (a wireless
+     /// receiver), configured.
+     Input(Option<hid::KeyboardFunction>, Vec<mouse::MouseFunction>),
++    /// A USB stick, not set up yet.
++    Storage(StorageFunction),
+ }
+ 
+ /// Recognize a device and bring it up. `link_wait` is how long a network
+@@ -337,6 +342,10 @@ fn probe(
+             }
+         };
+     }
++    if let Some(f) = storage::find(bus, device) {
++        println!("dwc2d: mass storage at address {address}");
++        return Some(Found::Storage(f));
++    }
+     let keyboard = hid::find(bus, device).and_then(|f| match hid::init(bus, &f) {
+         Ok(()) => {
+             println!("dwc2d: keyboard at address {address}");
+@@ -530,8 +539,8 @@ const DEVICE_RESET_FORGET: Duration = Duration::from_secs(600);
+ /// How often to look for devices plugged in or removed.
+ const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
+ /// A test without a person writes a port to this file; the next rescan
+-/// switches it off and on (see [`Bus::cycle_port`]): `network`, `keyboard`
+-/// or `mouse` for the port of the device in use, or `<hub address> <port>`.
++/// switches it off and on (see [`Bus::cycle_port`]): `network`, `keyboard`,
++/// `mouse` or `storage` for the port of the device in use, or `<hub address> <port>`.
+ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+ /// While this file exists, mouse and keyboard events are printed too (tests without a
+ /// person); looked at with every rescan.
+@@ -559,6 +568,101 @@ user_data! {
+         Scheme,
+         Time,
+         Hotplug,
++        Disk,
++    }
++}
++
++/// Rescans (one a second) a stick may take to get ready.
++const STICK_READY_TRIES: u32 = 30;
++
++/// A USB stick and the disk scheme that serves it.
++struct UsbDisk {
++    address: u8,
++    name: String,
++    scheme: DiskScheme<Stick>,
++}
++
++/// The USB sticks: those that are served and those not ready yet.
++#[derive(Default)]
++struct UsbDisks {
++    disks: Vec<UsbDisk>,
++    /// Address, the stick and how often it was asked.
++    waiting: Vec<(u8, Stick, u32)>,
++}
++
++impl UsbDisks {
++    fn add(&mut self, bus: &mut Bus, hc: &Dwc2, f: StorageFunction) {
++        let address = f.address;
++        match Stick::new(bus, hc.clone(), f) {
++            Ok(stick) => self.waiting.push((address, stick, 0)),
++            Err(err) => println!("dwc2d: mass storage at address {address}: {err:?}"),
++        }
++    }
++
++    /// Serve the sticks that got ready. The scheme is named after the port
++    /// like upstream's usbscsid: `disk.usb-dwc2+<ports>-scsi`.
++    fn start_ready(&mut self, bus: &Bus, events: &EventQueue<Source>) {
++        for (address, mut stick, tries) in std::mem::take(&mut self.waiting) {
++            match stick.try_ready() {
++                Ok(true) => {}
++                Ok(false) if tries < STICK_READY_TRIES => {
++                    self.waiting.push((address, stick, tries + 1));
++                    continue;
++                }
++                Ok(false) => {
++                    println!("dwc2d: mass storage at address {address}: not ready, left out until it is plugged in anew");
++                    continue;
++                }
++                Err(dwc2::Error::Transfer(_) | dwc2::Error::Stall) if tries < STICK_READY_TRIES => {
++                    self.waiting.push((address, stick, tries + 1));
++                    continue;
++                }
++                Err(err) => {
++                    println!("dwc2d: mass storage at address {address}: {err:?}");
++                    continue;
++                }
++            }
++            let name = format!("disk.usb-dwc2+{}-scsi", bus.port_path(address));
++            println!(
++                "dwc2d: mass storage /scheme/{name}: {}, {} MiB, {}-byte blocks",
++                stick.name,
++                stick.size() / (1024 * 1024),
++                driver_block::Disk::block_size(&stick)
++            );
++            let scheme = DiskScheme::new(None, name.clone(), [(0, stick)].into(), &FuturesExecutor);
++            events
++                .subscribe(scheme.event_handle().raw(), Source::Disk, event::EventFlags::READ)
++                .expect("dwc2d: failed to subscribe to the disk scheme");
++            self.disks.push(UsbDisk { address, name, scheme });
++        }
++    }
++
++    fn tick(&mut self) {
++        for d in &mut self.disks {
++            if let Err(err) = FuturesExecutor.block_on(d.scheme.tick()) {
++                println!("dwc2d: disk scheme {}: {err}", d.name);
++            }
++        }
++    }
++
++    /// Drop the stick at `address`. Closing its scheme makes requests and
++    /// open handles fail; the name stays in the namespace until it is
++    /// unlinked there. (Unlinking the path would ask the scheme itself.)
++    fn remove(&mut self, address: u8, events: &EventQueue<Source>) {
++        self.waiting.retain(|(a, ..)| *a != address);
++        let Some(index) = self.disks.iter().position(|d| d.address == address) else {
++            return;
++        };
++        let UsbDisk { name, scheme, .. } = self.disks.remove(index);
++        let _ = events.unsubscribe(scheme.event_handle().raw());
++        drop(scheme);
++        let unlinked = libredox::call::getns()
++            .map_err(|e| e.to_string())
++            .and_then(|ns| syscall::unlinkat(ns, format!("/scheme/{name}"), 0).map_err(|e| e.to_string()));
++        if let Err(err) = unlinked {
++            println!("dwc2d: mass storage: /scheme/{name} stays: {err}");
++        }
++        println!("dwc2d: mass storage /scheme/{name} removed");
+     }
+ }
+ 
+@@ -636,6 +740,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     };
+     let mut inputs = Inputs::new(hc.clone());
+     let mut macs = Vec::new();
++    // Sticks found at boot; they start with the event queue.
++    let mut sticks = Vec::new();
+     let mut boot_probe = |bus: &mut Bus, net: &mut UsbNet, inputs: &mut Inputs, addresses: Vec<u8>| {
+         for address in addresses {
+             let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
+@@ -647,6 +753,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     net.adapters.push((adapter, link));
+                 }
+                 Some(Found::Input(k, m)) => inputs.add(k, m),
++                Some(Found::Storage(f)) => sticks.push(f),
+                 _ => {}
+             }
+         }
+@@ -744,9 +851,14 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     scheme.tick().expect("dwc2d: network scheme failed");
+ 
+     scheme.notify_readers().expect("dwc2d: network scheme failed");
++    let mut disks = UsbDisks::default();
++    for f in sticks {
++        disks.add(&mut bus, &hc, f);
++    }
++    disks.start_ready(&bus, &events);
+     let mut wake = wakeups::Wakeups::new();
+     let mut last_links = Instant::now();
+-    for event in events.map(|e| e.expect("dwc2d: failed to get event")) {
++    for event in events.iter().map(|e| e.expect("dwc2d: failed to get event")) {
+         let source = event.user_data;
+         let woke = Instant::now();
+         match event.user_data {
+@@ -780,6 +892,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 scheme.notify_readers().expect("dwc2d: network scheme failed");
+                 scheme.adapter_mut().apply_multicast(&mut bus);
+             }
++            Source::Disk => disks.tick(),
+             Source::Time => {
+                 timer.fired();
+                 let mut next = None;
+@@ -816,6 +929,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         "network" => net.active.and_then(|a| bus.port_of(a)),
+                         "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
+                         "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
++                        "storage" => disks.disks.first().and_then(|d| bus.port_of(d.address)),
+                         _ => {
+                             let mut words = request.split_whitespace().map(str::parse::<u16>);
+                             match (words.next(), words.next()) {
+@@ -976,6 +1090,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     health::forget(address);
+                     net.remove(address);
+                     inputs.remove(address);
++                    disks.remove(address, &events);
+                 }
+                 for &address in &changes.added {
+                     let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
+@@ -987,9 +1102,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                             inputs.add(k, m);
+                             timer.arm(Duration::ZERO);
+                         }
++                        Some(Found::Storage(f)) => disks.add(&mut bus, &hc, f),
+                         _ => {}
+                     }
+                 }
++                disks.start_ready(&bus, &events);
+                 inputs.set_log(aside::input_log());
+                 // New adapters bring their link with them; the others are
+                 // asked now and then.
+diff --git a/drivers/usb/dwc2d/src/storage.rs b/drivers/usb/dwc2d/src/storage.rs
+new file mode 100644
+index 00000000..3da1fcb7
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/storage.rs
+@@ -0,0 +1,495 @@
++//! USB mass storage (USB sticks, card readers): bulk-only transport with
++//! SCSI commands, served as a disk scheme through driver-block.
++//!
++//! One command is a command block wrapper (CBW) on the bulk OUT endpoint,
++//! the data on bulk IN or OUT, and a command status wrapper (CSW) on bulk
++//! IN (USB Mass Storage Class Bulk-Only Transport 1.0). Only LUN 0 is used.
++
++use std::time::Duration;
++
++use common::dma::Dma;
++use driver_block::Disk;
++use syscall::error::{Error as SysError, Result as SysResult, EINVAL, EIO, ENODEV, ENOSPC, EROFS};
++
++use crate::dwc2::{Dwc2, Error, Phase, Speed};
++use crate::enumerate::{Bus, Device};
++use crate::regs::{EPTYPE_BULK, PID_DATA0};
++
++const CLASS_MASS_STORAGE: u8 = 0x08;
++const SUBCLASS_SCSI: u8 = 0x06;
++const PROTOCOL_BULK_ONLY: u8 = 0x50;
++
++const REQ_GET_DESCRIPTOR: u8 = 0x06;
++const REQ_SET_CONFIGURATION: u8 = 0x09;
++const REQ_CLEAR_FEATURE: u8 = 0x01;
++const DESC_CONFIGURATION: u8 = 0x02;
++const FEATURE_ENDPOINT_HALT: u16 = 0;
++/// Bulk-Only Mass Storage Reset (BOT 3.1).
++const REQ_BULK_ONLY_RESET: u8 = 0xFF;
++
++const CBW_SIGNATURE: u32 = 0x4342_5355;
++const CSW_SIGNATURE: u32 = 0x5342_5355;
++const CBW_LEN: usize = 31;
++const CSW_LEN: usize = 13;
++/// Room for a whole packet: IN transfers are always programmed as whole
++/// packets, as the controller wants it.
++const CSW_BUF: usize = 512;
++
++// SCSI operation codes
++const TEST_UNIT_READY: u8 = 0x00;
++const REQUEST_SENSE: u8 = 0x03;
++const INQUIRY: u8 = 0x12;
++const READ_CAPACITY_10: u8 = 0x25;
++const READ_10: u8 = 0x28;
++const WRITE_10: u8 = 0x2A;
++const READ_16: u8 = 0x88;
++const WRITE_16: u8 = 0x8A;
++const SYNCHRONIZE_CACHE_10: u8 = 0x35;
++const SERVICE_ACTION_IN_16: u8 = 0x9E;
++const READ_CAPACITY_16: u8 = 0x10;
++
++// SCSI sense keys
++const SENSE_NOT_READY: u8 = 0x02;
++const SENSE_ILLEGAL_REQUEST: u8 = 0x05;
++const SENSE_UNIT_ATTENTION: u8 = 0x06;
++const SENSE_DATA_PROTECT: u8 = 0x07;
++const SENSE_ABORTED: u8 = 0x0B;
++
++/// The host channel for the bulk transfers: the one of the control
++/// transfers. dwc2d waits for each of both kinds, so they never overlap, and
++/// the input functions keep all of their channels (see inputs.rs).
++const CHANNEL: usize = 0;
++/// The largest data stage of one command.
++const MAX_TRANSFER: usize = 64 * 1024;
++/// The same for a full-speed stick (on a Zero's own socket): the
++/// controller counts at most 1023 packets per transfer, here of 64 bytes.
++const MAX_TRANSFER_FULL_SPEED: usize = 32 * 1024;
++/// How often a command is sent when the stick reports a passing condition
++/// or a transfer fails.
++const TRIES: u32 = 3;
++/// Sticks may take a while for a write or after a reset.
++const DATA_TIMEOUT: Duration = Duration::from_secs(10);
++const WRAPPER_TIMEOUT: Duration = Duration::from_secs(5);
++
++/// A bulk-only SCSI interface and its endpoints.
++#[derive(Clone)]
++pub struct StorageFunction {
++    pub address: u8,
++    speed: Speed,
++    max_packet0: u16,
++    configuration: u8,
++    interface: u8,
++    ep_in: u8,
++    ep_out: u8,
++    max_packet_in: u16,
++    max_packet_out: u16,
++}
++
++/// Search the first configuration of a device for a bulk-only SCSI
++/// interface.
++pub fn find(bus: &mut Bus, device: &Device) -> Option<StorageFunction> {
++    let config = bus
++        .request(device.address, device.max_packet, device.speed, 0x80, REQ_GET_DESCRIPTOR, u16::from(DESC_CONFIGURATION) << 8, 0, 512)
++        .ok()?;
++    let mut function = None::<StorageFunction>;
++    let mut in_storage = false;
++    let mut pos = 0;
++    while pos + 2 <= config.len() && config[pos] >= 2 {
++        let desc = &config[pos..(pos + config[pos] as usize).min(config.len())];
++        match desc[1] {
++            4 if desc.len() >= 9 => {
++                in_storage = function.is_none()
++                    && desc[5] == CLASS_MASS_STORAGE
++                    && desc[6] == SUBCLASS_SCSI
++                    && desc[7] == PROTOCOL_BULK_ONLY;
++                if in_storage {
++                    function = Some(StorageFunction {
++                        address: device.address,
++                        speed: device.speed,
++                        max_packet0: device.max_packet,
++                        configuration: config[5],
++                        interface: desc[2],
++                        ep_in: 0,
++                        ep_out: 0,
++                        max_packet_in: 0,
++                        max_packet_out: 0,
++                    });
++                }
++            }
++            5 if desc.len() >= 7 && in_storage && desc[3] & 3 == 2 => {
++                let f = function.as_mut().unwrap();
++                let max_packet = u16::from_le_bytes([desc[4], desc[5]]) & 0x7FF;
++                if desc[2] & 0x80 != 0 {
++                    f.ep_in = desc[2] & 0xF;
++                    f.max_packet_in = max_packet;
++                } else {
++                    f.ep_out = desc[2] & 0xF;
++                    f.max_packet_out = max_packet;
++                }
++            }
++            _ => {}
++        }
++        pos += desc.len();
++    }
++    let function = function.filter(|f| f.ep_in != 0 && f.ep_out != 0)?;
++    // dwc2d has no split bulk transfers: a full-speed stick behind the Pi's
++    // high-speed hubs cannot be reached.
++    if device.tt.is_some() {
++        println!("dwc2d: mass storage at address {}: full speed behind a high-speed hub, not supported", device.address);
++        return None;
++    }
++    Some(function)
++}
++
++/// A USB stick, ready for reads and writes of whole blocks.
++pub struct Stick {
++    hc: Dwc2,
++    f: StorageFunction,
++    tag: u32,
++    in_pid: u32,
++    out_pid: u32,
++    cbw: Dma<[u8; CBW_LEN]>,
++    csw: Dma<[u8; CSW_BUF]>,
++    data: Dma<[u8; MAX_TRANSFER]>,
++    setup: Dma<[u8; 8]>,
++    control: Dma<[u8; 512]>,
++    block_size: u32,
++    blocks: u64,
++    /// Vendor and product from INQUIRY, for the log.
++    pub name: String,
++}
++
++/// How a command ended.
++enum Status {
++    Passed(usize),
++    Failed,
++}
++
++impl Stick {
++    /// Configure the stick and ask for its name. [`Stick::try_ready`]
++    /// follows.
++    pub fn new(bus: &mut Bus, hc: Dwc2, f: StorageFunction) -> Result<Self, Error> {
++        bus.request(f.address, f.max_packet0, f.speed, 0x00, REQ_SET_CONFIGURATION, u16::from(f.configuration), 0, 0)?;
++        let mut stick = Self {
++            hc,
++            f,
++            tag: 1,
++            in_pid: PID_DATA0,
++            out_pid: PID_DATA0,
++            cbw: Dma::new([0; CBW_LEN]).expect("dwc2d: DMA allocation failed"),
++            csw: Dma::new([0; CSW_BUF]).expect("dwc2d: DMA allocation failed"),
++            data: Dma::new([0; MAX_TRANSFER]).expect("dwc2d: DMA allocation failed"),
++            setup: Dma::new([0; 8]).expect("dwc2d: DMA allocation failed"),
++            control: Dma::new([0; 512]).expect("dwc2d: DMA allocation failed"),
++            block_size: 0,
++            blocks: 0,
++            name: String::new(),
++        };
++
++        if let Status::Passed(len) = stick.command(&[INQUIRY, 0, 0, 0, 36, 0], true, 36)? {
++            if len >= 32 {
++                let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
++                stick.name = format!("{} {}", text(&stick.data[8..16]), text(&stick.data[16..32]));
++            }
++        }
++
++        Ok(stick)
++    }
++
++    /// Ask whether the stick is ready, and read its size if it is. A stick
++    /// may report "not ready" for a while after it was plugged in; the
++    /// caller asks again with the next rescan, so nothing waits for it.
++    pub fn try_ready(&mut self) -> Result<bool, Error> {
++        for _ in 0..TRIES {
++            if let Status::Passed(_) = self.command(&[TEST_UNIT_READY, 0, 0, 0, 0, 0], false, 0)? {
++                return self.read_capacity().map(|()| true);
++            }
++            // The first answer after power-on is a unit attention, which
++            // asking for the sense data clears.
++            if self.request_sense()?.0 == SENSE_NOT_READY {
++                break;
++            }
++        }
++        Ok(false)
++    }
++
++    fn read_capacity(&mut self) -> Result<(), Error> {
++        let Status::Passed(8) = self.command(&[READ_CAPACITY_10, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, 8)? else {
++            return Err(Error::Timeout("READ CAPACITY failed"));
++        };
++        let last = u32::from_be_bytes(self.data[0..4].try_into().unwrap());
++        self.block_size = u32::from_be_bytes(self.data[4..8].try_into().unwrap());
++        self.blocks = u64::from(last) + 1;
++        if last == u32::MAX {
++            // Larger than 2 TiB with 512-byte blocks.
++            let mut cdb = [0u8; 16];
++            cdb[0] = SERVICE_ACTION_IN_16;
++            cdb[1] = READ_CAPACITY_16;
++            cdb[13] = 32;
++            let Status::Passed(len) = self.command(&cdb, true, 32)? else {
++                return Err(Error::Timeout("READ CAPACITY (16) failed"));
++            };
++            if len < 12 {
++                return Err(Error::Timeout("READ CAPACITY (16) too short"));
++            }
++            self.blocks = u64::from_be_bytes(self.data[0..8].try_into().unwrap()) + 1;
++            self.block_size = u32::from_be_bytes(self.data[8..12].try_into().unwrap());
++        }
++        // 4096 is the most driver-block reads.
++        if !matches!(self.block_size, 512 | 1024 | 2048 | 4096) {
++            return Err(Error::Timeout("unusable block size"));
++        }
++        Ok(())
++    }
++
++    pub fn size(&self) -> u64 {
++        self.blocks * u64::from(self.block_size)
++    }
++
++    fn phase(&self, dir_in: bool, buf_phys: usize, len: usize) -> Phase {
++        Phase {
++            dev_addr: self.f.address,
++            endpoint: if dir_in { self.f.ep_in } else { self.f.ep_out },
++            dir_in,
++            ep_type: EPTYPE_BULK,
++            max_packet: if dir_in { self.f.max_packet_in } else { self.f.max_packet_out },
++            low_speed: false,
++            pid: if dir_in { self.in_pid } else { self.out_pid },
++            buf_phys,
++            len,
++        }
++    }
++
++    /// One bulk transfer; returns the bytes moved.
++    fn bulk(&mut self, dir_in: bool, buf_phys: usize, len: usize, timeout: Duration) -> Result<usize, Error> {
++        // The buffers have room for whole packets.
++        let len = if dir_in { len.next_multiple_of(usize::from(self.f.max_packet_in)) } else { len };
++        let phase = self.phase(dir_in, buf_phys, len);
++        let (moved, next_pid) = self.hc.transfer_on(CHANNEL, &phase, timeout)?;
++        if dir_in {
++            self.in_pid = next_pid;
++        } else {
++            self.out_pid = next_pid;
++        }
++        Ok(moved)
++    }
++
++    fn control_request(&mut self, request_type: u8, request: u8, value: u16, index: u16) -> Result<(), Error> {
++        let [v0, v1] = value.to_le_bytes();
++        let [i0, i1] = index.to_le_bytes();
++        *self.setup = [request_type, request, v0, v1, i0, i1, 0, 0];
++        self.hc
++            .control(self.f.address, self.f.max_packet0, false, None, &mut self.setup, &mut self.control)
++            .map(|_| ())
++    }
++
++    /// Clear a stalled endpoint; its data toggle starts over.
++    fn clear_halt(&mut self, dir_in: bool) -> Result<(), Error> {
++        let endpoint = if dir_in { 0x80 | self.f.ep_in } else { self.f.ep_out };
++        self.control_request(0x02, REQ_CLEAR_FEATURE, FEATURE_ENDPOINT_HALT, u16::from(endpoint))?;
++        if dir_in {
++            self.in_pid = PID_DATA0;
++        } else {
++            self.out_pid = PID_DATA0;
++        }
++        Ok(())
++    }
++
++    /// Reset recovery after a phase error or a stalled command (BOT 5.3.4).
++    fn reset_recovery(&mut self) -> Result<(), Error> {
++        self.control_request(0x21, REQ_BULK_ONLY_RESET, 0, u16::from(self.f.interface))?;
++        self.clear_halt(true)?;
++        self.clear_halt(false)
++    }
++
++    /// Run one SCSI command. The data stage uses `self.data`: filled by the
++    /// caller for `dir_in == false`, by the stick otherwise.
++    fn command(&mut self, cdb: &[u8], dir_in: bool, len: usize) -> Result<Status, Error> {
++        let tag = self.tag;
++        self.tag = self.tag.wrapping_add(1);
++        let mut cbw = [0u8; CBW_LEN];
++        cbw[0..4].copy_from_slice(&CBW_SIGNATURE.to_le_bytes());
++        cbw[4..8].copy_from_slice(&tag.to_le_bytes());
++        cbw[8..12].copy_from_slice(&(len as u32).to_le_bytes());
++        cbw[12] = if dir_in { 0x80 } else { 0 };
++        cbw[14] = cdb.len() as u8;
++        cbw[15..15 + cdb.len()].copy_from_slice(cdb);
++        *self.cbw = cbw;
++
++        let cbw_phys = self.cbw.physical();
++        if let Err(err) = self.bulk(false, cbw_phys, CBW_LEN, WRAPPER_TIMEOUT) {
++            if let Error::Stall = err {
++                self.reset_recovery()?;
++            }
++            return Err(err);
++        }
++
++        let mut moved = 0;
++        if len > 0 {
++            let data_phys = self.data.physical();
++            match self.bulk(dir_in, data_phys, len, DATA_TIMEOUT) {
++                Ok(n) => moved = n,
++                // The stick ends the data stage early with a stall; the
++                // status still follows.
++                Err(Error::Stall) => self.clear_halt(dir_in)?,
++                Err(err) => return Err(err),
++            }
++        }
++
++        let csw_phys = self.csw.physical();
++        let got = match self.bulk(true, csw_phys, CSW_LEN, WRAPPER_TIMEOUT) {
++            Err(Error::Stall) => {
++                self.clear_halt(true)?;
++                self.bulk(true, csw_phys, CSW_LEN, WRAPPER_TIMEOUT)?
++            }
++            other => other?,
++        };
++        let csw: [u8; CSW_LEN] = self.csw[..CSW_LEN].try_into().unwrap();
++        if got != CSW_LEN
++            || u32::from_le_bytes(csw[0..4].try_into().unwrap()) != CSW_SIGNATURE
++            || u32::from_le_bytes(csw[4..8].try_into().unwrap()) != tag
++        {
++            self.reset_recovery()?;
++            println!("dwc2d: mass storage: bad command status");
++            return Err(Error::Transfer(0));
++        }
++        match csw[12] {
++            0 => {
++                // What the stick did not take of a write.
++                let residue = u32::from_le_bytes(csw[8..12].try_into().unwrap()) as usize;
++                Ok(Status::Passed(if dir_in { moved } else { moved.saturating_sub(residue) }))
++            }
++            1 => Ok(Status::Failed),
++            _ => {
++                self.reset_recovery()?;
++                println!("dwc2d: mass storage: phase error");
++                Err(Error::Transfer(0))
++            }
++        }
++    }
++
++    /// Fetch the sense data after a failed command, which also clears it.
++    /// Returns sense key, additional sense code and qualifier.
++    fn request_sense(&mut self) -> Result<(u8, u8, u8), Error> {
++        match self.command(&[REQUEST_SENSE, 0, 0, 0, 18, 0], true, 18)? {
++            Status::Passed(len) if len >= 14 => Ok((self.data[2] & 0xF, self.data[12], self.data[13])),
++            _ => Ok((0, 0, 0)),
++        }
++    }
++
++    /// A READ or WRITE command for `count` blocks at `lba`.
++    fn rw_cdb(write: bool, lba: u64, count: u32) -> ([u8; 16], usize) {
++        let mut cdb = [0u8; 16];
++        if lba + u64::from(count) <= u64::from(u32::MAX) && count <= u32::from(u16::MAX) {
++            cdb[0] = if write { WRITE_10 } else { READ_10 };
++            cdb[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
++            cdb[7..9].copy_from_slice(&(count as u16).to_be_bytes());
++            (cdb, 10)
++        } else {
++            cdb[0] = if write { WRITE_16 } else { READ_16 };
++            cdb[2..10].copy_from_slice(&lba.to_be_bytes());
++            cdb[10..14].copy_from_slice(&count.to_be_bytes());
++            (cdb, 16)
++        }
++    }
++
++    /// The largest data stage of one READ or WRITE, in whole blocks.
++    fn chunk(&self) -> usize {
++        let max = if self.f.speed == Speed::High { MAX_TRANSFER } else { MAX_TRANSFER_FULL_SPEED };
++        max / self.block_size as usize * self.block_size as usize
++    }
++
++    /// Run a command whose data stage must move `len` bytes, again after a
++    /// passing condition or a failed transfer; `refill` puts the data of a
++    /// write into the buffer before each try.
++    fn command_retry(&mut self, what: &str, cdb: &[u8], dir_in: bool, len: usize, refill: Option<&[u8]>) -> SysResult<()> {
++        let mut tries = 0;
++        loop {
++            tries += 1;
++            if let Some(data) = refill {
++                self.data[..data.len()].copy_from_slice(data);
++            }
++            match self.command(cdb, dir_in, len) {
++                Ok(Status::Passed(moved)) if moved == len => return Ok(()),
++                Ok(status) => {
++                    let short = match status {
++                        Status::Passed(moved) => format!(" ({moved} of {len} bytes)"),
++                        Status::Failed => String::new(),
++                    };
++                    let sense = self.request_sense().unwrap_or_default();
++                    if tries < TRIES && matches!(sense.0, SENSE_UNIT_ATTENTION | SENSE_ABORTED) {
++                        continue;
++                    }
++                    // A stick without a cache may not know the command.
++                    if cdb[0] == SYNCHRONIZE_CACHE_10 && sense.0 == SENSE_ILLEGAL_REQUEST {
++                        return Ok(());
++                    }
++                    println!("dwc2d: mass storage: {what} failed{short}, sense {sense:02x?}");
++                    return Err(SysError::new(if sense.0 == SENSE_DATA_PROTECT { EROFS } else { EIO }));
++                }
++                // A failed transfer, or a stick that was just unplugged: then
++                // the recovery fails too.
++                Err(Error::Transfer(_) | Error::Stall) if tries < TRIES && self.reset_recovery().is_ok() => {}
++                Err(err) => {
++                    println!("dwc2d: mass storage: {what}: {err:?}");
++                    return Err(SysError::new(ENODEV));
++                }
++            }
++        }
++    }
++
++    /// How many of `len` bytes from block `lba` are on the stick: less at
++    /// its end, 0 behind it.
++    fn on_stick(&self, lba: u64, len: usize) -> SysResult<usize> {
++        let block = self.block_size as usize;
++        if len % block != 0 {
++            return Err(SysError::new(EINVAL));
++        }
++        let left = self.blocks.saturating_sub(lba).saturating_mul(block as u64);
++        Ok(usize::try_from(left).unwrap_or(usize::MAX).min(len))
++    }
++}
++
++impl Disk for Stick {
++    fn block_size(&self) -> u32 {
++        self.block_size
++    }
++
++    fn size(&self) -> u64 {
++        Stick::size(self)
++    }
++
++    async fn read(&mut self, block: u64, buffer: &mut [u8]) -> SysResult<usize> {
++        // A read behind the last block is the end of the file.
++        let len = self.on_stick(block, buffer.len())?;
++        let mut at = block;
++        for part in buffer[..len].chunks_mut(self.chunk()) {
++            let blocks = (part.len() / self.block_size as usize) as u32;
++            let (cdb, cdb_len) = Self::rw_cdb(false, at, blocks);
++            self.command_retry(&format!("read at block {at}"), &cdb[..cdb_len], true, part.len(), None)?;
++            part.copy_from_slice(&self.data[..part.len()]);
++            at += u64::from(blocks);
++        }
++        Ok(len)
++    }
++
++    async fn write(&mut self, block: u64, buffer: &[u8]) -> SysResult<usize> {
++        let len = self.on_stick(block, buffer.len())?;
++        if len == 0 && !buffer.is_empty() {
++            return Err(SysError::new(ENOSPC));
++        }
++        let mut at = block;
++        for part in buffer[..len].chunks(self.chunk()) {
++            let blocks = (part.len() / self.block_size as usize) as u32;
++            let (cdb, cdb_len) = Self::rw_cdb(true, at, blocks);
++            self.command_retry(&format!("write at block {at}"), &cdb[..cdb_len], false, part.len(), Some(part))?;
++            at += u64::from(blocks);
++        }
++        Ok(len)
++    }
++
++    /// Have the stick write out its cache.
++    async fn flush(&mut self) -> SysResult<()> {
++        self.command_retry("flush", &[SYNCHRONIZE_CACHE_10, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, 0, None)
++    }
++}
+diff --git a/drivers/usb/dwc2d/src/wakeups.rs b/drivers/usb/dwc2d/src/wakeups.rs
+index 31615832..d71f3de4 100644
+--- a/drivers/usb/dwc2d/src/wakeups.rs
++++ b/drivers/usb/dwc2d/src/wakeups.rs
+@@ -5,7 +5,7 @@
+ use std::time::{Duration, Instant};
+ 
+ const FILE: &str = "/tmp/dwc2d-wakeups";
+-const NAMES: [&str; 4] = ["irq", "scheme", "time", "hotplug"];
++const NAMES: [&str; 5] = ["irq", "scheme", "time", "hotplug", "disk"];
+ const EVERY: Duration = Duration::from_secs(10);
+ /// The parts of a hotplug rescan, timed on their own.
+ const PARTS: [&str; 4] = ["cycle-request", "scan", "links", "select-tick"];
+@@ -13,15 +13,15 @@ const PARTS: [&str; 4] = ["cycle-request", "scan", "links", "select-tick"];
+ pub struct Wakeups {
+     start: Instant,
+     written: Instant,
+-    count: [u64; 4],
+-    busy: [Duration; 4],
++    count: [u64; 5],
++    busy: [Duration; 5],
+     parts: [Duration; 4],
+ }
+ 
+ impl Wakeups {
+     pub fn new() -> Self {
+         let now = Instant::now();
+-        Self { start: now, written: now, count: [0; 4], busy: [Duration::ZERO; 4], parts: [Duration::ZERO; 4] }
++        Self { start: now, written: now, count: [0; 5], busy: [Duration::ZERO; 5], parts: [Duration::ZERO; 4] }
+     }
+ 
+     /// Time spent in part `part` of a hotplug rescan (see [`PARTS`]).
+-- 
+2.53.0
+

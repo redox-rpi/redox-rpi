@@ -1,0 +1,242 @@
+From b5a97d5d33d80c7720da40e5427097cf0a624a3d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:18:10 +0100
+Subject: [PATCH] futex: find the waiters of a private futex after a fork
+
+Waiters were listed under the physical address of the futex. After a fork
+the page is copy-on-write, and the first write (usually the one before
+FUTEX_WAKE) moves it to another frame: the wake looked under the new
+address and found nobody, so the waiter slept until its timeout, or
+forever without one.
+
+List waiters in memory owned by one address space under that address space
+and the virtual address, as Linux does for private mappings. Shared memory
+keeps the physical address: its frame is never copied. That includes owned
+pages lent to other address spaces (a scheme's answer to mmap), which the
+page's reference count tells. FUTEX_WAKE looks under both keys, for pages
+lent or returned since the wait began. Only a wake from another address
+space, for a wait that began before the page was lent, is not found.
+
+A private page that moves between listing the waiter and reading the value
+no longer fails the wait with EAGAIN.
+
+A waiter that ends by timeout, signal or kill also removes its list when
+it was the last one. The empty list stayed before, until another wait used
+the same key; with a key per address space that could be never.
+
+Also reported upstream as kernel issue 217 (redox-rpi #1196).
+---
+ src/syscall/futex.rs | 105 +++++++++++++++++++++++++++++++++----------
+ 1 file changed, 81 insertions(+), 24 deletions(-)
+
+diff --git a/src/syscall/futex.rs b/src/syscall/futex.rs
+index b2ab102..10a79ba 100644
+--- a/src/syscall/futex.rs
++++ b/src/syscall/futex.rs
+@@ -17,10 +17,10 @@ use syscall::EINTR;
+ use crate::{
+     context::{
+         self,
+-        memory::{AccessMode, AddrSpace, Provider},
++        memory::{AccessMode, AddrSpace, AddrSpaceWrapper, Provider},
+         unblock_context, ContextLock,
+     },
+-    memory::{Page, PhysicalAddress, VirtualAddress},
++    memory::{get_page_info, Frame, Page, PhysicalAddress, RefCount, VirtualAddress},
+     sync::{CleanLockToken, Mutex, L1},
+ };
+ 
+@@ -32,16 +32,31 @@ use crate::syscall::{
+ 
+ use super::usercopy::UserSlice;
+ 
+-// Physical address used as key, required if synchronizing across address spaces
+-// (necessitates MAP_SHARED since CoW would invalidate this address).
+-type FutexList = HashMap<PhysicalAddress, Vec<FutexEntry>>;
++/// What the waiters of a futex are listed under.
++#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
++enum FutexKey {
++    /// Memory of one address space. After a fork it is copy-on-write, and the
++    /// first write moves the page to another frame, so the physical address
++    /// does not identify the futex (redox-rpi #1196). The address space is
++    /// identified by the address of its `AddrSpaceWrapper`, which each waiter
++    /// keeps alive while it is listed.
++    Private {
++        addr_space: usize,
++        addr: VirtualAddress,
++    },
++    /// Memory shared between address spaces, possibly at different virtual
++    /// addresses. It is never copied on write, so its frame stays.
++    Shared(PhysicalAddress),
++}
++
++type FutexList = HashMap<FutexKey, Vec<FutexEntry>>;
+ 
+ pub struct FutexEntry {
+     // Context to wake up, and compare address spaces.
+     context_lock: Weak<ContextLock>,
+ }
+ 
+-// TODO: Process-private futexes? In that case, put the futex table in each AddrSpace, or just
++// TODO: Put the process-private futexes in a table in each AddrSpace, or just
+ // implement that fully in userspace. Although futex is probably the best API for process-shared
+ // POSIX synchronization primitives, a local hash table and wait-for-thread kernel APIs (e.g.
+ // lwp_park/lwp_unpark from NetBSD) could be a simpler replacement.
+@@ -73,6 +88,40 @@ fn validate_and_translate_virt(space: &AddrSpace, addr: VirtualAddress) -> Optio
+     Some(frame.add(off))
+ }
+ 
++fn private_key(space_lock: &Arc<AddrSpaceWrapper>, addr: VirtualAddress) -> FutexKey {
++    FutexKey::Private {
++        addr_space: Arc::as_ptr(space_lock).addr(),
++        addr,
++    }
++}
++
++/// The key a waiter at `addr` is listed under, and the current physical address.
++fn wait_key(
++    space_lock: &Arc<AddrSpaceWrapper>,
++    space: &AddrSpace,
++    addr: VirtualAddress,
++) -> Option<(FutexKey, PhysicalAddress)> {
++    let phys = validate_and_translate_virt(space, addr)?;
++
++    let owned = match space.grants.contains(Page::containing_address(addr)) {
++        Some((_, info)) => matches!(info.provider, Provider::Allocated { .. }),
++        None => false,
++    };
++    // An owned page can be lent to other address spaces (a scheme's answer to
++    // mmap). Then it is shared, and a fork leaves its frame here.
++    let lent = matches!(
++        get_page_info(Frame::containing(phys)).and_then(|info| info.refcount()),
++        Some(RefCount::Shared(_))
++    );
++
++    let key = if owned && !lent {
++        private_key(space_lock, addr)
++    } else {
++        FutexKey::Shared(phys)
++    };
++    Some((key, phys))
++}
++
+ pub fn futex(
+     addr: usize,
+     op: usize,
+@@ -116,7 +165,7 @@ pub fn futex(
+         addr_space_guard
+     };
+ 
+-    let target_physaddr = validate_and_translate_virt(&addr_space_guard, target_virtaddr)
++    let (key, target_physaddr) = wait_key(&current_addrsp, &addr_space_guard, target_virtaddr)
+         .ok_or(Error::new(EFAULT))?;
+ 
+     match op {
+@@ -149,11 +198,10 @@ pub fn futex(
+                     // Do not return early until rollback handled
+                 }
+ 
+-                // Target target_physaddr
+                 let futexes = FUTEXES.lock(token.token());
+                 let (mut futexes, mut lock_token) = futexes.into_split();
+                 futexes
+-                    .entry(target_physaddr)
++                    .entry(key)
+                     .or_insert_with(Vec::new)
+                     .push(FutexEntry {
+                         context_lock: Arc::downgrade(&context_lock),
+@@ -162,11 +210,11 @@ pub fn futex(
+                 // Now rearcquire again to read
+                 let addr_space_guard = current_addrsp.acquire_read(lock_token.downgrade());
+ 
+-                // Might be changing, read again to make sure
+-                let new_target_physaddr =
+-                    validate_and_translate_virt(&addr_space_guard, target_virtaddr);
++                // Might be changing, read again to make sure. A private futex may have moved to
++                // another frame by now, its key is still the same.
++                let new_target = wait_key(&current_addrsp, &addr_space_guard, target_virtaddr);
+ 
+-                let (fetched, expected) = if let Some(target_physaddr) = new_target_physaddr {
++                let (fetched, expected) = if let Some((_, target_physaddr)) = new_target {
+                     if op == FUTEX_WAIT {
+                         // TODO: On systems where virtual memory is not abundant, we might instead
+                         // add an atomic usercopy function.
+@@ -208,12 +256,9 @@ pub fn futex(
+ 
+                 drop(addr_space_guard);
+ 
+-                if new_target_physaddr.is_none_or(|new| new != target_physaddr)
+-                    || fetched != expected
+-                {
+-                    // The value or physical address is changed before switching, rollback
+-                    // TODO: Changing physical address should still be allowed, but our futex can't handle remap
+-                    if let Entry::Occupied(futexes_entry) = futexes.entry(target_physaddr) {
++                if new_target.is_none_or(|(new_key, _)| new_key != key) || fetched != expected {
++                    // The value or key is changed before switching, rollback
++                    if let Entry::Occupied(futexes_entry) = futexes.entry(key) {
+                         if let Some(futex) = remove_futex_entry(futexes_entry) {
+                             drop(futexes);
+                             if let Some(ctx) = futex.context_lock.upgrade() {
+@@ -241,7 +286,7 @@ pub fn futex(
+             let awaken_by_futex_wake = {
+                 let mut futexes_lock = FUTEXES.lock(token.token());
+                 let (futexes_map, _) = futexes_lock.token_split();
+-                match futexes_map.entry(target_physaddr) {
++                match futexes_map.entry(key) {
+                     Entry::Occupied(futexes) => remove_futex_entry(futexes).is_none(),
+                     Entry::Vacant(_) => true,
+                 }
+@@ -278,7 +323,15 @@ pub fn futex(
+                 let mut futexes_map = FUTEXES.lock(token.token());
+                 let (futexes_map, mut token) = futexes_map.token_split();
+ 
+-                if let Entry::Occupied(mut futexes_entry) = futexes_map.entry(target_physaddr) {
++                // Look under both keys: an owned page can have been lent, or returned, since
++                // its waiters were listed.
++                for key in [
++                    private_key(&current_addrsp, target_virtaddr),
++                    FutexKey::Shared(target_physaddr),
++                ] {
++                    let Entry::Occupied(mut futexes_entry) = futexes_map.entry(key) else {
++                        continue;
++                    };
+                     let futexes = futexes_entry.get_mut();
+                     // TODO: Use something like retain, once it is possible to tell it when to stop iterating...
+                     while !futexes.is_empty() && woken < val {
+@@ -303,16 +356,18 @@ pub fn futex(
+ }
+ 
+ fn remove_futex_entry(
+-    mut futexes_entry: OccupiedEntry<'_, PhysicalAddress, Vec<FutexEntry>>,
++    mut futexes_entry: OccupiedEntry<'_, FutexKey, Vec<FutexEntry>>,
+ ) -> Option<FutexEntry> {
+     let current_lock = context::current();
+     let futexes = futexes_entry.get_mut();
++    let mut removed = None;
+     let mut i = 0;
+     while i < futexes.len() {
+         if let Some(ctx) = futexes[i].context_lock.upgrade() {
+             if Arc::ptr_eq(&ctx, &current_lock) {
+                 // Not woken up by FUTEX_WAKE, remove our entry
+-                return Some(futexes.swap_remove(i));
++                removed = Some(futexes.swap_remove(i));
++                break;
+             }
+             i += 1;
+         } else {
+@@ -320,9 +375,11 @@ fn remove_futex_entry(
+         }
+     }
+ 
++    // Also after removing our own entry: hardly any later wait uses the same
++    // private key, so nothing else would remove the empty list.
+     if futexes.is_empty() {
+         futexes_entry.remove();
+     }
+ 
+-    None
++    removed
+ }
+-- 
+2.54.0 (Apple Git-157)
+

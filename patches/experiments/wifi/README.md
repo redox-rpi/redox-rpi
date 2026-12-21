@@ -1,14 +1,17 @@
 # Wi-Fi over SDIO (experiment `wifi`)
 
-Wi-Fi on the Pi 3B+ (CYW43455) and the Pi Zero 2 W (CYW43436 family),
-issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
-[#783](https://github.com/redox-rpi/redox-rpi/issues/783). Both boards wire
+Wi-Fi on the Pi 3B+ (CYW43455), the Pi Zero 2 W (CYW43436 family) and, as
+a first step, the Pi 400 (CYW43456,
+[#1199](https://github.com/redox-rpi/redox-rpi/issues/1199)); issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
+[#783](https://github.com/redox-rpi/redox-rpi/issues/783). All boards wire
 the chip to GPIO 34-39; ALT3 connects them to the Arasan controller, which
-is free because the SD card runs on sdhost (default since base `0027`).
+is free because the SD card runs on sdhost (default since base `0027`), on
+the Pi 400 on EMMC2.
 
 ```bash
 scripts/build-image.sh --experiment wifi            # Pi 3B+
 scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
+scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi   # Pi 400
 ```
 
 Since #915 the code is in the default base patches `0187`-`0205` (they
@@ -159,6 +162,15 @@ experiment adds that package and the `wlan0` section of
 - base `0214`: both `reload` files start the reload on the first read
   of a handle, not on open, so a tool that opens the path only to check
   it starts nothing; one `cat` gives one reload (#1004).
+- base `0242`: the Pi 400. Controller, pins and power line (`wifi_power`)
+  as on the 3B+; the pull-ups are in the BCM2711's own registers. The chip
+  has the CYW43455's ID `0x4345`, but revision 9: a CYW43456, which takes
+  `brcmfmac43456-sdio.*`. This firmware has no supplicant (it refuses
+  `sup_wpa`, Test 1078), and there is no second variant, so a WPA2 join
+  needs the handshake in the driver, which is not there yet.
+  `/usr/lib/drivers/bcm2835-sdiod once` as root
+  scans without any settings and prints what the firmware says about
+  itself: its capability list and the answer to `sup_wpa`.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
@@ -169,15 +181,10 @@ experiment adds that package and the `wlan0` section of
   runs now, and edits it: `net-setup dhcp|off <iface>`, `net-setup static
   <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]`, `net-setup wifi` (the
   current name shown, a new name typed visibly, the passphrase without
-  echo, Wi-Fi on) and `net-setup wifi on|off`. Changes take effect at the
-  next boot. It shows the network name (#942), never the passphrase.
-- `wifi-set` (in `tools/net-setup/`): starts `net-setup wifi` on the Pi's
-  own screen. Elsewhere it asks for the network name and the
-  passphrase with the terminal echo off and writes them with
-  `wifi = "on"` into `[interface.wlan0]` of `/etc/net/config.toml`
-  (mode 600; comments and other sections stay). It prints only the
-  lengths. `wifi-set on` and `wifi-set off` only switch Wi-Fi. The driver
-  reads the file when it starts: reboot after a change.
+  echo, Wi-Fi on) and `net-setup wifi on|off`. Changes take effect at
+  once. It shows the network name (#942), never the passphrase.
+  `net-setup wifi hidden` is for scripts: it asks for both without echo and
+  prints only their lengths (#1311).
 
 It prints lines starting with `bcm2835-sdiod:` and ends with
 `bcm2835-sdiod: OK` or `bcm2835-sdiod: FAILED` and the reason. Without the
@@ -194,19 +201,20 @@ tests the settings stay in `~/.config/redox-rpi/wifi` on the build host
 only byte counts:
 
 - over devshd: `wifi-config.py <host> 2323 ~/.config/redox-rpi/wifi`
-  writes `/etc/net/wifi`; Wi-Fi must be on (`wifi-set on`, then reboot);
+  writes `/etc/net/wifi`; Wi-Fi must be on (`net-setup wifi on`). With
+  `--apply` it then runs `net-setup apply`, so the Pi joins without a
+  reboot;
 - over the serial console, with a root shell at its prompt:
   `wifi-config.py --serial <tty> <serial log> ~/.config/redox-rpi/wifi`.
-  It runs `wifi-set`, which writes `/etc/net/config.toml` with Wi-Fi on
-  (reboot, then the driver joins), and sends each value only after its prompt appears in
-  the serial log (the logger keeps reading the console; the script writes
-  to the tty and reads the log). At the end it checks that neither value
-  reached the log.
-- `--apply` (both ways): then `net-setup apply` on the Pi, so the Wi-Fi
-  driver and dhcpd read the settings at once and the Pi joins without a
-  reboot. The output of net-setup (it names the network) stays in a file
-  on the Pi that is removed; the script prints `net-setup apply: applied`,
-  `partly` (the Wi-Fi driver or dhcpd is not running) or `failed`.
+  It runs `net-setup wifi hidden`, which writes `/etc/net/config.toml` with
+  Wi-Fi on and applies it at once. Each value is sent only after its prompt
+  appears in the serial log (the logger keeps reading the console; the
+  script writes to the tty and reads the log). At the end it checks that
+  neither value reached the log. Images before v0.11.0 need the script of
+  their version.
+
+Both end with `net-setup apply: applied`, `partly` (the Wi-Fi driver or
+dhcpd is not running) or `failed`.
 
 ## On the Pi
 

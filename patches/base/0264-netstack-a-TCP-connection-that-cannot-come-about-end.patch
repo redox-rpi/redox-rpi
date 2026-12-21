@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:38:26 +0000
+Subject: [PATCH] netstack: a TCP connection that cannot come about ends
+ (redox-rpi #1325)
+
+Opened without a route, for example before DHCP is done, a connection got
+the placeholder address 0.0.0.0 as its source. No answer could ever reach
+it, also not after the route came, and smoltcp asks for ever. Now:
+
+- Without a route, opening fails with ENETUNREACH.
+- A host that does not answer ends the connection after 75 s, as on BSD.
+- If the address goes or changes before the host answered, the connection
+  ends with the next poll.
+- A program that waits until it can write wakes up when the connection has
+  failed.
+- Addresses that do not fit together give EADDRNOTAVAIL, no panic.
+
+A connection that was answered has no time limit, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/scheme/mod.rs    |   1 +
+ netstack/src/scheme/socket.rs |   7 +-
+ netstack/src/scheme/tcp.rs    | 182 ++++++++++++++++++++++++++++++----
+ 3 files changed, 167 insertions(+), 23 deletions(-)
+
+diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
+index 1d932b21..9fb70b0e 100644
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -353,6 +353,7 @@ impl Smolnetd {
+             let mut iter_limit = 10usize;
+             let mut iface = self.iface.borrow_mut();
+             let mut socket_set = self.socket_set.borrow_mut();
++            tcp::check_connecting(&mut socket_set, iface.ip_addrs());
+ 
+             loop {
+                 let timestamp = Instant::now();
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index e7eda50b..47fe2e70 100644
+--- a/netstack/src/scheme/socket.rs
++++ b/netstack/src/scheme/socket.rs
+@@ -171,7 +171,7 @@ where
+             }
+ 
+             if events & syscall::EVENT_WRITE.bits() == syscall::EVENT_WRITE.bits()
+-                && socket.can_send()
++                && socket.write_ready()
+             {
+                 if !*write_notified {
+                     *write_notified = true;
+@@ -223,6 +223,11 @@ where
+         true
+     }
+ 
++    /// Whether a write would not block: there is room, or it would fail.
++    fn write_ready(&self) -> bool {
++        self.can_send()
++    }
++
+     /// Whether a read (or an accept) would not block, for EVENT_READ.
+     fn read_ready(&mut self, data: &Self::DataT) -> bool {
+         self.can_recv(data) || !self.may_recv()
+diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
+index ec77b59c..d76aaeba 100644
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -5,14 +5,61 @@ use std::str;
+ use libredox::flag;
+ use scheme_utils::FpathWriter;
+ use smoltcp::iface::SocketHandle;
++use smoltcp::socket::AnySocket;
+ use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpSocketBuffer, State as TcpState};
+-use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
++use smoltcp::time::Duration;
++use smoltcp::wire::{IpAddress, IpCidr, IpEndpoint, IpListenEndpoint};
+ use syscall::{self, Error as SyscallError, Result as SyscallResult};
+ 
+ use super::socket::{Context, DupResult, SchemeFile, SchemeSocket, SocketFile};
+ use super::{parse_endpoint, PathEndpoint, SchemeWrapper, SocketSet};
+ use crate::port_set::PortSet;
+ 
++/// How long a host may take to answer a new connection. smoltcp would ask for
++/// ever; BSD and macOS give up after the same time.
++const CONNECT_TIMEOUT: Duration = Duration::from_secs(75);
++
++/// Ends connections that can no longer come about, because the address they
++/// started from is gone: the answers go to the new one (redox-rpi #1325).
++/// Takes the time limit from those that were answered.
++pub fn check_connecting(socket_set: &mut SocketSet, addrs: &[IpCidr]) {
++    for (_, socket) in socket_set.iter_mut() {
++        let Some(socket) = TcpSocket::downcast_mut(socket) else {
++            continue;
++        };
++        match socket.state() {
++            TcpState::SynSent => {
++                let own = socket
++                    .local_endpoint()
++                    .is_some_and(|local| addrs.iter().any(|cidr| cidr.address() == local.addr));
++                if !own {
++                    socket.abort();
++                }
++            }
++            TcpState::Closed | TcpState::Listen => {}
++            _ => socket.set_timeout(None),
++        }
++    }
++}
++
++/// The address a connection to `remote` starts from. Without a route there is
++/// none: a connection from a wrong one would never be answered, also not when
++/// the route comes later.
++fn source_address(
++    remote: IpAddress,
++    wanted: Option<IpAddress>,
++    route: Option<IpAddress>,
++) -> SyscallResult<IpAddress> {
++    let route = route
++        .filter(|addr| !addr.is_unspecified())
++        .ok_or(SyscallError::new(syscall::ENETUNREACH))?;
++    let source = wanted.filter(|addr| !addr.is_unspecified()).unwrap_or(route);
++    if source.version() != remote.version() {
++        return Err(SyscallError::new(syscall::EADDRNOTAVAIL));
++    }
++    Ok(source)
++}
++
+ /// Connections that can wait for accept() on a listening file.
+ const BACKLOG: usize = 8;
+ 
+@@ -115,6 +162,12 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         self.can_send()
+     }
+ 
++    fn write_ready(&self) -> bool {
++        // A write to a connection that failed does not block, it gives the
++        // error. Programs that wait for a connection wait for this.
++        self.can_send() || self.state() == TcpState::Closed
++    }
++
+     fn can_recv(&mut self, _data: &Self::DataT) -> bool {
+         smoltcp::socket::tcp::Socket::can_recv(self)
+     }
+@@ -228,6 +281,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+             return Err(SyscallError::new(syscall::EACCES));
+         }
+ 
++        let source = match remote_endpoint.addr {
++            Some(remote) if remote_endpoint.is_specified() => {
++                let route = context.route_table.borrow().lookup_src_addr(&remote);
++                Some(source_address(remote, local_endpoint.addr, route)?)
++            }
++            _ => None,
++        };
++
+         let rx_packets = vec![0; 0xffff];
+         let tx_packets = vec![0; 0xffff];
+         let rx_buffer = TcpSocketBuffer::new(rx_packets);
+@@ -248,32 +309,24 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         let tcp_socket = socket_set.get_mut::<TcpSocket>(socket_handle);
+ 
+         let listen_enpoint = if remote_endpoint.is_specified() {
+-            let local_endpoint_addr = match local_endpoint.addr {
+-                Some(addr) if !addr.is_unspecified() => Some(addr),
+-                _ => {
+-                    // local ip is 0.0.0.0, resolve it
+-                    let route_table = context.route_table.borrow();
+-                    let addr = route_table
+-                        .lookup_src_addr(&remote_endpoint.addr.expect("Checked in is_specified"));
+-                    if addr.is_none() {
+-                        error!("Opening a TCP connection with a probably invalid source IP as no route have been found for destination: {}", remote_endpoint);
+-                    }
+-                    addr
+-                }
+-            };
+             let local_endpoint = IpListenEndpoint {
+-                addr: local_endpoint_addr,
++                addr: source,
+                 port: local_endpoint.port,
+             };
+ 
+             trace!("Connecting tcp {} {}", local_endpoint, remote_endpoint);
+-            tcp_socket
+-                .connect(
+-                    context.iface.borrow_mut().context(),
+-                    IpEndpoint::new(remote_endpoint.addr.unwrap(), remote_endpoint.port),
+-                    local_endpoint,
+-                )
+-                .expect("Can't connect tcp socket ");
++            let connected = tcp_socket.connect(
++                context.iface.borrow_mut().context(),
++                IpEndpoint::new(remote_endpoint.addr.unwrap(), remote_endpoint.port),
++                local_endpoint,
++            );
++            if let Err(e) = connected {
++                debug!("TCP connection {} {}: {}", local_endpoint, remote_endpoint, e);
++                socket_set.remove(socket_handle);
++                port_set.release_port(local_endpoint.port);
++                return Err(SyscallError::new(syscall::EADDRNOTAVAIL));
++            }
++            tcp_socket.set_timeout(Some(CONNECT_TIMEOUT));
+             None
+         } else {
+             trace!("Listening tcp {}", local_endpoint);
+@@ -627,6 +680,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+ 
+ #[cfg(test)]
+ mod tests {
++    use smoltcp::iface::{Config, Interface};
++    use smoltcp::phy::{Device, Loopback, Medium, RxToken};
++    use smoltcp::time::Instant;
++    use smoltcp::wire::{HardwareAddress, Ipv4Address};
++
+     use super::*;
+ 
+     const ENDPOINT: IpListenEndpoint = IpListenEndpoint { addr: None, port: 80 };
+@@ -640,6 +698,86 @@ mod tests {
+         }
+     }
+ 
++    const OWN: IpAddress = IpAddress::v4(192, 0, 2, 1);
++    const OTHER: IpAddress = IpAddress::v4(198, 51, 100, 1);
++
++    fn errno(result: SyscallResult<IpAddress>) -> i32 {
++        result.unwrap_err().errno
++    }
++
++    #[test]
++    fn no_connection_without_a_route() {
++        let nowhere = IpAddress::v4(0, 0, 0, 0);
++        assert_eq!(errno(source_address(OTHER, None, None)), syscall::ENETUNREACH);
++        assert_eq!(errno(source_address(OTHER, None, Some(nowhere))), syscall::ENETUNREACH);
++        assert_eq!(errno(source_address(OTHER, Some(OWN), None)), syscall::ENETUNREACH);
++        assert_eq!(source_address(OTHER, None, Some(OWN)), Ok(OWN));
++        assert_eq!(source_address(OTHER, Some(nowhere), Some(OWN)), Ok(OWN));
++        let v6 = IpAddress::v6(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
++        assert_eq!(errno(source_address(v6, Some(OWN), Some(v6))), syscall::EADDRNOTAVAIL);
++    }
++
++    /// A socket set with one connection from OWN that waits for an answer.
++    fn connecting() -> (SocketSet, SocketHandle, Interface, Loopback) {
++        let mut device = Loopback::new(Medium::Ip);
++        let mut iface = Interface::new(Config::new(HardwareAddress::Ip), &mut device, Instant::ZERO);
++        iface.update_ip_addrs(|addrs| addrs.push(IpCidr::new(OWN, 24)).unwrap());
++        iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(192, 0, 2, 2)).unwrap();
++        let mut set = SocketSet::new(vec![]);
++        let buffer = || TcpSocketBuffer::new(vec![0; 64]);
++        let handle = set.add(TcpSocket::new(buffer(), buffer()));
++        let socket = set.get_mut::<TcpSocket>(handle);
++        socket.connect(iface.context(), IpEndpoint::new(OTHER, 80), (OWN, 50_000)).unwrap();
++        socket.set_timeout(Some(CONNECT_TIMEOUT));
++        (set, handle, iface, device)
++    }
++
++    #[test]
++    fn a_silent_host_ends_the_connection() {
++        let (mut set, handle, mut iface, mut device) = connecting();
++        for second in 0..CONNECT_TIMEOUT.secs() as i64 {
++            iface.poll(Instant::from_secs(second), &mut device, &mut set);
++            // Nobody answers.
++            while device.receive(Instant::ZERO).map(|(rx, _)| rx.consume(|_| ())).is_some() {}
++            assert_eq!(set.get::<TcpSocket>(handle).state(), TcpState::SynSent);
++            assert!(!set.get::<TcpSocket>(handle).write_ready());
++        }
++        iface.poll(Instant::from_secs(CONNECT_TIMEOUT.secs() as i64), &mut device, &mut set);
++        assert_eq!(set.get::<TcpSocket>(handle).state(), TcpState::Closed);
++        assert!(set.get::<TcpSocket>(handle).write_ready());
++    }
++
++    #[test]
++    fn a_connection_ends_when_its_address_goes() {
++        let (mut set, handle, ..) = connecting();
++        check_connecting(&mut set, &[IpCidr::new(OTHER, 24), IpCidr::new(OWN, 24)]);
++        assert_eq!(set.get::<TcpSocket>(handle).state(), TcpState::SynSent);
++        assert_eq!(set.get::<TcpSocket>(handle).timeout(), Some(CONNECT_TIMEOUT));
++        check_connecting(&mut set, &[IpCidr::new(OTHER, 24)]);
++        assert_eq!(set.get::<TcpSocket>(handle).state(), TcpState::Closed);
++    }
++
++    #[test]
++    fn an_answered_connection_has_no_time_limit() {
++        let mut device = Loopback::new(Medium::Ip);
++        let mut iface = Interface::new(Config::new(HardwareAddress::Ip), &mut device, Instant::ZERO);
++        iface.update_ip_addrs(|addrs| addrs.push(IpCidr::new(OWN, 24)).unwrap());
++        let mut set = SocketSet::new(vec![]);
++        new_listening_socket(&mut set, ENDPOINT);
++        let buffer = || TcpSocketBuffer::new(vec![0; 64]);
++        let handle = set.add(TcpSocket::new(buffer(), buffer()));
++        let socket = set.get_mut::<TcpSocket>(handle);
++        socket.connect(iface.context(), IpEndpoint::new(OWN, 80), (OWN, 50_000)).unwrap();
++        socket.set_timeout(Some(CONNECT_TIMEOUT));
++        for ms in 0..20 {
++            iface.poll(Instant::from_millis(ms), &mut device, &mut set);
++        }
++        // The address may go now: an open connection waits for it to return.
++        check_connecting(&mut set, &[]);
++        let socket = set.get::<TcpSocket>(handle);
++        assert_eq!((socket.state(), socket.timeout()), (TcpState::Established, None));
++    }
++
+     #[test]
+     fn a_quiet_port_has_one_socket() {
+         let mut set = SocketSet::new(vec![]);
+-- 
+2.53.0
+

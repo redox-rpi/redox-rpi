@@ -1,0 +1,32 @@
+From 412ae52bd4068ace24f5edbe3761b249d0e19455 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 08:52:46 +0000
+Subject: [PATCH] procmgr: refuse a call with a payload of a page or more
+
+The kernel lends whole pages of a payload read-only when the caller did not
+set CallFlags::READ, and procmgr cannot see that. Writing the answer there
+faults, which ends procmgr and the system. No call to procmgr needs that
+much, so answer EINVAL (redox-rpi #1193).
+---
+ bootstrap/src/procmgr.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
+index e2f03d9..2540c9c 100644
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -1219,6 +1219,14 @@ impl<'a> ProcScheme<'a> {
+     ) -> Poll<Response> {
+         let id = op.fd();
+         let (payload, metadata) = op.payload_and_metadata();
++        // Many calls answer into the payload, and a fault here stops the whole
++        // system. The kernel lends whole pages of it read-only unless the
++        // caller set CallFlags::READ, which is not visible here; smaller
++        // payloads are always writable (redox-rpi #1193). No call to procmgr
++        // needs a payload of a page.
++        if payload.len() >= PAGE_SIZE {
++            return Response::ready_err(EINVAL, op);
++        }
+         match self.handles[id] {
+             Handle::Init => Response::ready_err(EBADF, op),
+             Handle::Thread(ref thr_weak) => {
