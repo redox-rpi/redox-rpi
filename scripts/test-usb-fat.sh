@@ -138,6 +138,8 @@ as_user 'cp /usr/bin/uptime /scheme/usb0/prog; chmod 777 /scheme/usb0/prog; /sch
 check "a program on the stick does not start" wait_log "^ion: Operation not permitted" 10
 as_user 'ls /scheme/ | grep disk; echo "disks"=$?'
 check "user does not see the raw disk" wait_log "^disks=1" 5
+as_user 'usbmountd eject usb0'
+check "eject needs root and says so" wait_log "^usbmountd: only root may eject usb0" 5
 as_user 'exit' 1
 
 # One command per argument: devsh waits for the prompt after each.
