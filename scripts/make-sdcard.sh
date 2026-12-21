@@ -31,6 +31,8 @@
 # --root-free), partition 3 data, small and last: on the first boot growfs
 # (base patch 0155, #24) extends it and its RedoxFS to the end of the card,
 # so the image stays small and the whole card is used.
+# With --data-size 0 there is no data partition and the root grows instead:
+# the release card from v0.11.0 on (#1252).
 #
 # Needs: curl, sfdisk, partx, mtools, cargo (builds tools/redoxfs-file).
 # Run scripts/build-uboot.sh first, and for network boot
@@ -62,10 +64,13 @@
 #                      last (partition 3, /scheme/disk.mmc/0p2), where it
 #                      grows to the end of the card on the first boot. The
 #                      data partition starts at 64 MiB unless --data-size
-#                      says otherwise
+#                      says otherwise. With --data-size 0 there is none: the
+#                      root is last and grows to the end of the card (#1252;
+#                      only for an image without 60_data.service, such as
+#                      release-netboot)
 #   --root-free <MiB>  with --card-root: free space in the root filesystem
 #                      (default 128); the root partition is its files plus
-#                      this, and does not grow later
+#                      this. It grows later only with --data-size 0
 #   --live             with --local: the live bootloader (bootloader-live.efi)
 #                      as BOOTAA64.EFI, which copies the root filesystem into
 #                      RAM, as network boot does; for boards without an SD
@@ -161,9 +166,8 @@ if [ -n "$card_root" ]; then
     [ -n "$direct" ] || { echo "--card-root needs --direct" >&2; exit 1; }
     # Small: growfs extends it to the end of the card on the first boot.
     [ -n "$data_mib" ] || data_mib=64
-    # growfs grows the last partition: without the data partition that would
-    # be the root partition, which keeps --root-free.
-    [ "$data_mib" -gt 0 ] || { echo "--card-root needs the data partition (--data-size > 0)" >&2; exit 1; }
+    # growfs grows the last partition. With --data-size 0 that is the root:
+    # it gets the whole card, and there is no /scheme/data (#1252).
 fi
 [ -n "$data_mib" ] || data_mib=960
 
@@ -188,6 +192,17 @@ if [ -n "$direct" ]; then
         tool="$ROOT/tools/redoxfs-file/target/release/redoxfs-file"
         [ -x "$tool" ] || cargo build --release --manifest-path "$ROOT/tools/redoxfs-file/Cargo.toml"
         unit=/usr/lib/init.d/60_data.service
+        if "$tool" "$fw/harddrive.img" get "$unit" "$fw/60_data.service" >/dev/null 2>&1; then
+            has_unit=yes
+        else
+            has_unit=
+        fi
+        # Without a data partition there is no unit either: the tools then keep
+        # their settings in /etc and /var, as with an SD image (--sdcard).
+        if [ "$data_mib" = 0 ] && [ -n "$has_unit" ]; then
+            echo "--data-size 0: the image has $unit, use a release-netboot image" >&2
+            exit 1
+        fi
         cat > "$fw/60_data.service" <<'UNIT'
 [unit]
 description = "Data partition on the SD card"
@@ -198,7 +213,7 @@ cmd = "/scheme/initfs/bin/redoxfs"
 args = ["/scheme/disk.mmc/0p2", "data"]
 type = "oneshot"
 UNIT
-        "$tool" "$fw/harddrive.img" put "$unit" "$fw/60_data.service" >/dev/null
+        [ "$data_mib" = 0 ] || "$tool" "$fw/harddrive.img" put "$unit" "$fw/60_data.service" >/dev/null
         rm -f "$fw/60_data.service"
         # The root filesystem in its own file, shrunk to what its files use
         # (redoxfs-resize min), then grown by --root-free.
@@ -265,9 +280,9 @@ truncate -s "$((BOOT_MIB + data_mib + root_mib))M" "$out"
 {
     echo "start=2048, size=$(((BOOT_MIB - 1) * 2048)), type=$fat_type, bootable"
     if [ -n "$card_root" ]; then
-        # Root, then data last: growfs grows the last partition.
+        # Root, then data last if there is one: growfs grows the last partition.
         echo "start=$((BOOT_MIB * 2048)), size=$((root_mib * 2048)), type=da"
-        echo "start=$(((BOOT_MIB + root_mib) * 2048)), type=da"
+        [ "$data_mib" = 0 ] || echo "start=$(((BOOT_MIB + root_mib) * 2048)), type=da"
     elif [ "$data_mib" -gt 0 ]; then
         echo "start=$((BOOT_MIB * 2048)), type=da"
     fi
