@@ -1,0 +1,6 @@
+[packages]
+bluetooth = "source"
+# The tool (tools/bt) and the firmware, downloaded at build time
+# (tools/bt-firmware).
+bt = "source"
+bt-firmware = "source"

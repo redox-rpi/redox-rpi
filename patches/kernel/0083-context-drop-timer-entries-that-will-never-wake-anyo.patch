@@ -11,10 +11,17 @@ entry of a killed sleeper also kept the context's allocation (about
 Whenever the set has doubled since the last look, keep only entries
 whose context still sleeps until that wake time (or is locked now)
 (redox-rpi #1129).
+
+Of the context that goes to sleep now, only its new entry stays: one that
+waits with a time limit again and again, and is woken early each time,
+leaves an entry per wait. The size at which the next look comes also goes
+down again when entries leave because their time has passed. Otherwise
+one busy phase put it so high that killed sleepers piled up for long
+after.
 ---
- src/context/mod.rs    | 39 +++++++++++++++++++++++++++++++++++++++
+ src/context/mod.rs    | 46 +++++++++++++++++++++++++++++++++++++++
  src/context/switch.rs |  1 +
- 2 files changed, 40 insertions(+)
+ 2 files changed, 47 insertions(+)
 
 diff --git a/src/context/mod.rs b/src/context/mod.rs
 index 161eefb3..372f2620 100644
@@ -37,7 +44,7 @@ index 161eefb3..372f2620 100644
      v: u64,
      total_weight: u64,
      min_vtime: u64,
-@@ -104,11 +110,44 @@ impl RunContextData {
+@@ -104,11 +110,51 @@ impl RunContextData {
          Self {
              queue: BTreeMap::new(),
              timers: BTreeSet::new(),
@@ -54,12 +61,19 @@ index 161eefb3..372f2620 100644
 +    /// behind until then; for `pause()`, which sleeps `i64::MAX` seconds,
 +    /// forever. The entry of a killed sleeper also keeps the context's
 +    /// allocation (about 700 bytes) through its `Weak` (redox-rpi #1129).
-+    /// An entry stays if its context still sleeps until that wake time,
-+    /// is `prev` (locked by the caller) or cannot be locked now. Looking
-+    /// only when `timers` has doubled since the last look keeps the cost
-+    /// per insert constant.
-+    pub fn prune_stale_timers(&mut self, prev: &Arc<ContextLock>) {
++    /// An entry stays if its context still sleeps until that wake time or
++    /// cannot be locked now. `prev`, locked by the caller, goes to sleep
++    /// until `prev_wake`: its other entries are from earlier waits that
++    /// ended early.
++    ///
++    /// Looking only when `timers` has doubled keeps the cost per insert
++    /// constant. Entries also leave when their time has passed, so the
++    /// size for the next look follows `timers` down.
++    pub fn prune_stale_timers(&mut self, prev: &Arc<ContextLock>, prev_wake: u128) {
 +        if self.timers.len() < self.timers_prune_at {
++            self.timers_prune_at = self
++                .timers_prune_at
++                .min((self.timers.len() * 2).max(TIMERS_PRUNE_MIN));
 +            return;
 +        }
 +        self.timers.retain(|(wake, context)| {
@@ -67,7 +81,7 @@ index 161eefb3..372f2620 100644
 +                return false;
 +            };
 +            if Arc::ptr_eq(&context_lock, prev) {
-+                return true;
++                return *wake == prev_wake;
 +            }
 +            // SAFETY: as in `switch::select_next_context`, which takes
 +            // other contexts' locks without a token: a try-lock that gives
@@ -90,7 +104,7 @@ index 48fadc70..4aa74960 100644
              contexts_data
                  .timers
                  .insert((wake, WeakContextRef(Arc::downgrade(&prev_context_lock))));
-+            contexts_data.prune_stale_timers(&prev_context_lock);
++            contexts_data.prune_stale_timers(&prev_context_lock, wake);
          }
      }
  

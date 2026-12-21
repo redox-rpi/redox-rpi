@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 01:43:57 +0000
+Subject: [PATCH] netstack: wake up when TCP has something to do (redox-rpi
+ #1293)
+
+poll() knows when TCP has to run next: a delayed ACK in 10 ms, a lost
+segment to send again in 1 s. Only the timer's own event used that. When
+the need came out of a received packet or a program's write, netstack
+slept until its regular wake-up, up to 500 ms later, and the other side
+sent data again that had arrived.
+
+poll() sets the timer itself now, unless an earlier one is set already:
+the kernel keeps every timer it is given.
+---
+ netstack/src/scheme/mod.rs | 53 ++++++++++++++++++++++++--------------
+ 1 file changed, 34 insertions(+), 19 deletions(-)
+
+diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
+index c85d0656..5e9a2f52 100644
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -65,6 +65,8 @@ pub struct Smolnetd {
+     /// The IPv6 configuration of eth0 that the interface and routes have
+     ipv6_applied: Option<Ipv6Config>,
+     time_file: File,
++    /// When the earliest timer set on `time_file` fires, in ms
++    wake_at: Option<i64>,
+ 
+     socket_set: Rc<RefCell<SocketSet>>,
+ 
+@@ -152,6 +154,7 @@ impl Smolnetd {
+             router_device: network_device,
+             socket_set: Rc::clone(&socket_set),
+             time_file: unsafe { File::from_raw_fd(time_file.into_raw() as RawFd) },
++            wake_at: None,
+             ip_scheme: IpScheme::new(
+                 "ip",
+                 Rc::clone(&iface),
+@@ -202,37 +205,35 @@ impl Smolnetd {
+     }
+ 
+     pub fn on_network_scheme_event(&mut self) -> Result<()> {
+-        self.poll()?;
+-        Ok(())
++        self.poll()
+     }
+ 
+     pub fn on_ip_scheme_event(&mut self) -> Result<()> {
+         self.ip_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        self.poll()
+     }
+ 
+     pub fn on_udp_scheme_event(&mut self) -> Result<()> {
+         self.udp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        self.poll()
+     }
+ 
+     pub fn on_tcp_scheme_event(&mut self) -> Result<()> {
+         self.tcp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        self.poll()
+     }
+ 
+     pub fn on_icmp_scheme_event(&mut self) -> Result<()> {
+         self.icmp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        self.poll()
+     }
+ 
+     pub fn on_time_event(&mut self) -> Result<()> {
+-        let timeout = self.poll()?;
+-        self.schedule_time_event(timeout)?;
++        // A timer that an earlier one replaced still fires; the earlier one
++        // is gone then, or it is still to come.
++        let now = self.now_ms()?;
++        self.wake_at = self.wake_at.filter(|&at| at > now);
++        self.poll()?;
+         //TODO: Fix network scheme to ensure events are not missed
+         self.on_network_scheme_event()
+     }
+@@ -242,7 +243,7 @@ impl Smolnetd {
+         Ok(())
+     }
+ 
+-    fn schedule_time_event(&mut self, timeout: Duration) -> Result<()> {
++    fn now_ms(&mut self) -> Result<i64> {
+         let mut time = TimeSpec::default();
+         if self.time_file.read(&mut time)? < size_of::<TimeSpec>() {
+             return Err(Error::from_syscall_error(
+@@ -250,13 +251,24 @@ impl Smolnetd {
+                 "Can't read current time",
+             ));
+         }
+-        let mut time_ms = time.tv_sec * 1000i64 + i64::from(time.tv_nsec) / 1_000_000i64;
+-        time_ms += timeout.total_millis() as i64;
+-        time.tv_sec = time_ms / 1000;
+-        time.tv_nsec = ((time_ms % 1000) * 1_000_000) as i32;
++        Ok(time.tv_sec * 1000i64 + i64::from(time.tv_nsec) / 1_000_000i64)
++    }
++
++    /// Wakes netstack after `timeout`, unless a timer fires before that
++    /// anyway: the kernel keeps every timer it is given.
++    fn schedule_time_event(&mut self, timeout: Duration) -> Result<()> {
++        let at = self.now_ms()? + timeout.total_millis() as i64;
++        if self.wake_at.is_some_and(|earlier| earlier <= at) {
++            return Ok(());
++        }
++        let time = TimeSpec {
++            tv_sec: at / 1000,
++            tv_nsec: ((at % 1000) * 1_000_000) as i32,
++        };
+         self.time_file
+             .write_all(&time)
+             .map_err(|e| Error::from_io_error(e, "Failed to write to time file"))?;
++        self.wake_at = Some(at);
+         Ok(())
+     }
+ 
+@@ -332,7 +344,10 @@ impl Smolnetd {
+         info!("eth0 IPv6: {:?}", current);
+     }
+ 
+-    fn poll(&mut self) -> Result<Duration> {
++    /// Moves packets, and sets the timer for what TCP has to do next, such as
++    /// a delayed ACK or a segment to send again. That can come out of any
++    /// event, not only the timer's own.
++    fn poll(&mut self) -> Result<()> {
+         self.sync_ipv6();
+         let timeout = {
+             let mut iter_limit = 10usize;
+@@ -367,7 +382,7 @@ impl Smolnetd {
+         self.update_links();
+         self.notify_sockets()?;
+ 
+-        Ok(::std::cmp::min(
++        self.schedule_time_event(::std::cmp::min(
+             ::std::cmp::max(Smolnetd::MIN_CHECK_TIMEOUT, timeout),
+             Smolnetd::MAX_CHECK_TIMEOUT,
+         ))
+-- 
+2.53.0
+
