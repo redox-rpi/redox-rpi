@@ -5,8 +5,10 @@
 
 /// The channel of the pairing protocol (SMP).
 const CHANNEL: u16 = 6;
+const PAIRING_REQUEST: u8 = 1;
 const PAIRING_RESPONSE: u8 = 2;
 const PAIRING_FAILED: u8 = 5;
+const SECURITY_REQUEST: u8 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -14,7 +16,7 @@ pub enum Side {
     Device,
 }
 
-/// What the device's answer to a pairing request says it can do.
+/// What a side says in a pairing request or its answer that it can do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Offer {
     io: u8,
@@ -33,6 +35,43 @@ impl Offer {
     fn secure(self) -> bool {
         self.auth & 8 != 0
     }
+    fn line(self) -> String {
+        format!("io={}, secure-connections={}, mitm={}, bonding={}, key-size={}", io(self.io), yes(self.secure()), yes(self.mitm()), yes(self.bonding()), self.key_size)
+    }
+}
+
+fn yes(yes: bool) -> &'static str {
+    if yes { "yes" } else { "no" }
+}
+
+/// A packet's pairing command and its content; `None` for other channels.
+fn command(data: &[u8]) -> Option<(u8, &[u8])> {
+    let [_, _, low, high, command, content @ ..] = data else { return None };
+    (u16::from_le_bytes([*low, *high]) == CHANNEL).then_some((*command, content))
+}
+
+/// One step of a pairing for `bt pair -v`. Of a step that has to do with keys
+/// it gives only the name.
+pub fn step(from: Side, data: &[u8]) -> Option<String> {
+    let (command, content) = command(data)?;
+    let what = match (command, content) {
+        (PAIRING_REQUEST | PAIRING_RESPONSE, [io, oob, auth, key_size, ours, theirs, ..]) => {
+            let offer = Offer { io: *io, auth: *auth, key_size: *key_size };
+            let name = if command == PAIRING_REQUEST { "pairing request" } else { "pairing response" };
+            format!("{name}: {}, keypress={}, auth={auth:#04x}, oob={oob}, keys={ours:#04x}/{theirs:#04x}", offer.line(), yes(auth & 0x10 != 0))
+        }
+        (PAIRING_FAILED, [reason, ..]) => format!("pairing failed: reason {reason:#04x} ({})", reason_name(*reason)),
+        (SECURITY_REQUEST, [auth, ..]) => format!("security request: secure-connections={}, mitm={}, bonding={}, auth={auth:#04x}", yes(auth & 8 != 0), yes(auth & 4 != 0), yes(auth & 3 != 0)),
+        (3, _) => "confirm value".into(),
+        (4, _) => "random value".into(),
+        (6..=10, _) => "a key or identity for later".into(),
+        (12, _) => "public key".into(),
+        (13, _) => "check value".into(),
+        (14, _) => "a passkey digit was typed".into(),
+        _ => format!("command {command:#04x}, {} bytes", content.len()),
+    };
+    let from = if from == Side::Us { "we" } else { "device" };
+    Some(format!("{from}: {what}"))
 }
 
 /// The part of a pairing that explains how it ended.
@@ -46,11 +85,8 @@ pub struct Talk {
 impl Talk {
     /// Takes the data of a packet that `from` sent.
     pub fn hear(&mut self, from: Side, data: &[u8]) {
-        let [_, _, low, high, command, content @ ..] = data else { return };
-        if u16::from_le_bytes([*low, *high]) != CHANNEL {
-            return;
-        }
-        match (*command, content, from) {
+        let Some((command, content)) = command(data) else { return };
+        match (command, content, from) {
             (PAIRING_RESPONSE, [io, _, auth, key_size, ..], Side::Device) => {
                 self.offer = Some(Offer { io: *io, auth: *auth, key_size: *key_size })
             }
@@ -66,12 +102,8 @@ impl Talk {
 
     /// One line for the log.
     pub fn line(&self) -> String {
-        let yes = |yes| if yes { "yes" } else { "no" };
         let offer = match self.offer {
-            Some(o) => format!(
-                "the device offers io={}, secure-connections={}, mitm={}, bonding={}, key-size={}",
-                io(o.io), yes(o.secure()), yes(o.mitm()), yes(o.bonding()), o.key_size
-            ),
+            Some(offer) => format!("the device offers {}", offer.line()),
             None => "the device did not say what it offers".into(),
         };
         let end = match self.failed {
@@ -149,6 +181,22 @@ mod tests {
         assert_eq!(refused.why().unwrap(), "the device refused to pair: authentication requirements");
         // Who was first counts.
         assert_eq!(talk(&[(Side::Us, &[5, 4]), (Side::Device, &[5, 8])]).failed, Some((Side::Us, 4)));
+    }
+
+    #[test]
+    fn steps() {
+        let step = |side, content: &[u8]| step(side, &[&[content.len() as u8, 0, 6, 0], content].concat());
+        assert_eq!(
+            step(Side::Device, &[2, 3, 0, 1, 16, 0, 1]).unwrap(),
+            "device: pairing response: io=none, secure-connections=no, mitm=no, bonding=yes, key-size=16, keypress=no, auth=0x01, oob=0, keys=0x00/0x01"
+        );
+        assert_eq!(step(Side::Us, &[5, 3]).unwrap(), "we: pairing failed: reason 0x03 (authentication requirements)");
+        // Nothing of a key, of an address or of a value the passkey is in.
+        for command in [3, 4, 6, 7, 8, 9, 10, 12, 13] {
+            let line = step(Side::Device, &[&[command][..], &[0xab; 16]].concat()).unwrap();
+            assert!(!line.contains("ab") && !line.contains("171"), "{line}");
+        }
+        assert_eq!(super::step(Side::Us, &[2, 0, 4, 0, 5, 3]), None);
     }
 
     #[test]

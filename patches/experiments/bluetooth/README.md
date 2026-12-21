@@ -108,7 +108,7 @@ Both halves share the chip and WL_ON:
   commands ask `btd`; the others talk to the chip themselves, for debugging:
 
   ```
-  bt pair               pair a keyboard, mouse or game controller
+  bt pair [-v]          pair a keyboard, mouse or game controller
   bt list               the paired devices
   bt forget <number>    delete a paired device and its key
   bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
@@ -158,6 +158,11 @@ Paired. It connects by itself from now on.
   the older pairing. `btd` logs one line for each try, without names and
   addresses: what the device offers (`io`, `secure-connections`, `mitm`,
   `bonding`, `key-size`) and who ended it, with the reason.
+- **Each step:** `bt pair -v` shows them on the screen and logs them: what the
+  scan found (address type, appearance, services, signal), the pairing
+  request and response of both sides with their flags, each packet of the
+  pairing by its name, and which side ended it. No names, addresses, keys or
+  passkeys.
 - **When:** only while `bt pair` runs. `btd` never advertises, so no device
   can connect to the Pi or start a pairing.
 

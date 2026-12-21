@@ -87,7 +87,18 @@ run nopasskey none "--kinds nopasskey" nopasskey pair
 check "rule 1: a keyboard without a passkey is refused" "$out" "^error a keyboard has to ask for a passkey"
 run old none "--kinds old" old pair
 check "a device with only the old pairing is refused, and the user is told why" "$out" "^error the device knows only the old pairing"
-check "the log has what it offers and who ended it" "$out" "^pairing: the device offers io=keyboard, secure-connections=no, .*ended by us: .*AuthenticationRequirements"
+check "the log has what it offers and who ended it" "$out" "^pairing: the device offers io=keyboard, secure-connections=no, .*ended by us, reason 0x03"
+run steps right "" steps pair verbose
+check "bt pair -v: the scan, without name and address" "$out" "^step device 1: random address, appearance 0x03c1, services 1812, "
+check "what we ask for" "$out" "^step we: pairing request: io=display, secure-connections=yes, "
+check "what the device answers" "$out" "^step device: pairing response: io=keyboard, secure-connections=yes, "
+check "the end of a good pairing" "$out" "^step encrypted, with a passkey$"
+key="$(sed -n 's/^passkey //p' "$out")"
+if grep -E "^(step|pair:)" "$out" | grep -qiE "$key|Test keyboard|F0:F1|f0f1"; then echo "FAIL: no step has the passkey, the name or the address"; failed=1; else echo "PASS: no step has the passkey, the name or the address"; fi
+run oldsteps none "--kinds old" oldsteps pair verbose
+check "bt pair -v: our refusal and its reason" "$out" "^step we: pairing failed: reason 0x03"
+check "and in the log" "$out" "^pair: we: pairing failed: reason 0x03"
+check "and the device is told" "$it" "^old: pairing failed "
 run refuses none "--kinds refuses" refuses pair
 check "a device that refuses is named as the one that did" "$out" "^error the device refused to pair: "
 check "and in the log too" "$out" "^pairing: .*ended by the device, reason 0x"

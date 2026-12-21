@@ -4,7 +4,8 @@
 //! bt up                 power cycle, reset, load the firmware, reset
 //! bt info               version, firmware build, address, name
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
-//! bt pair               pair a keyboard, mouse or game controller
+//! bt pair [-v]          pair a keyboard, mouse or game controller; with -v
+//!                       it shows each step, without names and addresses
 //! bt list               the paired devices
 //! bt forget <number>    delete a paired device and its key
 //! bt inquiry [seconds]  classic inquiry (default 5 s)
@@ -118,11 +119,13 @@ fn need_btd() -> io::Result<File> {
     btd()?.ok_or_else(|| error("btd is not running".into()))
 }
 
-fn pair() -> io::Result<()> {
+fn pair(verbose: bool) -> io::Result<()> {
     println!("Put the device in pairing mode. Looking for devices ...");
-    ask_btd(need_btd()?, "pair\n", |line| {
+    ask_btd(need_btd()?, if verbose { "pair verbose\n" } else { "pair\n" }, |line| {
         if let Some(device) = line.strip_prefix("device ") {
             println!("  {device}");
+        } else if let Some(step) = line.strip_prefix("step ") {
+            println!("    [{step}]");
         } else if let Some(key) = line.strip_prefix("passkey ") {
             println!("Type {key} on the keyboard, then Enter.");
         } else if line == "choose" {
@@ -458,7 +461,8 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("up") => up(say).map(|_| println!("up")),
         Some("info") => info(),
-        Some("pair") => pair(),
+        Some("pair") if args.len() == 1 => pair(false),
+        Some("pair") if args[1..] == ["-v"] => pair(true),
         Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),
         Some("forget") => match args.get(1).and_then(|number| number.parse::<usize>().ok()) {
             Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),

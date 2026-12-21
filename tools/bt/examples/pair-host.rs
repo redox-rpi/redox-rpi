@@ -1,6 +1,6 @@
 //! The session on the build host against a chip on TCP, for
 //! `pair-check.sh`: `pair-host <host:port> <key file> pair [cancel]`,
-//! `... reconnect` or `... watch`. Pairing chooses device 1; `watch` prints
+//! `... pair verbose`, `... reconnect` or `... watch`. Pairing chooses device 1; `watch` prints
 //! what happens until it is killed, also the keys; `watch slow` takes 30 ms
 //! for each key, as if the computer was busy.
 
@@ -85,7 +85,7 @@ fn main() {
     let port = File::from(OwnedFd::from(stream));
     let host = Host {
         path: PathBuf::from(&args[1]),
-        request: RefCell::new((args[2] == "pair").then_some(Request::Pair)),
+        request: RefCell::new((args[2] == "pair").then_some(Request::Pair { verbose: args.get(3).is_some_and(|arg| arg == "verbose") })),
         what: args[2].clone(),
         cancel: args.get(3).is_some_and(|arg| arg == "cancel"),
         slow: args.get(3).is_some_and(|arg| arg == "slow"),

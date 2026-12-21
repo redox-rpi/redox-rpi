@@ -466,7 +466,14 @@ impl<'a, 'r> Session<'a, 'r> {
                     self.seen.lines().into_iter().for_each(|line| self.owner.say(line));
                     Ok(())
                 }
-                Request::Pair => self.pair().await,
+                Request::Pair { verbose } => {
+                    self.seen.verbose(verbose);
+                    let result = self.pair().await;
+                    if let Err(err) = &result {
+                        self.seen.step(|| format!("not paired: {err}"));
+                    }
+                    result
+                }
                 Request::Choose(_) => Err("nothing to choose".into()),
             }
         };
@@ -480,6 +487,9 @@ impl<'a, 'r> Session<'a, 'r> {
             self.tidy();
             Timer::after(GOODBYE).await;
         }
+        // With what was sent last.
+        self.seen.tell(self.owner);
+        self.seen.verbose(false);
         self.owner.done(result);
     }
 

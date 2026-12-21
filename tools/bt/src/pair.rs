@@ -24,7 +24,7 @@ use crate::keys::KeyMap;
 use crate::rules;
 use crate::scan::Found;
 use crate::session::Owner;
-use crate::smp::{Side, Talk};
+use crate::smp::{self, Side, Talk};
 use crate::store::Device;
 
 const HID_SERVICE: u16 = 0x1812;
@@ -56,6 +56,8 @@ pub struct Candidate {
     pub address: Address,
     hid: bool,
     appearance: u16,
+    /// The services it advertises, for `bt pair -v`.
+    services: Vec<u16>,
     name: String,
     rssi: i8,
 }
@@ -69,6 +71,13 @@ impl Candidate {
     fn kind(&self) -> &'static str {
         rules::kind_name(self.appearance)
     }
+
+    /// What the scan knows, without the name and the address itself.
+    fn details(&self) -> String {
+        let kind = if self.address.kind == AddrKind::PUBLIC { "public" } else { "random" };
+        let services: Vec<_> = self.services.iter().map(|id| format!("{id:04x}")).collect();
+        format!("{kind} address, appearance {:#06x}, services {}, {} dBm", self.appearance, if services.is_empty() { "none".into() } else { services.join(" ") }, self.rssi)
+    }
 }
 
 /// What the scan that runs now has seen.
@@ -81,13 +90,41 @@ pub struct Seen {
     /// How many input devices answered over classic Bluetooth.
     classic: Cell<usize>,
     inquiry_over: Cell<bool>,
+    /// The steps of `bt pair -v` that nobody was told yet; `None` without it.
+    steps: RefCell<Option<Vec<String>>>,
 }
+
+/// More steps than this wait only if something is wrong.
+const MAX_STEPS: usize = 100;
 
 impl Seen {
     pub fn pairing_packet(&self, from: Side, data: &[u8]) {
         let mut talk = self.talk.get();
         talk.hear(from, data);
         self.talk.set(talk);
+        if let Some(line) = smp::step(from, data) {
+            self.step(|| line);
+        }
+    }
+
+    pub fn verbose(&self, on: bool) {
+        *self.steps.borrow_mut() = on.then(Vec::new);
+    }
+
+    /// Notes a step for `bt pair -v`: no name, address, key or passkey.
+    pub fn step(&self, line: impl FnOnce() -> String) {
+        if let Some(steps) = self.steps.borrow_mut().as_mut().filter(|steps| steps.len() < MAX_STEPS) {
+            steps.push(line());
+        }
+    }
+
+    /// Tells the noted steps to the user and to the log.
+    pub fn tell(&self, owner: &dyn Owner) {
+        let steps = self.steps.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default();
+        for step in steps {
+            owner.log(format!("pair: {step}"));
+            owner.say(format!("step {step}"));
+        }
     }
 
     /// The events of classic Bluetooth, which TrouBLE ignores.
@@ -180,7 +217,7 @@ impl EventHandler for Seen {
             let index = match seen.iter().position(|candidate| candidate.address == address) {
                 Some(index) => index,
                 None if seen.len() < MAX_SEEN => {
-                    seen.push(Candidate { address, hid: false, appearance: 0, name: String::new(), rssi: 0 });
+                    seen.push(Candidate { address, hid: false, appearance: 0, services: Vec::new(), name: String::new(), rssi: 0 });
                     seen.len() - 1
                 }
                 None => continue,
@@ -191,7 +228,15 @@ impl EventHandler for Seen {
             // put together from several reports.
             for (kind, content) in fields(report.data) {
                 match (kind, content) {
-                    (0x02 | 0x03, ids) => candidate.hid |= ids.chunks_exact(2).any(|id| id == HID_SERVICE.to_le_bytes()),
+                    (0x02 | 0x03, ids) => {
+                        for id in ids.chunks_exact(2).map(|id| u16::from_le_bytes([id[0], id[1]])) {
+                            candidate.hid |= id == HID_SERVICE;
+                            // An advertiser may send others each time.
+                            if !candidate.services.contains(&id) && candidate.services.len() < 16 {
+                                candidate.services.push(id);
+                            }
+                        }
+                    }
                     (0x19, [low, high]) => candidate.appearance = u16::from_le_bytes([*low, *high]),
                     (0x08 | 0x09, name) => candidate.name = printable(name),
                     _ => {}
@@ -238,6 +283,9 @@ pub async fn connect<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, address: Addr
 pub async fn agree<'r>(stack: &Stack<'r, Chip<'r>, Pool>, wish: ConnectionParamsRequest) {
     let _ = wish.accept(None, stack).await;
 }
+
+/// How often, every 20 ms, to look whether our refusal was sent.
+const REFUSAL_TRIES: usize = 15;
 
 /// The start of an error that [`Talk`] may explain better.
 const FAILED: &str = "pairing failed";
@@ -378,9 +426,16 @@ async fn end(conn: Connection<'_, Pool>) {
 pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &dyn Owner) -> Result<Candidate, String> {
     seen.clear();
     scan(stack, SCAN, || false).await?;
-    let mut found: Vec<Candidate> = seen.found.take().into_iter().filter(Candidate::input).collect();
+    let found = seen.found.take();
+    let all = found.len();
+    let mut found: Vec<Candidate> = found.into_iter().filter(Candidate::input).collect();
+    seen.step(|| format!("scan: {} reports, {all} devices, {} of them input devices", seen.reports.get(), found.len()));
     // The nearest first: that is most likely the one in the user's hand.
     found.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.name.cmp(&b.name)));
+    for (i, candidate) in found.iter().enumerate() {
+        seen.step(|| format!("device {}: {}", i + 1, candidate.details()));
+    }
+    seen.tell(owner);
     if found.is_empty() {
         return Err(if classic_only(stack, seen).await {
             "a device nearby has only classic Bluetooth, which is not supported; it has to have Bluetooth LE".into()
@@ -400,14 +455,27 @@ pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &
 /// Pairs the chosen device and checks what it may be. Returns it with its
 /// key, for the caller to store, the connection, and what sends keys.
 pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, chosen: &Candidate, owner: &dyn Owner) -> Result<(Device, Connection<'a, Pool>, Vec<Source>), String> {
+    seen.step(|| format!("connecting to the device with {}", chosen.details()));
+    seen.tell(owner);
     let conn = connect(stack, chosen.address).await?;
+    seen.step(|| "connected".into());
     let device = async {
         conn.set_bondable(true).map_err(|err| format!("cannot pair: {err:?}"))?;
         seen.talk.set(Talk::default());
-        let secured = secure(stack, &conn, &|line| owner.say(line)).await;
+        let secured = secure(stack, &conn, &|line| {
+            seen.tell(owner);
+            owner.say(line);
+        })
+        .await;
+        // TrouBLE says that it gave up before it tells the device. Dropping the
+        // connection now would drop that packet too.
+        for _ in 0..REFUSAL_TRIES {
+            if secured.is_ok() || seen.talk.get().ended() || !conn.is_connected() {
+                break;
+            }
+            Timer::after(Duration::from_millis(20)).await;
+        }
         let talk = seen.talk.get();
-        // TrouBLE says that it gave up before it tells the device, so our own
-        // reason is not among the packets yet.
         let ours = match &secured {
             Err(err) if !talk.ended() && err.starts_with(FAILED) => format!("; ended by us: {err}"),
             Err(err) if !talk.ended() => format!("; {err}"),
@@ -417,7 +485,10 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, cho
         let (level, bond) = secured.map_err(|err| if err.starts_with(FAILED) { talk.why().unwrap_or(err) } else { err })?;
         let bond = bond.ok_or("the device does not keep the pairing")?;
         let passkey = level == SecurityLevel::EncryptedAuthenticated;
+        seen.step(|| format!("encrypted, {} a passkey", if passkey { "with" } else { "without" }));
+        seen.tell(owner);
         let (maps, sources) = ask(stack, &conn).await?;
+        seen.step(|| format!("report maps of {} bytes, {} input reports, {:?}", maps.len(), sources.len(), rules::kinds(&maps)));
         rules::allowed(passkey, chosen.appearance, &maps)?;
         let mut address = [0; 6];
         address.copy_from_slice(bond.identity.addr.addr.raw());
