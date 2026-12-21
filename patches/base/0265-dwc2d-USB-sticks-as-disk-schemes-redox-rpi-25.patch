@@ -32,11 +32,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  Cargo.lock                              |   1 +
  drivers/storage/driver-block/src/lib.rs |  19 +
  drivers/usb/dwc2d/Cargo.toml            |   1 +
+ drivers/usb/dwc2d/src/dwc2.rs           |  14 +-
  drivers/usb/dwc2d/src/enumerate.rs      |  16 +
  drivers/usb/dwc2d/src/main.rs           | 127 +++++-
- drivers/usb/dwc2d/src/storage.rs        | 487 ++++++++++++++++++++++++
+ drivers/usb/dwc2d/src/storage.rs        | 495 ++++++++++++++++++++++++
  drivers/usb/dwc2d/src/wakeups.rs        |   8 +-
- 7 files changed, 650 insertions(+), 9 deletions(-)
+ 8 files changed, 665 insertions(+), 16 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/storage.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -107,6 +108,40 @@ index de3a4ea5..0e10948c 100644
  driver-network = { path = "../../net/driver-network" }
  inputd = { path = "../../inputd" }
  
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index b0ce8e7a..6919922c 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -586,11 +586,14 @@ impl Dwc2 {
+         })
+     }
+ 
+-    /// Bytes moved by the last transfer on a channel and the data PID for
+-    /// the next one.
++    /// Bytes moved by the last transfer on a channel, which completed, and
++    /// the data PID for the next one. The controller counts HCTSIZ's size
++    /// down to what is missing for IN only; a complete OUT transfer has sent
++    /// everything (QEMU counts for both).
+     fn moved(&self, ch: usize, len: usize) -> (usize, u32) {
+         let hctsiz_value = self.read(hctsiz(ch));
+-        let remaining = (hctsiz_value & 0x7FFFF) as usize;
++        let dir_in = self.read(hcchar(ch)) & HCCHAR_EPDIR_IN != 0;
++        let remaining = if dir_in { (hctsiz_value & 0x7FFFF) as usize } else { 0 };
+         (len.saturating_sub(remaining), (hctsiz_value >> HCTSIZ_PID_SHIFT) & 0x3)
+     }
+ 
+@@ -738,10 +741,7 @@ impl Dwc2 {
+         {
+             return Some(Err(Error::Transfer(status)));
+         }
+-        let hctsiz_value = self.read(hctsiz(ch));
+-        let remaining = (hctsiz_value & 0x7FFFF) as usize;
+-        let next_pid = (hctsiz_value >> HCTSIZ_PID_SHIFT) & 0x3;
+-        Some(Ok((len.saturating_sub(remaining), next_pid)))
++        Some(Ok(self.moved(ch, len)))
+     }
+ 
+     /// Run one transfer on a channel and wait for it. Returns the bytes
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
 index ff71c215..a85fab5b 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
@@ -371,10 +406,10 @@ index d2b4ec61..2e367a31 100644
                  // asked now and then.
 diff --git a/drivers/usb/dwc2d/src/storage.rs b/drivers/usb/dwc2d/src/storage.rs
 new file mode 100644
-index 00000000..93290182
+index 00000000..3da1fcb7
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/storage.rs
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,495 @@
 +//! USB mass storage (USB sticks, card readers): bulk-only transport with
 +//! SCSI commands, served as a disk scheme through driver-block.
 +//!
@@ -731,7 +766,11 @@ index 00000000..93290182
 +            return Err(Error::Transfer(0));
 +        }
 +        match csw[12] {
-+            0 => Ok(Status::Passed(moved)),
++            0 => {
++                // What the stick did not take of a write.
++                let residue = u32::from_le_bytes(csw[8..12].try_into().unwrap()) as usize;
++                Ok(Status::Passed(if dir_in { moved } else { moved.saturating_sub(residue) }))
++            }
 +            1 => Ok(Status::Failed),
 +            _ => {
 +                self.reset_recovery()?;
@@ -784,7 +823,11 @@ index 00000000..93290182
 +            }
 +            match self.command(cdb, dir_in, len) {
 +                Ok(Status::Passed(moved)) if moved == len => return Ok(()),
-+                Ok(_) => {
++                Ok(status) => {
++                    let short = match status {
++                        Status::Passed(moved) => format!(" ({moved} of {len} bytes)"),
++                        Status::Failed => String::new(),
++                    };
 +                    let sense = self.request_sense().unwrap_or_default();
 +                    if tries < TRIES && matches!(sense.0, SENSE_UNIT_ATTENTION | SENSE_ABORTED) {
 +                        continue;
@@ -793,7 +836,7 @@ index 00000000..93290182
 +                    if cdb[0] == SYNCHRONIZE_CACHE_10 && sense.0 == SENSE_ILLEGAL_REQUEST {
 +                        return Ok(());
 +                    }
-+                    println!("dwc2d: mass storage: {what} failed, sense {sense:02x?}");
++                    println!("dwc2d: mass storage: {what} failed{short}, sense {sense:02x?}");
 +                    return Err(SysError::new(if sense.0 == SENSE_DATA_PROTECT { EROFS } else { EIO }));
 +                }
 +                // A failed transfer, or a stick that was just unplugged: then
