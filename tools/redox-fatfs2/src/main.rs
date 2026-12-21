@@ -1002,6 +1002,7 @@ impl FatScheme {
 }
 
 fn run(disk: &str, name: &str) -> io::Result<()> {
+    let start = std::time::Instant::now();
     let disk_file = Disk::open(disk)?;
     let block = disk_file.size;
     let mut scheme = FatScheme::new(disk_file, name)?;
@@ -1012,7 +1013,7 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
     let mut state = SchemeState::new();
     register_sync_scheme(&socket, name, &mut scheme).map_err(io::Error::from)?;
     let _ = SCHEME_NAME.set(name.to_string());
-    eprintln!("fatfsd: serving /scheme/{name}");
+    eprintln!("fatfsd: serving /scheme/{name} after {} ms", start.elapsed().as_millis());
 
     // SAFETY: an all-zero sigaction is valid, and the handler only stores to
     // an atomic. Without SA_RESTART, so that waiting for a request returns

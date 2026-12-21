@@ -26,9 +26,11 @@ usbmountd eject usb0      # before pulling it out
   of each partition (`0p0`, `0p1`, …, or of the whole disk without a
   partition table) and starts `fatfsd <partition> usbN` for FAT12, FAT16 and
   FAT32, with the lowest free N. exFAT (most sticks over 32 GB) is reported
-  in the log and left alone.
+  in the log and left alone, and so is the EFI partition that macOS puts on
+  a stick with GPT.
 - **`usbmountd eject usb0`**, as root: fatfsd marks the volume clean, has the
-  stick write out its cache and ends. The command says `the stick can be
+  stick write out its cache and ends; the stick's other partitions are
+  unmounted with it. The command says `the stick can be
   removed` only when that worked. The stick is mounted again after it is
   unplugged and plugged in again. `usbmountd list` shows the mounted sticks.
 - Pulled out without `eject`: `/scheme/usb0` goes away and the name is free
