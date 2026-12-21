@@ -1,15 +1,72 @@
-//! Pairing on the build host against a chip on TCP, for `pair-check.sh`:
-//! `pair-host <host:port> <key file> pair [cancel]`, `... reconnect`.
-//! Chooses device 1.
+//! The session on the build host against a chip on TCP, for
+//! `pair-check.sh`: `pair-host <host:port> <key file> pair [cancel]`,
+//! `... reconnect` or `... watch`. Pairing chooses device 1; `watch` prints
+//! what happens until it is killed, `list` on its input is a request.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
+use std::io;
 use std::net::TcpStream;
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::PathBuf;
+use std::process::exit;
 use std::time::{Duration, Instant};
 
-use bt::{pair, store};
+use bt::host::Bell;
+use bt::request::Request;
+use bt::session::{self, Owner};
+use bt::store::{self, Device};
+
+struct Host {
+    path: PathBuf,
+    request: RefCell<Option<Request>>,
+    /// What to do: `pair`, `reconnect` or `watch`.
+    what: String,
+    cancel: bool,
+    cancel_at: Cell<Option<Instant>>,
+}
+
+impl Owner for Host {
+    fn request(&self) -> Option<Request> {
+        self.request.take()
+    }
+    fn say(&self, line: String) {
+        println!("{line}");
+        if self.cancel && line.starts_with("passkey") {
+            self.cancel_at.set(Some(Instant::now() + Duration::from_secs(1)));
+        }
+    }
+    fn choice(&self) -> Option<usize> {
+        Some(1)
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel_at.get().is_some_and(|at| Instant::now() > at)
+    }
+    fn done(&self, result: Result<(), String>) {
+        match result {
+            _ if self.cancelled() => println!("cancelled"),
+            Ok(()) => println!("paired"),
+            Err(err) => println!("error {err}"),
+        }
+        exit(0);
+    }
+    fn load(&self) -> io::Result<Vec<Device>> {
+        store::load(&self.path)
+    }
+    fn save(&self, devices: &[Device]) -> io::Result<()> {
+        store::save(&self.path, devices)
+    }
+    fn log(&self, line: String) {
+        println!("{line}");
+        if self.what == "reconnect" {
+            println!("{}", if line.ends_with(" connected") { "encrypted".to_string() } else { format!("error {line}") });
+            exit(0);
+        }
+    }
+    fn connected(&self, count: usize) {
+        println!("connected {count}");
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,28 +74,16 @@ fn main() {
     stream.set_nodelay(true).unwrap();
     stream.set_nonblocking(true).unwrap();
     let port = File::from(OwnedFd::from(stream));
-    let path = Path::new(&args[1]);
-    let cancel_at = Cell::new(None::<Instant>);
-    let result = if args[2] == "pair" {
-        let say = |line: String| {
-            println!("{line}");
-            if args.len() > 3 && line.starts_with("passkey") {
-                cancel_at.set(Some(Instant::now() + Duration::from_secs(1)));
-            }
-        };
-        let talk = pair::Talk { say: &say, choice: &|| Some(1), cancelled: &|| cancel_at.get().is_some_and(|at| Instant::now() > at) };
-        pair::pair(port, &talk).and_then(|device| {
-            let Some(device) = device else { return Ok("cancelled") };
-            let mut devices = store::load(path)?;
-            store::add(&mut devices, device);
-            store::save(path, &devices).map(|()| "paired")
-        })
-    } else {
-        let device = store::load(path).unwrap().remove(0);
-        pair::reconnect(port, &device, &|| false).map(|()| "encrypted")
+    let host = Host {
+        path: PathBuf::from(&args[1]),
+        request: RefCell::new((args[2] == "pair").then_some(Request::Pair)),
+        what: args[2].clone(),
+        cancel: args.len() > 3,
+        cancel_at: Cell::new(None),
     };
-    match result {
-        Ok(text) => println!("{text}"),
+    let bell = Bell::new().unwrap();
+    match session::run(port, &bell, host.load().unwrap(), &host) {
+        Ok(()) => println!("nothing to do"),
         Err(err) => println!("error {err}"),
     }
 }

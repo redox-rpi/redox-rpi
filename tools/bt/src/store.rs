@@ -109,12 +109,23 @@ pub fn save(path: &Path, devices: &[Device]) -> io::Result<()> {
 pub const MAX_DEVICES: usize = 8;
 
 /// A line per device, without its address and keys.
-pub fn lines(devices: &[Device]) -> Vec<String> {
+pub fn lines(devices: &[Device], connected: impl Fn(&Device) -> bool) -> Vec<String> {
     let line = |(i, d): (usize, &Device)| {
         let how = if d.passkey { "passkey" } else { "no passkey" };
-        format!("{} {} {} ({how})", i + 1, kind_name(d.appearance), d.name)
+        let now = if connected(d) { ", connected" } else { "" };
+        format!("{} {} {} ({how}{now})", i + 1, kind_name(d.appearance), d.name)
     };
     devices.iter().enumerate().map(line).collect()
+}
+
+/// The list without the device with this number.
+pub fn without(devices: &[Device], number: usize) -> Result<Vec<Device>, String> {
+    if !(1..=devices.len()).contains(&number) {
+        return Err("there is no paired device with this number".into());
+    }
+    let mut devices = devices.to_vec();
+    devices.remove(number - 1);
+    Ok(devices)
 }
 
 /// Adds a device, in place of an older entry with the same address.
@@ -169,6 +180,14 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load(&path).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_list() {
+        let devices = [device(1, "a"), device(2, "b")];
+        assert_eq!(lines(&devices, |d| d.name == "b"), ["1 keyboard a (passkey)", "2 keyboard b (no passkey, connected)"]);
+        assert!(without(&devices, 0).is_err() && without(&devices, 3).is_err());
+        assert!(without(&devices, 1).unwrap() == devices[1..]);
     }
 
     #[test]
