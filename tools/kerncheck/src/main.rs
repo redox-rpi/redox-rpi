@@ -12,6 +12,11 @@
 //!   panicked in `get_fx_regs`/`set_fx_regs` ("TODO: make … always work").
 //!   Expected: the read gives the whole register set, all zero (a new
 //!   thread starts with cleared FP/SIMD registers), and the write succeeds.
+//! - `sighandler-edge` (#1053): a child moves its thread signal control to
+//!   the last `size_of::<Sigcontrol>()` bytes of a page, which the
+//!   `sighandler` write accepts, then sleeps 1 ms (nanosleep reads the
+//!   control page in the kernel). The kernel's `sigcontrol_raw` assert
+//!   (`off + size < PAGE_SIZE`) panicked. Expected: the child exits 0.
 //!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
@@ -146,14 +151,77 @@ fn regs_float_new(mode: &str) -> i32 {
     0
 }
 
+fn sighandler_edge(mode: &str) -> i32 {
+    const PAGE: usize = 4096;
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        say(mode, "setup: fork failed");
+        return 2;
+    }
+    if pid == 0 {
+        // Child: exit codes 10+ are setup failures.
+        let code = (|| -> i32 {
+            let thr = unsafe { redox_cur_thrfd_v0() };
+            let Ok(sh) = dup(thr, b"sighandler") else { return 10 };
+            let mut data = syscall::SetSighandlerData::default();
+            if syscall::read(sh, &mut data).is_err() {
+                return 11;
+            }
+            let page = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    PAGE,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if page == libc::MAP_FAILED {
+                return 12;
+            }
+            // The kernel needs allocated pages: touch it.
+            unsafe { std::ptr::write_bytes(page as *mut u8, 0, PAGE) };
+            data.proc_control_addr = page as usize;
+            data.thread_control_addr =
+                page as usize + PAGE - std::mem::size_of::<syscall::Sigcontrol>();
+            if syscall::write(sh, &data).is_err() {
+                return 13;
+            }
+            // Signals go through procmgr in user space; nanosleep is a
+            // kernel path that reads the control page (syscall/time.rs).
+            let ts = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+            unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+            0
+        })();
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    if unsafe { libc::waitpid(pid, &mut status, 0) } != pid {
+        say(mode, "waitpid failed");
+        return 2;
+    }
+    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+        say(mode, "the child set the edge offset, slept and exited 0, as expected");
+        0
+    } else if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) >= 10 {
+        say(mode, &format!("setup in the child failed (exit {})", libc::WEXITSTATUS(status)));
+        2
+    } else {
+        say(mode, &format!("unexpected child status {status:#x}"));
+        1
+    }
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
         "sendfd-empty" => sendfd_empty(&mode),
         "sendfd-huge" => sendfd_huge(&mode),
         "regs-float-new" => regs_float_new(&mode),
+        "sighandler-edge" => sighandler_edge(&mode),
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge");
             64
         }
     };
