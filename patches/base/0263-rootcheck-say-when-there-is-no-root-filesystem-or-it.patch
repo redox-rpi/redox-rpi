@@ -1,4 +1,4 @@
-From 76fc62e45036406acf992218fb4b1a3572cfcba2 Mon Sep 17 00:00:00 2001
+From f4ffa034e7b5689cd70b8268a8b9d15a78a00344 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 20 Dec 2026 17:12:09 +0000
 Subject: [PATCH] rootcheck: say when there is no root filesystem or it is from
@@ -13,22 +13,38 @@ initfs now, and rootcheck prints one line when they differ.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ Cargo.lock                            |  4 ++
  Cargo.toml                            |  1 +
  Makefile                              | 10 ++++
  drivers/storage/rootcheck/Cargo.toml  |  8 +++
  drivers/storage/rootcheck/src/main.rs | 71 +++++++++++++++++++++++++++
  init.initfs.d/55_rootcheck.service    |  8 +++
  init.initfs.d/90_initfs.target        |  2 +-
- 6 files changed, 99 insertions(+), 1 deletion(-)
+ 7 files changed, 103 insertions(+), 1 deletion(-)
  create mode 100644 drivers/storage/rootcheck/Cargo.toml
  create mode 100644 drivers/storage/rootcheck/src/main.rs
  create mode 100644 init.initfs.d/55_rootcheck.service
 
+diff --git a/Cargo.lock b/Cargo.lock
+index 786fcef..8cdc600 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2360,6 +2360,10 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "rootcheck"
++version = "0.1.0"
++
+ [[package]]
+ name = "rpi-firmwared"
+ version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 79e59b3..212ba58 100644
+index 6f870fb..eabd2d0 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -73,6 +73,7 @@ members = [
+@@ -74,6 +74,7 @@ members = [
      "drivers/storage/lived",          # TODO: not really a driver...
      "drivers/storage/nbdd",
      "drivers/storage/nvmed",
