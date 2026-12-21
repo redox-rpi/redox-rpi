@@ -68,9 +68,23 @@ next standard image.
 | The package tool | `pkg-hold`, `pkg-repo`, `pkg-persist` |
 | Settings of one image | `desktop-via-pkg` (login text of the release card), `assistant-netboot` (image size), `rof-test-autologin` (firmware test card) |
 
-`rpi-fb` also brings programs (`ddc`), and most of its 19 base patches are
-candidates for the default patches; until then a display needs it in the
-image.
+## Open point: a display driver in the standard image
+
+The stable image has no display driver, the release card has `rpi-fb`. So
+every graphics test needs an image of its own. On a network boot the driver
+cannot come as a package: the text console and Orbital open the display at
+boot.
+
+Proposal ([#1344](https://github.com/redox-rpi/redox-rpi/issues/1344)):
+
+1. `rpi-fb` joins `config/stable-image.conf`. It brings `rpi-fbd` and
+   `vc4d`, chosen at boot with `DISPLAY_DRIVER`. Desktop programs and the
+   video player can then be tested as packages.
+2. Later its base and kernel patches become default patches.
+3. A change to a display driver itself still needs its own image.
+
+To check first: a nightly run with and without a monitor, and the memory it
+takes on the Zero 2 W and the 3B+.
 
 ## Candidates for removal
 
