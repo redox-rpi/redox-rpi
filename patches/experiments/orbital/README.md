@@ -42,6 +42,12 @@ whole core on polling the keyboard.
   (#943): the menu's last entry, which ends the launcher and with it the
   session, takes its name from `LAUNCHER_EXIT_LABEL` (unset: "Logout").
   Experiment `desktop` sets it to "Exit".
+  [`0005`](recipes/gui/orbutils/0005-launcher-network-sign-next-to-the-clock.patch)
+  (#1336): a network sign next to the clock, a socket for the cable or
+  arcs for Wi-Fi. White: connected; yellow dot: a link but no address yet;
+  red line: no network. With the pointer on it the bar shows the address.
+  It reads `/scheme/netcfg/ifaces` every 3 seconds; "connected" means the
+  local network, not that the internet can be reached.
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):
