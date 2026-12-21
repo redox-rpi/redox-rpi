@@ -1,0 +1,41 @@
+#!/usr/bin/ion
+# H.264 decode measurements (#1261). Prints lines that start with BENCH;
+# `ps` blocks stand between PS-BEGIN and PS-END (ACTTIME is CPU time, one
+# line per thread). The clock is pinned to its maximum: with `ondemand` a
+# single busy core may not raise it.
+let dir = /usr/share/ffmpeg-bench
+let fw = /scheme/rpi-firmware
+echo performance > $fw/governor
+sleep 2
+cp $dir/480p.mp4 $dir/720p.mp4 $dir/1080p.mp4 /tmp/
+for clip in [480p 720p 1080p]
+    # Decode as fast as possible, frames dropped; twice.
+    for round in [1 2]
+        for threads in [1 2 3 4]
+            ffmpeg-bench -hide_banner -nostdin -nostats -benchmark -threads $threads -i /tmp/$clip.mp4 -f null - ^> /tmp/bench.log
+            echo "BENCH speed $clip threads=$threads round=$round $(grep -a rtime /tmp/bench.log) $(grep arm $fw/clocks) temp $(cat $fw/temperature) $(cat $fw/throttled)"
+        end
+    end
+    # The decoded pictures must equal the build host's.
+    ffmpeg-bench -v error -nostdin -threads 4 -i /tmp/$clip.mp4 -f md5 - > /tmp/bench.md5
+    echo "BENCH md5 $clip got $(cat /tmp/bench.md5) want $(cat $dir/$clip.md5)"
+    # Conversion to RGB on the CPU, one thread. accurate_rnd rules the NEON
+    # code out, so equal times would mean that C code runs in both.
+    for filter in ["scale=flags=bilinear,format=bgra" "scale=flags=bilinear+accurate_rnd,format=bgra" "scale=1920:1080:flags=fast_bilinear,format=bgra"]
+        ffmpeg-bench -hide_banner -nostdin -nostats -benchmark -threads 1 -filter_threads 1 -i /tmp/$clip.mp4 -vf $filter -f null - ^> /tmp/bench.log
+        echo "BENCH convert $clip $filter $(grep -a rtime /tmp/bench.log) $(grep arm $fw/clocks)"
+    end
+    # At playback speed: CPU time and memory 15 s after the start.
+    ffmpeg-bench -hide_banner -nostdin -nostats -re -threads 4 -i /tmp/$clip.mp4 -f null - ^> /tmp/bench-re.log &
+    sleep 15
+    echo "PS-BEGIN $clip"
+    ps
+    echo "PS-END $clip"
+    # Not `wait`: ion returned from it before the job was done.
+    while ps | grep -q '/ffmpeg-bench$'
+        sleep 1
+    end
+    echo "BENCH realtime $clip $(grep -a speed= /tmp/bench-re.log)"
+end
+echo ondemand > $fw/governor
+echo "BENCH done"
