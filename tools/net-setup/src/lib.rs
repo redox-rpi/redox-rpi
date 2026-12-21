@@ -1,5 +1,5 @@
 //! Editing the network setup file `/etc/net/config.toml`
-//! (docs/network-config.md in redox-rpi) for `net-setup` and `wifi-set`.
+//! (docs/network-config.md in redox-rpi) for `net-setup`.
 //!
 //! The file is edited as text, line by line, so comments, blank lines and
 //! the order of sections and keys stay as the user left them. It is written
@@ -319,7 +319,7 @@ mod tests {
     use super::*;
 
     const IMAGE: &str = "# How the network starts.\n\n[interface.eth0]\nipv4 = \"dhcp\"\n\n\
-                         [interface.wlan0]\n# Wi-Fi: see wifi-set.\nipv4 = \"dhcp\"\nwifi = \"off\"\nssid = \"\"\npsk = \"\"\n";
+                         [interface.wlan0]\n# Wi-Fi: see net-setup.\nipv4 = \"dhcp\"\nwifi = \"off\"\nssid = \"\"\npsk = \"\"\n";
 
     #[test]
     fn fills_the_template() {
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(
             edit(IMAGE, "wlan0", &keys, &[]),
             "# How the network starts.\n\n[interface.eth0]\nipv4 = \"dhcp\"\n\n\
-             [interface.wlan0]\n# Wi-Fi: see wifi-set.\nipv4 = \"dhcp\"\nwifi = \"on\"\nssid = \"Lab \\\"net\\\"\"\npsk = \"12345678\"\n"
+             [interface.wlan0]\n# Wi-Fi: see net-setup.\nipv4 = \"dhcp\"\nwifi = \"on\"\nssid = \"Lab \\\"net\\\"\"\npsk = \"12345678\"\n"
         );
     }
 

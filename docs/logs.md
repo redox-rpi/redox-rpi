@@ -70,6 +70,11 @@ names no server; internal builds take it from the build host (below).
   the server or the network is away the oldest are dropped and counted,
   and a line `logsink: N lines dropped …` follows when sending works
   again.
+- netstack's own lines about packets it dropped (`Dropped packet on eth0
+  …`, `No route found …`) are not sent, only written to `boot.log`.
+  Sent to a server that does not answer, each would be dropped and
+  logged again (#1268). netstack writes such a line at most once a
+  minute, with the number of drops since the last one (base `0253`).
 - APP-NAME is the service name before the first `: ` of a line; the
   severity is err for lines with "error", "fail" or "panic", warning for
   "warn", info otherwise. Facility user.

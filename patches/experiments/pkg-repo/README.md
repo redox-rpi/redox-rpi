@@ -44,6 +44,12 @@ scripts/build-image.sh --experiment timesync --experiment pkg-hold --experiment 
 scripts/publish-pkg-repo.sh
 ```
 
+The experiment also takes `zlib` as a binary package. Built from source it
+has only the static library, and packages from our repository would install
+but not start ([#1319](https://github.com/redox-rpi/redox-rpi/issues/1319)).
+`scripts/check-pkg-libs.py --image <image> <repository>` checks that every
+shared library our packages need is on such an image or comes with them.
+
 Publish again after each build that should reach the Pis; the index keeps
 packages published earlier. `pkg update` compares checksums, not versions
 or dates: a Pi with a newer build than the repository gets the
