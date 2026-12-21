@@ -45,14 +45,37 @@ use syscall::data::{Stat, TimeSpec};
 /// The disk device with byte access on top of whole-block reads and writes.
 /// The block size is the device's `st_blksize` (512 on SD cards and most USB
 /// sticks, 4096 on some).
+///
+/// For each new cluster of a file the crate reads and writes single entries
+/// in both copies of the FAT, and a USB stick needs about as long for one
+/// block as for many. So writes collect in `dirty` and go out as runs of
+/// blocks with `flush`, which fatfsd calls before it answers a request.
+/// fatfsd is the only one who writes, so `clean` stays valid.
 struct Disk {
     file: File,
     pos: u64,
-    block: Vec<u8>,
-    /// The block number `block` holds. fatfsd is the only writer, so it
-    /// stays valid; the FAT is read entry by entry.
-    cached: Option<u64>,
+    size: usize,
+    /// Blocks not on the disk yet, by number.
+    dirty: BTreeMap<u64, Dirty>,
+    /// Blocks read for a part of them (FAT, directories), at most [`CLEAN`].
+    clean: BTreeMap<u64, Vec<u8>>,
+    /// Writes to the disk.
+    #[cfg(test)]
+    writes: Rc<std::cell::Cell<usize>>,
 }
+
+struct Dirty {
+    data: Vec<u8>,
+    /// Written in parts, so probably needed again.
+    part: bool,
+}
+
+const CLEAN: usize = 64;
+/// `dirty` goes to the disk when it holds this many bytes.
+const DIRTY_BYTES: usize = 1 << 20;
+/// Longest single write: the driver of a USB stick does nothing else
+/// meanwhile.
+const RUN_BYTES: usize = 64 << 10;
 
 /// Exit status when the disk went away, for usbmountd.
 const GONE: i32 = 2;
@@ -96,18 +119,59 @@ impl Disk {
             n @ 512..=65536 if n.is_power_of_two() => n as usize,
             _ => 512,
         };
-        Ok(Disk { file, pos: 0, block: vec![0; size], cached: None })
+        Ok(Disk {
+            file,
+            pos: 0,
+            size,
+            dirty: BTreeMap::new(),
+            clean: BTreeMap::new(),
+            #[cfg(test)]
+            writes: Rc::default(),
+        })
     }
 
-    fn read_block(&mut self, n: u64) -> io::Result<()> {
-        if self.cached == Some(n) {
-            return Ok(());
+    /// Block `n` as it is now.
+    fn block(&mut self, n: u64) -> io::Result<&[u8]> {
+        if self.dirty.contains_key(&n) {
+            return Ok(&self.dirty[&n].data);
         }
-        self.cached = None;
-        let size = self.block.len() as u64;
-        self.file.seek(SeekFrom::Start(n * size))?;
-        self.file.read_exact(&mut self.block)?;
-        self.cached = Some(n);
+        if !self.clean.contains_key(&n) {
+            let mut data = vec![0; self.size];
+            let start = SeekFrom::Start(n * self.size as u64);
+            Disk::check(self.file.seek(start).and_then(|_| self.file.read_exact(&mut data)))?;
+            if self.clean.len() >= CLEAN {
+                self.clean.clear();
+            }
+            self.clean.insert(n, data);
+        }
+        Ok(&self.clean[&n])
+    }
+
+    /// Writes the dirty blocks, neighbours together. After an error they are
+    /// dropped: the request that wrote them fails.
+    fn write_back(&mut self) -> io::Result<()> {
+        let mut dirty = std::mem::take(&mut self.dirty).into_iter().peekable();
+        while let Some((first, block)) = dirty.next() {
+            let mut run = Vec::new();
+            let mut next = Some((first, block));
+            let mut n = first;
+            while let Some((_, block)) = next {
+                run.extend_from_slice(&block.data);
+                if block.part && self.clean.len() < CLEAN {
+                    self.clean.insert(n, block.data);
+                }
+                n += 1;
+                next = dirty.next_if(|(m, _)| *m == n && run.len() < RUN_BYTES);
+            }
+            let start = SeekFrom::Start(first * self.size as u64);
+            let res = self.file.seek(start).and_then(|_| self.file.write_all(&run));
+            #[cfg(test)]
+            self.writes.set(self.writes.get() + 1);
+            if res.is_err() {
+                self.clean.clear();
+            }
+            Disk::check(res)?;
+        }
         Ok(())
     }
 
@@ -124,24 +188,26 @@ impl Disk {
 
 impl Read for Disk {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let size = self.block.len();
+        let size = self.size;
         let mut done = 0;
         while done < buf.len() {
             let pos = self.pos + done as u64;
+            let n = pos / size as u64;
             let skip = (pos % size as u64) as usize;
-            // Whole blocks go in one read: a USB stick needs about as long
-            // for one block as for many.
+            // Whole blocks go in one read.
             let whole = (buf.len() - done) / size * size;
             if skip == 0 && whole > 0 {
+                if self.dirty.range(n..n + (whole / size) as u64).next().is_some() {
+                    self.write_back()?;
+                }
                 let part = &mut buf[done..done + whole];
                 Disk::check(self.file.seek(SeekFrom::Start(pos)).and_then(|_| self.file.read_exact(part)))?;
                 done += whole;
                 continue;
             }
-            let n = (size - skip).min(buf.len() - done);
-            Disk::check(self.read_block(pos / size as u64))?;
-            buf[done..done + n].copy_from_slice(&self.block[skip..skip + n]);
-            done += n;
+            let len = (size - skip).min(buf.len() - done);
+            buf[done..done + len].copy_from_slice(&self.block(n)?[skip..skip + len]);
+            done += len;
         }
         self.pos += done as u64;
         Ok(done)
@@ -150,42 +216,52 @@ impl Read for Disk {
 
 impl Write for Disk {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let size = self.block.len();
+        let size = self.size;
         let mut done = 0;
         while done < buf.len() {
             let pos = self.pos + done as u64;
+            let n = pos / size as u64;
             let skip = (pos % size as u64) as usize;
-            let whole = (buf.len() - done) / size * size;
-            if skip == 0 && whole > 0 {
-                self.cached = None;
-                let part = &buf[done..done + whole];
-                Disk::check(self.file.seek(SeekFrom::Start(pos)).and_then(|_| self.file.write_all(part)))?;
-                done += whole;
-                continue;
+            let len = (size - skip).min(buf.len() - done);
+            let part = &buf[done..done + len];
+            if len == size {
+                self.dirty.insert(n, Dirty { data: part.to_vec(), part: false });
+            } else {
+                self.block(n)?;
+                let mut block = match self.dirty.remove(&n) {
+                    Some(block) => block.data,
+                    None => self.clean[&n].clone(),
+                };
+                block[skip..skip + len].copy_from_slice(part);
+                self.dirty.insert(n, Dirty { data: block, part: true });
             }
-            let n = (size - skip).min(buf.len() - done);
-            Disk::check(self.read_block(pos / size as u64))?;
-            self.block[skip..skip + n].copy_from_slice(&buf[done..done + n]);
-            let start = pos - skip as u64;
-            self.cached = None;
-            let res = self.file.seek(SeekFrom::Start(start)).and_then(|_| self.file.write_all(&self.block));
-            Disk::check(res)?;
-            self.cached = Some(start / size as u64);
-            done += n;
+            // The block in `dirty` is the valid one now.
+            self.clean.remove(&n);
+            done += len;
+            if self.dirty.len() * size >= DIRTY_BYTES {
+                self.write_back()?;
+            }
         }
         self.pos += done as u64;
         Ok(done)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.write_back()
     }
 }
 
 impl Disk {
-    /// Has the device write out its cache.
+    /// Writes what is left and has the device write out its cache.
     fn sync(&mut self) -> io::Result<()> {
+        self.write_back()?;
         Disk::check(self.file.sync_all())
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = self.write_back();
     }
 }
 
@@ -501,7 +577,7 @@ impl FatScheme {
                 }
             }
         }
-        Ok(())
+        self.flush()
     }
 
     /// Creates a directory. The crate gives `.` and `..` long names too, and
@@ -532,6 +608,12 @@ impl FatScheme {
             }
         }
         disk.seek(SeekFrom::Start(start)).and_then(|_| disk.write_all(&new)).map_err(io_err)
+    }
+
+    /// Writes what the crate changed to the disk; its files do this
+    /// themselves in their own flush.
+    fn flush(&mut self) -> Result<()> {
+        self.disk.0.borrow_mut().flush().map_err(io_err)
     }
 
     /// The first cluster in the directory entry at `pos`, as its four bytes
@@ -606,6 +688,7 @@ impl SchemeSync for FatScheme {
                 let root = self.fs.root_dir();
                 if flags & O_DIRECTORY != 0 {
                     self.make_dir(&path)?;
+                    self.flush()?;
                     Handle::Dir(path)
                 } else {
                     root.create_file(&path).map_err(io_err)?.flush().map_err(io_err)?;
@@ -627,7 +710,8 @@ impl SchemeSync for FatScheme {
             return Err(Error::new(if is_dir { EISDIR } else { ENOTDIR }));
         }
         self.close_files(&path);
-        self.fs.root_dir().remove(&path).map_err(io_err)
+        self.fs.root_dir().remove(&path).map_err(io_err)?;
+        self.flush()
     }
 
     fn read(
@@ -787,7 +871,7 @@ impl SchemeSync for FatScheme {
 
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
         self.path(id)?;
-        // Writes go to the disk at once; what is left is its own cache.
+        // Finished requests are on the disk; what is left is its own cache.
         self.disk.0.borrow_mut().sync().map_err(io_err)
     }
 
@@ -857,7 +941,7 @@ impl FatScheme {
 
 fn run(disk: &str, name: &str) -> io::Result<()> {
     let disk_file = Disk::open(disk)?;
-    let block = disk_file.block.len();
+    let block = disk_file.size;
     let mut scheme = FatScheme::new(disk_file, name)?;
     let fs = scheme.fs;
     eprintln!("fatfsd: {} {:?}, label {:?}, {} byte blocks", disk, fs.fat_type(), fs.volume_label(), block);
@@ -895,12 +979,19 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
                 RequestKind::OnClose { id } => {
                     scheme.on_close(id);
                     state.on_close(id);
+                    if let Err(err) = scheme.flush() {
+                        eprintln!("fatfsd: writing at close: {err}");
+                    }
                     continue;
                 }
                 _ => continue,
             },
         };
         let response: Response = req.handle_sync(&mut scheme, &mut state);
+        // Left only when the request failed half way.
+        if let Err(err) = scheme.flush() {
+            eprintln!("fatfsd: writing after a failed request: {err}");
+        }
         if !socket.write_response(response, SignalBehavior::Restart)? {
             return Ok(());
         }
@@ -1053,6 +1144,54 @@ mod tests {
         if std::env::var_os("FATFSD_KEEP").is_none() {
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    /// A file written in pieces: the same bytes come back, before and after
+    /// the disk is opened again, and the FAT costs few writes.
+    fn writes_on(size: u64, kind: fatfs::FatType) {
+        let path = std::env::temp_dir().join(format!("fatfsd-wr-{}-{kind:?}", process::id()));
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let open = || Disk::open(path.to_str().unwrap()).unwrap();
+        let options = fatfs::FormatVolumeOptions::new().fat_type(kind).bytes_per_cluster(512);
+        fatfs::format_volume(open(), options).unwrap();
+        let data: Vec<u8> = (0..1_000_000u32).map(|n| (n.wrapping_mul(n) >> 7) as u8).collect();
+        let check = |s: &FatScheme, name: &str| {
+            let mut back = Vec::new();
+            s.fs.root_dir().open_file(name).unwrap().read_to_end(&mut back).unwrap();
+            assert!(back == data, "{name}");
+        };
+
+        let s = FatScheme::new(open(), "t").unwrap();
+        let writes = s.disk.0.borrow().writes.clone();
+        for (name, piece) in [("big pieces", 65536), ("odd pieces", 7001)] {
+            let mut file = s.fs.root_dir().create_file(name).unwrap();
+            writes.set(0);
+            for part in data.chunks(piece) {
+                file.write_all(part).unwrap();
+                file.flush().unwrap();
+            }
+            let requests = data.len().div_ceil(piece);
+            // The data, both FATs (two blocks at most each) and the entry,
+            // plus one per request for a cluster that is not a neighbour.
+            assert!(writes.get() <= 8 * requests, "{name}: {} writes, {requests} requests", writes.get());
+            check(&s, name);
+        }
+        s.disk.0.borrow_mut().flush().unwrap();
+        let s = FatScheme::new(open(), "t").unwrap();
+        check(&s, "big pieces");
+        check(&s, "odd pieces");
+        s.unmount().unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn writes_fat16() {
+        writes_on(16 << 20, fatfs::FatType::Fat16);
+    }
+
+    #[test]
+    fn writes_fat32() {
+        writes_on(64 << 20, fatfs::FatType::Fat32);
     }
 
     #[test]
