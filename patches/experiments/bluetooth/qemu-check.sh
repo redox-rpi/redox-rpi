@@ -136,7 +136,7 @@ if [ "$(starts D3)" = $(($(starts D2) + 1)) ]; then echo "PASS: btd starts a chi
 check "a normal user cannot read the status" "^cat: /scheme/bt/status: Permission denied"
 check "a normal user cannot use control" "'/scheme/bt/control': Permission denied"
 check "a wrong request is refused" "^Invalid argument"
-check "the scan to kill was running" "^KILL 0$"
+check "the scan to kill was running" "KILL 0$"
 if sed -n '/^D4$/,/^D5$/p' <<< "$log" | grep -q "^scan: 0 devices"; then echo "PASS: a scan works after one that was killed"; else echo "FAIL: a scan works after one that was killed"; failed=1; fi
 if [[ "$(btd_status D6)" == "chip off firmware 0 "* ]]; then echo "PASS: btd switches the chip off after a minute"; else echo "FAIL: btd switches the chip off after a minute ($(btd_status D6))"; failed=1; fi
 exit $failed

@@ -80,6 +80,8 @@ jobs:
               (cd "tools/$crate" && cargo test --quiet)
               echo "::endgroup::"
           done
+          # btd itself builds only for Redox.
+          (cd tools/bt && cargo test --quiet --lib)
 
   report:
     if: github.event_name != 'schedule'

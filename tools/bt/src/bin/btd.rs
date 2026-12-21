@@ -6,8 +6,15 @@
 //! | `status` | chip state, firmware build, connected devices, chip starts |
 //! | `control` | one session at a time: write a request, read the answer lines; closing it cancels the request |
 //!
-//! Requests: `scan <seconds>`. The answer is the lines `bt scan` prints, then
-//! `done`, or `error <text>`.
+//! | Request | Answer lines |
+//! |---|---|
+//! | `scan <seconds>` | what `bt scan` prints |
+//! | `pair` | `device <number> <kind> <name>` per device, `choose`; after `choose <number>`: `passkey <six digits>` if it asks for one |
+//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device |
+//! | `forget <number>` | none |
+//!
+//! Then `done`, or `error <text>`. A device is paired only while a `pair`
+//! session is open: btd never advertises and holds no connection otherwise.
 //!
 //! The chip is off until a request needs it and goes off again after
 //! [`KEEP_ON`], because the ARM clock stays at its maximum while it is on.
@@ -15,7 +22,7 @@
 //! work then. When the chip does not answer or has lost its firmware
 //! (switching Wi-Fi off or on resets it), btd starts it again.
 //!
-//! It logs no names and no addresses.
+//! It logs no names, addresses, keys or passkeys.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -28,8 +35,10 @@ use std::time::Duration;
 
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
+use bt::pair::{self, Talk};
 use bt::request::{parse_request, Request};
 use bt::scan::le_scan;
+use bt::store;
 use redox_scheme::scheme::{register_sync_scheme, SchemeState, SchemeSync};
 use redox_scheme::{CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket};
 use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
@@ -53,6 +62,9 @@ struct Shared {
     session: Option<usize>,
     listening: bool,
     answer: VecDeque<u8>,
+    /// A pairing waits for `choose`, and what came.
+    choosing: bool,
+    choice: Option<usize>,
 }
 
 impl Shared {
@@ -102,8 +114,16 @@ impl Chip {
 
     /// Queues the answer for the session, unless it was closed meanwhile.
     fn reply(&self, lines: Vec<String>) {
+        self.say(lines, true);
+    }
+
+    /// Queues lines of the answer; after the last ones btd takes the next
+    /// request.
+    fn say(&self, lines: Vec<String>, last: bool) {
         let mut shared = self.shared.lock().unwrap();
-        shared.busy = false;
+        if last {
+            (shared.busy, shared.choosing) = (false, false);
+        }
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -153,7 +173,58 @@ impl Chip {
     }
 
     fn work(&mut self, request: &Request) -> io::Result<Vec<String>> {
-        let Request::Scan(seconds) = *request;
+        match *request {
+            Request::Scan(seconds) => self.scan(seconds),
+            Request::Pair => self.pair(),
+            Request::List => Ok(store::lines(&store::load(&store::default_path())?)),
+            Request::Forget(number) => {
+                let path = store::default_path();
+                let mut devices = store::load(&path)?;
+                if !(1..=devices.len()).contains(&number) {
+                    return Err(error("there is no paired device with this number".into()));
+                }
+                devices.remove(number - 1);
+                store::save(&path, &devices)?;
+                Ok(Vec::new())
+            }
+            Request::Choose(_) => Err(error("nothing to choose".into())),
+        }
+    }
+
+    fn pair(&mut self) -> io::Result<Vec<String>> {
+        let path = store::default_path();
+        // Before the user does anything: can the key be stored at all?
+        if store::load(&path)?.len() >= store::MAX_DEVICES {
+            return Err(error(format!("{} devices are paired already; forget one first", store::MAX_DEVICES)));
+        }
+        let port = self.ready()?.into_port();
+        let talk = Talk {
+            say: &|line| {
+                if line == "choose" {
+                    self.shared.lock().unwrap().choosing = true;
+                }
+                self.say(vec![line], false);
+            },
+            choice: &|| self.shared.lock().unwrap().choice.take(),
+            cancelled: &|| self.cancel.load(Ordering::Relaxed),
+        };
+        let result = pair::pair(port, &talk);
+        // Ends a connection or a scan that a pairing left behind.
+        if let Ok(mut hci) = Hci::open(|_| {}) {
+            hci.command(RESET, &[]).ok();
+        }
+        let Some(device) = result? else {
+            println!("btd: pairing cancelled");
+            return Ok(Vec::new());
+        };
+        let mut devices = store::load(&path)?;
+        store::add(&mut devices, device);
+        store::save(&path, &devices)?;
+        println!("btd: device {} paired", devices.len());
+        Ok(Vec::new())
+    }
+
+    fn scan(&mut self, seconds: u64) -> io::Result<Vec<String>> {
         // Twice at most: if the chip is reset during the scan, it starts over.
         for _ in 0..2 {
             let mut hci = self.ready()?;
@@ -233,6 +304,7 @@ impl SchemeSync for BtScheme {
                 shared.session = Some(id);
                 shared.listening = false;
                 shared.answer.clear();
+                (shared.choosing, shared.choice) = (false, None);
                 self.cancel.store(false, Ordering::Relaxed);
                 id
             }
@@ -271,6 +343,13 @@ impl SchemeSync for BtScheme {
         }
         let request = std::str::from_utf8(buf).ok().and_then(parse_request).ok_or(Error::new(EINVAL))?;
         let mut shared = self.shared.lock().unwrap();
+        if let Request::Choose(number) = request {
+            if !shared.choosing {
+                return Err(Error::new(EINVAL));
+            }
+            (shared.choosing, shared.choice) = (false, Some(number));
+            return Ok(buf.len());
+        }
         if shared.busy {
             return Err(Error::new(EBUSY));
         }
@@ -353,6 +432,8 @@ fn serve() -> io::Result<()> {
         session: None,
         listening: false,
         answer: VecDeque::new(),
+        choosing: false,
+        choice: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (requests, queue) = mpsc::channel();

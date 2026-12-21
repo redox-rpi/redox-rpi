@@ -8,5 +8,8 @@
 
 pub mod chip;
 pub mod hci;
+pub mod pair;
 pub mod request;
+pub mod rules;
 pub mod scan;
+pub mod store;

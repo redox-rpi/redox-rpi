@@ -14,8 +14,33 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+# TrouBLE, the Bluetooth LE host, and what it needs: pairing (pair.rs).
+critical-section = { version = "1", features = ["std"] }
+embassy-futures = "0.1"
+embassy-sync = "0.9"
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+embedded-io = { version = "0.7", features = ["std"] }
+embedded-io-async = "0.7"
+embassy-crypto-rand = { git = "https://github.com/embassy-rs/embassy.git", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-crypto-rustcrypto = { git = "https://github.com/embassy-rs/embassy.git", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a", features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac", "embassy-crypto-p256-ecdh"] }
+bt-hci = "0.11"
+bt-hci-serial = "0.1"
 
-# Only btd needs these; `cargo test --lib` on the build host goes without.
+# The main branch after 0.8.0: it has the fix for panics on short ATT packets
+# (TrouBLE pull request 698). Without its feature "log" it prints nothing.
+[dependencies.trouble-host]
+git = "https://github.com/embassy-rs/trouble.git"
+rev = "a146dcfcf4bc89d8e61f1720cebb9ff77ec016f3"
+features = ["scan", "security"]
+
+# Only btd needs these; the build host goes without.
 [target.'cfg(target_os = "redox")'.dependencies]
 redox-scheme = "0.12.0"
 redox_syscall = { version = "0.9.5", features = ["std"] }
+
+# The versions TrouBLE's own examples use.
+[patch.crates-io]
+embassy-sync = { git = "https://github.com/embassy-rs/embassy.git", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+bt-hci = { git = "https://github.com/embassy-rs/bt-hci.git", rev = "6ee17d4d2daed9231a66062ac7107a8a6c508c64" }
+bt-hci-transport = { git = "https://github.com/embassy-rs/bt-hci.git", rev = "6ee17d4d2daed9231a66062ac7107a8a6c508c64" }
+bt-hci-serial = { git = "https://github.com/embassy-rs/bt-hci.git", rev = "6ee17d4d2daed9231a66062ac7107a8a6c508c64" }
