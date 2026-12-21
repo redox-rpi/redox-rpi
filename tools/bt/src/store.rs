@@ -24,7 +24,8 @@ pub struct Device {
     pub address: [u8; 6],
     pub ltk: [u8; 16],
     pub irk: Option<[u8; 16]>,
-    /// Paired with a passkey; without one it may not type.
+    /// Paired with a passkey. Without one it never types; only pairing it
+    /// again with a passkey changes that.
     pub passkey: bool,
     pub appearance: u16,
     pub name: String,
@@ -126,7 +127,7 @@ pub const MAX_DEVICES: usize = 8;
 /// A line per device, without its address and keys.
 pub fn lines(devices: &[Device], connected: impl Fn(&Device) -> bool) -> Vec<String> {
     let line = |(i, d): (usize, &Device)| {
-        let how = if d.passkey { "passkey" } else { "no passkey" };
+        let how = if d.passkey { "passkey" } else { "no passkey, cannot type" };
         let older = if d.older.is_some() { ", older pairing" } else { "" };
         let now = if connected(d) { ", connected" } else { "" };
         format!("{} {} {} ({how}{older}{now})", i + 1, kind_name(d.appearance), d.name)
@@ -214,9 +215,9 @@ mod tests {
 
     #[test]
     fn the_list() {
-        assert_eq!(lines(&[device(3, "c")], |_| true), ["1 keyboard c (no passkey, older pairing, connected)"]);
+        assert_eq!(lines(&[device(3, "c")], |_| true), ["1 keyboard c (no passkey, cannot type, older pairing, connected)"]);
         let devices = [device(1, "a"), device(2, "b")];
-        assert_eq!(lines(&devices, |d| d.name == "b"), ["1 keyboard a (passkey)", "2 keyboard b (no passkey, connected)"]);
+        assert_eq!(lines(&devices, |d| d.name == "b"), ["1 keyboard a (passkey)", "2 keyboard b (no passkey, cannot type, connected)"]);
         assert!(without(&devices, 0).is_err() && without(&devices, 3).is_err());
         assert!(without(&devices, 1).unwrap() == devices[1..]);
     }

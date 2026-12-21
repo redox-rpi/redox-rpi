@@ -449,6 +449,16 @@ mod tests {
     }
 
     #[test]
+    fn volume_keys_are_not_passed_on() {
+        // One number of 16 bits on the page of volume, play and so on.
+        let map = KeyMap::parse(&[0x05, 0x0c, 0x09, 1, 0xa1, 1, 0x15, 0, 0x26, 0xff, 3, 0x19, 0, 0x2a, 0xff, 3, 0x75, 16, 0x95, 1, 0x81, 0, 0xc0]).unwrap();
+        assert!(!map.has_input(0));
+        for passkey in [false, true] {
+            assert_eq!(Keyboard::new(passkey).report(&map, 0, 0, &[0xe9, 0], Instant::now()), []);
+        }
+    }
+
+    #[test]
     fn strange_maps() {
         // Cut off at any place: no panic.
         for end in 0..COMMON.len() {

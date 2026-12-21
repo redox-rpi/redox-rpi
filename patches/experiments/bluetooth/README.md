@@ -94,7 +94,7 @@ Both halves share the chip and WL_ON:
   |---|---|
   | `scan <seconds>` (1 to 60) | the devices and the counts |
   | `pair` | `device <number> <kind> <name>` per device, then `choose`; after `choose <number>`: `passkey <six digits>` if the device asks for one |
-  | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
+  | `list` | `<number> <kind> <name> (passkey)` or `(no passkey, cannot type)` per paired device, with `, connected` in the brackets if it is |
   | `forget <number>` | none |
 
   A read of `control` without an answer gives `EAGAIN`; a read event comes
@@ -173,11 +173,15 @@ Paired. It connects by itself from now on.
 Anyone nearby can answer a pairing without a passkey, or pass it on. So
 (`rules.rs`):
 
-1. A keyboard is paired only with a passkey. One that does not ask for it is
-   refused and nothing is stored.
+1. A device that is only a keyboard is paired only with a passkey. Without
+   one it is refused and nothing is stored.
 2. A device paired without a passkey may be a game controller or a mouse,
-   never a keyboard, also when its report map has a keyboard in it. The key
-   store keeps how it was paired.
+   never a keyboard, whatever it says it is. If it has a keyboard too, such as
+   a remote control with a mouse, `bt pair` says that it cannot type, and
+   `btd` drops all its keys, also after it came back or changed its report
+   map. The key store keeps this; only pairing again with a passkey lifts it.
+
+Volume and other media keys are not passed on from any device yet.
 
 **Keys** (`store.rs`) are in `/scheme/data/bluetooth/devices` if the image has
 a data partition, else in `/etc/bluetooth/devices`. The folder has mode

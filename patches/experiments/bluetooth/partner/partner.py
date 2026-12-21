@@ -8,7 +8,7 @@ The chip listens on TCP, as H4 (the UART framing).
 
   partner.py [--port 12500] [--kinds keyboard,...] [--passkey FILE]
              [--keys FOLDER] [--private] [--running] [--ask MS] [--wish MS]
-             [--do FILE]
+             [--do FILE] [--changed]
 
 --kinds, one device each, named "Test <kind>":
   keyboard   asks for a passkey
@@ -17,6 +17,8 @@ The chip listens on TCP, as H4 (the UART framing).
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
   old        a keyboard that knows only the pairing of Bluetooth 4.0 and 4.1
+  remote     a remote control that says it is a keyboard: keys, volume keys and
+             a mouse, no passkey
   oldmouse   a mouse of that kind, no passkey
   oldnokey   a keyboard of that kind that claims it cannot
   refuses    a keyboard that refuses to pair
@@ -29,13 +31,14 @@ that changes at every start. --running: the chip has its firmware already.
 --ask: a device that is paired asks for the encryption itself, this long after
 it was connected, or at the very moment the other side starts it, if that is
 earlier. --wish: each device asks for other connection timing this long after it
-was connected. --do: commands, one per line, are read from FILE once it exists,
+was connected. --changed: `remote`
+says now that it is only a keyboard. --do: commands, one per line, are read from FILE once it exists,
 and FILE is deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
 connections, as when Wi-Fi is switched), `type keyboard Hello\n` (the device
 of this kind types, `\n` is Enter), `hold keyboard x 2` (a key is down for 2 s),
 `down keyboard X` (and is not let go), `move oldmouse 5 -2 1 1` (X, Y, wheel,
-buttons), `wait 1`. Prints one line per event, no keys.
+buttons), `volume remote` (the volume key), `wait 1`. Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -67,6 +70,7 @@ MOUSE_MAP = bytes.fromhex(
     "05010902a1018503 0901a100 05091901290515002501750195058102 750395018101"
     "05010930093116 01f826ff07 750c95028106 09381581257f750895018106 c0c0".replace(" ", "")
 )
+VOLUME_MAP = bytes.fromhex("050c0901a1018504150026ff0319002aff03751095018100c0")
 GAMEPAD_MAP = bytes.fromhex(
     "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
 )
@@ -182,6 +186,7 @@ async def start_device(link, index, kind, args):
         "oldmouse": (0x03C2, [3], MOUSE_MAP),
         "oldnokey": (0x03C1, [1], KEYBOARD_MAP),
         "refuses": (0x03C1, [1], KEYBOARD_MAP),
+        "remote": (0x03C1, [1], KEYBOARD_MAP) if args.changed else (0x03C1, [1, 3, 4], KEYBOARD_MAP + MOUSE_MAP + VOLUME_MAP),
         "gamepad": (0x03C4, [2], GAMEPAD_MAP),
         "both": (0x03C4, [2, 1], GAMEPAD_MAP + KEYBOARD_MAP),
     }[kind]
@@ -195,6 +200,7 @@ async def start_device(link, index, kind, args):
         )
         for number in report_ids
     }
+    device.reports = reports
     device.kind, device.key_reports = kind, reports.get(1) or reports.get(3)
     device.add_services([Service(uuid(HID), [
         Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
@@ -294,12 +300,16 @@ async def use_keys(device, word, text):
         say(f"{device.kind}: nobody wants the keys")
 
     async def send(report):
-        await device.notify_subscribers(device.key_reports, report, force=True)
+        number = {"move": 3, "volume": 4}.get(word, 1)
+        await device.notify_subscribers(device.reports[number], report, force=True)
 
     if word == "move":
         x, y, wheel, buttons = map(int, text.split())
         both = (x & 0xFFF) | (y & 0xFFF) << 12
         await send(bytes([buttons]) + both.to_bytes(3, "little") + bytes([wheel & 0xFF]))
+    elif word == "volume":
+        await send(b"\xe9\x00")
+        await send(bytes(2))
     elif word == "type":
         for char in text.replace("\\n", "\n"):
             for report in key_report(char), bytes(8):
@@ -327,7 +337,7 @@ async def obey(path, chip, devices):
         if word == "wait":
             await asyncio.sleep(float(rest))
             continue
-        if word in ("type", "hold", "down", "move"):
+        if word in ("type", "hold", "down", "move", "volume"):
             kind, _, text = rest.partition(" ")
             await use_keys(next(device for device in devices if device.kind == kind), word, text)
             continue
@@ -355,6 +365,7 @@ async def main():
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--running", action="store_true")
     parser.add_argument("--ask", type=int)
+    parser.add_argument("--changed", action="store_true")
     parser.add_argument("--wish", type=int)
     parser.add_argument("--do")
     args = parser.parse_args()

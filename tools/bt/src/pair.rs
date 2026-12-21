@@ -290,6 +290,9 @@ const REFUSAL_TRIES: usize = 15;
 /// What the user is told about the pairing of Bluetooth 4.0 and 4.1.
 const OLDER: &str = "This device knows only the older Bluetooth pairing: somebody who records the radio during this pairing can read what it sends later.";
 
+/// What the user is told about a keyboard in a device without a passkey.
+const NO_KEYS: &str = "This device gave no passkey: it can be a mouse or game controller, but not type.";
+
 /// The start of an error that [`Talk`] may explain better.
 const FAILED: &str = "pairing failed";
 
@@ -508,7 +511,10 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, cho
         seen.tell(owner);
         let (maps, sources) = ask(stack, &conn).await?;
         seen.step(|| format!("report maps of {} bytes, {} input reports, {:?}", maps.len(), sources.len(), rules::kinds(&maps)));
-        rules::allowed(passkey, chosen.appearance, &maps)?;
+        rules::allowed(passkey, &maps)?;
+        if !passkey && rules::kinds(&maps).keyboard {
+            owner.say(format!("note {NO_KEYS}"));
+        }
         let mut address = [0; 6];
         address.copy_from_slice(bond.identity.addr.addr.raw());
         let device = Device {

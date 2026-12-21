@@ -191,6 +191,30 @@ move oldmouse 0 0 0 0" "--kinds oldmouse --keys $work/devicemouse"
 same "a mouse without a passkey moves, turns its wheel and clicks" "$(sed -n 's/^mouse //p' "$out" | tr '\n' ' ')" "Moved { x: 5, y: -2 } Wheel(1) Buttons([true, false, false]) Buttons([false, false, false]) "
 count "the log says once that it is used" "$out" "^device 1 is used as a mouse$" 1
 count "and it types nothing" "$out" "^key " 0
+run remote none "--kinds remote --keys $work/deviceremote" remote pair
+check "a remote that says it is a keyboard pairs without a passkey, for its mouse" "$out" "^paired$"
+if [ "$(grep -E "^(note|paired)" "$out" | cut -c1-32 | tr '\n' '|')" = "note This device gave no passkey|paired|" ]; then echo "PASS: the user is told that it cannot type, before it is paired"; else echo "FAIL: the user is told that it cannot type, before it is paired"; failed=1; fi
+if [ "$(sed -n 2p "$work/remote" | cut -d' ' -f5)" = 0 ]; then echo "PASS: and that is stored"; else echo "FAIL: and that is stored"; failed=1; fi
+uses="type remote ls
+volume remote
+move remote 5 -2 0 0"
+KEYS=remote WATCH=9 watch remote_used "$uses
+sleep 2
+$uses" "--kinds remote --keys $work/deviceremote"
+count "its mouse works, also after it came back" "$out" "^mouse Moved" 2
+count "its keys and volume keys do not, also after it came back" "$out" "^key" 0
+KEYS=remote WATCH=4 watch remote_restart "$uses" "--kinds remote --keys $work/deviceremote"
+count "nor after a restart of both" "$out" "^key" 0
+KEYS=remote WATCH=4 watch remote_changed "type remote ls" "--changed --kinds remote --keys $work/deviceremote"
+count "nor when it says now that it is only a keyboard" "$out" "^key" 0
+count "which it did type on" "$out" "^device 1 sends keys, but it was paired without a passkey: ignored$" 1
+run remote_changed_pair none "--changed --kinds remote" remotechanged pair
+check "one that is only a keyboard is refused without a passkey" "$out" "^error a keyboard has to ask for a passkey"
+# The same address, now with a passkey.
+run remote_again right "--keys $work/deviceremote2" remote pair
+if stored remote 1 && [ "$(sed -n 2p "$work/remote" | cut -d' ' -f5)" = 1 ]; then echo "PASS: pairing it again with a passkey lifts that"; else echo "FAIL: pairing it again with a passkey lifts that"; failed=1; fi
+KEYS=remote WATCH=4 watch remote_types "type keyboard aB" "--keys $work/deviceremote2"
+count "and then it types" "$out" "^key (04|05|e1) (down|up)$" 6
 WATCH=4 watch typing "type keyboard aB" ""
 same "keys and shift arrive in their order" "$(keys)" "04 down 04 up e1 down 05 down e1 up 05 up "
 text="The quick brown fox jumps over the lazy dog. 0123456789"

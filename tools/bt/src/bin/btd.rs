@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `scan <seconds>` | what `bt scan` prints |
 //! | `pair` | `device <number> <kind> <name>` per device, `choose`; after `choose <number>`: `passkey <six digits>` if it asks for one |
-//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
+//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey, cannot type)` per paired device, with `, connected` in the brackets if it is |
 //! | `forget <number>` | none |
 //!
 //! Then `done`, or `error <text>`. A device is paired only while a `pair`
