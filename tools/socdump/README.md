@@ -34,7 +34,9 @@ SD card image (`config/raspi3bp-sdcard.toml`).
   lists (format, size, position, scaled or not, raw words); the three
   pixel valves (on/off, timing, pixel clock, refresh rate); the HDMI core
   and HD blocks (timing, sync polarity, scheduler, hotplug, PHY, video
-  control, frame count). HDMI is read only when the `hsm` clock and PLLH
+  control, frame count). `regs` also has the CEC control registers and the
+  packets that tell the monitor the picture and sound format (AVI, audio,
+  vendor). HDMI is read only when the `hsm` clock and PLLH
   run: reading a block without its clock can hang the bus. Registers whose
   read changes something (the audio FIFO `MAI_DATA`, the CEC data
   registers) are left out.
