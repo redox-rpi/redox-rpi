@@ -42,7 +42,7 @@ use bt::chip;
 use bt::hci::{error, Hci, RESET};
 use bt::host::Bell;
 use bt::inputd::Input;
-use bt::keys::Change;
+use bt::keys::{Change, Pointer};
 use bt::request::{parse_request, Request};
 use bt::scan::le_scan;
 use bt::session::{self, Owner};
@@ -345,7 +345,10 @@ impl Owner for Chip {
         self.shared.lock().unwrap().connected = count;
     }
     fn key(&self, change: Change) {
-        self.input.send(change);
+        self.input.key(change);
+    }
+    fn pointer(&self, change: Pointer) {
+        self.input.pointer(change);
     }
 }
 

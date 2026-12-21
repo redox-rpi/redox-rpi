@@ -25,7 +25,7 @@ use trouble_host::prelude::*;
 
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
-use crate::keys::{Change, Keyboard};
+use crate::keys::{Change, Keyboard, Mouse, Pointer};
 use crate::pair::{self, Client, Seen, Source};
 use crate::request::Request;
 use crate::store::{self, Device};
@@ -50,6 +50,8 @@ pub trait Owner {
     fn connected(&self, count: usize);
     /// A key of a keyboard went down or up. Never log it.
     fn key(&self, change: Change);
+    /// A mouse was used.
+    fn pointer(&self, change: Pointer);
 }
 
 /// How often the chip is asked whether it still runs its firmware: switching
@@ -77,6 +79,15 @@ fn id(device: &Device) -> Id {
     (device.kind, device.address)
 }
 
+/// Allows only LE Secure Connections again, also when a pairing is cancelled.
+struct Strict<'a, 'r>(&'a Stack<'r, Chip<'r>, Pool>);
+
+impl Drop for Strict<'_, '_> {
+    fn drop(&mut self) {
+        self.0.set_secure_connections_only(true);
+    }
+}
+
 fn id_of(identity: &Identity) -> Id {
     let mut address = [0; 6];
     address.copy_from_slice(identity.addr.addr.raw());
@@ -100,12 +111,14 @@ struct Link<'a> {
 /// no key stays down.
 struct Keys<'a> {
     keyboard: Keyboard,
+    mouse: Mouse,
     owner: &'a dyn Owner,
 }
 
 impl Drop for Keys<'_> {
     fn drop(&mut self) {
         self.keyboard.release().into_iter().for_each(|change| self.owner.key(change));
+        self.mouse.release().into_iter().for_each(|change| self.owner.pointer(change));
     }
 }
 
@@ -133,7 +146,7 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
     let unknown = Cell::new(None);
     let chip = host::chip(port.try_clone()?, &unknown, &seen)?;
     let mut resources: HostResources<Pool, { store::MAX_DEVICES }, { store::MAX_DEVICES * 3 }> = HostResources::new();
-    let stack = trouble_host::new(chip, &mut resources).set_io_capabilities(IoCapabilities::DisplayOnly).build();
+    let stack = trouble_host::new(chip, &mut resources).set_io_capabilities(IoCapabilities::DisplayOnly).set_secure_connections_only(true).build();
     let session = Session {
         stack: &stack,
         seen: &seen,
@@ -220,7 +233,7 @@ impl<'a, 'r> Session<'a, 'r> {
 
     async fn read(&self, device: Id, conn: Connection<'a, Pool>) {
         let passkey = self.devices.borrow().iter().any(|d| id(d) == device && d.passkey);
-        let keys = Keys { keyboard: Keyboard::new(passkey), owner: self.owner };
+        let keys = Keys { keyboard: Keyboard::new(passkey), mouse: Mouse::default(), owner: self.owner };
         let Ok(client) = Client::new(self.stack, &conn).await else { return };
         // The first one ends with the connection.
         if let Either::Second(Err(err)) = select(client.task(), self.keys(device, &client, keys)).await {
@@ -229,6 +242,7 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn keys(&self, device: Id, client: &Client<'_, '_>, mut keys: Keys<'_>) -> Result<(), String> {
+        let mut mouse_used = false;
         let mut reports = client.listen_all().map_err(|err| format!("{err:?}"))?;
         loop {
             let known = self.sources.borrow().get(&device).cloned();
@@ -261,6 +275,11 @@ impl<'a, 'r> Session<'a, 'r> {
                     let Some(source) = sources.iter().find(|source| source.handle == report.handle()) else { continue };
                     let changes = keys.keyboard.report(&source.map, source.handle.into(), source.number, report.as_ref(), now);
                     changes.into_iter().for_each(|change| self.owner.key(change));
+                    let changes = keys.mouse.report(&source.map, source.handle.into(), source.number, report.as_ref());
+                    if !changes.is_empty() && !std::mem::replace(&mut mouse_used, true) {
+                        self.log(device, "is used as a mouse");
+                    }
+                    changes.into_iter().for_each(|change| self.owner.pointer(change));
                     if keys.keyboard.ignored() {
                         self.log(device, "sends keys, but it was paired without a passkey: ignored");
                     }
@@ -506,6 +525,9 @@ impl<'a, 'r> Session<'a, 'r> {
         if let Some(identity) = old {
             let _ = self.stack.remove_bond_information(identity);
         }
+        // The older pairing only here, never when a paired device comes back.
+        self.stack.set_secure_connections_only(false);
+        let _strict = Strict(self.stack);
         let (device, conn, sources) = pair::pair(self.stack, self.seen, &chosen, self.owner).await?;
         let mut devices = self.owner.load().map_err(|err| err.to_string())?;
         store::add(&mut devices, device.clone());

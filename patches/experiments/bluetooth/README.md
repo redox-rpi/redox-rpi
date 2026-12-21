@@ -145,17 +145,21 @@ Paired. It connects by itself from now on.
 ```
 
 - **The host is [TrouBLE](https://github.com/embassy-rs/trouble)**, a
-  Bluetooth LE stack in Rust (`tools/bt/src/pair.rs`). Only LE Secure
-  Connections is built in; a device that knows only the older method is
-  refused.
+  Bluetooth LE stack in Rust (`tools/bt/src/pair.rs`). LE Secure
+  Connections is used whenever the device offers it.
 - **The list** has the devices that offer the HID service or say they are an
   input device, the one with the strongest signal first.
-- **Which devices:** Bluetooth LE with Secure Connections (Bluetooth 4.2 and
-  later). If the scan finds nothing, `bt pair` also looks for input devices
+- **The older pairing** (Bluetooth 4.0 and 4.1) is allowed for devices that
+  offer nothing else, with the same rules below. `bt pair` says so before the
+  passkey: somebody who records the radio during this pairing can calculate
+  the key, also with a passkey, and read what the device sends later. At any
+  other time nobody nearby can. `bt list` shows `older pairing`. A key of
+  fewer than 16 bytes is refused, and a paired device that comes back can
+  never start this pairing.
+- **Which devices:** Bluetooth LE. If the scan finds nothing, `bt pair` also looks for input devices
   that have only classic Bluetooth, for about 5 s, and says so if there is
   one. They cannot be paired.
-- **If it fails:** `bt pair` says whether the device refused or knows only
-  the older pairing. `btd` logs one line for each try, without names and
+- **If it fails:** `bt pair` says whether the device refused. `btd` logs one line for each try, without names and
   addresses: what the device offers (`io`, `secure-connections`, `mitm`,
   `bonding`, `key-size`) and who ended it, with the reason.
 - **Each step:** `bt pair -v` shows them on the screen and logs them: what the
@@ -178,6 +182,9 @@ Anyone nearby can answer a pairing without a passkey, or pass it on. So
 **Keys** (`store.rs`) are in `/scheme/data/bluetooth/devices` if the image has
 a data partition, else in `/etc/bluetooth/devices`. The folder has mode
 `0700` and the file `0600`; `btd` refuses a file that other users can read.
+Version 2 of the file also has what the older pairing needs (EDIV and Rand).
+`btd` reads version 1 too and writes version 2 at the next change; an older
+`btd` refuses version 2 and says so.
 A change writes a new file, syncs it and renames it. The card is not
 encrypted: whoever has the card can read the keys.
 

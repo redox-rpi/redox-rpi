@@ -1,31 +1,30 @@
-//! The keys on their way to Redox: `inputd` gets them as from a USB
-//! keyboard, so layout, consoles and programs work alike.
+//! The keys and mouse movement on their way to Redox: `inputd` gets them as
+//! from USB devices, so layout, consoles and programs work alike.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::sync::mpsc::{channel, Sender};
 use std::thread;
 
-use orbclient::KeyEvent;
+use orbclient::{ButtonEvent, Event, KeyEvent, MouseRelativeEvent, ScrollEvent};
 
-use crate::keys::Change;
+use crate::keys::{Change, Pointer};
 
 /// Hands keys to a thread that writes them: inputd waits for the display
 /// driver, and the radio must not wait for either.
-pub struct Input(Sender<Change>);
+pub struct Input(Sender<Event>);
 
 impl Input {
     pub fn new() -> io::Result<Self> {
-        let (sender, keys) = channel::<Change>();
+        let (sender, events) = channel::<Event>();
         thread::Builder::new().name("btd-input".into()).stack_size(64 * 1024).spawn(move || {
             let mut inputd = None;
-            for (key, pressed) in keys {
-                let Some(scancode) = scancode(key) else { continue };
+            for event in events {
                 if inputd.is_none() {
                     inputd = File::open("/scheme/input/producer").inspect_err(|err| eprintln!("btd: no way to inputd: {err}")).ok();
                 }
-                if let Some(Err(err)) = inputd.as_mut().map(|file| file.write_all(&KeyEvent { character: '\0', scancode, pressed }.to_event())) {
-                    eprintln!("btd: inputd takes no keys: {err}");
+                if let Some(Err(err)) = inputd.as_mut().map(|file| file.write_all(&event)) {
+                    eprintln!("btd: inputd takes no events: {err}");
                     inputd = None;
                 }
             }
@@ -33,8 +32,18 @@ impl Input {
         Ok(Self(sender))
     }
 
-    pub fn send(&self, change: Change) {
-        let _ = self.0.send(change);
+    pub fn key(&self, (key, pressed): Change) {
+        if let Some(scancode) = scancode(key) {
+            let _ = self.0.send(KeyEvent { character: '\0', scancode, pressed }.to_event());
+        }
+    }
+
+    pub fn pointer(&self, change: Pointer) {
+        let _ = self.0.send(match change {
+            Pointer::Moved { x, y } => MouseRelativeEvent { dx: x, dy: y }.to_event(),
+            Pointer::Wheel(y) => ScrollEvent { x: 0, y }.to_event(),
+            Pointer::Buttons([left, right, middle]) => ButtonEvent { left, right, middle }.to_event(),
+        });
     }
 }
 

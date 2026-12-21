@@ -130,7 +130,11 @@ fn level(passkey: bool) -> SecurityLevel {
 pub fn bond(device: &Device) -> BondInformation {
     let addr = Address::new(AddrKind::new(device.kind), BdAddr::new(device.address));
     let identity = Identity { addr, irk: device.irk.and_then(IdentityResolvingKey::from_le_bytes) };
-    BondInformation::new(identity, LongTermKey::from_le_bytes(device.ltk), level(device.passkey), true)
+    let mut bond = BondInformation::new(identity, LongTermKey::from_le_bytes(device.ltk), level(device.passkey), true);
+    if let Some((ediv, rand)) = device.older {
+        (bond.ediv, bond.rand) = (ediv, rand);
+    }
+    bond
 }
 
 /// Wakes [`block_on`] from any thread.

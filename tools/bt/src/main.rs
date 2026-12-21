@@ -126,6 +126,8 @@ fn pair(verbose: bool) -> io::Result<()> {
             println!("  {device}");
         } else if let Some(step) = line.strip_prefix("step ") {
             println!("    [{step}]");
+        } else if let Some(note) = line.strip_prefix("note ") {
+            println!("{note}");
         } else if let Some(key) = line.strip_prefix("passkey ") {
             println!("Type {key} on the keyboard, then Enter.");
         } else if line == "choose" {

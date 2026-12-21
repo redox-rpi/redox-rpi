@@ -85,9 +85,28 @@ run wrong wrong "" wrong pair
 check "a wrong passkey is refused" "$out" "^error the passkey was wrong$"
 run nopasskey none "--kinds nopasskey" nopasskey pair
 check "rule 1: a keyboard without a passkey is refused" "$out" "^error a keyboard has to ask for a passkey"
-run old none "--kinds old" old pair
-check "a device with only the old pairing is refused, and the user is told why" "$out" "^error the device knows only the old pairing"
-check "the log has what it offers and who ended it" "$out" "^pairing: the device offers io=keyboard, secure-connections=no, .*ended by us, reason 0x03"
+run old right "--kinds old --keys $work/deviceold" old pair
+check "a keyboard with only the older pairing gets a passkey too" "$out" "^passkey [0-9]{6}$"
+check "and is paired" "$it" "^old: paired, authenticated True$"
+if [ "$(grep -nE "^(note|passkey)" "$out" | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ')" = "note passkey " ]; then echo "PASS: the user is told what that means, before the passkey"; else echo "FAIL: the user is told what that means, before the passkey"; failed=1; fi
+check "the log has what it offers" "$out" "^pairing: the device offers io=keyboard, secure-connections=no, "
+if [ "$(sed -n 2p "$work/old" | cut -d' ' -f5)" = 1 ] && [ "$(sed -n 2p "$work/old" | cut -d' ' -f8 | wc -c)" = 21 ]; then echo "PASS: it is stored with EDIV and Rand"; else echo "FAIL: it is stored with EDIV and Rand"; failed=1; fi
+run old_again none "--kinds old --keys $work/deviceold" old reconnect
+check "it comes back with the stored key" "$out" "^encrypted$"
+cp "$work/old" "$work/oldwrong"; sed -i '2s/ [0-9a-f]*$/ ffff0000000000000000/' "$work/oldwrong"; chmod 600 "$work/oldwrong"
+run old_wrong none "--kinds old --keys $work/deviceold" oldwrong reconnect
+check "with other values it finds no key: this check is not blind" "$it" "no key for these EDIV and Rand"
+run old_lost none "--kinds old" old reconnect
+check "one that lost its key is not paired again by itself" "$out" "^error "
+if grep -q ": encrypted True" "$it"; then echo "FAIL: and nothing is encrypted there"; failed=1; else echo "PASS: and nothing is encrypted there"; fi
+run oldtyped wrong "--kinds old" oldtyped pair
+check "a wrong passkey is refused in the older pairing" "$out" "^error the passkey was wrong$"
+run oldnokey none "--kinds oldnokey" oldnokey pair
+check "rule 1 in the older pairing" "$out" "^error a keyboard has to ask for a passkey"
+run oldmouse none "--kinds oldmouse --keys $work/devicemouse" oldmouse pair
+check "a mouse with the older pairing needs no passkey" "$out" "^paired$"
+if grep -q "^note " "$out" && [ "$(sed -n 2p "$work/oldmouse" | cut -d' ' -f5)" = 0 ]; then echo "PASS: the user is told, and it is stored as paired without a passkey"; else echo "FAIL: the user is told, and it is stored as paired without a passkey"; failed=1; fi
+if grep -q "^note " "$work/right.out"; then echo "FAIL: no such note with Secure Connections"; failed=1; else echo "PASS: no such note with Secure Connections"; fi
 run steps right "" steps pair verbose
 check "bt pair -v: the scan, without name and address" "$out" "^step device 1: random address, appearance 0x03c1, services 1812, "
 check "what we ask for" "$out" "^step we: pairing request: io=display, secure-connections=yes, "
@@ -95,10 +114,6 @@ check "what the device answers" "$out" "^step device: pairing response: io=keybo
 check "the end of a good pairing" "$out" "^step encrypted, with a passkey$"
 key="$(sed -n 's/^passkey //p' "$out")"
 if grep -E "^(step|pair:)" "$out" | grep -qiE "$key|Test keyboard|F0:F1|f0f1"; then echo "FAIL: no step has the passkey, the name or the address"; failed=1; else echo "PASS: no step has the passkey, the name or the address"; fi
-run oldsteps none "--kinds old" oldsteps pair verbose
-check "bt pair -v: our refusal and its reason" "$out" "^step we: pairing failed: reason 0x03"
-check "and in the log" "$out" "^pair: we: pairing failed: reason 0x03"
-check "and the device is told" "$it" "^old: pairing failed "
 run refuses none "--kinds refuses" refuses pair
 check "a device that refuses is named as the one that did" "$out" "^error the device refused to pair: "
 check "and in the log too" "$out" "^pairing: .*ended by the device, reason 0x"
@@ -109,7 +124,7 @@ check "no device at all" "$out" "^error no keyboard, mouse or game controller wi
 run cancel none "" cancel pair cancel
 check "cancelled while the passkey is shown" "$out" "^cancelled$"
 check "and the device is told" "$it" "^keyboard: disconnected"
-for name in wrong nopasskey old refuses classic cancel; do
+for name in wrong nopasskey oldtyped oldnokey refuses classic cancel; do
     if [ -e "$work/$name" ]; then echo "FAIL: $name: nothing is stored"; failed=1; else echo "PASS: $name: nothing is stored"; fi
 done
 run gamepad none "--kinds gamepad" gamepad pair
@@ -169,6 +184,13 @@ count "two paired devices are both connected" "$out" "^connected 2$" 2
 # The keys of a connected keyboard.
 keys() { sed -n 's/^key //p' "$out" | tr '\n' ' '; }
 same() { if [ "$2" = "$3" ]; then echo "PASS: $1"; else echo "FAIL: $1 ($2, not $3)"; failed=1; fi; }
+KEYS=old WATCH=4 watch old_typing "type old aB" "--kinds old --keys $work/deviceold"
+count "a keyboard with the older pairing types after it came back" "$out" "^key (04|05|e1) (down|up)$" 6
+KEYS=oldmouse WATCH=4 watch old_mouse "move oldmouse 5 -2 1 1
+move oldmouse 0 0 0 0" "--kinds oldmouse --keys $work/devicemouse"
+same "a mouse without a passkey moves, turns its wheel and clicks" "$(sed -n 's/^mouse //p' "$out" | tr '\n' ' ')" "Moved { x: 5, y: -2 } Wheel(1) Buttons([true, false, false]) Buttons([false, false, false]) "
+count "the log says once that it is used" "$out" "^device 1 is used as a mouse$" 1
+count "and it types nothing" "$out" "^key " 0
 WATCH=4 watch typing "type keyboard aB" ""
 same "keys and shift arrive in their order" "$(keys)" "04 down 04 up e1 down 05 down e1 up 05 up "
 text="The quick brown fox jumps over the lazy dog. 0123456789"

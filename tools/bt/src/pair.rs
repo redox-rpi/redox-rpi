@@ -287,16 +287,38 @@ pub async fn agree<'r>(stack: &Stack<'r, Chip<'r>, Pool>, wish: ConnectionParams
 /// How often, every 20 ms, to look whether our refusal was sent.
 const REFUSAL_TRIES: usize = 15;
 
+/// What the user is told about the pairing of Bluetooth 4.0 and 4.1.
+const OLDER: &str = "This device knows only the older Bluetooth pairing: somebody who records the radio during this pairing can read what it sends later.";
+
 /// The start of an error that [`Talk`] may explain better.
 const FAILED: &str = "pairing failed";
 
 /// Pairs: encrypts the connection with a new key and returns it.
-async fn secure<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_, Pool>, say: &dyn Fn(String)) -> Result<(SecurityLevel, Option<BondInformation>), String> {
+async fn secure<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_, Pool>, seen: &Seen, owner: &dyn Owner) -> Result<(SecurityLevel, Option<BondInformation>), String> {
+    // Before the user types anything: is this a pairing we want?
+    let mut told = false;
+    let mut check = || {
+        let talk = seen.talk.get();
+        if talk.short_key() {
+            return Err("the device offers only a short key, which is not safe");
+        }
+        if talk.older() && !std::mem::replace(&mut told, true) {
+            owner.say(format!("note {OLDER}"));
+        }
+        Ok(())
+    };
     conn.request_security().map_err(|err| format!("cannot encrypt: {err:?}"))?;
     loop {
         match with_timeout(PAIR_TIMEOUT, conn.next()).await.map_err(|_| "the device gave no answer in time")? {
-            ConnectionEvent::PassKeyDisplay(key) => say(format!("passkey {:06}", key.value())),
-            ConnectionEvent::PairingComplete { security_level, bond } => return Ok((security_level, bond)),
+            ConnectionEvent::PassKeyDisplay(key) => {
+                seen.tell(owner);
+                check()?;
+                owner.say(format!("passkey {:06}", key.value()));
+            }
+            ConnectionEvent::PairingComplete { security_level, bond } => {
+                check()?;
+                return Ok((security_level, bond));
+            }
             ConnectionEvent::PairingFailed(Error::Security(PairingFailedReason::ConfirmValueFailed | PairingFailedReason::PasskeyEntryFailed)) => return Err("the passkey was wrong".into()),
             ConnectionEvent::PairingFailed(err) => return Err(format!("{FAILED}: {err:?}")),
             ConnectionEvent::Disconnected { .. } => return Err("the device ended the connection".into()),
@@ -342,7 +364,7 @@ pub async fn encrypt<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_
 
 pub type Client<'a, 'r> = GattClient<'a, Chip<'r>, Pool, 10>;
 
-/// A value that sends key reports.
+/// A value that sends reports of keys or of a mouse.
 pub struct Source {
     pub handle: u16,
     /// Writing 1 here switches the reports on.
@@ -352,7 +374,7 @@ pub struct Source {
 }
 
 /// What the device is: the report maps of its input services in a row, and
-/// the values that send keys.
+/// the values that send keys or mouse movement.
 pub async fn inputs(client: &Client<'_, '_>) -> Result<(Vec<u8>, Vec<Source>), String> {
     let (mut maps, mut sources) = (Vec::new(), Vec::new());
     let services = client.services_by_uuid(&Uuid::new_short(HID_SERVICE)).await.map_err(|err| format!("no input service: {err:?}"))?;
@@ -369,7 +391,7 @@ pub async fn inputs(client: &Client<'_, '_>) -> Result<(Vec<u8>, Vec<Source>), S
         }
         data.truncate(len);
         maps.extend_from_slice(&data);
-        // A map that says nothing about keys is no error: not a keyboard.
+        // A map that says nothing about either is no error.
         let map = Rc::new(KeyMap::parse(&data).unwrap_or_default());
         for value in values.iter().filter(|value| value.uuid == Uuid::new_short(REPORT)) {
             let Some(switch) = value.cccd_handle else { continue };
@@ -386,7 +408,7 @@ pub async fn inputs(client: &Client<'_, '_>) -> Result<(Vec<u8>, Vec<Source>), S
                 Err(BleHostError::BleHost(Error::NotFound)) => (0, INPUT),
                 Err(err) => return Err(format!("cannot find what a report is: {err:?}")),
             };
-            if kind == INPUT && map.has_keys(number) {
+            if kind == INPUT && map.has_input(number) {
                 sources.push(Source { handle: value.handle, switch, number, map: map.clone() });
             }
         }
@@ -462,11 +484,7 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, cho
     let device = async {
         conn.set_bondable(true).map_err(|err| format!("cannot pair: {err:?}"))?;
         seen.talk.set(Talk::default());
-        let secured = secure(stack, &conn, &|line| {
-            seen.tell(owner);
-            owner.say(line);
-        })
-        .await;
+        let secured = secure(stack, &conn, seen, owner).await;
         // TrouBLE says that it gave up before it tells the device. Dropping the
         // connection now would drop that packet too.
         for _ in 0..REFUSAL_TRIES {
@@ -483,7 +501,8 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, cho
         };
         owner.log(format!("pairing: {}{ours}", talk.line()));
         let (level, bond) = secured.map_err(|err| if err.starts_with(FAILED) { talk.why().unwrap_or(err) } else { err })?;
-        let bond = bond.ok_or("the device does not keep the pairing")?;
+        // In the older pairing the device makes the key, and may not.
+        let bond = bond.filter(|bond| bond.is_bonded).ok_or("the device does not keep the pairing")?;
         let passkey = level == SecurityLevel::EncryptedAuthenticated;
         seen.step(|| format!("encrypted, {} a passkey", if passkey { "with" } else { "without" }));
         seen.tell(owner);
@@ -500,6 +519,7 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, cho
             passkey,
             appearance: chosen.appearance,
             name: chosen.name.clone(),
+            older: talk.older().then_some((bond.ediv, bond.rand)),
         };
         Ok((device, sources))
     }

@@ -17,6 +17,8 @@ The chip listens on TCP, as H4 (the UART framing).
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
   old        a keyboard that knows only the pairing of Bluetooth 4.0 and 4.1
+  oldmouse   a mouse of that kind, no passkey
+  oldnokey   a keyboard of that kind that claims it cannot
   refuses    a keyboard that refuses to pair
   classic    no LE device: a keyboard that only classic Bluetooth finds
   nobody     no device
@@ -32,7 +34,8 @@ and FILE is deleted: `sleep 3` (the devices disconnect and are silent for 3 s, a
 keyboard that saves power), `reset` (the chip loses its firmware and its
 connections, as when Wi-Fi is switched), `type keyboard Hello\n` (the device
 of this kind types, `\n` is Enter), `hold keyboard x 2` (a key is down for 2 s),
-`down keyboard X` (and is not let go), `wait 1`. Prints one line per event, no keys.
+`down keyboard X` (and is not let go), `move oldmouse 5 -2 1 1` (X, Y, wheel,
+buttons), `wait 1`. Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -58,6 +61,11 @@ PLAIN = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\\0;'`,./"
 SHIFT = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0\0_+{}|\0:\"~<>?"
 KEYBOARD_MAP = bytes.fromhex(
     "05010906a101850105071 9e029e71500250175019508810295017508810195067508150025650507190029658100c0".replace(" ", "")
+)
+# Buttons, X and Y of 12 bits, a wheel: as many small mice.
+MOUSE_MAP = bytes.fromhex(
+    "05010902a1018503 0901a100 05091901290515002501750195058102 750395018101"
+    "05010930093116 01f826ff07 750c95028106 09381581257f750895018106 c0c0".replace(" ", "")
 )
 GAMEPAD_MAP = bytes.fromhex(
     "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
@@ -159,7 +167,7 @@ async def start_device(link, index, kind, args):
     types = kind in ("keyboard", "quiet", "old", "refuses")
     io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if types else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
     device.pairing_config_factory = lambda connection: PairingConfig(
-        sc=kind != "old",
+        sc=not kind.startswith("old"),
         mitm=kind == "keyboard",
         bonding=True,
         delegate=Person(kind, args.passkey, io),
@@ -171,6 +179,8 @@ async def start_device(link, index, kind, args):
         "quiet": (0x03C1, [1], KEYBOARD_MAP),
         "nopasskey": (0x03C1, [1], KEYBOARD_MAP),
         "old": (0x03C1, [1], KEYBOARD_MAP),
+        "oldmouse": (0x03C2, [3], MOUSE_MAP),
+        "oldnokey": (0x03C1, [1], KEYBOARD_MAP),
         "refuses": (0x03C1, [1], KEYBOARD_MAP),
         "gamepad": (0x03C4, [2], GAMEPAD_MAP),
         "both": (0x03C4, [2, 1], GAMEPAD_MAP + KEYBOARD_MAP),
@@ -185,7 +195,7 @@ async def start_device(link, index, kind, args):
         )
         for number in report_ids
     }
-    device.kind, device.key_reports = kind, reports.get(1)
+    device.kind, device.key_reports = kind, reports.get(1) or reports.get(3)
     device.add_services([Service(uuid(HID), [
         Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
         Characteristic(uuid(0x2A4B), read, secret, report_map),
@@ -229,6 +239,30 @@ async def start_device(link, index, kind, args):
             say(f"{kind}: asks for encryption")
             device.request_pairing(connection)
 
+    any_key = device.get_long_term_key
+
+    async def right_key(handle, rand, ediv):
+        """The older pairing as in the specification (Vol 3, Part H, 2.4.4): the
+        other side finds the key this device made by its EDIV and Rand. Bumble
+        makes both zero, does not check them, and as a peripheral looks for the
+        key of the other side."""
+        connection = device.connections[handle]
+        session = device.smp_manager.sessions.get(handle)
+        if session and not session.sc and not session.completed:
+            key = session.get_long_term_key(rand, ediv)
+            # From here on they belong to the key that is made next.
+            session.ltk_ediv, session.ltk_rand = 0x1234, os.urandom(8)
+            return key
+        keys = await device.keystore.get(str(connection.peer_address)) if device.keystore else None
+        if keys and keys.ltk_central:
+            if (keys.ltk_central.rand, keys.ltk_central.ediv) == (rand, ediv):
+                return keys.ltk_central.value
+            say(f"{kind}: no key for these EDIV and Rand")
+            return None
+        return await any_key(handle, rand, ediv)
+
+    device.get_long_term_key = device.host.long_term_key_provider = right_key
+
     if args.ask is not None:
         stored_key = device.get_long_term_key
 
@@ -262,7 +296,11 @@ async def use_keys(device, word, text):
     async def send(report):
         await device.notify_subscribers(device.key_reports, report, force=True)
 
-    if word == "type":
+    if word == "move":
+        x, y, wheel, buttons = map(int, text.split())
+        both = (x & 0xFFF) | (y & 0xFFF) << 12
+        await send(bytes([buttons]) + both.to_bytes(3, "little") + bytes([wheel & 0xFF]))
+    elif word == "type":
         for char in text.replace("\\n", "\n"):
             for report in key_report(char), bytes(8):
                 await send(report)
@@ -289,7 +327,7 @@ async def obey(path, chip, devices):
         if word == "wait":
             await asyncio.sleep(float(rest))
             continue
-        if word in ("type", "hold", "down"):
+        if word in ("type", "hold", "down", "move"):
             kind, _, text = rest.partition(" ")
             await use_keys(next(device for device in devices if device.kind == kind), word, text)
             continue

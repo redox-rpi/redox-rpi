@@ -34,7 +34,7 @@ bt-hci-serial = "0.1"
 [dependencies.trouble-host]
 git = "https://github.com/embassy-rs/trouble.git"
 rev = "a146dcfcf4bc89d8e61f1720cebb9ff77ec016f3"
-features = ["scan", "security", "gatt-client-notification-queue-size-32", "connection-event-queue-size-8"]
+features = ["scan", "security", "legacy-pairing", "gatt-client-notification-queue-size-32", "connection-event-queue-size-8"]
 
 # Only btd needs these; the build host goes without.
 [target.'cfg(target_os = "redox")'.dependencies]

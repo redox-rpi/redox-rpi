@@ -1,9 +1,10 @@
-//! Keys out of the reports of a keyboard (redox-rpi #54).
+//! Keys and mouse movement out of the reports of a device (redox-rpi #54).
 //!
 //! A Bluetooth LE keyboard sends reports as its report map describes them;
 //! the fixed boot format is optional there, so it is not used. [`KeyMap`]
 //! finds the key fields of a report map, [`Keyboard`] turns reports into
-//! keys that go down and up, and repeats a held key. The map comes from a
+//! keys that go down and up, and repeats a held key. [`Mouse`] does the same
+//! for movement, wheel and buttons. The map comes from a
 //! device nearby: whatever it says, the work and the memory stay small.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,11 @@ use std::time::{Duration, Instant};
 
 /// The usage page of keys, as in USB's HID usage tables.
 const PAGE_KEYS: u32 = 0x07;
+/// The usages of a mouse; its buttons are on a page of their own, from 1 on.
+const X: u32 = 0x0001_0030;
+const Y: u32 = 0x0001_0031;
+const WHEEL: u32 = 0x0001_0038;
+const PAGE_BUTTONS: u32 = 0x09;
 /// The shift, control, alt and super keys.
 const MODIFIERS: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 /// A report over Bluetooth LE has at most 512 bytes.
@@ -26,6 +32,10 @@ pub const REPEAT_INTERVAL: Duration = Duration::from_millis(33);
 enum Field {
     Bit { report: u8, at: usize, key: u8 },
     Slot { report: u8, at: usize, size: usize, min: i64, keys: Vec<u32> },
+    /// How far a mouse or its wheel was moved.
+    Moved { report: u8, at: usize, size: usize, usage: u32 },
+    /// The left, right or middle button of a mouse (0 to 2).
+    Button { report: u8, at: usize, number: usize },
 }
 
 /// Where the keys are in the reports of a device.
@@ -109,6 +119,15 @@ impl KeyMap {
                             if let Some(key) = usages.get(i).or(usages.last()).and_then(|usage| key(*usage)) {
                                 fields.push(Field::Bit { report: g.report, at: at + i * g.size, key });
                             }
+                            let Some(usage) = usages.get(i) else { continue };
+                            let (report, at) = (g.report, at + i * g.size);
+                            // A tablet or a stick says where it is, not how far it went.
+                            if value & 4 != 0 && matches!(*usage, X | Y | WHEEL) {
+                                fields.push(Field::Moved { report, at, size: g.size, usage: *usage });
+                            }
+                            if let (PAGE_BUTTONS, number @ 1..=3) = (usage >> 16, usage & 0xffff) {
+                                fields.push(Field::Button { report, at, number: number as usize - 1 });
+                            }
                         }
                     } else if usages.iter().any(|usage| key(*usage).is_some()) {
                         for i in 0..g.count {
@@ -124,12 +143,20 @@ impl KeyMap {
                 range = (None, None);
             }
         }
+        // The buttons of a game controller are none of a mouse.
+        let mice: BTreeSet<u8> = fields.iter().filter_map(|field| match field {
+            Field::Moved { report, usage: X | Y, .. } => Some(*report),
+            _ => None,
+        }).collect();
+        fields.retain(|field| !matches!(field, Field::Button { report, .. } | Field::Moved { report, .. } if !mice.contains(report)));
         Some(Self { fields })
     }
 
-    /// Whether the report with this number has keys.
-    pub fn has_keys(&self, number: u8) -> bool {
-        self.fields.iter().any(|field| matches!(field, Field::Bit { report, .. } | Field::Slot { report, .. } if *report == number))
+    /// Whether the report with this number has keys or is one of a mouse.
+    pub fn has_input(&self, number: u8) -> bool {
+        self.fields.iter().any(|field| match field {
+            Field::Bit { report, .. } | Field::Slot { report, .. } | Field::Moved { report, .. } | Field::Button { report, .. } => *report == number,
+        })
     }
 
     /// The keys that are down in a report. Nothing if the keyboard says that
@@ -238,6 +265,68 @@ impl Keyboard {
     }
 }
 
+/// What was done with a mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    Moved { x: i32, y: i32 },
+    Wheel(i32),
+    /// Which buttons are down: left, right, middle.
+    Buttons([bool; 3]),
+}
+
+/// The mouse in a device. It needs no passkey: it cannot type.
+#[derive(Default)]
+pub struct Mouse {
+    /// The buttons that are down, per report.
+    reports: BTreeMap<usize, [bool; 3]>,
+    buttons: [bool; 3],
+}
+
+impl Mouse {
+    /// Takes a report. `source` tells the reports of a device apart.
+    pub fn report(&mut self, map: &KeyMap, source: usize, number: u8, data: &[u8]) -> Vec<Pointer> {
+        let (mut x, mut y, mut wheel, mut buttons) = (0i32, 0i32, 0i32, None::<[bool; 3]>);
+        for field in &map.fields {
+            match field {
+                Field::Moved { report, at, size, usage } if *report == number => {
+                    let Some(value) = bits(data, *at, *size) else { continue };
+                    // The highest bit is the sign.
+                    let value = if value >> (size - 1) & 1 != 0 { value - (1 << size) } else { value };
+                    let sum = match *usage { X => &mut x, Y => &mut y, _ => &mut wheel };
+                    *sum = sum.saturating_add(value as i32);
+                }
+                Field::Button { report, at, number: button } if *report == number => {
+                    buttons.get_or_insert_default()[*button] |= bits(data, *at, 1) == Some(1);
+                }
+                _ => {}
+            }
+        }
+        let mut changes = Vec::new();
+        if (x, y) != (0, 0) {
+            changes.push(Pointer::Moved { x, y });
+        }
+        if wheel != 0 {
+            changes.push(Pointer::Wheel(wheel));
+        }
+        if let Some(buttons) = buttons {
+            self.reports.insert(source, buttons);
+            changes.extend(self.press());
+        }
+        changes
+    }
+
+    fn press(&mut self) -> Option<Pointer> {
+        let down = self.reports.values().fold([false; 3], |all, one| std::array::from_fn(|i| all[i] || one[i]));
+        (std::mem::replace(&mut self.buttons, down) != down).then_some(Pointer::Buttons(down))
+    }
+
+    /// Lets go of all buttons: the connection is gone.
+    pub fn release(&mut self) -> Option<Pointer> {
+        self.reports.clear();
+        self.press()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,7 +346,7 @@ mod tests {
     #[test]
     fn keys_go_down_and_up() {
         let (map, mut k) = (KeyMap::parse(COMMON).unwrap(), Keyboard::new(true));
-        assert!(map.has_keys(1) && !map.has_keys(0));
+        assert!(map.has_input(1) && !map.has_input(0));
         assert_eq!(type_on(&mut k, &map, &[2, 0, 4, 0, 0, 0, 0, 0]), [(0xe1, true), (4, true)]);
         assert_eq!(type_on(&mut k, &map, &[2, 0, 4, 5, 0, 0, 0, 0]), [(5, true)]);
         // Too many keys: nothing changes.
@@ -323,6 +412,40 @@ mod tests {
             assert!(!k.ignored());
             assert_eq!((k.due(), k.repeat(Instant::now()), k.release()), (None, None, vec![]));
         }
+    }
+
+    /// Three buttons, X and Y of 12 bits and a wheel, in report 3.
+    const MOUSE: &[u8] = &[
+        0x05, 1, 0x09, 2, 0xa1, 1, 0x85, 3, 0x09, 1, 0xa1, 0, 0x05, 9, 0x19, 1, 0x29, 5, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 5, 0x81, 2, //
+        0x75, 3, 0x95, 1, 0x81, 1, 0x05, 1, 0x09, 0x30, 0x09, 0x31, 0x16, 1, 0xf8, 0x26, 0xff, 7, 0x75, 12, 0x95, 2, 0x81, 6, //
+        0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 0x81, 6, 0xc0, 0xc0,
+    ];
+
+    #[test]
+    fn a_mouse() {
+        let (map, mut m) = (KeyMap::parse(MOUSE).unwrap(), Mouse::default());
+        assert!(map.has_input(3) && !map.has_input(1));
+        // X +5, Y -2: 0x005 and 0xffe.
+        assert_eq!(m.report(&map, 0, 3, &[0, 0x05, 0xe0, 0xff, 0]), [Pointer::Moved { x: 5, y: -2 }]);
+        assert_eq!(m.report(&map, 0, 3, &[0b101, 0, 0, 0, 0xff]), [Pointer::Wheel(-1), Pointer::Buttons([true, false, true])]);
+        assert_eq!(m.report(&map, 0, 3, &[0b101, 0, 0, 0, 0]), []);
+        assert_eq!(m.report(&map, 0, 1, &[0, 1, 1, 1, 1]), []);
+        assert_eq!(m.report(&map, 0, 3, &[0b101, 0x01]), [], "a short report");
+        assert_eq!((m.release(), m.release()), (Some(Pointer::Buttons([false; 3])), None));
+        // A mouse does not type, and a keyboard does not move the pointer.
+        assert_eq!(Keyboard::new(true).report(&map, 0, 3, &[0xff; 5], Instant::now()), []);
+        assert_eq!(m.report(&KeyMap::parse(COMMON).unwrap(), 0, 1, &[0xff; 8]), []);
+        for end in 0..MOUSE.len() {
+            KeyMap::parse(&MOUSE[..end]);
+        }
+    }
+
+    #[test]
+    fn a_game_controller_is_no_mouse() {
+        // Buttons, and two sticks that say where they are.
+        let map = KeyMap::parse(&[0x05, 1, 0x09, 5, 0xa1, 1, 0x05, 9, 0x19, 1, 0x29, 8, 0x75, 1, 0x95, 8, 0x81, 2, 0x05, 1, 0x09, 0x30, 0x09, 0x31, 0x75, 8, 0x95, 2, 0x81, 2, 0xc0]).unwrap();
+        assert!(!map.has_input(0));
+        assert_eq!(Mouse::default().report(&map, 0, 0, &[0xff; 3]), []);
     }
 
     #[test]

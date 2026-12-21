@@ -121,10 +121,18 @@ impl Talk {
         if let Some((Side::Device, reason)) = self.failed {
             return Some(format!("the device refused to pair: {}", reason_name(reason)));
         }
-        if self.offer.is_some_and(|offer| !offer.secure()) {
-            return Some("the device knows only the old pairing of Bluetooth 4.0 and 4.1, which is not supported".into());
-        }
         None
+    }
+
+    /// The device knows only the pairing of Bluetooth 4.0 and 4.1.
+    pub fn older(&self) -> bool {
+        self.offer.is_some_and(|offer| !offer.secure())
+    }
+
+    /// The key would have fewer than 16 bytes. The older pairing allows down
+    /// to 7, and a wrong value even less.
+    pub fn short_key(&self) -> bool {
+        self.offer.is_some_and(|offer| offer.key_size < 16)
     }
 }
 
@@ -171,7 +179,8 @@ mod tests {
             talk.line(),
             "the device offers io=none, secure-connections=no, mitm=no, bonding=yes, key-size=16; ended by us, reason 0x03 (authentication requirements)"
         );
-        assert!(talk.why().unwrap().contains("old pairing"));
+        assert_eq!(talk.why(), None);
+        assert!(talk.older() && !talk.short_key());
     }
 
     #[test]
@@ -204,6 +213,9 @@ mod tests {
         let good = talk(&[(Side::Device, &[2, 2, 0, 0x0d, 16, 2, 3])]);
         assert_eq!(good.line(), "the device offers io=keyboard, secure-connections=yes, mitm=yes, bonding=yes, key-size=16");
         assert_eq!(good.why(), None);
+        assert!(!good.older() && !good.short_key());
+        assert!(talk(&[(Side::Device, &[2, 2, 0, 0x0d, 7, 2, 3])]).short_key());
+        assert!(!Talk::default().older() && !Talk::default().short_key());
     }
 
     #[test]

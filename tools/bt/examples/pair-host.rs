@@ -14,7 +14,7 @@ use std::process::exit;
 use std::time::{Duration, Instant};
 
 use bt::host::Bell;
-use bt::keys::Change;
+use bt::keys::{Change, Pointer};
 use bt::request::Request;
 use bt::session::{self, Owner};
 use bt::store::{self, Device};
@@ -74,6 +74,9 @@ impl Owner for Host {
             std::thread::sleep(Duration::from_millis(30));
         }
         println!("key {key:02x} {}", if down { "down" } else { "up" });
+    }
+    fn pointer(&self, change: Pointer) {
+        println!("mouse {change:?}");
     }
 }
 
