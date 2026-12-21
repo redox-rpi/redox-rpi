@@ -69,5 +69,20 @@ Pi 4 or 400 without it there is no `/scheme/ddc` at all and `ddc` gets
 `ENODEV`, for root as well (pi-tests Test 891). `VC4D_DDCCI=off` leaves the
 scheme out.
 
+`vc4mode` ([#824](https://github.com/redox-rpi/redox-rpi/issues/824)) lists
+the monitor's modes and sets one while programs run, through
+`/scheme/displaymode` (root and the group `display`):
+
+    vc4mode                 the modes, * is the one on the screen
+    vc4mode 1280x720        sets it and asks whether to keep it
+    vc4mode confirm         keeps it (from another console, or over SSH)
+    vc4mode back            back at once
+
+Without a `y` within 15 seconds vc4d sets the mode before again, also when
+the tool or the keyboard is gone. The mode lasts until the next boot. On
+the Pi 3 and Zero 2 W it changes between the mode at boot (1080p) and
+1280x720 at 60 Hz; on the Pi 4 and 400 it only lists. HDMI sound after a
+change is not handled yet.
+
 `desktop-check.py` checks the console and Orbital on vc4d without a person,
 in QEMU or on a Pi over devsh.
