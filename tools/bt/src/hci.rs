@@ -105,6 +105,11 @@ impl Hci {
         Ok(hci)
     }
 
+    /// The open port, for another HCI host.
+    pub fn into_port(self) -> File {
+        self.port
+    }
+
     /// What has arrived, sleeping up to `wait` for the first byte; 0 if
     /// nothing came.
     pub fn read(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {

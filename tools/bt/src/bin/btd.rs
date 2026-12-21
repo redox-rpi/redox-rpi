@@ -6,17 +6,28 @@
 //! | `status` | chip state, firmware build, connected devices, chip starts |
 //! | `control` | one session at a time: write a request, read the answer lines; closing it cancels the request |
 //!
-//! Requests: `scan <seconds>`. The answer is the lines `bt scan` prints, then
-//! `done`, or `error <text>`.
+//! | Request | Answer lines |
+//! |---|---|
+//! | `scan <seconds>` | what `bt scan` prints |
+//! | `pair` | `device <number> <kind> <name>` per device, `choose`; after `choose <number>`: `passkey <six digits>` if it asks for one |
+//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
+//! | `forget <number>` | none |
 //!
-//! The chip is off until a request needs it and goes off again after
-//! [`KEEP_ON`], because the ARM clock stays at its maximum while it is on.
-//! Between requests btd does not hold the UART, so `bt`'s debug commands
-//! work then. When the chip does not answer or has lost its firmware
-//! (switching Wi-Fi off or on resets it), btd starts it again.
+//! Then `done`, or `error <text>`. A device is paired only while a `pair`
+//! session is open: btd never advertises, so nothing can connect to it.
 //!
-//! It logs no names and no addresses.
+//! While devices are paired, the chip is on and btd connects them whenever
+//! they show up ([`session`]): after a reboot, after they slept, and after
+//! the chip was reset (switching Wi-Fi off or on does that).
+//!
+//! Without a paired device the chip is off until a request needs it and goes
+//! off again after [`KEEP_ON`], because the ARM clock stays at its maximum
+//! while it is on. Between requests btd does not hold the UART then, so
+//! `bt`'s debug commands work.
+//!
+//! It logs no names, addresses, keys or passkeys.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::process;
@@ -24,12 +35,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
+use bt::host::Bell;
 use bt::request::{parse_request, Request};
 use bt::scan::le_scan;
+use bt::session::{self, Owner};
+use bt::store::{self, Device};
 use redox_scheme::scheme::{register_sync_scheme, SchemeState, SchemeSync};
 use redox_scheme::{CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket};
 use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
@@ -40,6 +54,12 @@ use syscall::{EventFlags, Stat};
 
 /// How long the chip stays on after the last request.
 const KEEP_ON: Duration = Duration::from_secs(60);
+/// The data partition is mounted after btd has started: so long btd looks for
+/// the list of paired devices again, so often.
+const BOOT: Duration = Duration::from_secs(120);
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// The longest pause after the chip failed.
+const MAX_PAUSE: u64 = 60;
 const FILES: &[&str] = &["control", "status"];
 
 /// What both threads share.
@@ -47,17 +67,21 @@ struct Shared {
     chip: &'static str,
     build: u16,
     starts: u32,
+    connected: usize,
     /// A request is being worked on, also after its session was closed.
     busy: bool,
     /// The open `control`, and whether it wants read events.
     session: Option<usize>,
     listening: bool,
     answer: VecDeque<u8>,
+    /// A pairing waits for `choose`, and what came.
+    choosing: bool,
+    choice: Option<usize>,
 }
 
 impl Shared {
     fn status(&self) -> String {
-        format!("chip {}\nfirmware {}\nconnected 0\nstarts {}\n", self.chip, self.build, self.starts)
+        format!("chip {}\nfirmware {}\nconnected {}\nstarts {}\n", self.chip, self.build, self.connected, self.starts)
     }
 }
 
@@ -66,32 +90,129 @@ struct Chip {
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
     socket: Arc<Socket>,
+    bell: Arc<Bell>,
+    queue: Receiver<Request>,
+    /// A request that came and was not worked on yet.
+    next: RefCell<Option<Request>>,
+    /// The request the session works on, and whether that is its second try.
+    working: RefCell<Option<Request>>,
+    again: Cell<bool>,
     /// btd switched the chip on, so it also switches it off.
     on: bool,
 }
 
 impl Chip {
-    fn run(mut self, requests: Receiver<Request>) {
+    fn run(mut self) {
+        let started = Instant::now();
+        // Failures in a row, and whether the key file was complained about.
+        let (mut failures, mut bad_file) = (0u32, false);
         loop {
-            let request = if self.on { requests.recv_timeout(KEEP_ON) } else { requests.recv().map_err(|_| RecvTimeoutError::Disconnected) };
-            match request {
-                Ok(request) => {
-                    let lines = match self.work(&request) {
-                        Ok(mut lines) => {
-                            lines.push("done".into());
-                            lines
+            let devices = store::load(&store::default_path()).unwrap_or_else(|err| {
+                if !bad_file {
+                    eprintln!("btd: no paired device is connected: {err}");
+                }
+                bad_file = true;
+                Vec::new()
+            });
+            if self.next.borrow().is_none() && (devices.is_empty() || failures > 0) {
+                let wait = if !devices.is_empty() {
+                    Some(Duration::from_secs((5 << failures.min(5)).min(MAX_PAUSE)))
+                } else if self.on {
+                    Some(KEEP_ON)
+                } else {
+                    (started.elapsed() < BOOT).then_some(LOOK_AGAIN)
+                };
+                let request = match wait {
+                    Some(wait) => self.queue.recv_timeout(wait),
+                    None => self.queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match request {
+                    Ok(request) => *self.next.borrow_mut() = Some(request),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) if devices.is_empty() => {
+                        if self.on {
+                            chip::power_off();
+                            self.on = false;
+                            self.state("off", 0);
                         }
-                        Err(err) => vec![format!("error {}", err.to_string().replace('\n', " "))],
-                    };
-                    self.reply(lines);
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    chip::power_off();
-                    self.on = false;
-                    self.state("off", 0);
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
             }
+            // Some requests need no session with the chip.
+            let request = self.next.borrow().clone();
+            match request {
+                Some(Request::List) => self.finish(store::load(&store::default_path()).map(|devices| store::lines(&devices, |_| false))),
+                Some(Request::Forget(number)) => self.finish(forget(number)),
+                Some(Request::Choose(_)) => self.finish(Err(error("nothing to choose".into()))),
+                Some(Request::Scan(seconds)) if devices.is_empty() => {
+                    let result = self.scan(seconds);
+                    self.finish(result);
+                }
+                _ => match self.session(devices) {
+                    Ok(()) => failures = 0,
+                    Err(err) => {
+                        if failures == 0 {
+                            eprintln!("btd: {err}");
+                        }
+                        failures += 1;
+                    }
+                },
+            }
+        }
+    }
+
+    /// Answers the request that was taken from `next`.
+    fn finish(&self, result: io::Result<Vec<String>>) {
+        self.next.borrow_mut().take();
+        match result {
+            Ok(mut lines) => {
+                lines.push("done".into());
+                self.reply(lines);
+            }
+            Err(err) => self.refuse(&err.to_string()),
+        }
+    }
+
+    fn refuse(&self, err: &str) {
+        self.reply(vec![format!("error {}", err.replace('\n', " "))]);
+    }
+
+    /// Starts the chip if necessary, and holds the paired devices until none
+    /// is left or the chip fails.
+    fn session(&mut self, devices: Vec<Device>) -> io::Result<()> {
+        let port = match self.ready() {
+            Ok(hci) => hci.into_port(),
+            Err(err) => {
+                if self.next.borrow_mut().take().is_some() {
+                    self.refuse(&err.to_string());
+                }
+                return Err(err);
+            }
+        };
+        let bell = self.bell.clone();
+        let started = Instant::now();
+        let result = session::run(port, &bell, devices, self);
+        // Ends what the session left behind.
+        if let Ok(mut hci) = Hci::open(|_| {}) {
+            hci.command(RESET, &[]).ok();
+        }
+        if let Some(request) = self.working.take() {
+            // The chip was reset meanwhile: a scan starts over, once.
+            if matches!(request, Request::Scan(_)) && !self.again.replace(true) {
+                *self.next.borrow_mut() = Some(request);
+            } else {
+                self.refuse(&result.as_ref().err().map_or("the session ended".into(), |err| err.to_string()));
+            }
+        }
+        match result {
+            // After a while it is no failure in a row.
+            Err(err) if started.elapsed() > Duration::from_secs(MAX_PAUSE) => {
+                println!("btd: {err}");
+                Ok(())
+            }
+            result => result,
         }
     }
 
@@ -102,8 +223,16 @@ impl Chip {
 
     /// Queues the answer for the session, unless it was closed meanwhile.
     fn reply(&self, lines: Vec<String>) {
+        self.say(lines, true);
+    }
+
+    /// Queues lines of the answer; after the last ones btd takes the next
+    /// request.
+    fn say(&self, lines: Vec<String>, last: bool) {
         let mut shared = self.shared.lock().unwrap();
-        shared.busy = false;
+        if last {
+            (shared.busy, shared.choosing) = (false, false);
+        }
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -152,8 +281,7 @@ impl Chip {
         }
     }
 
-    fn work(&mut self, request: &Request) -> io::Result<Vec<String>> {
-        let Request::Scan(seconds) = *request;
+    fn scan(&mut self, seconds: u64) -> io::Result<Vec<String>> {
         // Twice at most: if the chip is reset during the scan, it starts over.
         for _ in 0..2 {
             let mut hci = self.ready()?;
@@ -174,6 +302,52 @@ impl Chip {
     }
 }
 
+impl Owner for Chip {
+    fn request(&self) -> Option<Request> {
+        let request = self.next.take().or_else(|| self.queue.try_recv().ok())?;
+        *self.working.borrow_mut() = Some(request.clone());
+        Some(request)
+    }
+    fn say(&self, line: String) {
+        if line == "choose" {
+            self.shared.lock().unwrap().choosing = true;
+        }
+        self.say(vec![line], false);
+    }
+    fn choice(&self) -> Option<usize> {
+        self.shared.lock().unwrap().choice.take()
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+    fn done(&self, result: std::result::Result<(), String>) {
+        self.working.take();
+        self.again.set(false);
+        match result {
+            Ok(()) => self.reply(vec!["done".into()]),
+            Err(err) => self.refuse(&err),
+        }
+    }
+    fn load(&self) -> io::Result<Vec<Device>> {
+        store::load(&store::default_path())
+    }
+    fn save(&self, devices: &[Device]) -> io::Result<()> {
+        store::save(&store::default_path(), devices)
+    }
+    fn log(&self, line: String) {
+        println!("btd: {line}");
+    }
+    fn connected(&self, count: usize) {
+        self.shared.lock().unwrap().connected = count;
+    }
+}
+
+fn forget(number: usize) -> io::Result<Vec<String>> {
+    let path = store::default_path();
+    store::save(&path, &store::without(&store::load(&path)?, number).map_err(error)?)?;
+    Ok(Vec::new())
+}
+
 enum Handle {
     Dir,
     Status(Vec<u8>),
@@ -184,6 +358,7 @@ struct BtScheme {
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
     requests: Sender<Request>,
+    bell: Arc<Bell>,
     handles: BTreeMap<usize, Handle>,
     next_id: usize,
 }
@@ -233,6 +408,7 @@ impl SchemeSync for BtScheme {
                 shared.session = Some(id);
                 shared.listening = false;
                 shared.answer.clear();
+                (shared.choosing, shared.choice) = (false, None);
                 self.cancel.store(false, Ordering::Relaxed);
                 id
             }
@@ -271,11 +447,20 @@ impl SchemeSync for BtScheme {
         }
         let request = std::str::from_utf8(buf).ok().and_then(parse_request).ok_or(Error::new(EINVAL))?;
         let mut shared = self.shared.lock().unwrap();
+        if let Request::Choose(number) = request {
+            if !shared.choosing {
+                return Err(Error::new(EINVAL));
+            }
+            (shared.choosing, shared.choice) = (false, Some(number));
+            self.bell.ring();
+            return Ok(buf.len());
+        }
         if shared.busy {
             return Err(Error::new(EBUSY));
         }
         self.requests.send(request).map_err(|_| Error::new(EIO))?;
         shared.busy = true;
+        self.bell.ring();
         Ok(buf.len())
     }
 
@@ -339,6 +524,7 @@ impl SchemeSync for BtScheme {
             shared.listening = false;
             shared.answer.clear();
             self.cancel.store(true, Ordering::Relaxed);
+            self.bell.ring();
         }
     }
 }
@@ -349,16 +535,30 @@ fn serve() -> io::Result<()> {
         chip: "off",
         build: 0,
         starts: 0,
+        connected: 0,
         busy: false,
         session: None,
         listening: false,
         answer: VecDeque::new(),
+        choosing: false,
+        choice: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (requests, queue) = mpsc::channel();
-    let chip = Chip { shared: shared.clone(), cancel: cancel.clone(), socket: socket.clone(), on: false };
-    thread::spawn(move || chip.run(queue));
-    let mut scheme = BtScheme { shared, cancel, requests, handles: BTreeMap::new(), next_id: 1 };
+    let bell = Bell::new()?;
+    let chip = Chip {
+        shared: shared.clone(),
+        cancel: cancel.clone(),
+        socket: socket.clone(),
+        bell: bell.clone(),
+        queue,
+        next: RefCell::default(),
+        working: RefCell::default(),
+        again: Cell::new(false),
+        on: false,
+    };
+    thread::spawn(move || chip.run());
+    let mut scheme = BtScheme { shared, cancel, requests, bell, handles: BTreeMap::new(), next_id: 1 };
     let mut state = SchemeState::new();
     register_sync_scheme(&socket, "bt", &mut scheme).map_err(io::Error::from)?;
     loop {

@@ -4,8 +4,9 @@ Issue [#54](https://github.com/redox-rpi/redox-rpi/issues/54), epic
 [#1027](https://github.com/redox-rpi/redox-rpi/issues/1027). The first steps
 to Bluetooth on the Pi 3B+: a daemon that starts the Bluetooth half of the
 Wi-Fi/Bluetooth chip (CYW43455, Bluetooth part BCM4345C0), loads its
-firmware and scans for devices. There is no Bluetooth stack: no pairing, no
-L2CAP, no keyboards or gamepads.
+firmware, scans for devices and pairs with keyboards, mice and game
+controllers over Bluetooth LE. What a paired device sends is not used: there
+is no input over Bluetooth. Bluetooth Classic is not covered.
 
 ```bash
 scripts/build-image.sh --experiment bluetooth
@@ -46,8 +47,8 @@ Both halves share the chip and WL_ON:
   Wi-Fi that is already running keeps running.
 - The Wi-Fi driver switches WL_ON off and on when Wi-Fi is turned on, and
   off when it is turned off. That resets the Bluetooth half too (firmware
-  build 0). `btd` notices it at the next request, or during a scan, and
-  starts the chip again.
+  build 0). `btd` starts the chip again: within seconds while a device is
+  paired, otherwise at the next request or during a scan.
 
 ## What is in it
 
@@ -87,20 +88,32 @@ Both halves share the chip and WL_ON:
   | Path | Use |
   |---|---|
   | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, `connected` devices, chip `starts` |
-  | `control` | one session at a time, others get `EBUSY`: write `scan <seconds>` (1 to 60), read the answer lines up to `done` or `error <text>` |
+  | `control` | one session at a time, others get `EBUSY`: write a request, read the answer lines up to `done` or `error <text>` |
+
+  | Request | Answer lines |
+  |---|---|
+  | `scan <seconds>` (1 to 60) | the devices and the counts |
+  | `pair` | `device <number> <kind> <name>` per device, then `choose`; after `choose <number>`: `passkey <six digits>` if the device asks for one |
+  | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
+  | `forget <number>` | none |
 
   A read of `control` without an answer gives `EAGAIN`; a read event comes
-  with the answer. Closing the file cancels the scan within a second.
-  The chip is off until the first request and goes off again a minute after
-  the last one. `btd` holds the UART only during a request. It logs no
-  names and no addresses.
-- **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). `bt scan` asks
-  `btd`; the other commands talk to the chip themselves, for debugging:
+  with the answer. Closing the file cancels the request within a second.
+  While a device is paired, the chip is on and `btd` holds the UART
+  ([below](#connecting-again)). Otherwise the chip is off until the first
+  request and goes off again a minute after the last one, and `btd` holds
+  the UART only during a request. It logs no names, addresses, keys or
+  passkeys.
+- **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
+  commands ask `btd`; the others talk to the chip themselves, for debugging:
 
   ```
+  bt pair               pair a keyboard, mouse or game controller
+  bt list               the paired devices
+  bt forget <number>    delete a paired device and its key
+  bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
   bt up                 power cycle, reset, load the firmware, reset
   bt info               version, firmware build, address, name
-  bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
   bt inquiry [seconds]  classic inquiry (default 5 s)
   bt cmd 1001 [bytes]   any HCI command (hex), prints the answer
   bt diag               pins, lines, clocks, Reset with each flow setting
@@ -117,6 +130,88 @@ Both halves share the chip and WL_ON:
 
 `bt scan` and `bt info` print names and addresses of real devices. Keep
 them out of reports; `bt scan 10 | grep ^scan:` prints only the count.
+
+## Pairing
+
+```
+# bt pair
+Put the device in pairing mode. Looking for devices ...
+  1 keyboard <name>
+  2 gamepad <name>
+Number: 1
+Connecting ...
+Type 123456 on the keyboard, then Enter.
+Paired. It connects by itself from now on.
+```
+
+- **The host is [TrouBLE](https://github.com/embassy-rs/trouble)**, a
+  Bluetooth LE stack in Rust (`tools/bt/src/pair.rs`). Only LE Secure
+  Connections is built in; a device that knows only the older method is
+  refused.
+- **The list** has the devices that offer the HID service or say they are an
+  input device, the one with the strongest signal first.
+- **When:** only while `bt pair` runs. `btd` never advertises, so no device
+  can connect to the Pi or start a pairing.
+
+Anyone nearby can answer a pairing without a passkey, or pass it on. So
+(`rules.rs`):
+
+1. A keyboard is paired only with a passkey. One that does not ask for it is
+   refused and nothing is stored.
+2. A device paired without a passkey may be a game controller or a mouse,
+   never a keyboard, also when its report map has a keyboard in it. The key
+   store keeps how it was paired.
+
+**Keys** (`store.rs`) are in `/scheme/data/bluetooth/devices` if the image has
+a data partition, else in `/etc/bluetooth/devices`. The folder has mode
+`0700` and the file `0600`; `btd` refuses a file that other users can read.
+A change writes a new file, syncs it and renames it. The card is not
+encrypted: whoever has the card can read the keys.
+
+## Connecting again
+
+`btd` connects the paired devices whenever they show up
+(`tools/bt/src/session.rs`): after a reboot, after they slept, and after a
+reset of the chip. Their reports are not used yet.
+
+- **Looking for them:** a passive scan while one is missing, with a quarter
+  of the radio's time, because Wi-Fi uses the same antenna. Devices that
+  change their address are recognized by their identity key.
+- **Encryption:** with the stored key only. A device that lost its key is not
+  paired again by itself: `bt forget`, then `bt pair`.
+- **Who starts it:** many devices ask for the encryption right after the
+  connection. If that comes while ours has started, TrouBLE gives up the
+  connection ([its issue 689](https://github.com/embassy-rs/trouble/issues/689)).
+  So `btd` leaves the first 0.3 s to the device, and 2 s at the next try if
+  that failed. It keeps the longer time for a device that needs it.
+- **Failures:** the next try comes after 1 s, then 2 s, and so on up to a
+  minute. The log has only the first one.
+- **The chip:** `btd` asks it every 5 s whether its firmware still runs, and
+  starts it again if not.
+- **Requests** go on in the same session, so a keyboard stays connected while
+  another device is paired or `bt scan` runs.
+- **Cost:** the ARM clock stays at its maximum while a device is paired, see
+  *Baud rate* above.
+
+`bt`'s debug commands (`up`, `info`, `cmd`, `inquiry`, `diag`) do not work
+while a device is paired: `btd` has the chip.
+
+## Pairing checks
+
+Both need the source of [Bumble](https://github.com/google/bumble)
+(Apache-2.0) and no installation. Its pairing code is independent of
+TrouBLE's. [`partner/partner.py`](partner/partner.py) plays the chip and the
+devices with it.
+
+```bash
+export BUMBLE=<folder>
+patches/experiments/bluetooth/pair-check.sh               # build host, 4 min
+patches/experiments/bluetooth/pair-qemu-check.sh [image]  # btd and bt in QEMU
+```
+
+Both also let a paired device sleep and reset the chip. The QEMU check boots
+the same card a second time. The played devices can ask for the encryption
+early or at the worst moment (`--ask`).
 
 ## QEMU
 

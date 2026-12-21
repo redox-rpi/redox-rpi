@@ -4,14 +4,18 @@
 //! bt up                 power cycle, reset, load the firmware, reset
 //! bt info               version, firmware build, address, name
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
+//! bt pair               pair a keyboard, mouse or game controller
+//! bt list               the paired devices
+//! bt forget <number>    delete a paired device and its key
 //! bt inquiry [seconds]  classic inquiry (default 5 s)
 //! bt cmd 1001 [bytes]   send an HCI command (hex), print what comes back
 //! bt diag               pins, UART lines, core clock, and HCI Reset with
 //!                       each flow control setting of the driver
 //! ```
 //!
-//! Everything but `scan` talks to the chip itself and is for debugging. It
-//! fails with "another program is using the chip" while btd works.
+//! `pair`, `list` and `forget` need btd. Everything else but `scan` talks to
+//! the chip itself and is for debugging; it fails with "another program is
+//! using the chip" while btd works.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -47,8 +51,9 @@ fn info() -> io::Result<()> {
     Ok(())
 }
 
-/// Sends btd a request and prints its answer, up to the line `done`.
-fn ask_btd(mut control: File, request: &str) -> io::Result<()> {
+/// Sends btd a request and hands the lines of its answer to `show`, up to
+/// the line `done`. What `show` returns is sent to btd.
+fn ask_btd(mut control: File, request: &str, mut show: impl FnMut(&str) -> io::Result<Option<String>>) -> io::Result<()> {
     control.write_all(request.as_bytes())?;
     let (mut text, mut buf) = (Vec::new(), [0; 512]);
     loop {
@@ -58,7 +63,15 @@ fn ask_btd(mut control: File, request: &str) -> io::Result<()> {
                 "done" => return Ok(()),
                 line => match line.strip_prefix("error ") {
                     Some(err) => return Err(error(err.to_string())),
-                    None => println!("{line}"),
+                    None => {
+                        if let Some(answer) = show(line)? {
+                            match control.write_all(answer.as_bytes()) {
+                                // Too late: btd has given up, its next line says why.
+                                Err(err) if err.kind() == ErrorKind::InvalidInput => {}
+                                result => result?,
+                            }
+                        }
+                    }
                 },
             }
         }
@@ -75,17 +88,65 @@ fn ask_btd(mut control: File, request: &str) -> io::Result<()> {
     }
 }
 
-fn scan(seconds: u64) -> io::Result<()> {
-    match File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(CONTROL) {
-        Ok(control) => {
-            println!("scan: LE for {seconds} s, through btd");
-            return ask_btd(control, &format!("scan {seconds}\n"));
+fn print_line(line: &str) -> io::Result<Option<String>> {
+    println!("{line}");
+    Ok(None)
+}
+
+/// How long btd may take to clean up after a request that was cancelled.
+const CLEAN_UP: Duration = Duration::from_secs(2);
+
+/// A session with btd; `None` if btd does not run.
+fn btd() -> io::Result<Option<File>> {
+    let started = Instant::now();
+    loop {
+        match File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(CONTROL) {
+            Ok(control) => return Ok(Some(control)),
+            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {
+                if started.elapsed() > CLEAN_UP {
+                    return Err(error("another bt is using btd".into()));
+                }
+                sleep(Duration::from_millis(100));
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth".into())),
+            Err(_) => return Ok(None),
         }
-        Err(err) if err.raw_os_error() == Some(libc::EBUSY) => return Err(error("another bt is using btd".into())),
-        Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth".into())),
-        // No btd: ask the chip itself.
-        Err(_) => {}
     }
+}
+
+fn need_btd() -> io::Result<File> {
+    btd()?.ok_or_else(|| error("btd is not running".into()))
+}
+
+fn pair() -> io::Result<()> {
+    println!("Put the device in pairing mode. Looking for devices ...");
+    ask_btd(need_btd()?, "pair\n", |line| {
+        if let Some(device) = line.strip_prefix("device ") {
+            println!("  {device}");
+        } else if let Some(key) = line.strip_prefix("passkey ") {
+            println!("Type {key} on the keyboard, then Enter.");
+        } else if line == "choose" {
+            print!("Number: ");
+            io::stdout().flush()?;
+            let mut text = String::new();
+            io::stdin().read_line(&mut text)?;
+            // An empty line or the end of the input cancels.
+            let number: usize = text.trim().parse().map_err(|_| error("no device chosen".into()))?;
+            println!("Connecting ...");
+            return Ok(Some(format!("choose {number}\n")));
+        }
+        Ok(None)
+    })?;
+    println!("Paired. It connects by itself from now on.");
+    Ok(())
+}
+
+fn scan(seconds: u64) -> io::Result<()> {
+    if let Some(control) = btd()? {
+        println!("scan: LE for {seconds} s, through btd");
+        return ask_btd(control, &format!("scan {seconds}\n"), print_line);
+    }
+    // No btd: ask the chip itself.
     let mut hci = Hci::open(say)?;
     println!("scan: LE for {seconds} s");
     let found = le_scan(&mut hci, seconds, || false)?;
@@ -387,7 +448,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt up | info | scan [seconds] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up | info | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -396,6 +457,12 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("up") => up(say).map(|_| println!("up")),
         Some("info") => info(),
+        Some("pair") => pair(),
+        Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),
+        Some("forget") => match args.get(1).and_then(|number| number.parse::<usize>().ok()) {
+            Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),
+            None => usage(),
+        },
         Some("scan") => scan(seconds(args.get(1))),
         Some("inquiry") => inquiry(seconds(args.get(1))),
         Some("cmd") if args.len() >= 2 => raw(&args[1..]),

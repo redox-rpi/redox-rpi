@@ -41,6 +41,10 @@ Checks, in this order:
   cp-times      #1232: cp -p and cp -a keep a file's modification time.
                 Reported but not failing while the set_times fix is
                 open; becomes a hard check once cp keeps the time
+  usr-bin       #1231: every program in /usr/bin can start - each
+                script's #! interpreter and each ELF binary's NEEDED
+                libraries are present in the image (static, nothing is
+                run; needs --image; c_rehash/perl is allowlisted)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -68,6 +72,12 @@ Checks, in this order:
                 a payload of two pages EINVAL; procmgr lives (it once died
                 on the first; compiled with tcc; skip without the
                 experiment tcc)
+  big-call      #1202: a raw getsockopt on a Unix socket with a payload of
+                two or 17 whole pages. With READ it gets the answer; with
+                WRITE only the memory stays as it is; with neither, or when
+                the service writes more than 16 pages, it gets EFAULT; udsd
+                lives (it once died on the second; compiled with tcc; skip
+                without the experiment tcc)
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -103,6 +113,11 @@ Checks, in this order:
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
                 caller waiting. Skip without /usr/bin/sleeptest
+  no-route      #1325: without the default route (taken away for 15 s) a TCP
+                connection to another network ends with "unreachable" at
+                once instead of waiting for ever, and a name lookup at a
+                name server in another network ends within 10 s.
+                Afterwards the default route and the name server are back
   launcher-sopwith
                 #335, REQ-GFX-2: the launcher entry
                 /usr/share/ui/apps/68_sopwith names /usr/bin/sopwith and
@@ -132,7 +147,8 @@ Checks, in this order:
   kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
                 test experiment) makes a call that once panicked the kernel
                 and must exit 0 (the call failed with the expected error):
-                sendfd-empty (#1052), sendfd-huge (#1056). A panic shows as a lost devsh here and
+                sendfd-empty (#1052), sendfd-huge (#1056),
+                regs-float-new (#1055), sighandler-edge (#1053). A panic shows as a lost devsh here and
                 in the end and serial checks. Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
@@ -236,7 +252,7 @@ SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
-KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge")  # tools/kerncheck; one per fixed kernel panic
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge")  # tools/kerncheck; one per fixed kernel panic
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
@@ -494,6 +510,34 @@ OLD_CALL_C = (
     "st=0;r=waitpid(p,&st,0);printf(\"OLD-CALL done ok=%d status=%x\\n\",r==p,st);return 0;}"
 )
 OLD_CALL_WANT = ["plain ok=1 status=300", "rodata ok=1", "write ok=1 status=55", "big r=-22", "done ok=1 status=300"]
+
+
+# Raw getsockopt(SO_SNDBUF) on a Unix socket with whole pages as payload: udsd
+# fills all of it. b(): bytes of the payload that changed. EFAULT is -14.
+BIG_CALL_C = (
+    "int socket(int,int,int);int getsockopt(int,int,int,void*,unsigned*);int printf(const char*,...);void*memset(void*,int,unsigned long);"
+    "long rawcall(long,const void*,long,long,const long*,long);"
+    "__asm__(\".globl rawcall;rawcall: mov x8,x5; .long 0xd4000001; ret\");"
+    "static char big[77824];static char*p;static int f;"
+    "int b(void){int i,n=0;for(i=0;i<69632;i++)n=n+(p[i]!=85);return n;}"
+    "void t(const char*w,long n,long fl){long m[3]={3,7,0};memset(p,85,69632);long r=rawcall(f,p,n*4096,fl|3,m,0x2300CA11);"
+    "printf(\"BIG-CALL %s r=%ld changed=%d\\n\",w,r,b());}"
+    "int main(void){int o=0;unsigned l=4;p=(char*)(((long)big+4095)&~4095L);f=socket(1,2,0);"
+    "t(\"read\",2,1024);t(\"write\",2,512);t(\"none\",2,0);t(\"write17\",17,512);"
+    "f=socket(1,2,0);int r=getsockopt(f,1,7,&o,&l);printf(\"BIG-CALL done r=%d\\n\",r);return 0;}"
+)
+BIG_CALL_WANT = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+                 "write17 r=-14 changed=0", "done r=0"]
+
+
+def check_big_call(sh, check, tcc):
+    if not tcc:
+        check("big-call", None, "no tcc in the image (experiment tcc)")
+        return
+    out = sh.run(f"echo '{BIG_CALL_C}' > /tmp/regr-big-call.c; "
+                 "tcc -o /tmp/regr-big-call /tmp/regr-big-call.c && /tmp/regr-big-call", 60)
+    got = [l.strip()[len("BIG-CALL "):] for l in out if l.strip().startswith("BIG-CALL ")]
+    check("big-call", got == BIG_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
 
 def check_old_call(sh, check, tcc):
@@ -786,6 +830,39 @@ def check_dns(sh, check, args):
               + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
               + ("resolves again" if says(out3, "Name does not resolve") else "; ".join(out3[:2])[:80])
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
+
+
+NO_ROUTE_HOST = "192.0.2.1"  # RFC 5737: in no network
+NO_ROUTE_LOG = "/tmp/regr-no-route"
+
+
+def check_no_route(sh, check):
+    routes = lambda: [" ".join(l.split()) for l in sh.run("cat /scheme/netcfg/route/list")]
+    default = next((l for l in routes() if l.startswith("default via ") and ":" not in l), None)
+    if not default:
+        check("no-route", False, "no default route to take away")
+        return
+    via = default.split()[2]
+    server = lambda: "".join(sh.run("cat /scheme/netcfg/resolv/nameserver")).strip()
+    ns = server()
+    # One command, so that the route comes back also when devsh needs it.
+    out = sh.run(f"rm -f {NO_ROUTE_LOG}; echo 0.0.0.0/0 > /scheme/netcfg/route/rm; "
+                 f"nc {NO_ROUTE_HOST}:80 > /dev/null ^> {NO_ROUTE_LOG} & sleep 3; "
+                 f"echo {NO_ROUTE_HOST} > /scheme/netcfg/resolv/nameserver; "
+                 "time ping -c 1 no-route.example.com; "
+                 f"cat {NO_ROUTE_LOG}; echo WAITS $(ps | grep -c '/usr/bin/nc$'); "
+                 f"echo {ns} > /scheme/netcfg/resolv/nameserver; "
+                 f"echo default via {via} > /scheme/netcfg/route/add", 60)
+    waits = next((l.split()[1] for l in out if re.match(r"WAITS \d+$", l.strip())), "?")
+    sh.run("kill $(ps | grep '/usr/bin/nc$' | cut -d' ' -f1)") if waits not in ("0", "?") else None
+    ended = waits == "0" and any("unreachable" in l.lower() for l in out)
+    secs = next((float(m.group(1)) for m in map(REAL.search, out) if m), None)
+    lookup_ended = secs is not None and secs <= DNS_DEAD_FQDN_S
+    back = default in routes() and server() == ns
+    check("no-route", ended and lookup_ended and back,
+          "TCP connection " + ("ends at once" if ended else "still waits after the lookup" if waits != "0" else "ended without 'unreachable'")
+          + "; name lookup " + (f"ends after {secs:.1f} s" if secs is not None else "did not end")
+          + f" (limit {DNS_DEAD_FQDN_S} s); default route and name server " + ("are back" if back else "are NOT back"), raw=out)
 
 
 # 70_sopwith up to v0.10.0 (package rpi-games), then the sopwith package's own.
@@ -1141,6 +1218,22 @@ def check_cp_times(sh, check):
         check("cp-times", True, detail)
 
 
+def check_usr_bin(sh, check, args):
+    """#1231: static-check that every /usr/bin program can start (host-side)."""
+    if not args.image:
+        check("usr-bin", None, "no --image given (static /usr/bin check skipped)")
+        return
+    script = os.path.join(HERE, "check-usr-bin.py")
+    r = subprocess.run([sys.executable, script, "--image", args.image],
+                       capture_output=True, text=True)
+    out = r.stdout.splitlines()
+    summary = next((l for l in out if l.startswith("usr-bin:")), "").replace("usr-bin: ", "", 1)
+    verdict = next((l for l in out if l.startswith("FAIL:")), "")
+    detail = (summary + ("; " + verdict if verdict else "")).strip() or \
+        (r.stderr.strip()[:200] or "no output")
+    check("usr-bin", r.returncode == 0, detail, raw=out or r.stderr.splitlines())
+
+
 def check_service_sleep(sh, check):
     if not has(sh, "/usr/bin/sleeptest"):
         check("service-sleep", None, "no /usr/bin/sleeptest (experiment service-sleep)")
@@ -1230,6 +1323,8 @@ def main():
     ap.add_argument("--raw-dir", help="where the raw output of failed checks goes (default: "
                     "<report>.raw with --report, else a new folder in the temp directory)")
     ap.add_argument("--only", action="append", help="run only these checks")
+    ap.add_argument("--image", help="the built image to static-check for #1231 "
+                    "(usr-bin); its RedoxFS is mounted read-only with mount-image.sh")
     args = ap.parse_args()
 
     results = []
@@ -1288,6 +1383,7 @@ def main():
             ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("cp-times", lambda: check_cp_times(sh, check)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
+            ("usr-bin", lambda: check_usr_bin(sh, check, args)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
@@ -1298,10 +1394,12 @@ def main():
             ("kill-time", lambda: check_kill_time(sh, check, tcc)),
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("old-call", lambda: check_old_call(sh, check, tcc)),
+            ("big-call", lambda: check_big_call(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("kill-sleep", lambda: check_kill_sleep(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
             ("service-sleep", lambda: check_service_sleep(sh, check)),
+            ("no-route", lambda: check_no_route(sh, check)),
             ("launcher-sopwith", lambda: check_launcher_sopwith(sh, check, args)),
             ("detach-heap", lambda: check_detach_heap(sh, check, tcc)),
             ("futex-fork", lambda: check_futex_fork(sh, check, tcc)),
