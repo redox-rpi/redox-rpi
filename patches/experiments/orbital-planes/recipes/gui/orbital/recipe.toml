@@ -14,7 +14,7 @@ rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
 patches = [
     "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
     "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
-    "0003-Redraw-the-whole-screen-after-a-display-was-resized.patch",
+    "0003-After-a-display-resize-redraw-the-screen-and-keep-wi.patch",
     "drag-plane.patch",
 ]
 
