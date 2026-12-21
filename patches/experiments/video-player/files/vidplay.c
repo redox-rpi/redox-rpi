@@ -30,6 +30,7 @@
 
 #include "libavcodec/avcodec.h"
 #include "libavformat/avformat.h"
+#include "libavutil/display.h"
 #include "libavutil/pixdesc.h"
 #include "libswresample/swresample.h"
 
@@ -641,6 +642,53 @@ static void keys(int consumer, double length)
 	pthread_cond_broadcast(&cond);
 }
 
+/* What is in the file: formats only, no names or titles. */
+static void describe(void)
+{
+	AVStream *st = fmt->streams[vs];
+	const char *pix = av_get_pix_fmt_name(st->codecpar->format);
+	printf("vidplay: video %s %dx%d %s, %.2f fps, %.1f Mbit/s", avcodec_get_name(st->codecpar->codec_id),
+	       st->codecpar->width, st->codecpar->height, pix ? pix : "unknown pixels", av_q2d(st->avg_frame_rate),
+	       (st->codecpar->bit_rate ? st->codecpar->bit_rate : fmt->bit_rate) / 1e6);
+	if (as >= 0) {
+		AVCodecParameters *a = fmt->streams[as]->codecpar;
+		printf("; sound %s %d Hz, %d channels", avcodec_get_name(a->codec_id), a->sample_rate,
+		       a->ch_layout.nb_channels);
+	}
+	printf("\n");
+	const uint8_t *matrix = av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, NULL);
+	double turn = matrix ? av_display_rotation_get((const int32_t *)matrix) : 0;
+	if (turn > 1 || turn < -1)
+		printf("vidplay: the picture is meant to be turned by %.0f degrees, this player shows it as stored\n", -turn);
+}
+
+/* Whether this player can show the video; if not, says why. */
+static int playable(const AVCodecParameters *par)
+{
+	const char *codec = avcodec_get_name(par->codec_id);
+	if (!avcodec_find_decoder(par->codec_id)) {
+		printf("vidplay: FAIL: no decoder for %s; H.264, HEVC, MPEG-1, 2 and 4, VP8 and VP9 work\n", codec);
+		return 0;
+	}
+	if (par->format != AV_PIX_FMT_YUV420P && par->format != AV_PIX_FMT_YUVJ420P) {
+		const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(par->format);
+		if (d && d->comp[0].depth > 8)
+			printf("vidplay: FAIL: %d-bit video (%s), only 8-bit video is possible\n", d->comp[0].depth, d->name);
+		else
+			printf("vidplay: FAIL: colour format %s, only 4:2:0 is possible\n", d ? d->name : "unknown");
+		return 0;
+	}
+	if (par->width > 1920 || par->height > 1920) {
+		printf("vidplay: FAIL: %dx%d is too large, at most 1920 pixels each way\n", par->width, par->height);
+		return 0;
+	}
+	if (par->width < 16 || par->height < 16) {
+		printf("vidplay: FAIL: %dx%d is too small\n", par->width, par->height);
+		return 0;
+	}
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	const char *file = NULL;
@@ -670,24 +718,22 @@ int main(int argc, char **argv)
 	int err = avformat_open_input(&fmt, file, NULL, NULL);
 	if (err >= 0)
 		err = avformat_find_stream_info(fmt, NULL);
+	if (err == AVERROR_INVALIDDATA) {
+		printf("vidplay: FAIL: not a video file this player knows (MP4, MKV, WebM, AVI, MPEG-TS, MPEG-PS)\n");
+		return 1;
+	}
 	if (err < 0)
 		return fail_av(file, err);
 	vs = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
 	as = no_audio ? -1 : av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, vs, NULL, 0);
 	if (vs < 0)
-		return fail_av("no video this player can decode", vs);
+		return fail_av("no video in this file", vs);
 	AVCodecParameters *par = fmt->streams[vs]->codecpar;
-	if (par->format != AV_PIX_FMT_YUV420P && par->format != AV_PIX_FMT_YUVJ420P) {
-		const char *name = av_get_pix_fmt_name(par->format);
-		printf("vidplay: FAIL: pixel format %s, only 8-bit 4:2:0 is possible\n", name ? name : "unknown");
+	describe();
+	if (!playable(par))
 		return 1;
-	}
 	width = par->width & ~1;
 	height = par->height & ~1;
-	if (width < 16 || height < 16 || width > 1920 || height > 1920) {
-		printf("vidplay: FAIL: %dx%d, at most 1920 pixels each way\n", par->width, par->height);
-		return 1;
-	}
 	pitch = (width + 31) & ~31;
 	AVCodecContext *vdec = open_decoder(vs, threads), *adec = NULL;
 	if (!vdec)
@@ -696,8 +742,9 @@ int main(int argc, char **argv)
 		audio_fd = open("/scheme/audio", O_WRONLY | O_CLOEXEC);
 		if (audio_fd < 0)
 			printf("vidplay: no /scheme/audio, no sound\n");
-		else
-			adec = open_decoder(as, 1);
+		else if (!(adec = open_decoder(as, 1)))
+			printf("vidplay: no decoder for this sound (%s), playing without sound\n",
+			       avcodec_get_name(fmt->streams[as]->codecpar->codec_id));
 		if (!adec)
 			as = -1;
 	}

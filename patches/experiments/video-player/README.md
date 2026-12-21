@@ -35,6 +35,12 @@ the player first decodes from the key frame before the target; picture and
 sound stand still for that long. With a key frame every 250 frames (x264's
 default) this is at most 249 frames. In the last second a jump forward does nothing.
 
+The first line names the formats in the file. A file the player cannot show
+ends with `FAIL` and the reason: 10-bit video, more than 1920 pixels each
+way (4K), a codec without a decoder. Sound it cannot decode is left out with
+a note. Files on a USB stick play from `/scheme/usb0/`
+(experiment `usb-fat`).
+
 ## Limits
 
 - 8-bit 4:2:0 video up to 1920 pixels each way: H.264, HEVC, MPEG-1, 2 and
@@ -42,4 +48,6 @@ default) this is at most 249 frames. In the last second a jump forward does noth
   only; the 3B+ manages 36 H.264 frames a second at 1080p, the Pi 400 76.
 - vc4d chooses BT.601 or BT.709 by the picture's height, not by what the
   file says. Full-range video looks a little too bright and too dark.
+- Sound: AAC, MP3, AC-3, E-AC-3, ALAC, Opus, Vorbis, FLAC and PCM.
+- Video that a phone marks as turned (upright) is shown as it is stored.
 - No subtitles, no choice of the sound track, no window on the desktop.
