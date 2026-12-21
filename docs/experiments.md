@@ -105,6 +105,7 @@ Wi-Fi or compiler.
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
 | [`sdl2-gles`](../patches/experiments/sdl2-gles/) | P | `mesa-v3d` `orbital-apps` | SDL2 with OpenGL ES |
+| [`wgpu-probe`](../patches/experiments/wgpu-probe/) | P | `mesa-v3d` `scanf-pipe` | prints wgpu's OpenGL ES adapter and draws a triangle off-screen (#1215) |
 | [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` | V3D renders into the display buffer; test only |
 | [`orbital-gl`](../patches/experiments/orbital-gl/) | P | `v3d-prime` and its needs | Orbital composites with OpenGL ES; test only |
 
@@ -185,8 +186,10 @@ Wi-Fi or compiler.
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
+| [`ffmpeg-bench`](../patches/experiments/ffmpeg-bench/) | P | – | H.264 decoding speed with ffmpeg (#1261); needs ffmpeg with libx264 on the build host; test only |
 | [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
+| [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
 | [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |

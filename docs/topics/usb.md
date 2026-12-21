@@ -149,6 +149,11 @@
   does, more core resets do not help (Pi test 1144); dwc2d then has the hub
   chip reset through its LAN_RUN line (base `0261`, `reset` to
   `/scheme/rpi-firmware/usb_hub`).
+  When USB works again after a restart, dwc2d logs the registers and
+  channels from the first timeout (`dwc2d: drop: ...`, also in
+  `/tmp/dwc2d-drop`): the lines printed during the drop do not reach a log
+  server behind the same adapter (base `0262`,
+  [#1305](https://github.com/redox-rpi/redox-rpi/issues/1305)).
   Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
 
 ## Next
