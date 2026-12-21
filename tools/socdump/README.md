@@ -127,6 +127,11 @@ Code quality CI job runs it.
   `CTRL`/`FRAC`, the `vpu`, `v3d` and `emmc` dividers and a `GPLEV1` bit:
   the firmware's dynamic clocking moves them. Any `diff` shows those; the
   display registers stay put apart from status and frame counters.
+- **With the packets** (Pi test 1169, 2026-12-21, `v0.11.0-dev-137-gc7c73646`):
+  [`reference/pi3bp-firmware-1080p-packets.regs`](reference/pi3bp-firmware-1080p-packets.regs)
+  (256 registers). The AVI packet is `82 02 0d a7 10 a8 00 10`: RGB, 16:9,
+  mode 16 (1920x1080 at 60 Hz), checksum right. The vendor packet is switched
+  off in `RAM_PACKET_CONFIG` and its memory holds random values.
 - `socdump check` still shows `v3d` at 300 MHz against the firmware's 250
   (the open question from step 1).
 - 1280x720: needs `hdmi_mode=4` (with `hdmi_group=1`) in the SD card's
