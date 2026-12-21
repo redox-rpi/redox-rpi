@@ -227,7 +227,12 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
 }
 
 fn daemon() -> ! {
-    let _ = fs::create_dir_all(STATE_DIR);
+    // /tmp can be on the card: after a power cut the files of the last boot
+    // are still there, with the IDs of processes that are others now.
+    let _ = fs::remove_dir_all(STATE_DIR);
+    if let Err(err) = fs::create_dir_all(STATE_DIR) {
+        println!("usbmountd: {STATE_DIR}: {err}");
+    }
     let mut mounts: Vec<Mount> = Vec::new();
     // USB disks seen: mounted, ejected or without FAT. A disk leaves the set
     // when it goes away, so plugging it in again mounts it again.

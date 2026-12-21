@@ -52,6 +52,8 @@ schemes = [
   "uds_dgram",
   # File schemes
   "file",
+  # USB sticks (config/usb-sticks.toml)
+  "usb?",
   # Display schemes
   "display*",
   # Other schemes
