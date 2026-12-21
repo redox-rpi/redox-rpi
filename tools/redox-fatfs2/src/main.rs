@@ -9,6 +9,11 @@
 //! a file handle also keeps the crate's file open with its position, so
 //! sequential reads and writes do not walk the cluster chain again. fatfsd
 //! stays in the foreground, start it with `&`.
+//!
+//! SIGTERM unmounts: the FAT32 free-space info and the volume's dirty flag
+//! are updated, the device writes out its cache, and fatfsd ends (status 0).
+//! A disk that goes away ends it too (status 2, [`GONE`]). Either way it
+//! removes its scheme name, so a stick plugged in again can use it.
 
 mod dates;
 
@@ -19,13 +24,16 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::process;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use fatfs::{DateTime, Dir, FileSystem, FsOptions};
 use redox_scheme::scheme::{register_sync_scheme, SchemeState, SchemeSync};
 use redox_scheme::{CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket};
 use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
 use syscall::error::{
-    Error, Result, EBADF, EEXIST, EINVAL, EIO, EISDIR, ENODEV, ENOENT, ENOTDIR, ENOTEMPTY, ENXIO,
+    Error, Result, EBADF, EBUSY, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENODEV, ENOENT, ENOTDIR,
+    ENOTEMPTY, ENXIO, EXDEV,
 };
 use syscall::flag::{
     AT_REMOVEDIR, MODE_DIR, MODE_FILE, O_ACCMODE, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_STAT,
@@ -44,6 +52,36 @@ struct Disk {
     /// The block number `block` holds. fatfsd is the only writer, so it
     /// stays valid; the FAT is read entry by entry.
     cached: Option<u64>,
+}
+
+/// Exit status when the disk went away, for usbmountd.
+const GONE: i32 = 2;
+
+/// The scheme name, to remove it from the namespace at exit.
+static SCHEME_NAME: OnceLock<String> = OnceLock::new();
+
+/// Set by SIGTERM.
+static UNMOUNT: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_sigterm(_: libc::c_int) {
+    UNMOUNT.store(true, Ordering::SeqCst);
+}
+
+/// Removes the scheme name from the namespace and exits. The name stays
+/// there after the scheme's socket is closed until it is unlinked (unlinking
+/// the path would ask the scheme itself).
+fn leave(code: i32) -> ! {
+    // The host tests have no namespace.
+    #[cfg(target_os = "redox")]
+    if let Some(name) = SCHEME_NAME.get() {
+        let unlinked = libredox::call::getns()
+            .map_err(|e| e.to_string())
+            .and_then(|ns| syscall::unlinkat(ns, format!("/scheme/{name}"), 0).map_err(|e| e.to_string()));
+        if let Err(err) = unlinked {
+            eprintln!("fatfsd: /scheme/{name} stays: {err}");
+        }
+    }
+    process::exit(code);
 }
 
 /// errno of a disk that went away, e.g. an unplugged USB stick.
@@ -77,7 +115,7 @@ impl Disk {
         if let Err(err) = &res {
             if is_gone(err) {
                 eprintln!("fatfsd: the disk is gone ({err}), exiting");
-                process::exit(0);
+                leave(GONE);
             }
         }
         res
@@ -91,6 +129,15 @@ impl Read for Disk {
         while done < buf.len() {
             let pos = self.pos + done as u64;
             let skip = (pos % size as u64) as usize;
+            // Whole blocks go in one read: a USB stick needs about as long
+            // for one block as for many.
+            let whole = (buf.len() - done) / size * size;
+            if skip == 0 && whole > 0 {
+                let part = &mut buf[done..done + whole];
+                Disk::check(self.file.seek(SeekFrom::Start(pos)).and_then(|_| self.file.read_exact(part)))?;
+                done += whole;
+                continue;
+            }
             let n = (size - skip).min(buf.len() - done);
             Disk::check(self.read_block(pos / size as u64))?;
             buf[done..done + n].copy_from_slice(&self.block[skip..skip + n]);
@@ -108,10 +155,16 @@ impl Write for Disk {
         while done < buf.len() {
             let pos = self.pos + done as u64;
             let skip = (pos % size as u64) as usize;
-            let n = (size - skip).min(buf.len() - done);
-            if n < size {
-                Disk::check(self.read_block(pos / size as u64))?;
+            let whole = (buf.len() - done) / size * size;
+            if skip == 0 && whole > 0 {
+                self.cached = None;
+                let part = &buf[done..done + whole];
+                Disk::check(self.file.seek(SeekFrom::Start(pos)).and_then(|_| self.file.write_all(part)))?;
+                done += whole;
+                continue;
             }
+            let n = (size - skip).min(buf.len() - done);
+            Disk::check(self.read_block(pos / size as u64))?;
             self.block[skip..skip + n].copy_from_slice(&buf[done..done + n]);
             let start = pos - skip as u64;
             self.cached = None;
@@ -126,6 +179,13 @@ impl Write for Disk {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+impl Disk {
+    /// Has the device write out its cache.
+    fn sync(&mut self) -> io::Result<()> {
+        Disk::check(self.file.sync_all())
     }
 }
 
@@ -178,10 +238,16 @@ const UTIME_NOW: i32 = 0x3fffffff;
 /// Leave this time as it is.
 const UTIME_OMIT: i32 = 0x3ffffffe;
 
+/// renameat2: fail if the target exists (stdio.h).
+const RENAME_NOREPLACE: u32 = 1;
+
 /// Size of a directory entry, and where the modification time and date
 /// are in it.
 const ENTRY_SIZE: u64 = 32;
 const ENTRY_MODIFIED: u64 = 22;
+/// Where the two halves of the first cluster's number are in it.
+const ENTRY_CLUSTER_HIGH: u64 = 20;
+const ENTRY_CLUSTER_LOW: u64 = 26;
 
 /// What a directory says about a file or directory.
 struct Found {
@@ -221,6 +287,28 @@ fn io_err(err: io::Error) -> Error {
             None => EIO,
         },
     })
+}
+
+/// An inode number for `path`: FAT has none, but programs compare them to
+/// see whether two names are the same file (`mv a b`). FNV-1a of the
+/// lowercase path (FAT names ignore case); the root is 1.
+fn inode(path: &str) -> u64 {
+    if path.is_empty() {
+        return 1;
+    }
+    let hash = path
+        .bytes()
+        .map(|b| b.to_ascii_lowercase())
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    hash.max(2)
+}
+
+/// `path` as seen from the directory `dir`, ignoring case: "" for `dir`
+/// itself, "/x" for what is in it, None for anything else.
+fn below<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let head = path.get(..dir.len())?;
+    let rest = &path[dir.len()..];
+    (head.eq_ignore_ascii_case(dir) && (rest.is_empty() || rest.starts_with('/'))).then_some(rest)
 }
 
 /// Joins `path` to the directory `base` and removes ".", ".." and empty parts.
@@ -343,6 +431,139 @@ impl FatScheme {
         }
     }
 
+    /// The path the target of an `frename` names: `/scheme/<name>/...`, or a
+    /// path in this filesystem.
+    fn target_path(&self, path: &str) -> Result<String> {
+        match path.strip_prefix("/scheme/") {
+            Some(rest) => {
+                let (scheme, rest) = rest.split_once('/').unwrap_or((rest, ""));
+                if scheme != self.name {
+                    return Err(Error::new(EXDEV));
+                }
+                Ok(join("", rest))
+            }
+            None => Ok(join("", path)),
+        }
+    }
+
+    /// Renames a file or directory. Like POSIX, an existing target is
+    /// replaced if it is a file, or an empty directory for a directory.
+    /// With `keep`, an existing target is an error instead.
+    fn rename(&mut self, from: &str, to: &str, keep: bool) -> Result<()> {
+        if from.is_empty() || to.is_empty() {
+            return Err(Error::new(EBUSY));
+        }
+        if to == from {
+            return Ok(());
+        }
+        let from_dir = self.lookup(from)?.is_dir;
+        // A different name for the same entry (only the case changes) is no
+        // replacement. A directory cannot move into itself.
+        let same = to.eq_ignore_ascii_case(from);
+        if !same && below(to, from).is_some() {
+            return Err(Error::new(if from_dir { EINVAL } else { ENOTDIR }));
+        }
+        let parent = |path: &str| path.rsplit_once('/').map_or(String::new(), |(dir, _)| dir.to_string());
+        if !self.lookup(&parent(to))?.is_dir {
+            return Err(Error::new(ENOTDIR));
+        }
+        if !same {
+            match self.lookup(to) {
+                Ok(_) if keep => return Err(Error::new(EEXIST)),
+                Ok(found) if found.is_dir != from_dir => {
+                    return Err(Error::new(if found.is_dir { EISDIR } else { ENOTDIR }));
+                }
+                Ok(_) => {
+                    self.close_files(to);
+                    self.fs.root_dir().remove(to).map_err(io_err)?;
+                }
+                Err(err) if err.errno == ENOENT => {}
+                Err(err) => return Err(err),
+            }
+        }
+        // Open files keep the place of their directory entry.
+        for handle in self.handles.values_mut() {
+            if let Handle::File { path, open, .. } = handle {
+                if below(path, from).is_some() {
+                    *open = None;
+                }
+            }
+        }
+        let root = self.fs.root_dir();
+        root.rename(from, &root, to).map_err(io_err)?;
+        if from_dir && !parent(from).eq_ignore_ascii_case(&parent(to)) {
+            self.set_parent(to, &parent(to))?;
+        }
+        for handle in self.handles.values_mut() {
+            if let Handle::Dir(path) | Handle::File { path, .. } = handle {
+                if let Some(rest) = below(path, from) {
+                    *path = format!("{to}{rest}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates a directory. The crate gives `.` and `..` long names too, and
+    /// on FAT32 points `..` of a directory in the root to the root's cluster
+    /// instead of 0; other systems then find an error in the directory. So
+    /// the first four entries (long name, `.`, long name, `..`) become `.`
+    /// and `..`; the rest of a new directory is zero.
+    fn make_dir(&mut self, path: &str) -> Result<()> {
+        self.fs.root_dir().create_dir(path).map_err(io_err)?;
+        let Some(dot) = self.lookup(&format!("{path}/."))?.entry else {
+            return Err(Error::new(EIO));
+        };
+        const SIZE: usize = ENTRY_SIZE as usize;
+        let start = dot - ENTRY_SIZE;
+        let mut old = [0; 4 * SIZE];
+        let mut disk = self.disk.0.borrow_mut();
+        disk.seek(SeekFrom::Start(start)).and_then(|_| disk.read_exact(&mut old)).map_err(io_err)?;
+        let (dot, dotdot) = (&old[SIZE..2 * SIZE], &old[3 * SIZE..]);
+        if !dot.starts_with(b".          ") || !dotdot.starts_with(b"..         ") {
+            return Ok(()); // a crate that writes them as they should be
+        }
+        let mut new = [0; 4 * SIZE];
+        new[..SIZE].copy_from_slice(dot);
+        new[SIZE..2 * SIZE].copy_from_slice(dotdot);
+        if !path.contains('/') {
+            for at in [ENTRY_CLUSTER_HIGH, ENTRY_CLUSTER_LOW] {
+                new[SIZE + at as usize..][..2].fill(0);
+            }
+        }
+        disk.seek(SeekFrom::Start(start)).and_then(|_| disk.write_all(&new)).map_err(io_err)
+    }
+
+    /// The first cluster in the directory entry at `pos`, as its four bytes
+    /// (high half, low half).
+    fn entry_cluster(&self, pos: u64) -> io::Result<[u8; 4]> {
+        let mut disk = self.disk.0.borrow_mut();
+        let mut bytes = [0; 4];
+        disk.seek(SeekFrom::Start(pos + ENTRY_CLUSTER_HIGH))?;
+        disk.read_exact(&mut bytes[..2])?;
+        disk.seek(SeekFrom::Start(pos + ENTRY_CLUSTER_LOW))?;
+        disk.read_exact(&mut bytes[2..])?;
+        Ok(bytes)
+    }
+
+    /// Points `..` of the directory `path` to its new parent; the crate's
+    /// rename leaves the old one there. For the root directory it is 0.
+    fn set_parent(&mut self, path: &str, parent: &str) -> Result<()> {
+        let cluster = match self.lookup(parent)?.entry {
+            Some(pos) => self.entry_cluster(pos).map_err(io_err)?,
+            None => [0; 4],
+        };
+        let Some(pos) = self.lookup(&format!("{path}/.."))?.entry else {
+            return Err(Error::new(EIO));
+        };
+        let mut disk = self.disk.0.borrow_mut();
+        disk.seek(SeekFrom::Start(pos + ENTRY_CLUSTER_HIGH))
+            .and_then(|_| disk.write_all(&cluster[..2]))
+            .and_then(|_| disk.seek(SeekFrom::Start(pos + ENTRY_CLUSTER_LOW)))
+            .and_then(|_| disk.write_all(&cluster[2..]))
+            .map_err(io_err)
+    }
+
     fn insert(&mut self, handle: Handle) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -384,7 +605,7 @@ impl SchemeSync for FatScheme {
             Err(err) if err.errno == ENOENT && flags & O_CREAT != 0 => {
                 let root = self.fs.root_dir();
                 if flags & O_DIRECTORY != 0 {
-                    root.create_dir(&path).map_err(io_err)?;
+                    self.make_dir(&path)?;
                     Handle::Dir(path)
                 } else {
                     root.create_file(&path).map_err(io_err)?.flush().map_err(io_err)?;
@@ -488,10 +709,36 @@ impl SchemeSync for FatScheme {
         file.flush().map_err(io_err)
     }
 
+    /// What relibc called before it had `frenameat`; programs linked with an
+    /// older one still do.
+    fn frename(&mut self, id: usize, path: &str, _ctx: &CallerCtx) -> Result<usize> {
+        let from = self.path(id)?.to_string();
+        let to = self.target_path(path)?;
+        self.rename(&from, &to, false).map(|()| 0)
+    }
+
+    fn frenameat(
+        &mut self,
+        old_dir: usize,
+        old_path: &str,
+        new_dir: usize,
+        new_path: &str,
+        flags: u32,
+        _ctx: &CallerCtx,
+    ) -> Result<usize> {
+        if flags & !RENAME_NOREPLACE != 0 {
+            return Err(Error::new(EINVAL));
+        }
+        let from = join(self.path(old_dir)?, old_path);
+        let to = join(self.path(new_dir)?, new_path);
+        self.rename(&from, &to, flags & RENAME_NOREPLACE != 0).map(|()| 0)
+    }
+
     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
         let path = self.path(id)?.to_string();
         let Found { is_dir, size, mtime, .. } = self.lookup(&path)?;
         *stat = Stat {
+            st_ino: inode(&path),
             st_mode: if is_dir { MODE_DIR | 0o755 } else { MODE_FILE | 0o644 },
             st_nlink: 1,
             st_size: size,
@@ -540,7 +787,8 @@ impl SchemeSync for FatScheme {
 
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
         self.path(id)?;
-        Ok(())
+        // Writes go to the disk at once; what is left is its own cache.
+        self.disk.0.borrow_mut().sync().map_err(io_err)
     }
 
     fn getdents<'buf>(
@@ -562,7 +810,7 @@ impl SchemeSync for FatScheme {
             .filter(|(name, _)| name != "." && name != "..");
         for (idx, (name, is_dir)) in entries.enumerate().skip(opaque_offset as usize) {
             let result = buf.entry(DirEntry {
-                inode: idx as u64 + 1,
+                inode: inode(&join(&path, &name)),
                 next_opaque_id: idx as u64 + 1,
                 name: &name,
                 kind: if is_dir { DirentKind::Directory } else { DirentKind::Regular },
@@ -590,6 +838,21 @@ impl FatScheme {
         let fs = Box::leak(Box::new(FileSystem::new(disk.clone(), options)?));
         Ok(FatScheme { fs, disk, name: name.to_string(), handles: BTreeMap::new(), next_id: 1 })
     }
+
+    /// Writes the FAT32 free-space info and the clean flag (the crate's
+    /// unmount), then has the disk write out its cache.
+    fn unmount(mut self) -> io::Result<()> {
+        // The open files borrow the filesystem; dropping them writes them.
+        self.handles.clear();
+        let FatScheme { fs, disk, .. } = self;
+        let fs = std::ptr::from_ref(fs).cast_mut();
+        // SAFETY: `fs` came from Box::leak in new(), and nothing borrows it
+        // any more: the handles are gone and the scheme is taken apart.
+        let fs = unsafe { Box::from_raw(fs) };
+        fs.unmount()?;
+        let result = disk.0.borrow_mut().sync();
+        result
+    }
 }
 
 fn run(disk: &str, name: &str) -> io::Result<()> {
@@ -602,10 +865,30 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
     let socket = Socket::create()?;
     let mut state = SchemeState::new();
     register_sync_scheme(&socket, name, &mut scheme).map_err(io::Error::from)?;
+    let _ = SCHEME_NAME.set(name.to_string());
     eprintln!("fatfsd: serving /scheme/{name}");
 
+    // SAFETY: an all-zero sigaction is valid, and the handler only stores to
+    // an atomic. Without SA_RESTART, so that waiting for a request returns
+    // EINTR.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigterm as *const () as usize;
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    }
+
     loop {
-        let req = match socket.next_request(SignalBehavior::Restart)? {
+        if UNMOUNT.load(Ordering::SeqCst) {
+            eprintln!("fatfsd: unmounting /scheme/{name}");
+            scheme.unmount()?;
+            eprintln!("fatfsd: unmounted, the disk can be removed");
+            return Ok(());
+        }
+        let next = match socket.next_request(SignalBehavior::Interrupt) {
+            Err(err) if err.errno == EINTR => continue,
+            next => next?,
+        };
+        let req = match next {
             None => return Ok(()),
             Some(req) => match req.kind() {
                 RequestKind::Call(req) => req,
@@ -632,8 +915,9 @@ fn main() {
     }
     if let Err(err) = run(&args[1], &args[2]) {
         eprintln!("fatfsd: {}: {err}", args[1]);
-        process::exit(1);
+        leave(1);
     }
+    leave(0);
 }
 
 #[cfg(test)]
@@ -685,6 +969,113 @@ mod tests {
             }
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Renames on a volume, then what is on it after an unmount.
+    fn renames_on(size: u64, kind: fatfs::FatType) {
+        let path = std::env::temp_dir().join(format!("fatfsd-mv-{}-{kind:?}", process::id()));
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let open = || Disk::open(path.to_str().unwrap()).unwrap();
+        fatfs::format_volume(open(), fatfs::FormatVolumeOptions::new().fat_type(kind)).unwrap();
+        let big: Vec<u8> = (0..300_000u32).flat_map(u32::to_le_bytes).collect();
+
+        let mut s = FatScheme::new(open(), "t").unwrap();
+        for dir in ["a", "a/deep directory", "b", "full", "empty"] {
+            s.make_dir(dir).unwrap();
+            let start = s.lookup(&format!("{dir}/.")).unwrap().entry.unwrap();
+            let mut entries = [0; 96];
+            let mut disk = s.disk.0.borrow_mut();
+            disk.seek(SeekFrom::Start(start)).unwrap();
+            disk.read_exact(&mut entries).unwrap();
+            assert!(entries.starts_with(b".          ") && entries[32..].starts_with(b"..         "), "{dir}");
+            assert_eq!(entries[64..], [0; 32], "{dir}");
+        }
+        let root = s.fs.root_dir();
+        for (name, data) in [("one", &b"one"[..]), ("two", b"two"), ("a/deep directory/big", &big), ("full/x", b"x")] {
+            root.create_file(name).unwrap().write_all(data).unwrap();
+        }
+        let errno = |r: Result<()>| r.unwrap_err().errno;
+        let open_file = s.insert(Handle::File { path: "a/deep directory/big".into(), writable: true, open: None });
+        s.file_at(open_file, 4).unwrap();
+
+        let cluster = |s: &FatScheme, p: &str| s.entry_cluster(s.lookup(p).unwrap().entry.unwrap()).unwrap();
+        assert_eq!(cluster(&s, "a/.."), [0; 4]);
+        assert_eq!(cluster(&s, "a/."), cluster(&s, "a"));
+        assert_eq!(cluster(&s, "a/deep directory/.."), cluster(&s, "a"));
+
+        assert_eq!(errno(s.rename("one", "missing/one", false)), ENOENT);
+        assert_eq!(errno(s.rename("missing", "one", false)), ENOENT);
+        assert_eq!(errno(s.rename("one", "a", false)), EISDIR);
+        assert_eq!(errno(s.rename("a", "one", false)), ENOTDIR);
+        assert_eq!(errno(s.rename("a", "A/x", false)), EINVAL);
+        assert_eq!(errno(s.rename("b", "full", false)), ENOTEMPTY);
+        assert_eq!(errno(s.rename("", "b", false)), EBUSY);
+        assert_eq!(errno(s.rename("one", "two", true)), EEXIST);
+        s.rename("one", "one", false).unwrap();
+        s.rename("one", "two", false).unwrap(); // replaces two
+        s.rename("two", "b/a file with a long name", false).unwrap();
+        s.rename("a/deep directory", "b/moved", false).unwrap();
+        s.rename("b", "empty", false).unwrap(); // replaces an empty directory
+        s.rename("empty/moved", "moved", false).unwrap();
+        assert_eq!(s.path(open_file).unwrap(), "moved/big");
+        let mut four = [0; 4];
+        s.file_at(open_file, 400).unwrap().0.read_exact(&mut four).unwrap();
+        assert_eq!(u32::from_le_bytes(four), 100);
+        assert_eq!(s.target_path("/scheme/t/x/../y").unwrap(), "y");
+        assert_eq!(s.target_path("/scheme/other/y").unwrap_err().errno, EXDEV);
+        s.unmount().unwrap();
+
+        // `..` of a moved directory: 0 in the root, else its parent.
+        let mut s = FatScheme::new(open(), "t").unwrap();
+        assert_eq!(cluster(&s, "moved/.."), [0; 4]);
+        s.rename("moved", "full/moved", false).unwrap();
+        assert_eq!(cluster(&s, "full/moved/.."), cluster(&s, "full"));
+        s.unmount().unwrap();
+
+        let s = FatScheme::new(open(), "t").unwrap();
+        let read = |name: &str| {
+            let mut data = Vec::new();
+            s.fs.root_dir().open_file(name).unwrap().read_to_end(&mut data).unwrap();
+            data
+        };
+        assert_eq!(read("empty/a file with a long name"), b"one");
+        assert!(read("full/moved/big") == big);
+        for name in ["one", "two", "b", "moved", "a/deep directory"] {
+            assert_eq!(s.lookup(name).err().map(|e| e.errno), Some(ENOENT), "{name}");
+        }
+        assert!(!s.fs.read_status_flags().unwrap().dirty(), "clean after the unmount");
+        drop(s);
+        // fsck.vfat (dosfstools), where installed, finds nothing to repair.
+        if let Ok(fsck) = process::Command::new("fsck.vfat").arg("-n").arg(&path).output() {
+            assert!(fsck.status.success(), "{}", String::from_utf8_lossy(&fsck.stdout));
+        }
+        // FATFSD_KEEP=1 leaves the volumes in place, for a look with other tools.
+        if std::env::var_os("FATFSD_KEEP").is_none() {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn renames_fat12() {
+        renames_on(4 << 20, fatfs::FatType::Fat12);
+    }
+
+    #[test]
+    fn renames_fat16() {
+        renames_on(32 << 20, fatfs::FatType::Fat16);
+    }
+
+    #[test]
+    fn renames_fat32() {
+        renames_on(64 << 20, fatfs::FatType::Fat32);
+    }
+
+    #[test]
+    fn below_ignores_case_and_needs_a_separator() {
+        assert_eq!(below("Dir/file", "dir"), Some("/file"));
+        assert_eq!(below("dir", "DIR"), Some(""));
+        assert_eq!(below("directory", "dir"), None);
+        assert_eq!(below("di", "dir"), None);
     }
 
     #[test]
