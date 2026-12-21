@@ -150,6 +150,14 @@ Paired. It connects by itself from now on.
   refused.
 - **The list** has the devices that offer the HID service or say they are an
   input device, the one with the strongest signal first.
+- **Which devices:** Bluetooth LE with Secure Connections (Bluetooth 4.2 and
+  later). If the scan finds nothing, `bt pair` also looks for input devices
+  that have only classic Bluetooth, for about 5 s, and says so if there is
+  one. They cannot be paired.
+- **If it fails:** `bt pair` says whether the device refused or knows only
+  the older pairing. `btd` logs one line for each try, without names and
+  addresses: what the device offers (`io`, `secure-connections`, `mitm`,
+  `bonding`, `key-size`) and who ended it, with the reason.
 - **When:** only while `bt pair` runs. `btd` never advertises, so no device
   can connect to the Pi or start a pairing.
 

@@ -131,7 +131,7 @@ struct Session<'a, 'r> {
 pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner) -> io::Result<()> {
     let seen = Seen::default();
     let unknown = Cell::new(None);
-    let chip = host::chip(port.try_clone()?, &unknown)?;
+    let chip = host::chip(port.try_clone()?, &unknown, &seen)?;
     let mut resources: HostResources<Pool, { store::MAX_DEVICES }, { store::MAX_DEVICES * 3 }> = HostResources::new();
     let stack = trouble_host::new(chip, &mut resources).set_io_capabilities(IoCapabilities::DisplayOnly).build();
     let session = Session {
@@ -496,7 +496,7 @@ impl<'a, 'r> Session<'a, 'r> {
         if let Some(identity) = old {
             let _ = self.stack.remove_bond_information(identity);
         }
-        let (device, conn, sources) = pair::pair(self.stack, &chosen, self.owner).await?;
+        let (device, conn, sources) = pair::pair(self.stack, self.seen, &chosen, self.owner).await?;
         let mut devices = self.owner.load().map_err(|err| err.to_string())?;
         store::add(&mut devices, device.clone());
         // From here on it may not change its key.

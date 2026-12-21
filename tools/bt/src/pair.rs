@@ -10,6 +10,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use bt_hci::cmd::controller_baseband::SetEventMask;
+use bt_hci::cmd::link_control::Inquiry;
+use bt_hci::event::{EventKind, EventPacket};
+use bt_hci::param::EventMask;
 use embassy_futures::select::{select, select3, Either, Either3};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
@@ -20,6 +24,7 @@ use crate::keys::KeyMap;
 use crate::rules;
 use crate::scan::Found;
 use crate::session::Owner;
+use crate::smp::{Side, Talk};
 use crate::store::Device;
 
 const HID_SERVICE: u16 = 0x1812;
@@ -32,6 +37,11 @@ const MAX_VALUES: usize = 32;
 /// The HID specification for LE allows 512 bytes.
 const MAX_REPORT_MAP: usize = 512;
 const SCAN: Duration = Duration::from_secs(8);
+/// The search for devices with classic Bluetooth, in units of 1.28 s.
+const INQUIRY_LENGTH: u8 = 4;
+const INQUIRY_TIMEOUT: Duration = Duration::from_secs(7);
+/// The code that every device in pairing mode answers to.
+const GENERAL_INQUIRY: [u8; 3] = [0x33, 0x8b, 0x9e];
 const CHOICE_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The pairing protocol itself ends after 30 s without an answer.
@@ -66,9 +76,29 @@ impl Candidate {
 pub struct Seen {
     found: RefCell<Vec<Candidate>>,
     reports: Cell<usize>,
+    /// What was said in the pairing that runs now.
+    talk: Cell<Talk>,
+    /// How many input devices answered over classic Bluetooth.
+    classic: Cell<usize>,
+    inquiry_over: Cell<bool>,
 }
 
 impl Seen {
+    pub fn pairing_packet(&self, from: Side, data: &[u8]) {
+        let mut talk = self.talk.get();
+        talk.hear(from, data);
+        self.talk.set(talk);
+    }
+
+    /// The events of classic Bluetooth, which TrouBLE ignores.
+    pub fn event(&self, event: &EventPacket<'_>) {
+        match event.kind {
+            EventKind::InquiryResult => self.classic.set(self.classic.get() + input_devices(event.data)),
+            EventKind::InquiryComplete => self.inquiry_over.set(true),
+            _ => {}
+        }
+    }
+
     pub fn clear(&self) {
         self.found.borrow_mut().clear();
         self.reports.set(0);
@@ -101,6 +131,44 @@ fn fields(mut data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
         data = &rest[*len as usize..];
         Some((*kind, content))
     })
+}
+
+/// How many devices in an inquiry result are keyboards, mice or game
+/// controllers: the major class "peripheral". The event has arrays: addresses
+/// (6 bytes each), page scan modes (1), reserved (2), classes (3), clocks (2).
+fn input_devices(event: &[u8]) -> usize {
+    let Some((&count, arrays)) = event.split_first() else { return 0 };
+    let count = count as usize;
+    let classes = arrays.get(count * 9..count * 12).unwrap_or_default();
+    classes.chunks_exact(3).filter(|class| class[1] & 0x1f == 5).count()
+}
+
+/// Whether an input device in pairing mode is near that only classic
+/// Bluetooth finds. Without an answer from the chip: no.
+async fn classic_only<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen) -> bool {
+    seen.classic.set(0);
+    seen.inquiry_over.set(false);
+    // TrouBLE's own choice, and the two events of the inquiry.
+    let mask = EventMask::new()
+        .enable_le_meta(true)
+        .enable_conn_request(true)
+        .enable_conn_complete(true)
+        .enable_hardware_error(true)
+        .enable_disconnection_complete(true)
+        .enable_encryption_change_v1(true)
+        .enable_encryption_key_refresh_complete(true)
+        .enable_inquiry_complete(true)
+        .enable_inquiry_result(true);
+    let inquiry = async {
+        stack.command(SetEventMask::new(mask)).await.ok()?;
+        stack.command(Inquiry::new(GENERAL_INQUIRY, INQUIRY_LENGTH, 0)).await.ok()?;
+        while !seen.inquiry_over.get() {
+            Timer::after(Duration::from_millis(100)).await;
+        }
+        Some(())
+    };
+    let _ = with_timeout(INQUIRY_TIMEOUT, inquiry).await;
+    seen.classic.get() > 0
 }
 
 impl EventHandler for Seen {
@@ -171,6 +239,9 @@ pub async fn agree<'r>(stack: &Stack<'r, Chip<'r>, Pool>, wish: ConnectionParams
     let _ = wish.accept(None, stack).await;
 }
 
+/// The start of an error that [`Talk`] may explain better.
+const FAILED: &str = "pairing failed";
+
 /// Pairs: encrypts the connection with a new key and returns it.
 async fn secure<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_, Pool>, say: &dyn Fn(String)) -> Result<(SecurityLevel, Option<BondInformation>), String> {
     conn.request_security().map_err(|err| format!("cannot encrypt: {err:?}"))?;
@@ -179,7 +250,7 @@ async fn secure<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_, Poo
             ConnectionEvent::PassKeyDisplay(key) => say(format!("passkey {:06}", key.value())),
             ConnectionEvent::PairingComplete { security_level, bond } => return Ok((security_level, bond)),
             ConnectionEvent::PairingFailed(Error::Security(PairingFailedReason::ConfirmValueFailed | PairingFailedReason::PasskeyEntryFailed)) => return Err("the passkey was wrong".into()),
-            ConnectionEvent::PairingFailed(err) => return Err(format!("pairing failed: {err:?}")),
+            ConnectionEvent::PairingFailed(err) => return Err(format!("{FAILED}: {err:?}")),
             ConnectionEvent::Disconnected { .. } => return Err("the device ended the connection".into()),
             ConnectionEvent::RequestConnectionParams(wish) => agree(stack, wish).await,
             _ => {}
@@ -311,7 +382,11 @@ pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &
     // The nearest first: that is most likely the one in the user's hand.
     found.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.name.cmp(&b.name)));
     if found.is_empty() {
-        return Err("no keyboard, mouse or game controller found; put the device in pairing mode first".into());
+        return Err(if classic_only(stack, seen).await {
+            "a device nearby has only classic Bluetooth, which is not supported; it has to have Bluetooth LE".into()
+        } else {
+            "no keyboard, mouse or game controller with Bluetooth LE found; put the device in pairing mode first".into()
+        });
     }
     for (i, candidate) in found.iter().enumerate() {
         owner.say(format!("device {} {} {}", i + 1, candidate.kind(), candidate.name));
@@ -324,11 +399,22 @@ pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &
 
 /// Pairs the chosen device and checks what it may be. Returns it with its
 /// key, for the caller to store, the connection, and what sends keys.
-pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, chosen: &Candidate, owner: &dyn Owner) -> Result<(Device, Connection<'a, Pool>, Vec<Source>), String> {
+pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, seen: &Seen, chosen: &Candidate, owner: &dyn Owner) -> Result<(Device, Connection<'a, Pool>, Vec<Source>), String> {
     let conn = connect(stack, chosen.address).await?;
     let device = async {
         conn.set_bondable(true).map_err(|err| format!("cannot pair: {err:?}"))?;
-        let (level, bond) = secure(stack, &conn, &|line| owner.say(line)).await?;
+        seen.talk.set(Talk::default());
+        let secured = secure(stack, &conn, &|line| owner.say(line)).await;
+        let talk = seen.talk.get();
+        // TrouBLE says that it gave up before it tells the device, so our own
+        // reason is not among the packets yet.
+        let ours = match &secured {
+            Err(err) if !talk.ended() && err.starts_with(FAILED) => format!("; ended by us: {err}"),
+            Err(err) if !talk.ended() => format!("; {err}"),
+            _ => String::new(),
+        };
+        owner.log(format!("pairing: {}{ours}", talk.line()));
+        let (level, bond) = secured.map_err(|err| if err.starts_with(FAILED) { talk.why().unwrap_or(err) } else { err })?;
         let bond = bond.ok_or("the device does not keep the pairing")?;
         let passkey = level == SecurityLevel::EncryptedAuthenticated;
         let (maps, sources) = ask(stack, &conn).await?;
@@ -358,7 +444,20 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, chosen: &Candida
 
 #[cfg(test)]
 mod tests {
-    use super::fields;
+    use super::{fields, input_devices};
+
+    #[test]
+    fn classic_devices() {
+        let result = |classes: &[[u8; 3]]| {
+            let n = classes.len();
+            [&[n as u8][..], &vec![0; n * 9], &classes.concat(), &vec![0; n * 2]].concat()
+        };
+        // A keyboard, a phone, a mouse.
+        assert_eq!(input_devices(&result(&[[0x40, 0x25, 0], [0x0c, 0x02, 0x5a], [0x80, 0x25, 0]])), 2);
+        assert_eq!(input_devices(&result(&[])), 0);
+        assert_eq!(input_devices(&[]), 0);
+        assert_eq!(input_devices(&[200, 1, 2]), 0);
+    }
 
     #[test]
     fn advertising_data() {

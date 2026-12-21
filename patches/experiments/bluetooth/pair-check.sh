@@ -65,6 +65,7 @@ check_stored() {
 run right right "--keys $work/device" keys pair
 check "the keyboard is in the list" "$out" "^device 1 keyboard Test keyboard$"
 check "paired with the right passkey" "$out" "^paired$"
+check "the log says what the keyboard offers" "$out" "^pairing: the device offers io=keyboard, secure-connections=yes, mitm=yes, bonding=yes, key-size=16$"
 check "the device saw a passkey pairing" "$it" ": paired, authenticated True$"
 check_stored "its key is stored" keys 1
 run again none "--keys $work/device" keys reconnect
@@ -84,10 +85,20 @@ run wrong wrong "" wrong pair
 check "a wrong passkey is refused" "$out" "^error the passkey was wrong$"
 run nopasskey none "--kinds nopasskey" nopasskey pair
 check "rule 1: a keyboard without a passkey is refused" "$out" "^error a keyboard has to ask for a passkey"
+run old none "--kinds old" old pair
+check "a device with only the old pairing is refused, and the user is told why" "$out" "^error the device knows only the old pairing"
+check "the log has what it offers and who ended it" "$out" "^pairing: the device offers io=keyboard, secure-connections=no, .*ended by us: .*AuthenticationRequirements"
+run refuses none "--kinds refuses" refuses pair
+check "a device that refuses is named as the one that did" "$out" "^error the device refused to pair: "
+check "and in the log too" "$out" "^pairing: .*ended by the device, reason 0x"
+run classic none "--kinds classic" classic pair
+check "a keyboard with only classic Bluetooth is noticed" "$out" "^error a device nearby has only classic Bluetooth"
+run nobody none "--kinds nobody" nobody pair
+check "no device at all" "$out" "^error no keyboard, mouse or game controller with Bluetooth LE found"
 run cancel none "" cancel pair cancel
 check "cancelled while the passkey is shown" "$out" "^cancelled$"
 check "and the device is told" "$it" "^keyboard: disconnected"
-for name in wrong nopasskey cancel; do
+for name in wrong nopasskey old refuses classic cancel; do
     if [ -e "$work/$name" ]; then echo "FAIL: $name: nothing is stored"; failed=1; else echo "PASS: $name: nothing is stored"; fi
 done
 run gamepad none "--kinds gamepad" gamepad pair

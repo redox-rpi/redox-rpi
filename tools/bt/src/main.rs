@@ -126,6 +126,7 @@ fn pair() -> io::Result<()> {
         } else if let Some(key) = line.strip_prefix("passkey ") {
             println!("Type {key} on the keyboard, then Enter.");
         } else if line == "choose" {
+            println!("Not in the list? Devices with only classic Bluetooth do not work.");
             print!("Number: ");
             io::stdout().flush()?;
             let mut text = String::new();

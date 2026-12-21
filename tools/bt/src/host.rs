@@ -24,6 +24,8 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use trouble_host::prelude::*;
 
 use crate::hci::error;
+use crate::pair::Seen;
+use crate::smp::Side;
 use crate::store::Device;
 
 pub type Pool = DefaultPacketPool;
@@ -41,6 +43,8 @@ pub struct Chip<'a> {
     port: Port,
     /// The command the chip did not know, for the error message.
     unknown: &'a Cell<Option<Opcode>>,
+    /// Takes what TrouBLE does not tell.
+    seen: &'a Seen,
 }
 
 impl embedded_io::ErrorType for Chip<'_> {
@@ -54,6 +58,7 @@ impl Controller for Chip<'_> {
         self.port.alloc_buf()
     }
     async fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Self::Error> {
+        self.seen.pairing_packet(Side::Us, packet.data());
         self.port.write_acl_data(packet).await
     }
     async fn write_sync_data(&self, packet: &data::SyncPacket<'_>) -> Result<(), Self::Error> {
@@ -68,7 +73,13 @@ impl Controller for Chip<'_> {
         // keys. So everybody else gets a turn before each packet; the others
         // wait in the UART driver.
         yield_now().await;
-        self.port.read(buf).await
+        let packet = self.port.read(buf).await?;
+        match &packet {
+            ControllerToHostPacket::Acl(acl) => self.seen.pairing_packet(Side::Device, acl.data()),
+            ControllerToHostPacket::Event(event) => self.seen.event(event),
+            _ => {}
+        }
+        Ok(packet)
     }
 }
 
@@ -99,9 +110,9 @@ impl<C: AsyncCmd> ControllerCmdAsync<C> for Chip<'_> {
 }
 
 /// The chip behind its port, which does not wait in a read or write.
-pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>) -> io::Result<Chip<'a>> {
+pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>, seen: &'a Seen) -> io::Result<Chip<'a>> {
     let reader = Reader(port.try_clone()?);
-    Ok(Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown })
+    Ok(Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown, seen })
 }
 
 /// Why TrouBLE ended.

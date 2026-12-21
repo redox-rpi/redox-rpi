@@ -16,6 +16,10 @@ The chip listens on TCP, as H4 (the UART framing).
   nopasskey  a keyboard that claims it cannot
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
+  old        a keyboard that knows only the pairing of Bluetooth 4.0 and 4.1
+  refuses    a keyboard that refuses to pair
+  classic    no LE device: a keyboard that only classic Bluetooth finds
+  nobody     no device
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -42,7 +46,7 @@ from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
 from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
-from bumble.hci import Address, HCI_Command_Complete_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
+from bumble.hci import Address, HCI_Command_Complete_Event, HCI_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
 from bumble.keys import JsonKeyStore  # noqa: E402
 from bumble.link import LocalLink  # noqa: E402
 from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
@@ -79,16 +83,26 @@ class Chip(Controller):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.le_features = LeFeatureMask.LE_ENCRYPTION
+        self.classic = False
 
     def on_hci_command_packet(self, command):
         if command.op_code >> 10 == 8 and command.op_code & 0x3FF > 0x21:
             return self.answer(command, 1)
+        if command.op_code == 0x0401:
+            return self.inquiry()
         if command.op_code >> 10 != 0x3F:
             return super().on_hci_command_packet(command)
         if command.op_code == 0xFC4E:
             self.hci_revision = 0x1158
             say("firmware started")
         self.answer(command, 0)
+
+    def inquiry(self):
+        self.send_hci_packet(HCI_Event(b"\x00\x01" + (0x0401).to_bytes(2, "little"), event_code=0x0F))
+        if self.classic:
+            # One keyboard: address, page scan mode, reserved, class, clock.
+            self.send_hci_packet(HCI_Event(b"\x01" + bytes(9) + b"\x40\x25\x00" + bytes(2), event_code=0x02))
+        self.send_hci_packet(HCI_Event(b"\x00", event_code=0x01))
 
     def on_hci_reset_command(self, command):
         """Bumble's chip goes on scanning and keeps its connections."""
@@ -115,7 +129,7 @@ class Person(PairingDelegate):
 
     async def accept(self):
         say(f"{self.kind}: pairing asked for")
-        return True
+        return self.kind != "refuses"
 
     async def get_number(self):
         for _ in range(300):
@@ -142,10 +156,10 @@ async def start_device(link, index, kind, args):
     device = Device.from_config_with_hci(config, chip, chip)
     if args.keys:
         device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
-    types = kind in ("keyboard", "quiet")
+    types = kind in ("keyboard", "quiet", "old", "refuses")
     io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if types else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
     device.pairing_config_factory = lambda connection: PairingConfig(
-        sc=True,
+        sc=kind != "old",
         mitm=kind == "keyboard",
         bonding=True,
         delegate=Person(kind, args.passkey, io),
@@ -156,6 +170,8 @@ async def start_device(link, index, kind, args):
         "keyboard": (0x03C1, [1], KEYBOARD_MAP),
         "quiet": (0x03C1, [1], KEYBOARD_MAP),
         "nopasskey": (0x03C1, [1], KEYBOARD_MAP),
+        "old": (0x03C1, [1], KEYBOARD_MAP),
+        "refuses": (0x03C1, [1], KEYBOARD_MAP),
         "gamepad": (0x03C4, [2], GAMEPAD_MAP),
         "both": (0x03C4, [2, 1], GAMEPAD_MAP + KEYBOARD_MAP),
     }[kind]
@@ -309,11 +325,13 @@ async def main():
 
     link = LocalLink()
     # Kept here, or Python would drop them.
-    devices = [await start_device(link, i, kind, args) for i, kind in enumerate(args.kinds.split(","))]
+    kinds = [kind for kind in args.kinds.split(",") if kind not in ("classic", "nobody")]
+    devices = [await start_device(link, i, kind, args) for i, kind in enumerate(kinds)]
 
     # A program that connects again finds the same chip.
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
         chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        chip.classic = "classic" in args.kinds
         if args.running:
             chip.hci_revision = 0x1158
         say(f"ready, {len(devices)} devices")

@@ -17,4 +17,5 @@ pub mod request;
 pub mod rules;
 pub mod scan;
 pub mod session;
+pub mod smp;
 pub mod store;
