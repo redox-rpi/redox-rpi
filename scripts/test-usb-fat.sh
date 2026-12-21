@@ -125,6 +125,8 @@ out=$(devsh "cd /scheme/usb0" \
     "mv /scheme/usb0/rand.bin /scheme/usb0/dir/moved.bin" \
     "echo across > /tmp/across.txt" \
     "mv /tmp/across.txt /scheme/usb0/across.txt" \
+    "echo first > app.txt" \
+    "echo second >> app.txt" \
     "echo gone > del.txt" \
     "rm del.txt" \
     "ls /scheme/usb0 /scheme/usb0/dir" \
@@ -150,6 +152,7 @@ check "moved file on the host, same SHA-256" bash -c "[ -n '$rand_sha' ] && [ \"
 check "renamed file replaced the target" bash -c "[ \"\$(mtype -i '$stick@@$part' ::b.txt)\" = one ]"
 check "moved directory on the host" bash -c "[ \"\$(mtype -i '$stick@@$part' ::top/deep.txt)\" = deep ]"
 check "file moved from another filesystem" bash -c "[ \"\$(mtype -i '$stick@@$part' ::across.txt)\" = across ]"
+check "appended to a file" bash -c "[ \"\$(mtype -i '$stick@@$part' ::app.txt | tr '\\n' ' ')\" = 'first second ' ]"
 check "a.txt and del.txt gone" bash -c "! mdir -i '$stick@@$part' -b :: 2>/dev/null | grep -aqiE 'a.txt|del.txt'"
 check "host file untouched" bash -c "[ \"\$(mtype -i '$stick@@$part' ::hello.txt)\" = 'hello from the host' ]"
 # A file the host puts on the stick, for the second round.

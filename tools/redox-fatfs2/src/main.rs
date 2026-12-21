@@ -36,7 +36,7 @@ use syscall::error::{
     ENOTEMPTY, ENXIO, EXDEV,
 };
 use syscall::flag::{
-    AT_REMOVEDIR, MODE_DIR, MODE_FILE, O_ACCMODE, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_STAT,
+    AT_REMOVEDIR, MODE_DIR, MODE_FILE, O_ACCMODE, O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_STAT,
     O_TRUNC,
 };
 use syscall::schemev2::NewFdFlags;
@@ -389,7 +389,9 @@ enum Handle {
     Root,
     Dir(String),
     /// `open`: the crate's file and its position, opened at first use.
-    File { path: String, writable: bool, open: Option<(FatFile, u64)> },
+    /// `append`: every write goes to the end (O_APPEND), which is the
+    /// scheme's task.
+    File { path: String, writable: bool, append: bool, open: Option<(FatFile, u64)> },
 }
 
 struct FatScheme {
@@ -732,7 +734,7 @@ impl SchemeSync for FatScheme {
                     file.truncate().map_err(io_err)?;
                     file.flush().map_err(io_err)?;
                 }
-                Handle::File { path, writable, open: None }
+                Handle::File { path, writable, append: flags & O_APPEND != 0, open: None }
             }
             Err(err) if err.errno == ENOENT && flags & O_CREAT != 0 => {
                 let root = self.fs.root_dir();
@@ -742,7 +744,12 @@ impl SchemeSync for FatScheme {
                     Handle::Dir(path)
                 } else {
                     root.create_file(&path).map_err(io_err)?.flush().map_err(io_err)?;
-                    Handle::File { path, writable: flags & O_ACCMODE != O_RDONLY, open: None }
+                    Handle::File {
+                        path,
+                        writable: flags & O_ACCMODE != O_RDONLY,
+                        append: flags & O_APPEND != 0,
+                        open: None,
+                    }
                 }
             }
             Err(err) => return Err(err),
@@ -793,13 +800,18 @@ impl SchemeSync for FatScheme {
         &mut self,
         id: usize,
         buf: &[u8],
-        offset: u64,
-        _fcntl_flags: u32,
+        mut offset: u64,
+        fcntl_flags: u32,
         _ctx: &CallerCtx,
     ) -> Result<usize> {
         let (_, writable) = self.file_path(id)?;
         if !writable {
             return Err(Error::new(EBADF));
+        }
+        let append = matches!(self.handles.get(&id), Some(Handle::File { append: true, .. }));
+        if append || fcntl_flags as usize & O_APPEND != 0 {
+            let path = self.path(id)?.to_string();
+            offset = self.lookup(&path)?.size;
         }
         let (file, pos) = self.file_at(id, offset)?;
         // Writing past the end: fill the gap.
@@ -1136,7 +1148,7 @@ mod tests {
             root.create_file(name).unwrap().write_all(data).unwrap();
         }
         let errno = |r: Result<()>| r.unwrap_err().errno;
-        let open_file = s.insert(Handle::File { path: "a/deep directory/big".into(), writable: true, open: None });
+        let open_file = s.insert(Handle::File { path: "a/deep directory/big".into(), writable: true, append: false, open: None });
         s.file_at(open_file, 4).unwrap();
 
         let cluster = |s: &FatScheme, p: &str| s.entry_cluster(s.lookup(p).unwrap().entry.unwrap()).unwrap();
