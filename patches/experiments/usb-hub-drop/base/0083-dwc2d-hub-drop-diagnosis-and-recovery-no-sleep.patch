@@ -23,7 +23,7 @@ test 168). delay() yields until the time has passed.
  create mode 100644 drivers/usb/dwc2d/src/usbdiag.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index b0ce8e7a..384069f8 100644
+index 6919922c..d3026a69 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -407,6 +407,42 @@ impl Dwc2 {
@@ -85,7 +85,7 @@ index b0ce8e7a..384069f8 100644
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
-@@ -731,11 +771,13 @@ impl Dwc2 {
+@@ -734,11 +774,13 @@ impl Dwc2 {
          health::answered(address);
  
          if status & HCINT_STALL != 0 {
@@ -98,7 +98,7 @@ index b0ce8e7a..384069f8 100644
 +            self.note_error(ch, status);
              return Some(Err(Error::Transfer(status)));
          }
-         let hctsiz_value = self.read(hctsiz(ch));
+         Some(Ok(self.moved(ch, len)))
 @@ -756,6 +798,7 @@ impl Dwc2 {
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
