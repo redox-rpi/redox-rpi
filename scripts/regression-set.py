@@ -38,6 +38,9 @@ Checks, in this order:
                 relibc tests unixrecv/unixrecvfrom/unixnonblock fail the
                 same way when it fails (#1110, fixed with the base bump
                 of #790)
+  cp-times      #1232: cp -p and cp -a keep a file's modification time.
+                Reported but not failing while the set_times fix is
+                open; becomes a hard check once cp keeps the time
   usr-bin       #1231: every program in /usr/bin can start - each
                 script's #! interpreter and each ELF binary's NEEDED
                 libraries are present in the image (static, nothing is
@@ -1172,6 +1175,49 @@ def check_bugreport(sh, check):
     check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
 
 
+def check_cp_times(sh, check):
+    """#1232: cp -p / cp -a should keep the modification time.
+
+    While the fix (relibc/redoxfs/Rust set_times) is open, cp -p copies the
+    file but not its time and exits 1 ("setting file times not supported");
+    this is reported as a known gap (SKIP), not a failure. Once cp keeps the
+    time it passes; a different cp failure fails the check.
+    """
+    sh.run("rm -rf /tmp/regr-cpt; mkdir -p /tmp/regr-cpt; echo x > /tmp/regr-cpt/src; "
+           "touch -d 2020-01-02 /tmp/regr-cpt/src", 60)
+    def mtime(f):
+        out = [l.strip() for l in sh.run(f"stat -c %Y /tmp/regr-cpt/{f}") if l.strip().lstrip("-").isdigit()]
+        return int(out[0]) if out else None
+    src = mtime("src")
+    if src is None:
+        check("cp-times", False, "cannot read the source mtime (stat -c %Y)")
+        return
+    notes, broken, other = [], False, False
+    for mode in ("-p", "-a"):
+        name = "dst" + mode[-1]
+        rc = next((l.split("RC=", 1)[1].strip() for l in
+                   sh.run(f"cp {mode} /tmp/regr-cpt/src /tmp/regr-cpt/{name} ^> /tmp/regr-cpt/err; echo RC=$?", 60)
+                   if "RC=" in l), "?")
+        err = " ".join(l.strip() for l in sh.run("cat /tmp/regr-cpt/err") if l.strip())
+        exists = has(sh, f"/tmp/regr-cpt/{name}")
+        m = mtime(name) if exists else None
+        if exists and m == src and rc == "0":
+            notes.append(f"cp {mode}: keeps the time")
+        elif "setting file times not supported" in err or (exists and m != src):
+            broken = True
+            notes.append(f"cp {mode}: time not kept (rc {rc}, mtime {m} vs {src})")
+        else:
+            other = True
+            notes.append(f"cp {mode}: unexpected (rc {rc}, exists {exists}, {err[:60]})")
+    detail = "; ".join(notes)
+    if other:
+        check("cp-times", False, detail)
+    elif broken:
+        check("cp-times", None, "known #1232 (set_times not supported): " + detail)
+    else:
+        check("cp-times", True, detail)
+
+
 def check_usr_bin(sh, check, args):
     """#1231: static-check that every /usr/bin program can start (host-side)."""
     if not args.image:
@@ -1335,6 +1381,7 @@ def main():
             ("waitpid", lambda: check_waitpid(sh, check, args, tcc)),
             ("fs-heap", lambda: check_fs_heap(sh, check, tcc)),
             ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
+            ("cp-times", lambda: check_cp_times(sh, check)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("usr-bin", lambda: check_usr_bin(sh, check, args)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
