@@ -1,0 +1,33 @@
+From f7c7de6a73f4091fdcb4f155c673ad098a85c96d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Mon, 21 Dec 2026 19:36:07 +0100
+Subject: [PATCH] Redraw the whole screen after a display was resized
+
+On a connector hot plug event with a new mode, Orbital makes a new, empty
+framebuffer of the new size and tells its windows. It drew only what the
+windows changed afterwards, so most of the screen stayed black until every
+window had been drawn again (seen with vc4d's mode change from 1280x720 to
+1920x1080).
+---
+ src/compositor/mod.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/compositor/mod.rs b/src/compositor/mod.rs
+index 140baf8..f51250f 100644
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -146,6 +146,11 @@ impl Compositor {
+                 max_scale = cmp::max(max_scale, display.scale());
+                 max_factored_scale = cmp::max(max_factored_scale, display.factored_scale());
+             }
++
++            // The new framebuffers are empty: draw everything again.
++            for display in self.displays.displays.iter() {
++                self.redraws.push(display.screen_rect());
++            }
+         }
+ 
+         any_resized
+-- 
+2.54.0 (Apple Git-157)
+
