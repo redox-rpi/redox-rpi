@@ -1,0 +1,183 @@
+From 76fc62e45036406acf992218fb4b1a3572cfcba2 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 17:12:09 +0000
+Subject: [PATCH] rootcheck: say when there is no root filesystem or it is from
+ another build (redox-rpi#1320)
+
+Runs in the initfs after the mount. Without a root filesystem (no SD card,
+or a damaged one) init went on, found nothing to start, and the screen
+stood still without a reason. rootcheck says what to do and stops there.
+When the initfs comes from a server and the root filesystem is on the
+card, the two can be from different builds: both carry an ID of the
+initfs now, and rootcheck prints one line when they differ.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.toml                            |  1 +
+ Makefile                              | 10 ++++
+ drivers/storage/rootcheck/Cargo.toml  |  8 +++
+ drivers/storage/rootcheck/src/main.rs | 71 +++++++++++++++++++++++++++
+ init.initfs.d/55_rootcheck.service    |  8 +++
+ init.initfs.d/90_initfs.target        |  2 +-
+ 6 files changed, 99 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/storage/rootcheck/Cargo.toml
+ create mode 100644 drivers/storage/rootcheck/src/main.rs
+ create mode 100644 init.initfs.d/55_rootcheck.service
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 79e59b3..212ba58 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -73,6 +73,7 @@ members = [
+     "drivers/storage/lived",          # TODO: not really a driver...
+     "drivers/storage/nbdd",
+     "drivers/storage/nvmed",
++    "drivers/storage/rootcheck",
+     "drivers/storage/usbscsid",
+     "drivers/storage/virtio-blkd",
+     "drivers/storage/virtio-fsd",
+diff --git a/Makefile b/Makefile
+index 32f58d3..b3c6975 100644
+--- a/Makefile
++++ b/Makefile
+@@ -70,6 +70,10 @@ endif
+ 
+ INITFS_STRIP ?= $(TARGET)-strip
+ 
++ifeq ($(TARGET),aarch64-unknown-redox)
++	INITFS_BINS += rootcheck
++endif
++
+ # For testing/benchmarking only
+ # BASE_BINS += drawbench
+ 
+@@ -216,6 +220,12 @@ endif
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+ 		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+ 	}
++# rootcheck compares this ID of the initfs with the one in the root filesystem
++	@mkdir -pv "$(BUILD_DIR)/initfs/etc" "$(DESTDIR)/usr/lib/boot"
++	cd "$(BUILD_DIR)/initfs" && rm -f etc/initfs-id && \
++		find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | \
++		cut -c1-12 > "$(DESTDIR)/usr/lib/boot/initfs-id"
++	cp "$(DESTDIR)/usr/lib/boot/initfs-id" "$(BUILD_DIR)/initfs/etc/initfs-id"
+ # Build initfs
+ 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
+ 		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
+diff --git a/drivers/storage/rootcheck/Cargo.toml b/drivers/storage/rootcheck/Cargo.toml
+new file mode 100644
+index 0000000..6cf01e4
+--- /dev/null
++++ b/drivers/storage/rootcheck/Cargo.toml
+@@ -0,0 +1,8 @@
++[package]
++name = "rootcheck"
++description = "Check the root filesystem before the system starts from it"
++version = "0.1.0"
++edition = "2021"
++
++[lints]
++workspace = true
+diff --git a/drivers/storage/rootcheck/src/main.rs b/drivers/storage/rootcheck/src/main.rs
+new file mode 100644
+index 0000000..467db0e
+--- /dev/null
++++ b/drivers/storage/rootcheck/src/main.rs
+@@ -0,0 +1,71 @@
++//! Check the root filesystem before init starts the system from it.
++//!
++//! Runs in the initfs after the mount. With the root filesystem on the SD
++//! card and kernel and initfs from a server (redox-rpi #1320), two things can
++//! go wrong that nothing else reports in words a user understands:
++//!
++//! 1. There is no root filesystem: no card, or a damaged one. Without this
++//!    check init goes on, finds nothing to start, and the screen stands still.
++//!    Say what to do and stop here.
++//! 2. The server's initfs and the system on the card are from different
++//!    builds. Say so in one line and go on: most differences do no harm.
++//!
++//! Each build writes the same ID into its initfs and, as
++//! `/usr/lib/boot/initfs-id`, into the package that holds it.
++
++use std::path::Path;
++use std::time::Duration;
++use std::{fs, thread};
++
++const UNITS: &str = "/scheme/file/usr/lib/init.d";
++const INITFS_ID: &str = "/scheme/initfs/etc/initfs-id";
++const ROOT_ID: &str = "/scheme/file/usr/lib/boot/initfs-id";
++const DISK: &str = "/scheme/disk.mmc/0";
++
++fn main() {
++    if !Path::new(UNITS).exists() {
++        let reason = if Path::new(DISK).exists() {
++            "the SD card has no Redox system, or it is damaged"
++        } else {
++            "no SD card found"
++        };
++        println!("rootcheck: Redox cannot start: {reason}.");
++        println!("rootcheck: Switch the Pi off, check the card, and switch it on again.");
++        loop {
++            thread::sleep(Duration::from_secs(3600));
++        }
++    }
++    if let Some(line) = difference(&read_id(INITFS_ID), &read_id(ROOT_ID)) {
++        println!("rootcheck: {line}");
++    }
++}
++
++/// An ID file's content, empty without the file.
++fn read_id(path: &str) -> String {
++    fs::read_to_string(path).unwrap_or_default().trim().to_string()
++}
++
++/// The line to show when the two IDs differ. An initfs without an ID has
++/// nothing to compare.
++fn difference(initfs: &str, root: &str) -> Option<String> {
++    if initfs.is_empty() || initfs == root {
++        return None;
++    }
++    let root = if root.is_empty() { "unknown" } else { root };
++    Some(format!(
++        "the boot image (build {initfs}) and the installed system (build {root}) do not match; update the older one"
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::difference;
++
++    #[test]
++    fn only_a_difference_is_reported() {
++        assert_eq!(difference("a1", "a1"), None);
++        assert_eq!(difference("", "a1"), None);
++        assert!(difference("a1", "b2").unwrap().contains("(build b2)"));
++        assert!(difference("a1", "").unwrap().contains("(build unknown)"));
++    }
++}
+diff --git a/init.initfs.d/55_rootcheck.service b/init.initfs.d/55_rootcheck.service
+new file mode 100644
+index 0000000..ff8abcf
+--- /dev/null
++++ b/init.initfs.d/55_rootcheck.service
+@@ -0,0 +1,8 @@
++[unit]
++description = "Check that the root filesystem is there and fits the initfs"
++requires_weak = ["50_rootfs.service"]
++condition_architecture = ["aarch64"]
++
++[service]
++cmd = "rootcheck"
++type = "oneshot"
+diff --git a/init.initfs.d/90_initfs.target b/init.initfs.d/90_initfs.target
+index 8b56798..de61f30 100644
+--- a/init.initfs.d/90_initfs.target
++++ b/init.initfs.d/90_initfs.target
+@@ -1,3 +1,3 @@
+ [unit]
+ description = "initfs finalized"
+-requires_weak = ["50_rootfs.service"]
++requires_weak = ["50_rootfs.service", "55_rootcheck.service"]
+-- 
+2.53.0
+

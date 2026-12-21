@@ -146,3 +146,16 @@ Our [#1264](https://github.com/redox-rpi/redox-rpi/issues/1264).
   branch that borrows a second: `- delta_nsec` must be `+ delta_nsec`.
 - **Our fix:** relibc `0051`
   ([PR #1266](https://github.com/redox-rpi/redox-rpi/pull/1266)).
+
+## utimensat with AT_SYMLINK_NOFOLLOW changes the target of the link (bug)
+
+Our [#1232](https://github.com/redox-rpi/redox-rpi/issues/1232).
+
+- **Where:** `utimensat` in `src/header/sys_stat/mod.rs` uses the `AT_` flag
+  as an open flag. `Sys::utimensat` already does it right.
+- **Our fix:** relibc `0052`.
+- **Also upstream, in Rust:** `File::set_times` and `fs::set_times`
+  (`library/std/src/sys/fs/unix.rs`) refuse on Redox, because "Redox doesn't
+  appear to support `UTIME_OMIT`". With the two fixes it does. Until then
+  the `filetime` crate fails too; uutils `0001` works around it in `cp`,
+  `touch` and `install`.

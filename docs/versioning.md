@@ -89,16 +89,18 @@ It is shown above the login prompt and in `/etc/redox-rpi-release`.
 
 ## Release name in the image
 
-Release candidates and releases are built with `--release <name>`, for
-example `--release v0.3.0-rc2`. The name then appears in the image too, not
+Release candidates are built with `--release <name>`, for example
+`--release v0.3.0-rc2`. The release is the tested candidate's image with
+only the name changed, not a new build
+([release-process.md](release-process.md#release), step 3). The name appears in the image too, not
 only in the file name:
 
 - above the login prompt: `redox-rpi v0.3.0-rc2 (v0.3.0-dev-7-g1a2b3c4+x5d6e)`;
 - `RELEASE="v0.3.0-rc2"` in `/etc/redox-rpi-release`, next to `BUILD_ID`;
 - `release = "v0.3.0-rc2"` in both manifests.
 
-The name is not in the build ID, so a candidate and the release from the same
-commit have the same ID. It is in the file name of their manifests. A build
+The name is not in the build ID, so a candidate and the release made from it
+have the same ID. It is in the file name of their manifests. A build
 with `--release` names no log server and no build server, so a build of the
 same commit without it can have another `+o` part. Only the build agent passes it
 ([release-process.md](release-process.md)).

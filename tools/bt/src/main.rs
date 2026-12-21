@@ -1,0 +1,476 @@
+//! Bluetooth on the Pi 3B+ from the command line.
+//!
+//! ```text
+//! bt up                 power cycle, reset, load the firmware, reset
+//! bt info               version, firmware build, address, name
+//! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
+//! bt pair               pair a keyboard, mouse or game controller
+//! bt list               the paired devices
+//! bt forget <number>    delete a paired device and its key
+//! bt inquiry [seconds]  classic inquiry (default 5 s)
+//! bt cmd 1001 [bytes]   send an HCI command (hex), print what comes back
+//! bt diag               pins, UART lines, core clock, and HCI Reset with
+//!                       each flow control setting of the driver
+//! ```
+//!
+//! `pair`, `list` and `forget` need btd. Everything else but `scan` talks to
+//! the chip itself and is for debugging; it fails with "another program is
+//! using the chip" while btd works.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::process;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use bt::chip::{measured_core, power_cycle, reported_core, up, update_clock, version};
+use bt::hci::*;
+use bt::scan::le_scan;
+
+/// btd's scheme file for requests.
+const CONTROL: &str = "/scheme/bt/control";
+/// CTS, RTS, TX and RX of the mini UART, and GPIO 43 (GPCLK2 in Linux's
+/// devicetree for the 3B+, the chip's 32 kHz sleep clock).
+const DIAG_PINS: &[u32] = &[30, 31, 32, 33, 43];
+
+fn say(line: &str) {
+    println!("{line}");
+}
+
+fn info() -> io::Result<()> {
+    let mut hci = Hci::open(say)?;
+    println!("{}", version(&mut hci)?.1);
+    let addr = hci.command(READ_BD_ADDR, &[])?;
+    println!("address: {}", address(&addr[..addr.len().min(6)]));
+    let name = hci.command(READ_LOCAL_NAME, &[])?;
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    println!("name: {}", printable(&name[..end]));
+    Ok(())
+}
+
+/// Sends btd a request and hands the lines of its answer to `show`, up to
+/// the line `done`. What `show` returns is sent to btd.
+fn ask_btd(mut control: File, request: &str, mut show: impl FnMut(&str) -> io::Result<Option<String>>) -> io::Result<()> {
+    control.write_all(request.as_bytes())?;
+    let (mut text, mut buf) = (Vec::new(), [0; 512]);
+    loop {
+        while let Some(end) = text.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = text.drain(..=end).collect();
+            match String::from_utf8_lossy(&line[..end]).as_ref() {
+                "done" => return Ok(()),
+                line => match line.strip_prefix("error ") {
+                    Some(err) => return Err(error(err.to_string())),
+                    None => {
+                        if let Some(answer) = show(line)? {
+                            match control.write_all(answer.as_bytes()) {
+                                // Too late: btd has given up, its next line says why.
+                                Err(err) if err.kind() == ErrorKind::InvalidInput => {}
+                                result => result?,
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        match control.read(&mut buf) {
+            Ok(0) => return Err(error("btd ended".into())),
+            Ok(len) => text.extend_from_slice(&buf[..len]),
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let mut fd = libc::pollfd { fd: control.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                // SAFETY: `fd` is one pollfd that lives through the call.
+                unsafe { libc::poll(&mut fd, 1, 1000) };
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn print_line(line: &str) -> io::Result<Option<String>> {
+    println!("{line}");
+    Ok(None)
+}
+
+/// How long btd may take to clean up after a request that was cancelled.
+const CLEAN_UP: Duration = Duration::from_secs(2);
+
+/// A session with btd; `None` if btd does not run.
+fn btd() -> io::Result<Option<File>> {
+    let started = Instant::now();
+    loop {
+        match File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(CONTROL) {
+            Ok(control) => return Ok(Some(control)),
+            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {
+                if started.elapsed() > CLEAN_UP {
+                    return Err(error("another bt is using btd".into()));
+                }
+                sleep(Duration::from_millis(100));
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth".into())),
+            Err(_) => return Ok(None),
+        }
+    }
+}
+
+fn need_btd() -> io::Result<File> {
+    btd()?.ok_or_else(|| error("btd is not running".into()))
+}
+
+fn pair() -> io::Result<()> {
+    println!("Put the device in pairing mode. Looking for devices ...");
+    ask_btd(need_btd()?, "pair\n", |line| {
+        if let Some(device) = line.strip_prefix("device ") {
+            println!("  {device}");
+        } else if let Some(key) = line.strip_prefix("passkey ") {
+            println!("Type {key} on the keyboard, then Enter.");
+        } else if line == "choose" {
+            print!("Number: ");
+            io::stdout().flush()?;
+            let mut text = String::new();
+            io::stdin().read_line(&mut text)?;
+            // An empty line or the end of the input cancels.
+            let number: usize = text.trim().parse().map_err(|_| error("no device chosen".into()))?;
+            println!("Connecting ...");
+            return Ok(Some(format!("choose {number}\n")));
+        }
+        Ok(None)
+    })?;
+    println!("Paired. It connects by itself from now on.");
+    Ok(())
+}
+
+fn scan(seconds: u64) -> io::Result<()> {
+    if let Some(control) = btd()? {
+        println!("scan: LE for {seconds} s, through btd");
+        return ask_btd(control, &format!("scan {seconds}\n"), print_line);
+    }
+    // No btd: ask the chip itself.
+    let mut hci = Hci::open(say)?;
+    println!("scan: LE for {seconds} s");
+    let found = le_scan(&mut hci, seconds, || false)?;
+    for line in found.lines() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn inquiry(seconds: u64) -> io::Result<()> {
+    let mut hci = Hci::open(say)?;
+    // The length is in units of 1.28 s.
+    let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
+    hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
+    println!("inquiry: {} s", u64::from(units) * 128 / 100);
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_millis(u64::from(units) * 1280 + 2000);
+    while let Some((code, p)) = hci.event(deadline)? {
+        match code {
+            EVENT_INQUIRY_COMPLETE => break,
+            // Arrays: n addresses, n page scan modes, n * 2 reserved,
+            // n classes of device, n clock offsets.
+            EVENT_INQUIRY_RESULT => {
+                let n = p.first().copied().unwrap_or(0) as usize;
+                if p.len() < 1 + n * 14 {
+                    continue;
+                }
+                for i in 0..n {
+                    let class = &p[1 + n * 9 + i * 3..][..3];
+                    seen.insert(address(&p[1 + i * 6..][..6]), format!("{:06x}", u32::from_le_bytes([class[0], class[1], class[2], 0])));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (addr, class) in &seen {
+        println!("bredr {addr} class {class}");
+    }
+    println!("inquiry: {} devices", seen.len());
+    Ok(())
+}
+
+fn raw(args: &[String]) -> io::Result<()> {
+    let parse = |s: &String| u16::from_str_radix(s, 16).map_err(|_| error(format!("not hex: {s}")));
+    let opcode = parse(&args[0])?;
+    let params = args[1..].iter().map(|s| parse(s).map(|v| v as u8)).collect::<io::Result<Vec<u8>>>()?;
+    let mut hci = Hci::open(say)?;
+    println!("{}", hex(&hci.command_timeout(opcode, &params, COMMAND_TIMEOUT)?));
+    Ok(())
+}
+
+fn seconds(arg: Option<&String>) -> u64 {
+    arg.and_then(|s| s.parse().ok()).filter(|&s| s > 0).unwrap_or(5)
+}
+
+fn print_power_config(when: &str) {
+    let config = fs::read_to_string(POWER_CONFIG).unwrap_or_else(|e| format!("({e})"));
+    println!("bt_power_config {when}: {}", config.lines().collect::<Vec<_>>().join(", "));
+    let wifi = fs::read_to_string(WL_POWER).unwrap_or_else(|e| format!("({e})"));
+    println!("wifi_power {when}: {}", wifi.trim());
+}
+
+fn gpio_read(pin: u32, file: &str) -> String {
+    fs::read_to_string(format!("/scheme/gpio/{pin}/{file}")).map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+/// Whether the chip drives its UART lines at all: our pull down on GPIO 33
+/// (the chip's TX, idle high when powered) and pull up on GPIO 30 (the
+/// chip's RTS, low when it is ready). With the chip off, the pulls win:
+/// 33 reads 0 and 30 reads 1. Switches BT_ON off, then on, and watches both
+/// pins for 2 s; leaves BT_ON on and the pulls as they were.
+fn drive_test(label: &str) {
+    let pulls = [(30, gpio_read(30, "pull")), (33, gpio_read(33, "pull"))];
+    fs::write("/scheme/gpio/30/pull", "up").ok();
+    fs::write("/scheme/gpio/33/pull", "down").ok();
+    fs::write(POWER, "0").ok();
+    sleep(Duration::from_millis(200));
+    println!("drive test, {label}: BT_ON 0: gpio 30 {}, gpio 33 {}", gpio_read(30, "value"), gpio_read(33, "value"));
+    let start = Instant::now();
+    fs::write(POWER, "1").ok();
+    let (mut rts_low, mut tx_high) = (None, None);
+    let (mut samples, mut rts_low_count, mut tx_high_count) = (0, 0, 0);
+    while start.elapsed() < Duration::from_secs(2) {
+        let (rts, tx) = (gpio_read(30, "value"), gpio_read(33, "value"));
+        samples += 1;
+        if rts == "0" {
+            rts_low_count += 1;
+            rts_low.get_or_insert(start.elapsed());
+        }
+        if tx == "1" {
+            tx_high_count += 1;
+            tx_high.get_or_insert(start.elapsed());
+        }
+    }
+    let first = |t: Option<Duration>| t.map_or("never".to_string(), |t| format!("first after {} ms", t.as_millis()));
+    println!(
+        "drive test, {label}: BT_ON 1, {samples} samples in 2 s: gpio 30 low {rts_low_count} ({}), gpio 33 high {tx_high_count} ({})",
+        first(rts_low),
+        first(tx_high)
+    );
+    for (pin, pull) in pulls {
+        if !pull.is_empty() {
+            fs::write(format!("/scheme/gpio/{pin}/pull"), pull).ok();
+        }
+    }
+}
+
+/// One line from the driver's status file, without its name.
+fn status_line(status: &str, name: &str) -> String {
+    status.lines().find_map(|l| l.strip_prefix(name)).unwrap_or(" ?").trim().to_string()
+}
+
+fn print_status(when: &str) {
+    let status = fs::read_to_string(STATUS).unwrap_or_default();
+    println!(
+        "  {when}: cts_line {}, rts {}, tx_fifo {}, rx_fifo {}, cntl {}, msr {}, lost {}",
+        status_line(&status, "cts_line"),
+        status_line(&status, "rts_status"),
+        status_line(&status, "tx_fifo"),
+        status_line(&status, "rx_fifo"),
+        status_line(&status, "cntl"),
+        status_line(&status, "msr"),
+        status_line(&status, "lost"),
+    );
+}
+
+fn firmware_core() -> String {
+    format!(
+        "reports {}, measures {}",
+        reported_core().as_deref().unwrap_or("?"),
+        measured_core().as_deref().unwrap_or("?")
+    )
+}
+
+/// The core clock idle, while this program spins for half a second, and
+/// after: whether it moves with the load.
+fn clock_probe() {
+    println!("core clock idle: firmware {}", firmware_core());
+    let spin = std::thread::spawn(|| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            std::hint::spin_loop();
+        }
+    });
+    sleep(Duration::from_millis(250));
+    println!("core clock under load: firmware {}", firmware_core());
+    spin.join().ok();
+    sleep(Duration::from_millis(250));
+    println!("core clock after: firmware {}", firmware_core());
+}
+
+/// Drops what is waiting, sends HCI Reset and returns what comes back
+/// within `window`.
+fn reset_bytes(hci: &mut Hci, window: Duration) -> Vec<u8> {
+    let mut buf = [0; 256];
+    let quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_millis(50) {
+        hci.read(&mut buf, QUIET).ok();
+    }
+    hci.send(RESET, &[]).ok();
+    let deadline = Instant::now() + window;
+    let mut got = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(n) = hci.read(&mut buf, QUIET) {
+            got.extend_from_slice(&buf[..n]);
+        }
+    }
+    got
+}
+
+fn show(got: &[u8]) -> String {
+    let ok = got.starts_with(&[PACKET_EVENT, EVENT_COMMAND_COMPLETE]);
+    format!(
+        "{}{}",
+        if got.is_empty() { "nothing".to_string() } else { hex(&got[..got.len().min(32)]) },
+        if ok { "  <- Command Complete" } else { "" }
+    )
+}
+
+/// The 3B+ core clock moves between 250 and 400 MHz unless `config.txt`
+/// fixes it (`miniuart-bt` does), and the mini UART's baud rate follows it.
+/// Test 109 step 7 got 7 bytes for HCI Reset, as long as the real answer,
+/// but garbled. Waits until the chip is ready (CTS low), then sends HCI
+/// Reset with the divider computed for each assumed core clock, flow `none`.
+fn baud_sweep() -> io::Result<Vec<u32>> {
+    fs::write(FLOW, "none").map_err(|err| error(format!("{FLOW}: {err}")))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && status_line(&fs::read_to_string(STATUS).unwrap_or_default(), "cts_line") != "0" {
+        sleep(Duration::from_millis(10));
+    }
+    let cts = status_line(&fs::read_to_string(STATUS).unwrap_or_default(), "cts_line");
+    println!("baud sweep: cts_line {cts} after {} ms", start.elapsed().as_millis());
+    let mut answered = Vec::new();
+    for mhz in [250, 275, 300, 325, 350, 375, 400, 450, 500] {
+        fs::write(CLOCK, (mhz * 1_000_000u32).to_string()).map_err(|err| error(format!("{CLOCK}: {err}")))?;
+        let mut hci = Hci::open(say)?;
+        let got = reset_bytes(&mut hci, Duration::from_millis(300));
+        println!("  assumed core {mhz} MHz (firmware {}): {}", firmware_core(), show(&got));
+        if got.starts_with(&[PACKET_EVENT, EVENT_COMMAND_COMPLETE]) {
+            answered.push(mhz);
+        }
+    }
+    // Back to the firmware's rate.
+    fs::write(CLOCK, "firmware").ok();
+    update_clock(say);
+    fs::write(FLOW, "auto-low").ok();
+    Ok(answered)
+}
+
+/// For a chip that does not answer: the pin setup and line states, the core
+/// clock, then an HCI Reset with each flow control setting and assumed core
+/// clock, printing every byte that comes back (bytes that are no HCI event
+/// point at a wrong baud rate).
+fn diag() -> io::Result<()> {
+    for pin in DIAG_PINS {
+        let mode = fs::read_to_string(format!("/scheme/gpio/{pin}/mode")).unwrap_or_else(|e| format!("({e})"));
+        let value = fs::read_to_string(format!("/scheme/gpio/{pin}/value")).unwrap_or_else(|e| format!("({e})"));
+        let pull = fs::read_to_string(format!("/scheme/gpio/{pin}/pull")).unwrap_or_else(|e| format!("({e})"));
+        println!("gpio {pin}: mode {}, level {}, pull {}", mode.trim(), value.trim(), pull.trim());
+    }
+    // A running 32 kHz clock reads as a mix of 0 and 1.
+    let (mut ones, mut zeros) = (0, 0);
+    for _ in 0..200 {
+        match fs::read_to_string("/scheme/gpio/43/value").map(|v| v.trim().to_string()).as_deref() {
+            Ok("1") => ones += 1,
+            Ok("0") => zeros += 1,
+            _ => {}
+        }
+    }
+    println!("gpio 43 sampled 200 times: {ones} high, {zeros} low");
+    let lpo = fs::read_to_string(LPO).unwrap_or_default();
+    println!("lpo: {}", lpo.lines().collect::<Vec<_>>().join(", "));
+    println!("bt_power: {}", fs::read_to_string(POWER).unwrap_or_default().trim());
+    print_power_config("before");
+    if fs::metadata(POWER).is_ok() {
+        drive_test("WL_ON as found");
+        // Linux powers the Wi-Fi half (WL_ON) at boot, before Bluetooth.
+        match fs::write(WL_POWER, "1") {
+            Ok(()) => {
+                sleep(Duration::from_millis(200));
+                println!("wifi_power: {}", fs::read_to_string(WL_POWER).unwrap_or_default().trim());
+                drive_test("WL_ON 1");
+            }
+            Err(err) => println!("wifi_power: {err}"),
+        }
+    }
+    power_cycle(say);
+    print_power_config("after");
+    clock_probe();
+    update_clock(say);
+    let mut answered = Vec::new();
+    for flow in ["auto", "auto-low", "none"] {
+        fs::write(FLOW, flow).map_err(|err| error(format!("{FLOW}: {err}")))?;
+        println!("flow {flow}:");
+        let mut hci = Hci::open(say)?;
+        print_status("before");
+        if let Err(err) = hci.send(RESET, &[]) {
+            println!("  send: {err}");
+        }
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        let mut got = Vec::new();
+        let mut buf = [0; 256];
+        while Instant::now() < deadline {
+            if let Ok(n) = hci.read(&mut buf, QUIET) {
+                got.extend_from_slice(&buf[..n]);
+            }
+        }
+        print_status("after");
+        if got.is_empty() {
+            println!("  received: nothing");
+        } else {
+            println!("  received {} bytes: {}", got.len(), hex(&got[..got.len().min(32)]));
+            if got.starts_with(&[PACKET_EVENT, EVENT_COMMAND_COMPLETE]) {
+                answered.push(flow);
+            }
+        }
+    }
+    fs::write(FLOW, "auto-low").ok();
+    match answered.first() {
+        Some(_) => println!("answered with flow: {}", answered.join(", ")),
+        None => println!("no answer with any flow setting"),
+    }
+    let cores = baud_sweep()?;
+    match cores.first() {
+        Some(_) => println!("baud sweep answered for core MHz: {}", cores.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),
+        None => println!("baud sweep: no answer for any core clock"),
+    }
+    // The tries after the right one may leave the chip inside a garbled
+    // packet: start it again, then Reset at the clock `bt up` uses.
+    power_cycle(say);
+    update_clock(say);
+    for flow in ["auto-low", "none"] {
+        fs::write(FLOW, flow).ok();
+        let mut hci = Hci::open(say)?;
+        println!("reset at the driver's clock, flow {flow}: {}", show(&reset_bytes(&mut hci, Duration::from_millis(500))));
+    }
+    fs::write(FLOW, "auto-low").ok();
+    Ok(())
+}
+
+fn usage() -> ! {
+    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up | info | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    process::exit(2);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("up") => up(say).map(|_| println!("up")),
+        Some("info") => info(),
+        Some("pair") => pair(),
+        Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),
+        Some("forget") => match args.get(1).and_then(|number| number.parse::<usize>().ok()) {
+            Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),
+            None => usage(),
+        },
+        Some("scan") => scan(seconds(args.get(1))),
+        Some("inquiry") => inquiry(seconds(args.get(1))),
+        Some("cmd") if args.len() >= 2 => raw(&args[1..]),
+        Some("diag") => diag(),
+        _ => usage(),
+    };
+    if let Err(err) = result {
+        eprintln!("bt: {err}");
+        process::exit(1);
+    }
+}
