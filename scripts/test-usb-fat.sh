@@ -9,7 +9,8 @@
 # write, and cannot start a program from it or read the raw disk.
 #
 # Needs a network-boot image (devshd) and mtools on the host. The
-# host port for devshd is 12323, or FAT_PORT=<port>.
+# host port for devshd is 12323, or FAT_PORT=<port>; SSH_PORT as in
+# scripts/qemu-raspi3b.sh.
 #
 # Usage:
 #   scripts/test-usb-fat.sh [image]
@@ -106,6 +107,8 @@ qemu=$!
 trap 'kill $qemu 2>/dev/null; sleep 1; pkill -P $qemu 2>/dev/null' EXIT
 
 for _ in $(seq 60); do
+    # Without its own QEMU the test would talk to another one on this port.
+    kill -0 "$qemu" 2>/dev/null || { echo "FAIL: QEMU did not start:"; tail -n 2 "$log"; exit 1; }
     devsh "echo ready" | grep -q ready && break
     sleep 3
 done
@@ -131,8 +134,8 @@ as_user 'cat /scheme/usb0/hello.txt'
 check "user logged in before reads the stick" wait_log "^hello from the host" 5
 as_user 'cp /scheme/usb0/hello.txt /scheme/usb0/user.txt; cat /scheme/usb0/user.txt'
 check "user may write" wait_log "^hello from the host" 5 2
-as_user 'cp /usr/bin/uptime /scheme/usb0/prog; chmod 777 /scheme/usb0/prog; /scheme/usb0/prog; echo "status"=$?' 6
-check "a program on the stick does not start" wait_log "^status=(126|127|1)" 10
+as_user 'cp /usr/bin/uptime /scheme/usb0/prog; chmod 777 /scheme/usb0/prog; /scheme/usb0/prog' 6
+check "a program on the stick does not start" wait_log "^ion: Operation not permitted" 10
 as_user 'ls /scheme/ | grep disk; echo "disks"=$?'
 check "user does not see the raw disk" wait_log "^disks=1" 5
 as_user 'exit' 1
