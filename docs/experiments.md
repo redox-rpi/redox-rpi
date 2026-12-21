@@ -147,6 +147,7 @@ Wi-Fi or compiler.
 | [`usb-fat`](../patches/experiments/usb-fat/) | P | – | USB sticks with FAT, mounted as `/scheme/usb0` by `usbmountd` (#25) |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
+| [`testpkg`](../patches/experiments/testpkg/) | P | – | tests only: packages of an open pull request on a standard image, and back; starts services without a reboot (#1344) |
 
 ### Packages
 

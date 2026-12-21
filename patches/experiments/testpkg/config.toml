@@ -1,0 +1,4 @@
+# Tools for tests: packages of an open pull request on a standard image
+# (tools/testpkg). Usually installed with pkg from the channel itself.
+[packages]
+testpkg = "source"
