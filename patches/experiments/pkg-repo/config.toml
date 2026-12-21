@@ -1,10 +1,29 @@
-# pkg asks the redox-rpi repository on the build host first
-# (scripts/publish-pkg-repo.sh), then static.redox-os.org (50_redox).
-# By address: the build host's name does not resolve in QEMU.
+# pkg asks the redox-rpi repository first, then static.redox-os.org
+# (50_redox). scripts/build-image.sh fills in the two placeholders:
+# - @PKG_REPO@, the /etc/pkg.d line of our repository: on a --release build
+#   the assets of the GitHub release of redox-rpi/pkg with the release's
+#   tag (flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0,
+#   #1020); on every other build the repository on the build host,
+#   http://<REDOX_BUILD_SERVER>:8080/pkg (scripts/publish-pkg-repo.sh), by
+#   address because the build host's name does not resolve in QEMU.
+# - @PKG_HOST@, the name pkg gives that repository: its host, github.com or
+#   the build server's address.
+# Both are recorded in the manifest.
+[packages]
+# Built from source, with patches/pkgutils/: pkg also reads a flat
+# repository, the assets of a GitHub release (a "flat <url>" line, #1020).
+pkgutils = "source"
+# The packages of our repository need libz.so.1. A program built from source
+# that uses zlib (sshd, tcc, a patched curl) would bring zlib from source too,
+# which has only the static library, and pkg does not replace an installed
+# package that another one only depends on (#1319; "pkg install zlib" by name
+# does). Checked by scripts/check-pkg-libs.py.
+zlib = "binary"
+
 [[files]]
 path = "/etc/pkg.d/40_redox-rpi"
 data = """
-http://192.168.178.120:8080/pkg
+@PKG_REPO@
 """
 
 # Replaces the hold list of pkg-hold (list pkg-repo after pkg-hold): our
@@ -14,10 +33,10 @@ http://192.168.178.120:8080/pkg
 path = "/etc/pkg/hold"
 data = """
 # Packages pkg takes only from the redox-rpi repository (patches/experiments/pkg-repo).
-base 192.168.178.120
-base-initfs 192.168.178.120
-bootloader 192.168.178.120
-kernel 192.168.178.120
-relibc 192.168.178.120
-pkgutils 192.168.178.120
+base @PKG_HOST@
+base-initfs @PKG_HOST@
+bootloader @PKG_HOST@
+kernel @PKG_HOST@
+relibc @PKG_HOST@
+pkgutils @PKG_HOST@
 """

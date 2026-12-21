@@ -1,0 +1,40 @@
+# Raspberry Pi firmware configuration for Redox on the Pi 4 family
+# (Pi 400, Pi 4 Model B, CM4; BCM2711). Test version, work package #299.
+# Written to the FAT partition by scripts/make-sdcard.sh --board pi4.
+
+# Start U-Boot on the ARM cores in 64-bit mode.
+arm_64bit=1
+kernel=u-boot.bin
+
+# Serial console on GPIO14/15 (pins 8/10) through the PL011 UART, which is the
+# UART Redox supports. Bluetooth loses its UART.
+enable_uart=1
+dtoverlay=disable-bt
+
+# The firmware sets the GIC-400 up for the non-secure kernel (default on the
+# Pi 4, set here so it is visible).
+enable_gic=1
+
+# All RAM. Devices that reach only the first GB (mailbox, DMA engine,
+# HDMI audio) get their buffers from the kernel DMA zone (experiment
+# pi400-mem, #299). Tests 531, 535, 536: keyboard, GENET and the
+# framebuffer work with 4 GiB, with and without the zone.
+
+# No gpu_mem=16 as on the Pi 3: on the Pi 4 it makes the firmware look for
+# the cut-down start4cd.elf, which the card does not carry. The default GPU
+# memory (76 MB) leaves enough for Redox.
+
+# No overscan border on HDMI: without it the firmware shrinks the picture it
+# hands over (with a 1920x1080 EDID to 1824x984), and with it the console (#304,
+# as in config/config.txt, #347).
+disable_overscan=1
+
+# Always set up HDMI 0 and a framebuffer, also without a monitor at power-on
+# (#538 criterion 2, #667; as hdmi_force_hotplug=1 in config/config.txt for
+# the Pi 3, #824): without it the Pi 400 firmware gives no framebuffer when
+# nothing is on HDMI 0 at power-on, so neither rpi-fbd nor vc4d has a display
+# and a monitor plugged in later stays black (pi-tests Test 934). With a
+# monitor the mode still comes from its EDID and vc4d is the default driver
+# (#667); without one the firmware uses its default mode and rpi-fbd draws
+# the console. Only HDMI 0 (:0): the second port stays off.
+hdmi_force_hotplug:0=1

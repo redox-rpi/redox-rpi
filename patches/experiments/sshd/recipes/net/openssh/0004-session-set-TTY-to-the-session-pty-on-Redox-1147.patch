@@ -1,0 +1,28 @@
+session: set TTY to the session pty on Redox (redox-rpi#1147)
+
+/dev/tty on Redox is /scheme/libc/tty, which relibc resolves through
+the TTY variable. login and devshd set it, sshd did not, so sudo in an
+SSH session stopped with "a terminal is required to authenticate".
+sshd now sets TTY to the same pty path as SSH_TTY.
+
+--- a/session.c
++++ b/session.c
+@@ -1141,8 +1141,17 @@
+ 		child_set_env(&env, &envsize, "SSH_TUNNEL", tun_fwd_ifnames);
+ 	if (auth_info_file != NULL)
+ 		child_set_env(&env, &envsize, "SSH_USER_AUTH", auth_info_file);
+-	if (s->ttyfd != -1)
++	if (s->ttyfd != -1) {
+ 		child_set_env(&env, &envsize, "SSH_TTY", s->tty);
++#ifdef __redox__
++		/*
++		 * /dev/tty on Redox is /scheme/libc/tty, which relibc opens
++		 * through $TTY; login and devshd set it. Without it, programs
++		 * that open /dev/tty, sudo among them, find no terminal.
++		 */
++		child_set_env(&env, &envsize, "TTY", s->tty);
++#endif
++	}
+ 	if (original_command)
+ 		child_set_env(&env, &envsize, "SSH_ORIGINAL_COMMAND",
+ 		    original_command);

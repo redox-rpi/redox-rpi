@@ -1,0 +1,51 @@
+From c3229ac29ad15218933f06176238000eae3ca97c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 08:21:54 +0000
+Subject: [PATCH] cache: size from REDOXFS_CACHE_MB, default 16 MB (redox-rpi
+ #807)
+
+---
+ src/disk/cache.rs | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/disk/cache.rs b/src/disk/cache.rs
+index 9b5dd27..f8fd5c1 100644
+--- a/src/disk/cache.rs
++++ b/src/disk/cache.rs
+@@ -11,6 +11,23 @@ fn copy_memory(src: &[u8], dest: &mut [u8]) -> usize {
+     len
+ }
+ 
++/// Cache size in MB without `REDOXFS_CACHE_MB`, as upstream.
++const CACHE_MB: usize = 16;
++
++/// Size of the block cache in MB. `REDOXFS_CACHE_MB` sets it (at least 1),
++/// so a board short of RAM can trade read speed for memory: a boot fills
++/// the cache, and a card-root card runs two mounts. Keep at least 12 MB on
++/// a mount that programs run from: the coreutils binary is about 11 MB, and
++/// exec reads it whole, so a smaller cache evicts it on every read and
++/// /usr/bin reads became about five times slower in QEMU. 4 MB is enough
++/// for a data-only mount. The default stays at 16 MB (redox-rpi #807).
++fn cache_mb() -> usize {
++    std::env::var("REDOXFS_CACHE_MB")
++        .ok()
++        .and_then(|value| value.trim().parse::<usize>().ok())
++        .map_or(CACHE_MB, |mb| mb.max(1))
++}
++
+ pub struct DiskCache<T> {
+     inner: T,
+     // Boxed: a HashMap stores its values inside its table, and with_capacity
+@@ -25,8 +42,7 @@ pub struct DiskCache<T> {
+ 
+ impl<T: Disk> DiskCache<T> {
+     pub fn new(inner: T) -> Self {
+-        // 16 MB cache
+-        let size = 16 * 1024 * 1024 / BLOCK_SIZE as usize;
++        let size = cache_mb() * 1024 * 1024 / BLOCK_SIZE as usize;
+         DiskCache {
+             inner,
+             cache: HashMap::with_capacity(size),
+-- 
+2.53.0
+

@@ -17,21 +17,24 @@
 - **Network boot, current image (#206, 2026-11-03):** `v0.4.0-dev-135-g2416130`
   (`build-image.sh --zero2w`, `timesync` and `rtl8152`, no graphics: the user
   finds the desktop too slow on the Zero) boots over the PoE HAT. devsh
-  answers on 192.168.178.194, pi-test passes except the SD card check, and
+  answers on <lan-host>, pi-test passes except the SD card check, and
   191 of 333 MB are free after boot (46 processes). The old netboot card had
   no data partition. A new card from
   `scripts/make-sdcard.sh --dir redox-zero2w --boot-size 32 --data-size 24`
   (56 MiB, fits a 64 MB card) has one: `/scheme/data` mounts with 23 MB free,
   and pi-test passes in full. See the [test report](../test-reports.md).
+- USB hotplug in `dwc2d` is the default on both boards
+  ([#17](https://github.com/redox-rpi/redox-rpi/issues/17), PR #68); unplug
+  and replug on the Zero's root port is still open
+  ([#798](https://github.com/redox-rpi/redox-rpi/issues/798)).
 
 ## Next
 
 - [#19](https://github.com/redox-rpi/redox-rpi/issues/19) fast network boot: U-Boot's r8152 receive buffer is too small.
-- [#17](https://github.com/redox-rpi/redox-rpi/issues/17) USB hotplug, the same as on the Pi 3B+.
 
 ## Later
 
-Proposals, not planned for v0.3.0 or v0.4.0. They are ordered by benefit for
+Proposals without an issue yet. They are ordered by benefit for
 the Zero. Each one gets an issue when someone takes it on.
 
 1. **Network over the USB cable (gadget mode).** The Zero's only USB port

@@ -1,0 +1,77 @@
+name: base host tests
+
+# Runs the host unit tests of crates that our base patches add, in the base
+# source at the commit from config/upstream.lock with patches/base/ and the
+# experiment that adds the crate (with the experiments it needs first).
+# A crate whose experiment is not in the tree is skipped, so a job does
+# nothing until its experiment lands.
+#
+#   dwc2-gadget   USB device mode for dwc2d, experiment usb-gadget (#1167)
+#   wpa2-psk      the WPA2 handshake for Wi-Fi drivers, patches/base (#1203)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "patches/base/**"
+      - "patches/experiments/*/base/**"
+      - "config/upstream.lock"
+      - ".github/workflows/base-host-tests.yml"
+  pull_request:
+    paths:
+      - "patches/base/**"
+      - "patches/experiments/*/base/**"
+      - "config/upstream.lock"
+      - ".github/workflows/base-host-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  dwc2-gadget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EXPERIMENT: usb-gadget
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out base with the patches and the experiment
+        id: base
+        run: |
+          if [ ! -d "patches/experiments/$EXPERIMENT/base" ]; then
+            echo "No experiment $EXPERIMENT in this tree: nothing to test."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rev="$(awk '$1 == "base" { print $2 }' config/upstream.lock)"
+          git init -q base
+          git -C base fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/base.git "$rev"
+          git -C base checkout -q FETCH_HEAD
+          am() { git -C base -c user.name=redox-rpi -c user.email=redox-rpi@localhost am -q "$@"; }
+          am "$PWD"/patches/base/*.patch
+          for e in $(cat "patches/experiments/$EXPERIMENT/needs" 2>/dev/null) "$EXPERIMENT"; do
+            am "$PWD/patches/experiments/$e/base"/*.patch
+          done
+          git -C base log --oneline "$rev"..HEAD | tail -3
+
+      - name: cargo test -p dwc2-gadget
+        if: steps.base.outputs.skip != '1'
+        working-directory: base
+        run: cargo test -p dwc2-gadget --target x86_64-unknown-linux-gnu
+
+  wpa2-psk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out base with the patches
+        run: |
+          rev="$(awk '$1 == "base" { print $2 }' config/upstream.lock)"
+          git init -q base
+          git -C base fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/base.git "$rev"
+          git -C base checkout -q FETCH_HEAD
+          git -C base -c user.name=redox-rpi -c user.email=redox-rpi@localhost am -q "$PWD"/patches/base/*.patch
+
+      - name: cargo test -p wpa2-psk
+        working-directory: base
+        run: cargo test --release --locked -p wpa2-psk --target x86_64-unknown-linux-gnu

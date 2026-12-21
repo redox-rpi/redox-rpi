@@ -1,4 +1,4 @@
-From 8ca3fb28da20580b087a5121d4167fabec379fd4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 30 Oct 2026 19:52:35 +0100
 Subject: [PATCH] netstack: free an accepted TCP connection when it is closed
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 14 insertions(+), 16 deletions(-)
 
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 2251f6f..d2ef7af 100644
+index 8b153f60..4880c6fe 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -815,28 +815,26 @@ where
+@@ -829,28 +829,26 @@ where
                  },
              };
  

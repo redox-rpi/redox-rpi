@@ -6,12 +6,93 @@
 |---|---|---|
 | Build the kernel (`aarch64`) | yes, see below | yes |
 | Replace files in an image (`tools/redoxfs-file`) | yes | yes |
+| Mount a card image (`scripts/mount-image.sh`, FUSE) | with macFUSE, untested | yes |
 | Run QEMU `raspi3b` / `virt` | yes | yes |
 | Full image build (`make all`) | only via Podman (Linux VM), slow | **recommended** |
 | Flash SD cards, serial console | yes | yes |
 
 Redox is developed and tested on x86_64 Linux, and its prebuilt cross
 toolchains target that host. Use it for full image builds.
+
+## Look into or add files to a card image
+
+To look into a card image, or to add or change files without building it
+again, mount its RedoxFS, as `make mount` does in the upstream Redox build:
+
+```sh
+scripts/mount-image.sh build/sdcard-direct.img           # read-only, on build/mount
+scripts/mount-image.sh --unmount
+
+scripts/mount-image.sh build/sdcard-direct.img --write   # changes go into the image
+cp my-program build/mount/usr/bin/
+scripts/mount-image.sh --unmount                         # before writing the card
+```
+
+Without `--write` the script mounts a temporary copy of the partition, so
+the image stays byte for byte the same; changes in such a mount are
+dropped at `--unmount` (#1239). `redoxfs` writes to whatever it mounts,
+even when nothing is changed, so a read-write mount of a release image
+breaks its `SHA256SUMS`.
+
+`make mount` and `make unmount` in the top folder do the same
+(`IMAGE=`, `PART=`, `MOUNT_DIR=`, `WRITE=1` for `--write`). With no image the script takes the
+most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
+It mounts the first RedoxFS partition: the root filesystem of a
+`--card-root` or `--local` card and of `harddrive.img`, the data partition
+of a network-boot or `--direct` card. `--part 3` mounts the data partition
+of a `--card-root` card.
+
+- After `--write`, unmount before the image is written to a card or used
+  again: `--unmount` waits until `redoxfs` has written everything.
+- New files belong to root (uid 0). For the Redox user, `chown 1000:1000`.
+- It needs the `redoxfs` of the fstools, built by an image build in the
+  same clone (else set `REDOXFS`), and FUSE.
+- For a single file without FUSE, `tools/redoxfs-file` reads or replaces
+  files in a GPT image.
+- `scripts/test-mount-image.sh` is the round trip that CI runs.
+- `scripts/test-redoxfs-overwrite.py` writes, shortens and overwrites files
+  on a RedoxFS through FUSE and compares them with what they must hold
+  (#1275, #197). CI runs it with our patches; run it after a change in
+  `patches/redoxfs/`.
+
+## What the project needs from a build server
+
+Network boot and the image downloads need a build server on the same LAN
+as the Pi. How it is set up is up to whoever runs it; the project only
+relies on these services and paths. Setup steps for your own server are in
+[netboot.md](netboot.md).
+
+| Service | What for |
+|---|---|
+| TFTP (UDP 69), root `/srv/tftp` | Pi firmware network boot, U-Boot's `netboot.scr`, image fallback |
+| Proxy DHCP | only for Pis that boot from the network with no SD card |
+| HTTP on port 8080, same root | see below |
+| Serial console reader | Pi tests read the Pi's serial log |
+
+### What the HTTP server serves
+
+| Path | Content | Read by |
+|---|---|---|
+| `/` | `harddrive.img.gz`, `bootloader-live.efi`, `netboot.scr` | U-Boot's `wget` (falls back to TFTP) |
+| `/stable/` | the promoted stable network-boot image | the nightly |
+| `/sdcard/` | SD card images, `.sha256`, manifests, `index.json` | SwiftFlash, browsers, Raspberry Pi Imager |
+| `/visit/` | images for person tests, `index.html` | people |
+| `/pkg/` | our package repository | `pkg` on the Pi |
+
+Port 8080 and the paths must stay as they are: U-Boot on cards already in
+use has them built in.
+
+What the server has to do:
+- plain HTTP, no redirect to HTTPS (U-Boot and `pkg` follow no redirects
+  and cannot do TLS)
+- a `Content-Length` and no chunked or compressed replies: U-Boot's lwIP
+  `wget` needs the length and cannot decode chunks; `.gz` and `.pkgar`
+  files go out byte for byte, without `Content-Encoding`
+- range requests (resume a broken download), `ETag` or `Last-Modified`,
+  IPv4 and IPv6, directory listings for people
+- read-only access to the served directory
+
+Discussion of the server: [#436](https://github.com/redox-rpi/redox-rpi/issues/436).
 
 ## x86_64 Linux (Debian, Ubuntu, Fedora, Arch, …)
 
@@ -35,6 +116,53 @@ Notes:
 - Plan for 50+ GB of free disk space and a few hours for the first build.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
+## Package store
+
+On the build host, `scripts/build-image.sh` takes packages that main
+already built from a package store instead of cooking them again (#985).
+An image that differs from main only in its experiments' recipes and
+config then builds in under a minute plus its own recipes.
+
+- **On** when `REDOX_PKG_STORE` in lab.env names a folder (the admins set
+  it, `scripts/lab-env.sh`). Without it (CI, other machines) nothing
+  changes. `--no-store` turns it off for one build.
+- **Filled** by the nightly build of main (`scripts/update-stable.sh`
+  passes `--store-add`). Any other build can add its packages with
+  `--store-add`, for example a lab clone that builds the same experiment
+  recipe again and again.
+- **Key:** a package is taken only when everything it is made from is the
+  same: the cookbook commit, its recipe as `build-image.sh` writes it (the
+  pinned `recipe.toml` and the patches it lists), a `path` source's files,
+  its rule (source or binary) and the keys of its build dependencies and
+  relibc. So an experiment that patches the kernel, base or relibc gets
+  exactly those packages cooked again (all static programs, for relibc).
+- **Log:** `pkg-store:` lines say which recipes came from the store, from
+  which build, and which were left to the cookbook. The manifest's
+  `[package_origins]` adds "from the package store (built in <build ID>)"
+  or "built here" to every package.
+- **Build key:** the packages are signed with the cookbook's local key
+  (`build/id_ed25519*.toml`, not the package repository's key). The store
+  keeps the key of the build that filled it, and a clone with another key
+  takes it over once (its old packages are then cooked again or restored).
+- **Size and cleanup:** about 650 MB for main's SD card packages. Entries
+  not used for 30 days are removed at the next `--store-add`.
+
+Measured on the build host (12 cores), SD card image with the experiment
+`tcc` (one recipe of its own) on top of main:
+
+| Build | Time |
+|---|---|
+| Fresh clone (no `target/`), no store | 258 s |
+| Clone that built main before, no store | 72 s |
+| Fresh clone, with the store | 36 s |
+| With a kernel patch experiment, with the store (only the kernel cooked) | 45 s |
+
+Earlier switches between bigger experiment sets took 7 to 11 minutes
+without the store and 45 s with it (the v0.8.0 release set). Five
+packages (relibc, bootloader, ion, userutils, oomtest) differ in their
+hash between two builds from the same sources without the store as well:
+they are not built bit for bit the same, which the store does not change.
+
 ## Kernel only, on macOS
 
 ```sh
@@ -52,4 +180,55 @@ RUST_TARGET_PATH=$PWD/targets cargo rustc --bin kernel \
 ```
 
 The toolchain version comes from the kernel's `rust-toolchain.toml`. Then
-boot it with `scripts/qemu-raspi3b.sh --kernel upstream/kernel/build/aarch64/kernel`.
+boot it with `scripts/qemu-raspi3b.sh --daily --kernel upstream/kernel/build/aarch64/kernel`.
+
+## CI image mirror
+
+GitHub's runners get 403 from static.redox-os.org and gitlab.redox-os.org
+(#409). So the QEMU boot test in CI boots Redox's daily aarch64 server image
+from our pre-release [`ci-image`](https://github.com/redox-rpi/redox-rpi/releases/tag/ci-image),
+and builds U-Boot itself.
+
+- `scripts/refresh-ci-image.py` copies the newest daily there once a week.
+  It checks the copy against Redox's `SHA256SUM`, then uploads it with a
+  `SHA256SUM` of its own and a `latest.txt` naming it. It keeps the last two
+  copies and writes the date, source and SHA-256 into the release notes.
+- `scripts/update-stable.sh` runs it on Mondays on the build host. Without
+  a token it only logs that; a failure never fails the night. By hand:
+  `scripts/refresh-ci-image.py [--dry-run]`.
+- The workflows read `latest.txt`. While it is missing they use the copy of
+  2026-11-11.
+- Token: a fine-grained token for `redox-rpi/redox-rpi` only, permission
+  *Contents: read and write*, in `~/.config/redox-rpi/ci-image-token`
+  (mode 600) on the build host. It is separate from the nightly's token.
+  Creating it is the maintainer's step.
+
+## CI runner
+
+Some jobs (`qemu-boot.yml`, `upstream-weekly.yml`) can run on a
+self-hosted runner with the label `homenode` (only that label, so not
+`self-hosted`). Until the repository variable `HOMENODE_RUNNER` is `on`,
+every job runs on GitHub's runners; set it to `off` to go back, for example
+while the runner is down. Pull requests from forks run on GitHub's runners
+only, after a maintainer approves them, and get the label `external`
+(`label-external.yml`, twice a day; it never checks out their code). Who may merge
+what is in the [PMP, Merge rights](process/pmp.md#merge-rights).
+
+What the project requires from such a runner (the admins implement it):
+- **Forks never run on it.** For a pull request GitHub takes the workflow
+  from the PR, so a fork can change `runs-on`; the runner itself must refuse
+  any pull-request job whose head is not `redox-rpi/redox-rpi`, before the
+  first step. Still read the workflow diff before approving a fork PR that
+  touches `.github/`.
+- **Isolated:** its own user and container, no access to the maintainer's
+  files, secrets or signing key, no devices (no serial ports), no access to
+  the local network or the host's own services, internet only. Limited CPU
+  and RAM, so builds and Pi tests keep running.
+- **Registered for this repository only**, one job at a time.
+
+A stalled upstream server must not block the one runner: the build scripts
+set `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=120`, so a
+git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
+slow" and the step names the URL (#1079). Set them in the environment to
+change the limit.
+

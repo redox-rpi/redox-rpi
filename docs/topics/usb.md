@@ -13,6 +13,11 @@
   panicking (base `0037`, PR #84; the panic of test 98, Pi test 105
   5 of 5 boots).
 - USB keyboard on the HDMI console of a real Pi 3B+ and Zero 2 W.
+- LAN9514 Ethernet of the Pi 3 Model B (USB ID 0424:ec00,
+  [#981](https://github.com/redox-rpi/redox-rpi/issues/981), base `0206`):
+  `dwc2d` runs it next to the LAN7800 (`smsc95xx.rs`, polled, all
+  multicast, MAC from the devicetree). Beta: tested on one real Pi 3B
+  (link, board MAC, DHCP, ping, DNS).
 - Hotplug ([#17](https://github.com/redox-rpi/redox-rpi/issues/17), base
   `0031`–`0033`): dwc2d rescans the root port and all hub ports every
   second. A keyboard or network adapter plugged in later is used, and the
@@ -28,6 +33,26 @@
   network link overlaps with rescans for late devices. On the Pi 3B+ dwc2d
   is ready after 3.3 s instead of 6.2 s (2.1 s of it is the LAN7800's
   link), kernel to login 7.4 s instead of 10.3 s (test #67).
+- Warm reboot keeps USB (#576, base `0126`, was experiment
+  `usb-port-power`): U-Boot hands over a working root port, and dwc2d's
+  core soft reset lost the onboard hub in about one of three reboots of a
+  Pi 3B+ (no USB, no network). dwc2d now skips the core reset when the
+  port is connected, enabled and powered, and halts the channels instead.
+  An empty port gets a port reset, then a power cycle. Pi test 568: 30 of
+  30 reboots with USB (18 of 30 without).
+- USB mouse and tablet ([#48](https://github.com/redox-rpi/redox-rpi/issues/48),
+  base `0059`): events go to inputd like the keyboard's, for Orbital.
+  `scripts/test-usb-mouse.sh` in QEMU; Pi test #56.
+- No `sleep` in dwc2d ([#151](https://github.com/redox-rpi/redox-rpi/issues/151),
+  base `0090`): a `nanosleep` that never returned stalled downloads into
+  the SD card (Pi tests 326, 342); dwc2d waits with `delay()`. Hub drop
+  diagnosis and the controller restart stay experiments
+  (`dwc2d-netstats`, `usb-hub-drop`, `dwc2d-restart`).
+- The boot does not wait for USB (#787, base `0137`): dwc2d reports ready
+  once the controller is in host mode and registers its network scheme
+  after enumeration; netstack and dhcpd take the adapter when it comes. On
+  boards whose root port is the USB socket (Zero, A family) an empty port
+  is no fault: no #576 recovery there.
 
 ## In progress
 
@@ -39,12 +64,38 @@
   mounts it. **QEMU test passes** (`scripts/test-usb-storage.sh`: read,
   write, unplug, plug in again); not yet on the Pi.
 
-- [#48](https://github.com/redox-rpi/redox-rpi/issues/48) USB mouse and
-  tablet, branch [`t48-mouse`](https://github.com/redox-rpi/redox-rpi/tree/t48-mouse)
-  (on main, PR #149), experiment `usb-mouse` (base `0059`). Events go
-  to inputd like the keyboard's, for Orbital (graphics topic). **QEMU
-  passes** (`scripts/test-usb-mouse.sh` 18/18); Pi test #56 with a person,
-  same visit as #50.
+- [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
+  and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)
+  several keyboards, mice and pads at once, branch
+  [`usb-multi`](https://github.com/redox-rpi/redox-rpi/tree/usb-multi),
+  base `0159` and `0160`. Each keyboard, mouse or pad polls on a host
+  channel of its own (3 to 7), with the polling of #787. A HID device whose application collection says Joystick or
+  Gamepad is no longer taken for a mouse (the DragonRise pad moved the
+  cursor); its axes, buttons and hat go to inputd as controller events,
+  which SDL2 reads as the Redox joystick (Sopwith, other SDL games). X/Y
+  pushed half way and the hat also press the D-pad. dwc2d prints the
+  report descriptor of each pad. Host tests for the parser
+  (`hidreport.rs`); QEMU has no USB gamepad, so `scripts/test-usb-mouse.sh`
+  checks only that mice and tablets still work;
+  `scripts/test-usb-multi.sh` checks two keyboards and two mice at once.
+  Person test with the DragonRise pad at a visit.
+- [#887](https://github.com/redox-rpi/redox-rpi/issues/887) the same pads
+  on the Pi 400, where input goes through `xhcid` and `usbhidd`, branch
+  [`usbhid-pad-887`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-pad-887)
+  base `0166`. `usbhidd` includes dwc2d's `hidreport.rs`,
+  so Joystick-usage pads count, sticks get the dead zone and the quirk
+  table maps pads by VID:PID, as on the Pi 3 and Zero. Each `usbhidd`
+  has its own inputd handle, so each pad gets its own controller id.
+  QEMU's raspi4b has no USB: the check is the build, the boot to login
+  and the parser's host tests. Person test with a pad on the Pi 400.
+- [#947](https://github.com/redox-rpi/redox-rpi/issues/947) a pad that
+  reports on every poll (DragonRise 0079:0011) kept its `usbhidd` busy in
+  the 1 ms spin, and a mouse on the same hub got no data. Base `0176`: a
+  pad's loop sleeps for its endpoint's interval (at least 4 ms) and skips
+  unchanged reports; keyboards and mice keep their loop. No SET_IDLE for
+  pads (#710). Branch
+  [`usbhid-idle-947`](https://github.com/redox-rpi/redox-rpi/tree/usbhid-idle-947).
+  Person test with pad, mouse and keyboard on the Pi 400.
 - [#50](https://github.com/redox-rpi/redox-rpi/issues/50) USB serial
   adapters (CDC-ACM, FTDI, CP210x, CH340: Zigbee/Thread sticks, Arduino),
   branch [`usb-serial`](https://github.com/redox-rpi/redox-rpi/tree/usb-serial)
@@ -76,23 +127,7 @@
   182 MB/s), since QEMU finishes a chunk at once; the real check is Pi test
   #135, like for like against #71's image, no person needed.
 
-- [#151](https://github.com/redox-rpi/redox-rpi/issues/151) the Pi's
-  inner USB hub (LAN7515, with the LAN7800 and the keyboard) dropped off
-  during a download into the SD card, once with dwc2d stuck afterwards:
-  branch [`usb-hub-drop`](https://github.com/redox-rpi/redox-rpi/tree/usb-hub-drop)
-  (on main, PR #156), experiments `dwc2d-netstats` (`0052`) and
-  `usb-hub-drop` (`0083`). No `sleep` in dwc2d any more (a `nanosleep`
-  could hang it); a removal logs the hub port's status and change bits and
-  the channel errors; a disabled or unpowered port is brought back, a
-  failed device gets three more tries; counters in `/tmp/dwc2d-usbstats`,
-  the hotplug step in `/tmp/dwc2d-step`. **Pi: 0 hub drops in 4 downloads**
-  (tests [172](https://github.com/redox-rpi/redox-rpi/blob/main/docs/test-reports.md#2026-10-31-v030-dev-857-g7ed9070xa901-dwc2d-hub-drop-fix-the-171-download-again),
-  [174](https://github.com/redox-rpi/redox-rpi/blob/main/docs/test-reports.md#2026-10-3111-01-hub-drop-fix-v030-dev-857-g7ed9070xa901-new-against-v030-dev-838-g64fa695x8116-old-alternating)),
-  against 8, 12 and 4 on the old image (171, 174); no undervoltage. Why
-  the drops stop without `sleep` is not known. The download stalls that
-  remain are a lost wakeup in the scheduler (#181, relibc topic), not
-  dwc2d.
-  A different case came in test 189: the controller itself got stuck
+- [#835](https://github.com/redox-rpi/redox-rpi/issues/835) stuck controller. In test 189 the controller itself got stuck
   (channels that do not halt, every request timing out). Branch
   [`usb-restart`](https://github.com/redox-rpi/redox-rpi/tree/usb-restart)
   (on `usb-hub-drop`), experiment `dwc2d-restart` (`0084`): after four
@@ -100,6 +135,26 @@
   the root port and finds the devices again (up to 5 tries, 10 s apart).
   **Pi 191: forced restarts recover**; a real stall did not come in 6
   downloads.
+  The same stall came back after hours on the Zero 2 W (#835): base
+  `0234` replaces the experiment. It waits for every timed-out channel to
+  halt, counts timeouts per device, restarts a stuck controller with a
+  growing pause (2 s up to 5 minutes, never giving up, one summary line per
+  minute), and switches the hub port of a single stuck device off and on
+  (3 tries, then dropped until replugged). Counts in `/tmp/dwc2d-wakeups`
+  (line `usb`); test hooks `restart`, `restart core` and `stall ...` in
+  `/tmp/dwc2d-cycle`. A restart resets the core when a channel does not
+  halt, else only every fourth time in a row: the reset can lose the
+  onboard hub of the 3B+ (base `0260`,
+  [#1300](https://github.com/redox-rpi/redox-rpi/issues/1300)). When it
+  does, more core resets do not help (Pi test 1144); dwc2d then has the hub
+  chip reset through its LAN_RUN line (base `0261`, `reset` to
+  `/scheme/rpi-firmware/usb_hub`).
+  When USB works again after a restart, dwc2d logs the registers and
+  channels from the first timeout (`dwc2d: drop: ...`, also in
+  `/tmp/dwc2d-drop`): the lines printed during the drop do not reach a log
+  server behind the same adapter (base `0262`,
+  [#1305](https://github.com/redox-rpi/redox-rpi/issues/1305)).
+  Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
 
 ## Next
 
@@ -110,36 +165,75 @@
 
 [#95](https://github.com/redox-rpi/redox-rpi/issues/95): the Zero 2 W as a
 network adapter on the computer its USB cable is plugged into, without a
-HAT. No code yet.
+HAT. Analysis only, no code yet (updated 2026-11-04).
 
 - **What `dwc2d` needs:** device mode next to today's host mode, chosen
   by the device tree (`dr_mode=peripheral` in a `[pi02]` section); the
-  device core (FIFOs, device interrupts, endpoint registers); the endpoint
-  0 state machine with the standard requests; a CDC-ECM function (Linux,
-  macOS) registered as `network.usb-gadget`, CDC-NCM later for Windows.
-  The port is host or device, not both. The Pi 3B+ can't do device mode
-  (its DWC2 sits behind the LAN7515 hub).
-- **Next to `dwc2d` or instead of it:** one controller, so one driver
-  owns it. `dwc2d` starts from initfs (`40_dwc2d.service`), finds the
-  controller in the device tree by `compatible` and maps its registers;
+  device core (FIFO sizes `GRXFSIZ`/`GNPTXFSIZ`/`DIEPTXFn`, `DCFG`/`DCTL`
+  for address and soft connect, the device interrupts, the endpoint
+  registers `DIEPCTLn`/`DOEPCTLn`/`DIEPTSIZn`/`DOEPTSIZn`/`DIEPDMAn`/
+  `DOEPDMAn`, buffer DMA as in host mode); the endpoint 0 state machine
+  with the standard requests; a network function with two bulk endpoints
+  and one interrupt endpoint. The port is host or device, not both. The
+  Pi 3B+ can't do device mode (its DWC2 sits behind the LAN7515 hub).
+- **One driver owns the controller:** `dwc2d` starts from initfs, and
   Redox's init can't pick a service by a device-tree value, so a separate
-  gadget daemon would start next to `dwc2d` and both would take the same
-  registers. Better: the same binary reads `dr_mode` from the controller's
-  node at start and runs either today's host code or a new device part
-  (`device.rs` for the core and endpoint 0, `ecm_gadget.rs` for the
-  function), sharing `regs.rs`, the register mapping and the network
-  scheme code. The host code stays as it is; nothing changes on the Pi
-  3B+ or on a Zero 2 W without the overlay. Switching at run time (OTG ID
-  pin, host and device on one port) is not needed and left out.
-- **Testing:** QEMU's DWC2 model is host only, so: a host model in Rust
-  that plays a host's enumeration against the code, then a Zero 2 W cabled
-  to homenodellm (powered by it, `cdc_ether` on the Linux side, tests over
-  SSH), booted from SD or, if it works, by rpiboot over the same cable. A
-  second USB serial adapter for the Zero's console; one person visit to
-  set it up and try a Mac or PC.
-- **Size:** about 1700 lines for ECM (half of today's `dwc2d`), about 4–5
-  sessions; NCM about 400 lines more. Medium; the risk is the test bench,
-  not the code.
+  gadget daemon would grab the same registers. The same binary reads
+  `dr_mode` at start and runs either today's host code or a new device
+  part (`device.rs`: core and endpoint 0; `gadget_net.rs`: the function),
+  sharing `regs.rs`, the register mapping and the network scheme code.
+  Nothing changes on the Pi 3B+ or on a Zero 2 W without the overlay.
+- **Which class:**
+
+  | Class | Linux | macOS | Windows |
+  |---|---|---|---|
+  | CDC-ECM | built in (`cdc_ether`) | built in | no driver from Microsoft |
+  | CDC-NCM | built in (`cdc_ncm`) | built in | built in on 11; on 10 since 1903 (`UsbNcm`), bound without an `.inf` only with Microsoft OS descriptors (`WINNCM`) |
+  | RNDIS | built in (its removal has been proposed) | no | built in, but an old Microsoft-only protocol |
+
+  So **NCM is the target**: one class for all three. ECM goes first
+  because it is simpler (one Ethernet frame per bulk transfer, no NTB
+  framing) and enough for the Linux test bench; NCM adds the NTB16
+  framing and the Microsoft OS 2.0 descriptors. RNDIS is left out.
+- **Into netstack:** the device part is one more adapter in `dwc2d`'s
+  `UsbNet` (`Adapter::Gadget`), registered as `network.usb_gadget` like
+  `network.usb_ecm`; netstack already opens every `network.*` scheme, so it
+  needs no change. `read_packet`/`write_packet` take frames from the bulk
+  OUT endpoint and queue them on bulk IN; the interrupt endpoint reports
+  link up when the host selects the data interface. Addresses: the computer
+  usually wants a DHCP server on the gadget, and Redox has only the client.
+  The gadget gets a fixed address (`192.168.7.1/24`, as on BeagleBone) and
+  a small DHCP server that gives the computer `192.168.7.2`; `dhcpd` must
+  not run as a client on that adapter. mDNS (`redox-rpi.local`, PR #93)
+  then finds it by name. For the first test, fixed addresses on both sides.
+- **Testing:** QEMU can't: its DWC2 model (`hw/usb/hcd-dwc2.c`) is host
+  only and no QEMU machine has a DWC2 device side. What can be tested on
+  the build host: a fake device register file in Rust that plays a host's
+  enumeration (reset, GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION, bulk
+  packets) against endpoint 0 and the function (`cargo test`), plus unit
+  tests of the descriptors and of NCM's NTB encoding and decoding. The QEMU
+  tests keep checking that host mode is unchanged. The real test: a Zero 2
+  W cabled to the build server (powered by it; `cdc_ether`/`cdc_ncm` on the
+  Linux side, tests over SSH without a person), booted from SD or by
+  rpiboot over the same cable; a second USB serial adapter for its console;
+  one person visit to set it up and try a Mac and a Windows PC.
+
+| Step | What | Size |
+|---|---|---|
+| 1 | Mode selection from the device tree, `dwc2d` split into host and device start | ~100 lines |
+| 2 | Device core: FIFOs, interrupts, endpoints, soft connect | ~600 lines |
+| 3 | Endpoint 0, standard requests, descriptors | ~300 lines |
+| 4 | Host model with `cargo test` for steps 2–3 | ~300 lines |
+| 5 | CDC-ECM function, `network.usb_gadget`, fixed address | ~400 lines |
+| 6 | Zero 2 W bench at the build server, first Linux test | setup, 1 person visit |
+| 7 | Small DHCP server for the computer's side | ~250 lines |
+| 8 | CDC-NCM: NTB16 framing, Microsoft OS 2.0 descriptors, tests | ~450 lines |
+| 9 | Mac and Windows check | 1 person visit |
+
+About 2400 lines in all (today's `dwc2d` is about 4600), roughly 5–6
+sessions: 2 for steps 1–4, 1 for step 5, 1 for steps 7–8, and 1–2 for the
+bench and fixes found on the Zero. **Medium**; the risk is the test bench,
+not the code.
 
 ## Later
 

@@ -11,17 +11,18 @@ time.
 
 ## What is where
 
-Not everything here is in the stable image yet. Features stay on their own
-branch until they passed a test on a real Pi.
+Rows marked "every image" are on the release card. The others are
+experiments or branches; their state is in the linked issue or pull
+request, not here.
 
 | Feature | Where | State |
 |---|---|---|
-| Time from the network at boot (`timesync`) | stable image (experiment `timesync`) | in use since v0.2.0 |
-| `timesync` waits for the network, retries | branch `timerd` | Pi tests #27, #41 passed; pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59), planned for v0.4.0 |
-| Timers (`timerd`) | branch `timerd`, experiment `timerd` | Pi test #27 passed; pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59), planned for v0.4.0 ([#22](https://github.com/redox-rpi/redox-rpi/issues/22)) |
-| Time zones | branch `timezone`, experiment `timezone` | QEMU only; planned for v0.5.0 ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
-| Setting the clock by hand (`timesync -s`) | branch `clock-settime` | Pi test #66 passed; planned for v0.9.0 ([#51](https://github.com/redox-rpi/redox-rpi/issues/51)) |
-| DS3231 clock module | branch `ds3231` | QEMU only; planned for v0.8.0 ([#39](https://github.com/redox-rpi/redox-rpi/issues/39)) |
+| Time from the network at boot (`timesync`) | every image (`config/raspi3bp-sdcard.toml`) | in use since v0.2.0, default since v0.8.0 ([#780](https://github.com/redox-rpi/redox-rpi/issues/780)) |
+| `timesync` waits for the network, retries | on main (pull request [#59](https://github.com/redox-rpi/redox-rpi/pull/59)) | [#22](https://github.com/redox-rpi/redox-rpi/issues/22) |
+| Timers (`timerd`) | experiment `timerd`, not on the release card | [#22](https://github.com/redox-rpi/redox-rpi/issues/22) |
+| Time zones | every image (`config/raspi3bp-sdcard.toml`) | default since v0.7.0 ([#46](https://github.com/redox-rpi/redox-rpi/issues/46)) |
+| Setting the clock by hand (`timesync -s`) | branch `clock-settime` | [#51](https://github.com/redox-rpi/redox-rpi/issues/51) |
+| DS3231 clock module | branch `ds3231` | [#39](https://github.com/redox-rpi/redox-rpi/issues/39) |
 
 ## Checking the time
 
@@ -72,7 +73,7 @@ timesync: trying again every 30 s
 **Other time servers:** give them as arguments, for example
 `timesync -n ptbtime1.ptb.de` to test one. The service's servers are set
 in the image's configuration (`args` in `65_timesync.service`, see
-[`patches/experiments/timesync`](../patches/experiments/timesync/config.toml)).
+[`config/raspi3bp-sdcard.toml`](../config/raspi3bp-sdcard.toml)).
 
 **No network at all:** the clock stays at the saved or build time and
 keeps running from there. Set it by hand (next section) or connect a
@@ -101,8 +102,8 @@ root may.
 
 ## Time zones
 
-On branch `timezone` (experiment `timezone`) the image is set to
-**Europe/Berlin**, with summer time:
+Every image is set to **Europe/Berlin**, with summer time
+([#46](https://github.com/redox-rpi/redox-rpi/issues/46)):
 
 ```sh
 date                         # Thu Oct 29 13:25:26 CET 2026
@@ -111,18 +112,25 @@ ls -l /etc/localtime         # /etc/localtime -> /usr/share/zoneinfo/Europe/Berl
 ```
 
 As on Linux, `/etc/localtime` is a link to the zone's file in
-`/usr/share/zoneinfo`. The image has only two zones: `Europe/Berlin` and
-`Etc/UTC`.
+`/usr/share/zoneinfo`.
 
-**Switching between them**, as root:
+**Changing the zone** with `tz` ([#714](https://github.com/redox-rpi/redox-rpi/issues/714)), as root:
 
 ```sh
-ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime            # UTC
-ln -sf /usr/share/zoneinfo/Europe/Berlin /etc/localtime      # back to Berlin
+tz                      # shows the zone: Europe/Berlin
+tz Etc/UTC              # changes it; date follows at once
+tz --list               # the zones in this image
+tz Europe/Berlin        # back
 ```
 
-`date` follows at once. On the network-boot image the change is lost at
-reboot (the root filesystem is in memory).
+The image has only the zones `tz --list` shows. All others come as a
+package: `pkg install zoneinfo-all`, then `tz Europe/London` and so on.
+
+The zone stays after a reboot. On a card with the root filesystem on the
+card the link itself is kept. On the network-boot image the root is in
+memory, so `tz` also writes the zone's name to `/scheme/data/timezone` on
+the SD card's data partition, and the unit `61_tz` sets it again at boot.
+Without a data partition the change lasts until the next boot.
 
 **For one command**, set `TZ`:
 
@@ -140,10 +148,11 @@ opposite of the usual one: `CET-1` means UTC+1.
 zone file; C programs and `timerd` use relibc, which has all zones built in
 and takes only the name from the link. The logs of `timesync` stay in UTC.
 
-**Another zone in the image:** add its file to
-[`tools/zoneinfo`](../tools/zoneinfo) and change the link in
-[`patches/experiments/timezone/config.toml`](../patches/experiments/timezone/config.toml).
-The stable image has no time zone and shows UTC.
+**Another zone in the image itself:** add its file to
+[`tools/zoneinfo`](../tools/zoneinfo) and to `BASE` in
+[`tools/zoneinfo-all/recipe.toml`](../tools/zoneinfo-all/recipe.toml), so
+the two packages own no file twice. The default zone is the link in
+[`config/raspi3bp-sdcard.toml`](../config/raspi3bp-sdcard.toml).
 
 ## Timers: running commands at set times
 
@@ -167,7 +176,7 @@ envs = { LANG = "C" }
 |---|---|
 | `schedule` | Five cron fields: minute (0-59), hour (0-23), day of month (1-31), month (1-12), weekday (0-7, 0 and 7 = Sunday). Each with `*`, a number, a range `1-5`, a step `*/10` or a list `0,30`. Or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. |
 | `persistent` | `true`: a run missed while the Pi was off runs once after the next boot. Default `false`. |
-| `utc` | `true`: the schedule is in UTC even if the image has a time zone (branch `timezone`). |
+| `utc` | `true`: the schedule is in UTC, not in the image's time zone. |
 | `description` | Shown by `timerd -l`. |
 | `cmd`, `args`, `envs` | The program, its arguments and extra environment variables. |
 
@@ -268,4 +277,4 @@ it. This has been tested in QEMU, not yet with a real module.
 | `no default route (DHCP not done)` | DHCP has not finished; `timesync` keeps trying every 30 s (branch `timerd`). |
 | `timesync: cannot set the clock …` | Not root. |
 | Timers do not run right after boot | `timerd` waits up to five minutes for `timesync`. `timerd -l` shows the next run. |
-| `date` shows UTC | The image has no time zone (stable image), or `/etc/localtime` is missing. |
+| `date` shows UTC | `/etc/localtime` is missing or points to `Etc/UTC`, or `TZ` is set (images before v0.7.0 had no time zone). |

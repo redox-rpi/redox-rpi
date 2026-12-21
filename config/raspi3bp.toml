@@ -9,18 +9,26 @@ include = ["raspi3bp-sdcard.toml"]
 [general]
 # U-Boot loads the whole image into RAM, to at most 256 MiB
 # (scripts/netboot.sh). The live bootloader comes over the network, so the
-# EFI partition only needs to exist.
+# EFI partition only needs to exist: 1 MiB (the installer's default) leaves
+# the rest to the RedoxFS (#1068; it was 32 MiB for one 165 KB file).
 filesystem_size = 256
-efi_partition_size = 32
+efi_partition_size = 1
 
 [packages]
 # Mounts the data partition below; the minimal config has it in initfs only.
 redoxfs = {}
 # Development shell over TCP port 2323 (tools/devshd), until SSH works.
 devshd = "source"
+# `socdump`: clock, PLL and GPIO registers, read-only (tools/socdump, #224).
+socdump = "source"
+# `diagread`: display sampler of our open firmware, stall finder (tools/diagread, rof #66).
+diagread = "source"
 
 # Mount the data partition of the network-boot SD card (scripts/make-sdcard.sh,
-# always the second partition) at /scheme/data. Fails harmlessly without it.
+# always the second partition) at /scheme/data. --if-redoxfs (redoxfs 0043):
+# a card without a data partition, QEMU's network-boot image (its 0p1 is no
+# RedoxFS) or a board without an SD driver gets one plain line, not redoxfs
+# errors and a failed unit (#1046).
 # Not by UUID: `redoxfs --uuid` opens every partition for writing while it
 # searches, including a root filesystem that is already mounted. And not as
 # /data: Redox does not follow symlinks into another scheme.
@@ -33,13 +41,18 @@ requires_weak = ["00_base.target"]
 
 [service]
 cmd = "redoxfs"
-args = ["/scheme/disk.mmc/0p1", "data"]
+args = ["--if-redoxfs", "/scheme/disk.mmc/0p1", "data"]
 type = "oneshot"
 """
 
 # Start the development shell. Unencrypted: for the home network only.
+# Right after the network (11_): init starts one unit at a time and waits
+# for each oneshot, so as 90_ devshd waited behind audiod, the startup sound
+# and the data partition mount (60_data), about 40 s in QEMU without a data
+# partition, and for good when that mount hangs: network up, devshd never
+# listening (#217).
 [[files]]
-path = "/usr/lib/init.d/90_devshd.service"
+path = "/usr/lib/init.d/11_devshd.service"
 data = """
 [unit]
 description = "Development shell on TCP port 2323"

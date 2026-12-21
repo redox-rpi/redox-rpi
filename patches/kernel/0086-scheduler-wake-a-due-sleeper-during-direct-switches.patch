@@ -1,0 +1,137 @@
+From 06166b572769cf57ed94287be04faaaeeb9f9641 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 06:36:55 +0000
+Subject: [PATCH] scheduler: wake a due sleeper during direct switches, after a
+ tick, and on idle CPUs
+
+Three cases left a woken sleeper waiting about 20 ms on a Raspberry Pi
+3B+ (eight 1 ms sleepers during login), after "run a woken sleeper on
+time".
+
+When context A direct-switches to B (a scheme call), a timer interrupt
+switches back to A without running the scheduler. Sleepers become
+runnable only in the scheduler, so with two services switching to each
+other the sleeper stayed asleep until the third 10 ms tick. Run the
+scheduler instead when a sleeper in this CPU's run queue is due. If it
+keeps A, switch back to A as before: the scheduler does not switch when
+it keeps its context, and B may have blocked.
+
+A periodic tick re-arms the timer for the next tick, past an earlier
+sleeper's wake-up time, and only every third tick runs the scheduler,
+which would arm it again. Arm the timer for the sleeper after the tick,
+and schedule at once if the sleeper is already due.
+
+When the scheduler keeps the running context, a context it just woke
+waits in the queue for the rest of that slice, while other CPUs may be
+idle: they were only woken when the scheduler picked another context.
+Wake one idle CPU in this case too, so it steals the waiting context.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/switch.rs | 58 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index ff0896d..04b492f 100644
+--- a/src/context/switch.rs
++++ b/src/context/switch.rs
+@@ -123,6 +123,26 @@ pub fn tick(token: &mut CleanLockToken) {
+     if new_ticks >= TICK_INTERVAL as usize {
+         switch(token);
+         crate::context::signal::signal_handler(token);
++        return;
++    }
++
++    // The tick re-armed the timer for the next tick, past the wake-up time
++    // of a sleeper on this CPU: arm it for the sleeper again, or the sleeper
++    // waits until the scheduler runs, at the third tick. Schedule now for a
++    // sleeper that is already due.
++    let percpu = PercpuBlock::current();
++    let next_wake = percpu
++        .switch_internals
++        .run_queue
++        .lock()
++        .timers
++        .first()
++        .map(|(wake, _)| *wake);
++    if next_wake.is_some_and(|wake| wake <= crate::time::monotonic(token)) {
++        switch(token);
++        crate::context::signal::signal_handler(token);
++    } else {
++        crate::arch::time::set_next_wakeup(next_wake);
+     }
+ }
+ 
+@@ -191,7 +211,12 @@ fn switch_inner(
+     schedule_time: u128,
+     token: &mut CleanLockToken,
+ ) -> SwitchResult {
+-    if try_direct_switch_back(percpu, schedule_time, token) {
++    // A sleeper on this CPU whose wake time has passed is only made runnable
++    // by `schedule`. Switching straight back to the context that
++    // direct-switched would skip it: with two services switching to each
++    // other, the sleeper then waited for the third tick, 20-30 ms.
++    let sleeper_due = sleeper_due(percpu, schedule_time);
++    if !sleeper_due && try_direct_switch_back(percpu, schedule_time, token) {
+         return SwitchResult::Switched;
+     }
+ 
+@@ -211,6 +236,12 @@ fn switch_inner(
+             // didn't change sched context, so will not change current context
+             ScheduleResult::AlreadyCurrent => return SwitchResult::Switched,
+             ScheduleResult::AllContextsIdle => {
++                // `schedule` keeps the sched context when no other context
++                // should run. If that context had direct-switched, switch back
++                // to it as above, now that the sleeper is in the run queue.
++                if sleeper_due && try_direct_switch_back(percpu, schedule_time, token) {
++                    return SwitchResult::Switched;
++                }
+                 percpu.stats.set_state(cpu_stats::CpuState::Idle);
+ 
+                 return SwitchResult::AllContextsIdle;
+@@ -235,6 +266,18 @@ fn switch_inner(
+ 
+     SwitchResult::Switched
+ }
++
++/// Whether a sleeper in this CPU's run queue is due to wake at `now`.
++fn sleeper_due(percpu: &PercpuBlock, now: u128) -> bool {
++    percpu
++        .switch_internals
++        .run_queue
++        .lock()
++        .timers
++        .first()
++        .is_some_and(|(wake, _)| *wake <= now)
++}
++
+ enum ScheduleResult {
+     Picked {
+         prev_sched_context: ArcContextLockWriteGuard,
+@@ -471,7 +514,12 @@ fn schedule(
+     ) {
+         NextContextResult::CurrentContext => (cur_context_guard.take().unwrap(), None, true),
+         NextContextResult::Other(guard, addr_space) => (guard, addr_space, false),
+-        NextContextResult::None => return ScheduleResult::AllContextsIdle,
++        NextContextResult::None => {
++            if percpu.switch_internals.wake_idle_pending.replace(false) {
++                wake_idle_cpu(percpu.cpu_id);
++            }
++            return ScheduleResult::AllContextsIdle;
++        }
+     };
+ 
+     // select_next_context has unlocked the run queue: an idle CPU can steal now.
+@@ -1051,6 +1099,12 @@ fn select_next_context(
+                 .switch_internals
+                 .stealable
+                 .store(contexts_data.is_stealable(), Ordering::Relaxed);
++            // The previous context runs on, and a context just woken here,
++            // such as a sleeper, may wait for the rest of its slice: let an
++            // idle CPU steal it.
++            if !contexts_data.queue.is_empty() {
++                percpu.switch_internals.wake_idle_pending.set(true);
++            }
+             NextContextResult::None
+         }
+     } else {

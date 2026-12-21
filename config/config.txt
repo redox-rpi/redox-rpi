@@ -14,5 +14,16 @@ dtoverlay=disable-bt
 # Wi-Fi uses that controller otherwise and is unavailable.
 dtoverlay=mmc
 
+# No overscan border: without this the firmware shrinks its picture (with a
+# 1920x1080 EDID to 1824x984) until vc4d takes over (#347).
+disable_overscan=1
+
+# Always set up HDMI and a framebuffer, also without a monitor at power-on
+# (#824): the firmware reads the EDID only at power-on, and Redox has no
+# HDMI hotplug yet, so a monitor plugged in later stayed black. With a
+# monitor the mode still comes from its EDID; without one the firmware
+# uses its default mode.
+hdmi_force_hotplug=1
+
 # Leave as much RAM as possible to Redox; there is no graphics driver yet.
 gpu_mem=16

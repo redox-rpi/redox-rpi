@@ -1,0 +1,61 @@
+name: image tools
+
+# Host tools that work on card images.
+#
+#   mount-image   scripts/test-mount-image.sh: mount a RedoxFS partition of a
+#                 card image, write, unmount, mount again, read (#1178). With
+#                 the redoxfs from config/upstream.lock and patches/redoxfs/,
+#                 as the fstools of an image build. The same redoxfs then runs
+#                 scripts/test-redoxfs-overwrite.py: no file shows content it
+#                 had before (#1275).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/mount-image.sh"
+      - "scripts/test-mount-image.sh"
+      - "scripts/test-redoxfs-overwrite.py"
+      - "Makefile"
+      - "patches/redoxfs/**"
+      - "config/upstream.lock"
+      - ".github/workflows/image-tools.yml"
+  pull_request:
+    paths:
+      - "scripts/mount-image.sh"
+      - "scripts/test-mount-image.sh"
+      - "scripts/test-redoxfs-overwrite.py"
+      - "Makefile"
+      - "patches/redoxfs/**"
+      - "config/upstream.lock"
+      - ".github/workflows/image-tools.yml"
+  workflow_dispatch:
+
+jobs:
+  mount-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FUSE
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fuse3 libfuse3-dev pkg-config
+
+      - name: Build redoxfs with our patches
+        run: |
+          rev="$(awk '$1 == "redoxfs" { print $2 }' config/upstream.lock)"
+          git init -q "$RUNNER_TEMP/redoxfs"
+          git -C "$RUNNER_TEMP/redoxfs" fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/redoxfs.git "$rev"
+          git -C "$RUNNER_TEMP/redoxfs" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/redoxfs" -c user.name=redox-rpi -c user.email=redox-rpi@localhost \
+            am -q "$PWD"/patches/redoxfs/*.patch
+          cargo install -q --root "$RUNNER_TEMP/fstools" --path "$RUNNER_TEMP/redoxfs" --locked
+          echo "$RUNNER_TEMP/fstools/bin" >> "$GITHUB_PATH"
+
+      - name: Mount round trip
+        run: scripts/test-mount-image.sh "$RUNNER_TEMP/work"
+
+      - name: Files never show old content
+        run: scripts/test-redoxfs-overwrite.py --work "$RUNNER_TEMP/overwrite"

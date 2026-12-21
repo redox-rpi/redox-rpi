@@ -53,7 +53,7 @@ through `devshd`.
 for every TCP connection on port 2323. From the build server, through the
 router: `redox login: root`, `uname -a` → `Redox redox 0.5.12 … aarch64`,
 `ps` (4 CPUs, `dwc2d`, `netstack`, `devshd`, `ion`), and
-`/scheme/netcfg/ifaces/eth0/addr/list` → `192.168.178.148/24`. Port 2323 is
+`/scheme/netcfg/ifaces/eth0/addr/list` → `<pi>/24`. Port 2323 is
 open about 80 s after power-on. Unencrypted: for the home network only,
 until SSH works.
 
@@ -69,7 +69,7 @@ BCM2835 watchdog, as Linux does.
 Redox on the Raspberry Pi 3B+ is on the LAN: `dwc2d` enumerates both onboard
 hubs and the LAN7800, our LAN7800 driver brings up the chip and the PHY
 (`link up after 2880 ms`) with the board's MAC address from the devicetree,
-and Redox' `netstack`/`dhcpd` get `192.168.178.148` from the router. From the
+and Redox' `netstack`/`dhcpd` get `<pi>` from the router. From the
 build server, TCP connections to the Pi are refused instantly (RST from
 Redox' TCP stack, no service listening yet) and ARP shows it `REACHABLE`.
 
@@ -108,7 +108,7 @@ by on the screen before the login prompt and shows
 | Timer | ARM generic timer, works |
 | Serial | PL011 only (`arm,pl011`). The mini UART (`brcm,bcm2835-aux-uart`) is not supported → `dtoverlay=disable-bt` is required so the PL011 is on GPIO14/15 |
 | SMP | Upstream supports only PSCI with a GICv2, so **only 1 of 4 cores** runs. ✅ Fixed here: [`patches/kernel/`](../patches/kernel/) adds `spin-table` and BCM2836 IPIs, all 4 cores come up in QEMU |
-| SD card | `bcm2835-sdhcid` (in `base/drivers/storage/`) for the Arasan controller `brcm,bcm2835-sdhci`. Only started on images built with `BOARD=raspi3bp` (`condition_board`) |
+| SD card | `bcm2835-sdhcid` (in `base/drivers/storage/`) for the Arasan controller `brcm,bcm2835-sdhci`. Only started on images built with `BOARD=raspi3bp` (`condition_board`). ✅ Replaced here: [`patches/base/0027`](../patches/base/0027-Start-bcm2835-sdhostd-at-boot-instead-of-bcm2835-sdh.patch) starts our `bcm2835-sdhostd` (controller `brcm,bcm2835-sdhost`) for the card instead; `bcm2835-sdhcid` is still built but no image starts it |
 | USB / Ethernet | No DWC2 driver. Redox USB is xHCI only. No LAN9514/LAN7515/RTL8152 drivers |
 | Reset / power-off | Not available (no PSCI node on the Pi) |
 
@@ -264,8 +264,9 @@ hubs; the `xhcid` scheme interface for `usbhidd`.
   RedoxFS partition of an image, without FUSE (works on macOS).
 - [`scripts/build-kernel.sh`](../scripts/build-kernel.sh): build the latest
   upstream kernel with this repository's patches (macOS and Linux).
-- [`scripts/qemu-raspi3b.sh`](../scripts/qemu-raspi3b.sh): download the latest
-  daily server image, optionally inject a kernel, boot in QEMU `raspi3b`;
+- [`scripts/qemu-raspi3b.sh`](../scripts/qemu-raspi3b.sh): boot this clone's
+  own build in QEMU `raspi3b` (or, with `--daily`, the latest upstream daily
+  server image), optionally inject a kernel;
   `--test` checks the console output automatically.
 - CI ([`.github/workflows/qemu-boot.yml`](../.github/workflows/qemu-boot.yml)):
   builds and boot-tests on every push and daily against the latest upstream.

@@ -1,0 +1,39 @@
+# Experiment orbital (#33): Redox's desktop, Orbital, on rpi-fbd. Same
+# packages and start file as upstream's config/desktop-minimal.toml.
+# Build together with --experiment rpi-fb.
+
+[packages]
+# Built from source: the light desktop's orbital.toml (recipes/gui/orbdata/).
+orbdata = "source"
+orbital = {}
+# Built from source: opaque window (recipes/gui/orbterm/recipe.toml).
+orbterm = "source"
+# Built from source: orblogin keeps its picture at window size only (#616,
+# recipes/gui/orbutils/).
+orbutils = "source"
+
+# Orbital on VT 3, with the login window and then the launcher.
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait VT=3 orbital orblogin launcher
+"""
+
+# Stay on Orbital's VT instead of switching to the text console on VT 2.
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+"""
+
+# The launcher opens a terminal with Super-T, but asks for cosmic-term,
+# which is large (iced) and not in this image. Give it orbterm instead.
+[[files]]
+path = "/usr/bin/cosmic-term"
+data = "orbterm"
+symlink = true
+
+# Light desktop (#56): a plain colour instead of the background picture,
+# and `background` only runs true. Both files are part of orbdata and
+# orbutils built from source here (recipes/gui/), not written over them
+# afterwards, so the rpi-desktop package has no file conflict (#1019).

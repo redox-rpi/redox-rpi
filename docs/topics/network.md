@@ -5,121 +5,71 @@
 - LAN7800 (Pi 3B+ onboard Ethernet) in `dwc2d`: DHCP, TCP from the LAN.
 - RTL8152/RTL8153 USB Ethernet (base patch `0020`, since v0.2.0): the
   Zero 2 W gets its time over the HAT's RTL8152.
+  `scripts/adapter-dhcp-log.py` reads a serial log with times
+  (`~/bin/zero-serial`) and reports per boot the adapter and the seconds
+  to the DHCP address (REQ-NET-2, #492).
 - `devshd`: remote shell on port 2323, unencrypted, LAN only, never in
   release images.
+- Several adapters (#81): netstack opens every `network.*` scheme, also
+  later ones (`eth*`, `wlan*`); dhcpd leases each and keeps one default
+  route, wired before Wi-Fi. `testnetd` is a fake adapter with a DHCP
+  server for tests. dhcpd follows the link state (#764).
+- `ifconfig` shows the real MAC address (netutils `0002`, #171, #444).
+- Name lookups use the DHCP name server and domain, with timeouts (relibc
+  `0018`, base `0088`, #290).
+- netstack answers ping (base `0120`, #177), closes TCP with FIN (base
+  `0089`, #184), frees accepted connections (base `0049`, #88), lists
+  netcfg directories (base `0056`, #105). A kernel fix stops a page leak
+  per open of a scheme root (kernel `0057`, #114).
+- dwc2d no longer waits on inputd in its main loop (#344), the cause of
+  the netstack stalls of #92 and #217. Experiment `netstack-watch` stays
+  on in test images.
+- IPv6 SLAAC and IPv4 multicast are experiments (#82); multicast and the
+  LAN7800 multicast hash filter are default patches (#194, #216).
+- A restarted driver can register its scheme name again (#128, #117).
+- Long downloads: netstack does 7.4 MB/s; the hang of #119 came from card
+  writes. A stale ARP entry stays in use while ARP asks again, and buffered
+  data is read before `ENOTCONN` (#140, #141).
 
 ## Next
 
-- [#45](https://github.com/redox-rpi/redox-rpi/issues/45) SSH server instead of devshd (experiment `sshd`, branch `sshd`):
-  OpenSSH from source; key and password login and an interactive shell
-  work in QEMU after fixes in relibc (`setitimer`, `setgroups`, `poll`
-  with a repeated fd, `ld.so` and login shells), `procmgr` (SIGCHLD of a
-  child that dropped its privileges) and OpenSSH (no `chroot`, PTY
-  without owner). Pi test #59 failed: no host keys, because rename does
-  not work on `/scheme/data`; the keys are now made in `/etc/ssh` and
-  copied there. Rerun #81 passed on the Pi (2026-10-30): login in
-  1.3 s, the keys stay the same after a reset. Since then: the listening
-  `sshd` no longer uses a whole CPU (netstack reported a listening socket
-  always readable), and the shell exits cleanly when the session ends
-  (ptyd sends SIGHUP and fails `tcgetattr` on the hung-up PTY, Ion exits
-  instead of panicking). Pi rerun #101 passed (2026-10-30): 2.9 s of
-  `sshd` CPU after 22 sessions, 10 dropped sessions without an Ion
-  exception or leftovers. Pull request #78. Branch `sshd-keys` (on top
-  of it): netstack keeps spare listening sockets, so `ssh-keyscan` with
-  several types gets every key (connections that came in together were
-  reset), and sshd also reads `authorized_keys` from the data partition,
-  so keys survive a reset of the network-boot image. Pi test #120 passed.
-  Ctrl-C while a program starts:
-  [#55](https://github.com/redox-rpi/redox-rpi/issues/55), branch `pty-sigint`.
+- [#622](https://github.com/redox-rpi/redox-rpi/issues/622) one network
+  config file, `/etc/net/config.toml` ([network-config.md](../network-config.md)):
+  it decides which interfaces get DHCP (base `0116`) and which get IPv6
+  with `ipv6 = "slaac"` (base `0213`, #908); a fixed address comes later.
+  The minimal card has no file and starts no network.
+- [#45](https://github.com/redox-rpi/redox-rpi/issues/45) SSH server
+  instead of devshd (experiment `sshd`): key logins, sessions as the user,
+  host keys and `authorized_keys` on the data partition, controlling tty
+  (#828), MaxStartups and ClientAliveInterval (#860). OpenSSH 10.6p1:
+  PR [#873](https://github.com/redox-rpi/redox-rpi/pull/873) (#190),
+  Test 785. Ctrl-C while a program starts:
+  [#55](https://github.com/redox-rpi/redox-rpi/issues/55).
+- [#860](https://github.com/redox-rpi/redox-rpi/issues/860) and
+  [#859](https://github.com/redox-rpi/redox-rpi/issues/859) Zero 2 W hangs:
+  the memory part is fixed by #863; the silent hang is the firmware's clock
+  switch (rpi-open-firmware #139, fix #140).
+- [#53](https://github.com/redox-rpi/redox-rpi/issues/53) adapters that
+  come and go: dhcpd lease renewal at T1, a lease dropped at its end or on
+  a NAK (base `0158`, PR
+  [#874](https://github.com/redox-rpi/redox-rpi/pull/874), replaces #118;
+  `scripts/test-dhcpd-renew.sh`), Test 785.
 - Confirm the Zero 2 W's IP address and TCP (`timesync -n` worked).
-- [#53](https://github.com/redox-rpi/redox-rpi/issues/53) several adapters
-  (draft PR [#81](https://github.com/redox-rpi/redox-rpi/pull/81) on top
-  of #68, base `0041`–`0044` once merged; Pi tests #74 and #122 passed,
-  #122 on the branch as it will be merged):
-  netstack used to take one adapter at start and dhcpd configured only
-  `eth0`, once. Now netstack opens every `network.*` scheme and looks
-  again every 2 s (`wlan*` for Wi-Fi, `eth*` for the rest), dhcpd gets a
-  lease on each interface and keeps one default route (wired before
-  Wi-Fi), DHCP broadcasts leave only on their own adapter. `testnetd` is
-  a fake adapter with a DHCP server for the tests. Passes in QEMU (USB
-  network plus testnetd started after boot) and on the Pi (test 74, LAN7800
-  plus testnetd). Since then netstack also reports ready only after netcfg
-  and the interfaces exist (test 69 race; same as boot-time base `0028`).
-  The rest is draft PR
-  [#118](https://github.com/redox-rpi/redox-rpi/pull/118) on top of #81
-  (base `0058`): dhcpd renews leases and drops them at their end or on a
-  NAK; netstack drops an adapter that goes away (scheme gone or file
-  failing) with its address and routes; the default route moves to the
-  next interface or is removed. QEMU passes with two testnetds; **Pi test
-  140 passed**. Not done: link state (a pulled cable shows only when the lease
-  ends); a restarted driver cannot take its old scheme name again
-  ([#117](https://github.com/redox-rpi/redox-rpi/issues/117): the namespace
-  manager keeps the name; fixed by experiment `scheme-reregister`, PR
-  [#128](https://github.com/redox-rpi/redox-rpi/pull/128), Pi test 146).
-- IPv6 SLAAC took only one prefix and no router on the Pi (tests #47,
-  #55: ULA address yes, global 2a02 address and default route no): smoltcp
-  keeps only the last prefix option of a router advertisement, and each
-  advertisement replaced the router. Fixed in `ipv6` base `0029` (every
-  prefix, global first; lifetime 0 ends only that router), QEMU passes
-  with a global and a ULA prefix and a second router; **Pi test #85
-  passed** (global address, default route, internet over IPv6). Draft PR
-  [#82](https://github.com/redox-rpi/redox-rpi/pull/82) brings the
-  `multicast` and `ipv6` experiments to main; whichever of #81 and #82
-  lands second gets its netstack patches rebased.
-
-- [#26](https://github.com/redox-rpi/redox-rpi/issues/26) Wi-Fi step 5
-  (branch `wifi-join`, on top of #81): after a WPA2-PSK join through the
-  firmware supplicant (the driver computes the PMK itself, PBKDF2 tested
-  with the IEEE vectors), `bcm2835-sdiod` stays as `network.wlan0`;
-  netstack takes it as `wlan0` and dhcpd leases it. The network name and
-  passphrase come from `~/.config/redox-rpi/wifi` on homenodellm (made by
-  the user, never committed) through `wifi-config.py`. QEMU has no Wi-Fi
-  chip: unit tests and a QEMU check of the settings path pass; Pi test
-  #110.
-
-- [#88](https://github.com/redox-rpi/redox-rpi/issues/88) netstack kept
-  every accepted TCP connection (2 x 64 KiB) after it was closed: a wrong
-  reference count in `dup("listen")`. Fixed in base `0049`, draft PR
-  [#90](https://github.com/redox-rpi/redox-rpi/pull/90). **Pi test 114
-  passed**: 120 devsh connections cost 1.1 MB, where stable lost 5.3 MB
-  for 40.
-  The rest of #88's growth (Pi test 111, `SHARED` of netstack and randd)
-  was a kernel bug: every open of a scheme's root (`/scheme/tcp` per TCP
-  connection, `/scheme/rand` per random read) left one 4 KiB page mapped in
-  the daemon. Kernel `0057`, draft PR
-  [#114](https://github.com/redox-rpi/redox-rpi/pull/114), merge after #90;
-  QEMU: no growth over 800 MQTT runs. **Pi test 136 passed** (no
-  `SHARED` growth). Also upstream; see
-  [docs/upstream/netstack.md](../upstream/netstack.md).
+- [#26](https://github.com/redox-rpi/redox-rpi/issues/26) Wi-Fi: experiment `wifi`
+  (PR [#785](https://github.com/redox-rpi/redox-rpi/pull/785), #783) joins a
+  WPA2-PSK network through the firmware supplicant on the Pi 3B+ (Test 834)
+  and the Zero 2 W (Test 713); `bcm2835-sdiod` stays as `network.wlan0`,
+  netstack takes it as `wlan0` and dhcpd leases it. The boot driver waits
+  for `/etc/net/wifi`, or `/etc/net/config.toml`, written by
+  `net-setup wifi` on the Pi or by `wifi-config.py` (devsh or serial) from `~/.config/redox-rpi/wifi` on the
+  build server (made by the user, never committed). Next: the installable
+  package `wifi`
+  ([#915](https://github.com/redox-rpi/redox-rpi/issues/915)) and timesync
+  retrying once wlan0 is up
+  ([#919](https://github.com/redox-rpi/redox-rpi/issues/919)).
 - [#37](https://github.com/redox-rpi/redox-rpi/issues/37) mDNS: the Pi
   answers as `redox-rpi.local` and announces `_devsh._tcp` and `_ssh._tcp`
-  (each only while its program is on the image); **Pi test 96 passed**,
-  SSH works at the address mDNS gives; **Pi test 123 passed** with SRV,
-  TXT and address records in a service's PTR answer. Draft PR
-  [#93](https://github.com/redox-rpi/redox-rpi/pull/93) on top of #82.
-- [#105](https://github.com/redox-rpi/redox-rpi/issues/105) `ls` of a
-  netcfg directory failed with `Not a directory`: upstream's netcfg scheme
-  has no `getdents`. Base `0056` (branch `netcfg-ls`) lists the names a
-  directory node already reads as; QEMU passes, **Pi test 128 passed**,
-  draft PR [#107](https://github.com/redox-rpi/redox-rpi/pull/107).
-  Upstream problem; pointers for the user's report:
-  [docs/upstream/netstack.md](../upstream/netstack.md).
-- [#119](https://github.com/redox-rpi/redox-rpi/issues/119) long downloads
-  on the Pi run at 0.24 MB/s or less and once ended with `os error 107`
-  (test 126). **Not netstack:** Pi test 141 got 382 MB in 51.5 s
-  (7.4 MB/s, steady, 0 USB errors) with the network alone; the same
-  download written to `/scheme/data` hung the whole Pi. The card writes
-  during a download cause it; the hang is with the SD card & storage area.
-- [#140](https://github.com/redox-rpi/redox-rpi/issues/140) an ARP entry
-  expired during a busy connection and ACKs were dropped from the full
-  queue; [#141](https://github.com/redox-rpi/redox-rpi/issues/141) a read
-  after a TCP reset gave `ENOTCONN` although data was still buffered. Both
-  seen in #119, both upstream code. Experiment `netstack-arp-ack` (base
-  `0082`): a stale entry stays in use while ARP asks again; buffered data
-  comes first. **Pi test 156 passed** (65535 buffered bytes read after a
-  reset; three 382 MB downloads at 7.7 MB/s without a drop). Draft PR
-  [#144](https://github.com/redox-rpi/redox-rpi/pull/144), as default
-  patch `0082`.
+  (PR #93 merged, Pi tests 96 and 123).
 
 ## Later
 

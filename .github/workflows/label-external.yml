@@ -1,0 +1,42 @@
+name: Label external pull requests
+
+# Marks open pull requests from forks with the label "external"
+# (docs/build-host.md "CI runner"), twice a day. It asks the API which open
+# pull requests come from another repository; it never checks out, builds or
+# runs anything from them, and its token can write pull requests only.
+#
+# No pull_request_target: GitHub blocks that event on public repositories by
+# default since 2026-12-02 (#1188).
+#
+# The label is only a marker for people. What keeps forks off our own runner
+# is the runner's job-started hook (#426), not this label.
+
+on:
+  schedule:
+    - cron: "23 6,18 * * *"
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Add the label external
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A deleted fork has no head repository: that counts as external too.
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" > pulls.json
+          echo "open pull requests: $(jq -s 'map(length) | add' pulls.json)"
+          jq -r '.[] | select(.head.repo.full_name != .base.repo.full_name)
+            | select(any(.labels[]; .name == "external") | not) | .number' pulls.json > new.txt
+          echo "from a fork and not labelled yet: $(wc -l < new.txt)"
+          while read -r pr; do
+            gh api "repos/$REPO/issues/$pr/labels" -f "labels[]=external" --silent
+            echo "#$pr: label external added"
+          done < new.txt
