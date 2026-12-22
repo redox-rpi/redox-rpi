@@ -127,6 +127,18 @@ done
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 
+# True when the file holds the signature of an upstream fetch that failed for a
+# network reason (DNS, a refused or dropped connection, TLS, the low-speed
+# abort above), as opposed to a real build error. A transient flake must not
+# fail the night on the first try (#1335): on 2026-12-22 the night failed only
+# because gitlab.redox-os.org did not resolve for a few minutes while the
+# kernel source was fetched.
+network_failure() {
+    grep -qaiE \
+        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable' \
+        "$1"
+}
+
 # Start the visit images (scripts/build-visit-images.sh) in their own unit,
 # which outlives this one; they build only on top of a stable image that
 # passed. Never fails this script.
@@ -272,7 +284,12 @@ run_tcc_track() {
         fi
     fi
     # A record every night, also when the host part failed (resim_pass false).
-    python3 scripts/tcc-track-record.py --host "$dir/host.json" "${pi[@]}" \
+    # When it failed in its setup it wrote no host.json; pass on its last log
+    # line (e.g. "no vc4emul at ...") so the record says why resim did not run
+    # (#1335), instead of a bare resim_pass false.
+    local host_err=()
+    [ -s "$dir/host.json" ] || host_err=(--host-error "$(tail -n 1 "$dir/run.log" 2> /dev/null)")
+    python3 scripts/tcc-track-record.py --host "$dir/host.json" "${host_err[@]}" "${pi[@]}" \
         --build "${build_id:-${stable_id:-none}}" --out "$tccrec" | sed 's/^/TCC track: /' ||
         log "TCC track: no record"
     return 0
@@ -393,9 +410,43 @@ mapfile -t options < <(grep -v '^#' config/stable-image.conf | tr -s ' \t' '\n' 
 store_add=()
 [ -n "${REDOX_PKG_STORE:-}" ] && store_add=(--store-add)
 log "building with: ${options[*]}"
-if ! scripts/build-image.sh "${options[@]}" "${store_add[@]}"; then
-    # A failed build still gets the night's KPIs and TCC track record.
-    log "the build failed"
+# A transient upstream-fetch failure (DNS, a dropped connection) must not fail
+# the night on the first try (#1335): retry the build when its log shows a
+# network problem, with a short backoff for the flake to clear. A real build
+# error is not a network problem and fails at once. The build output still
+# goes to the night's log through tee; build_log is only for the check.
+build_log="$(mktemp)"
+build_tries="${UPDATE_STABLE_BUILD_TRIES:-3}"
+build_ok=0
+build_net=0
+for ((build_try = 1; build_try <= build_tries; build_try++)); do
+    set +e
+    scripts/build-image.sh "${options[@]}" "${store_add[@]}" 2>&1 | tee "$build_log"
+    build_rc=${PIPESTATUS[0]}
+    set -e
+    [ "$build_rc" = 0 ] && { build_ok=1; break; }
+    if network_failure "$build_log"; then
+        build_net=1
+        if [ "$build_try" -lt "$build_tries" ]; then
+            log "the build failed on an upstream fetch (network), try $build_try/$build_tries; retrying in 120 s"
+            sleep 120
+            continue
+        fi
+    else
+        build_net=0
+    fi
+    break
+done
+rm -f "$build_log"
+if [ "$build_ok" = 0 ]; then
+    # A failed build still gets the night's KPIs and TCC track record. A build
+    # that only failed on the network is reported as such, so a transient
+    # outage is not read as main breaking (#1335).
+    if [ "$build_net" = 1 ]; then
+        log "the build failed (network): the upstream fetch did not recover after $build_tries tries"
+    else
+        log "the build failed"
+    fi
     push_kpis_only
     exit 1
 fi
