@@ -20,7 +20,7 @@ card, before bcm2835-sdhcid starts (redox-rpi #307).
      // The governor reads sys:stat; open the scheme before leaving the
      // namespace.
      match libredox::Fd::open("/scheme/sys", libredox::flag::O_DIRECTORY | libredox::flag::O_RDONLY, 0) {
-@@ -504,3 +505,38 @@
+@@ -504,6 +505,41 @@
          .process_requests_blocking(scheme)
          .expect("rpi-firmwared: failed to process requests");
  }
@@ -59,3 +59,6 @@ card, before bcm2835-sdhcid starts (redox-rpi #307).
 +        Err(err) => eprintln!("rpi-firmwared: SD card slot power not switched: {err}"),
 +    }
 +}
+ 
+ #[cfg(test)]
+ mod tests {
