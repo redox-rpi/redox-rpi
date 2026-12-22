@@ -6,7 +6,8 @@ patches = [
     "./ipv6.patch",
     "./01_redox.patch",
     "./path-argument.patch",
-    "./schedule-wait.patch"
+    "./schedule-wait.patch",
+    "./keymap.patch"
 ]
 
 [build]
