@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 03:45:54 +0000
+Subject: [PATCH] dwc2d: reset the core only when a channel does not halt
+ (redox-rpi #1300)
+
+Every second restart of a stuck controller reset the USB core. On the Pi
+3B+ that reset can lose the onboard hub, and with it Ethernet, until a
+reboot. dwc2d then said that USB works again, because nothing was left on
+the root port.
+
+A core whose channels do not halt comes back only with the reset, so it
+gets one at once now. With channels that halt, the reset comes only with
+every fourth restart in a row. When the reset loses the device on the
+root port, dwc2d says so and goes on trying.
+
+New test hook: `restart core` in /tmp/dwc2d-cycle.
+---
+ drivers/usb/dwc2d/src/dwc2.rs   | 29 ++++++++++++++++++-----------
+ drivers/usb/dwc2d/src/health.rs |  5 +++++
+ drivers/usb/dwc2d/src/main.rs   | 33 +++++++++++++++++++++++++--------
+ 3 files changed, 48 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 03801d59..4f8a1bb5 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -212,16 +212,20 @@ impl Dwc2 {
+         self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+     }
+ 
+-    /// Bring a stuck controller back (#835): stop every channel, then, with
+-    /// `reset`, a core soft reset even when the AHB master does not get idle
+-    /// (as Linux does), and the same setup as at start. The root port's power
+-    /// goes on again (a core reset switches it off on the Pi); the devices
+-    /// are enumerated anew by the next rescan. Without `reset` the core keeps
+-    /// its state: a core reset can lose the 3B+'s onboard hub (#576).
++    /// Stop every channel, and whether all of them halted. If not, the core
++    /// is stuck and only its reset helps (#1300).
++    pub fn stop_channels(&self) -> bool {
++        (0..self.channels).fold(true, |all, ch| self.stop_channel(ch) && all)
++    }
++
++    /// Bring a stuck controller back (#835), after [`Dwc2::stop_channels`]:
++    /// with `reset`, a core soft reset even when the AHB master does not get
++    /// idle (as Linux does), and the same setup as at start. The root port's
++    /// power goes on again (a core reset switches it off on the Pi); the
++    /// devices are enumerated anew by the next rescan. Without `reset` the
++    /// core keeps its state: a core reset can lose the 3B+'s onboard hub
++    /// (#576).
+     pub fn recover(&mut self, reset: bool) -> Result<(), Error> {
+-        for ch in 0..self.channels {
+-            self.stop_channel(ch);
+-        }
+         self.write(GAHBCFG, 0);
+         if reset {
+             let _ = self.wait("AHB idle", Duration::from_millis(100), |s| {
+@@ -270,8 +274,9 @@ impl Dwc2 {
+     /// Stop a channel whose transfer timed out and wait until it halts, so
+     /// the next transfer does not start on a channel that is still busy
+     /// (#835: every later request on channel 0 failed). A channel that does
+-    /// not halt means the controller is stuck.
+-    fn stop_channel(&self, ch: usize) {
++    /// not halt means the controller is stuck. Whether it halted.
++    fn stop_channel(&self, ch: usize) -> bool {
++        let mut halted = true;
+         let value = self.read(hcchar(ch));
+         if value & HCCHAR_CHENA != 0 {
+             self.write(hcchar(ch), value | HCCHAR_CHDIS);
+@@ -280,9 +285,11 @@ impl Dwc2 {
+                 .is_err()
+             {
+                 health::halt_failed();
++                halted = false;
+             }
+         }
+         self.write(hcint(ch), u32::MAX);
++        halted
+     }
+ 
+     /// Stop a channel started with [`Dwc2::start`], e.g. a receive transfer
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+index 63fc1ba9..47aa6d3d 100644
+--- a/drivers/usb/dwc2d/src/health.rs
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -105,6 +105,11 @@ pub fn halt_failed() {
+     HALT_FAILED.store(true, Relaxed);
+ }
+ 
++/// Whether a channel did not halt since the last restart.
++pub fn channel_stuck() -> bool {
++    HALT_FAILED.load(Relaxed)
++}
++
+ pub fn verdict() -> Verdict {
+     if HALT_FAILED.load(Relaxed) {
+         return Verdict::Stuck("a channel did not halt");
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 6f6a45b0..91e171ae 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -720,6 +720,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         timer.arm(Duration::ZERO);
+     }
+     let mut restarts_in_row = 0u32;
++    // Something was on the root port before a core reset. On the 3B+ the
++    // reset can lose the onboard hub (#576, #1300).
++    let mut root_expected = false;
+     let mut next_restart = Instant::now();
+     let mut pending_restart = false;
+     let mut last_stuck_log = Instant::now();
+@@ -797,12 +800,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let mut cycled = Vec::new();
+                 let mut restart_request = false;
+                 let t = Instant::now();
++                let mut core_request = false;
+                 if let Ok(request) = aside::cycle_request() {
+                     let net = scheme.adapter_mut();
+                     let request = request.trim();
+-                    // `restart` restarts the controller, `stall ...` makes
+-                    // transfers time out (see health::stall), for tests.
+-                    restart_request = request == "restart";
++                    // `restart` restarts the controller, `restart core` with a
++                    // core reset, `stall ...` makes transfers time out (see
++                    // health::stall), for tests.
++                    core_request = request == "restart core";
++                    restart_request = core_request || request == "restart";
+                     let stall = request.strip_prefix("stall").map(str::trim);
+                     let port = match request {
+                         _ if restart_request || stall.is_some() => None,
+@@ -856,24 +862,34 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let now = Instant::now();
+                 // A restart that left nothing on a connected root port
+                 // (enumeration failed without transfers) is tried again too.
++                // So is one whose core reset emptied the root port.
++                let lost = root_expected && bus.devices.is_empty() && !hc.root_connected();
+                 let empty = restarts_in_row > 0
+-                    && hc.root_connected()
++                    && (hc.root_connected() || lost)
+                     && (bus.devices.is_empty() || bus.root_failed());
+                 if restart_request || pending_restart || ((stuck.is_some() || empty) && now >= next_restart) {
+                     restarts_in_row += 1;
+-                    // Every other restart resets the core too.
+-                    let reset = restarts_in_row % 2 == 0;
++                    let state = hc.dump();
++                    // A channel that does not halt, now or again since the
++                    // last restart, needs a core reset. With channels that
++                    // do, the reset only risks the onboard hub of the 3B+, so
++                    // it is the last thing to try.
++                    let again = restarts_in_row > 1 && health::channel_stuck();
++                    let halted = hc.stop_channels();
++                    let reset = !halted || again || lost || core_request || restarts_in_row % 4 == 0;
++                    root_expected = lost || (reset && hc.root_connected());
+                     let reason = match stuck {
+                         Some(reason) => reason,
+                         None if restart_request => "restart requested",
+                         None if pending_restart => "the device on the root port keeps timing out",
++                        None if lost => "the core reset lost the device on the root port",
+                         None => "no devices after the last restart",
+                     };
+                     println!(
+                         "dwc2d: controller stuck ({reason}), restart {restarts_in_row} ({}): {}; {}",
+                         if reset { "core reset" } else { "channels and root port" },
+                         health::summary(),
+-                        hc.dump()
++                        state
+                     );
+                     health::RESTARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                     changes.removed.extend(bus.forget_all());
+@@ -940,11 +956,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         None => pending_restart = true,
+                     }
+                 } else if restarts_in_row > 0
+-                    && (!bus.devices.is_empty() || !hc.root_connected())
++                    && (!bus.devices.is_empty() || (!hc.root_connected() && !lost))
+                     && healthy_since.elapsed() >= HEALTHY_AFTER
+                 {
+                     println!("dwc2d: USB works again after {restarts_in_row} restart(s); {}", health::summary());
+                     restarts_in_row = 0;
++                    root_expected = false;
+                     health::set_restarting(false);
+                 }
+                 let net = scheme.adapter_mut();
+-- 
+2.53.0
+
