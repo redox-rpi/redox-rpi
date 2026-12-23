@@ -37,7 +37,7 @@ index 52da8381..1addc89d 100644
              loop {
                  let timestamp = Instant::now();
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index 840a2887..51ff4cda 100644
+index 9a7ff290..eadcb729 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -5,13 +5,15 @@ use std::str;
@@ -178,7 +178,7 @@ index 840a2887..51ff4cda 100644
  
          data.state = TcpState::Connected {
              local_endpoint,
-@@ -380,7 +423,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -381,7 +424,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                  );
                  events.set(
                      EventFlags::EVENT_WRITE,
@@ -191,7 +191,7 @@ index 840a2887..51ff4cda 100644
                  );
              }
              TcpState::Listening { .. } => {
-@@ -784,6 +831,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -785,6 +832,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
  
  #[cfg(test)]
  mod tests {
@@ -203,7 +203,7 @@ index 840a2887..51ff4cda 100644
      use super::*;
  
      const ENDPOINT: IpListenEndpoint = IpListenEndpoint { addr: None, port: 80 };
-@@ -797,6 +849,84 @@ mod tests {
+@@ -798,6 +850,84 @@ mod tests {
          }
      }
  

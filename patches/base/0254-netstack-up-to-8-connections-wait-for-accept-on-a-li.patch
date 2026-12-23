@@ -21,9 +21,9 @@ start).
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  netstack/src/scheme/mod.rs    |  13 +-
- netstack/src/scheme/socket.rs |  25 +++-
- netstack/src/scheme/tcp.rs    | 229 ++++++++++++++++++++++++++++++----
- 3 files changed, 238 insertions(+), 29 deletions(-)
+ netstack/src/scheme/socket.rs |  29 ++++-
+ netstack/src/scheme/tcp.rs    | 230 ++++++++++++++++++++++++++++++----
+ 3 files changed, 243 insertions(+), 29 deletions(-)
 
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
 index c85d0656..07a2ca84 100644
@@ -57,13 +57,17 @@ index c85d0656..07a2ca84 100644
                  iface.poll(timestamp, &mut self.router_device, &mut socket_set);
  
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 1b1985a2..f4bad7e2 100644
+index 1b1985a2..7d82f41e 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -171,6 +171,14 @@ impl<DataT> SocketFile<DataT> {
+@@ -171,6 +171,18 @@ impl<DataT> SocketFile<DataT> {
          }
      }
  
++    pub fn socket_handle(&self) -> SocketHandle {
++        self.socket_handle
++    }
++
 +    /// Like clone_with_data, for another socket of the set.
 +    pub fn clone_with_socket(&self, socket_handle: SocketHandle, data: DataT) -> SocketFile<DataT> {
 +        SocketFile {
@@ -75,7 +79,7 @@ index 1b1985a2..f4bad7e2 100644
      pub fn new_with_data(socket_handle: SocketHandle, data: DataT) -> SocketFile<DataT> {
          SocketFile {
              flags: 0,
-@@ -228,9 +236,10 @@ where
+@@ -228,9 +240,10 @@ where
          use syscall::EventFlags;
          let mut revents = EventFlags::empty();
          if let SchemeFile::Socket(socket_file) = self {
@@ -87,7 +91,7 @@ index 1b1985a2..f4bad7e2 100644
  
              if events.contains(EventFlags::EVENT_READ) {
                  if !socket_file.read_notified {
-@@ -311,6 +320,17 @@ where
+@@ -311,6 +324,17 @@ where
          true
      }
  
@@ -105,7 +109,7 @@ index 1b1985a2..f4bad7e2 100644
      fn hop_limit(&self) -> u8;
      fn set_hop_limit(&mut self, hop_limit: u8);
  
-@@ -981,6 +1001,9 @@ where
+@@ -981,6 +1005,9 @@ where
                  };
  
                  if remove {
@@ -116,7 +120,7 @@ index 1b1985a2..f4bad7e2 100644
                          self.closing.push((socket_handle, Instant::now()));
                      } else {
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index 633915ba..840a2887 100644
+index 633915ba..9a7ff290 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -1,9 +1,13 @@
@@ -264,13 +268,21 @@ index 633915ba..840a2887 100644
              _ if expired => {
                  // Closed now; the reset goes out with the next poll, before
                  // the next call removes the socket
-@@ -262,6 +356,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -247,6 +341,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+ 
+     fn listen(&mut self, file: &mut SocketFile<Self::DataT>) -> SyscallResult<()> {
+         debug!("TCP listen");
++        let socket_handle = file.socket_handle();
+         let data = &mut file.data;
+ 
+         let TcpState::None { local_endpoint } = data.state else {
+@@ -262,6 +357,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          self.listen(local_endpoint)
              .expect("address and socket state should have been checked above");
          data.state = TcpState::Listening { local_endpoint };
 +        let listening = Rc::new(Listening {
 +            endpoint: local_endpoint,
-+            main: Cell::new(file.socket_handle),
++            main: Cell::new(socket_handle),
 +            spares: RefCell::default(),
 +            closed: Cell::new(false),
 +        });
@@ -279,7 +291,7 @@ index 633915ba..840a2887 100644
          Ok(())
      }
  
-@@ -292,6 +394,28 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -292,6 +395,28 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          events
      }
  
@@ -308,7 +320,7 @@ index 633915ba..840a2887 100644
      fn new_socket(
          socket_set: &mut SocketSet,
          _uid: u32,
-@@ -319,6 +443,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -319,6 +444,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                  state: TcpState::None {
                      local_endpoint: None,
                  },
@@ -316,7 +328,7 @@ index 633915ba..840a2887 100644
              },
          ))
      }
-@@ -406,7 +531,33 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -406,7 +532,33 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                          return Err(SyscallError::new(EINVAL));
                      };
  
@@ -350,7 +362,7 @@ index 633915ba..840a2887 100644
                          // Socket listening but no connection received
                          if tcp_handle.flags & syscall::O_NONBLOCK == syscall::O_NONBLOCK {
                              return Err(SyscallError::new(syscall::EAGAIN));
-@@ -415,16 +566,6 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -415,16 +567,6 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                          }
                      }
  
@@ -367,7 +379,7 @@ index 633915ba..840a2887 100644
                      let connected_handle =
                          SchemeFile::Socket(tcp_handle.clone_with_data(TcpData {
                              state: TcpState::Connected {
-@@ -433,21 +574,18 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -433,21 +575,18 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                                  remote_endpoint:
                                      remote_endpoint.expect("connection should be established"),
                              },
@@ -399,7 +411,7 @@ index 633915ba..840a2887 100644
                      // We got a new connection to the socket so acquire the port.
                      port_set.acquire_port(local_endpoint.port);
  
-@@ -457,6 +595,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -457,6 +596,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                              listening_socket_handle,
                              TcpData {
                                  state: TcpState::Listening { local_endpoint },
@@ -407,7 +419,7 @@ index 633915ba..840a2887 100644
                              },
                          )),
                      )));
-@@ -642,3 +781,39 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -642,3 +782,39 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          }
      }
  }
