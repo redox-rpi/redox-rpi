@@ -1,0 +1,14 @@
+# testchat (#1373): the binary plus its launcher entry and icon, so the
+# package alone (pkg install testchat) brings the launcher entry. A person
+# test shows the agent's steps in a window (or on a console with --console)
+# and sends the person's answers back with a Pi-side timestamp. LAN only and
+# unencrypted, like devshd; experiment `testchat`, never in a release image.
+[build]
+template = "custom"
+script = """
+cookbook_cargo
+
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps" "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi"
+cp "${COOKBOOK_SOURCE}/launcher-entry" "${COOKBOOK_STAGE}/usr/share/ui/apps/76_testchat"
+cp "${COOKBOOK_SOURCE}/icon.png" "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi/testchat.png"
+"""

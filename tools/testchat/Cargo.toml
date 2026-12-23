@@ -1,0 +1,9 @@
+[package]
+name = "testchat"
+description = "Test chat for person tests: shows the Pi Tests agent's steps and sends back the person's answers, a window on Orbital or text lines on a console (--console)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+orbclient = { version = "0.4.6", default-features = false, features = ["std", "unifont"] }

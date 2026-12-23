@@ -76,6 +76,8 @@ jobs:
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)
         run: scripts/test-package-origins.py
+      - name: testchat daemon and CLI round-trip (#1373)
+        run: scripts/test-testchat.py
 
       - name: cargo test (tool crates with host tests)
         run: |
