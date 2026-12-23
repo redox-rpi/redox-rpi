@@ -5,18 +5,19 @@ Subject: [PATCH] dwc2d: a root port unplug is a removal, not a stuck
  controller (redox-rpi #798)
 
 ---
- drivers/usb/dwc2d/src/dwc2.rs      | 68 +++++++++++++++++++++++++++---
- drivers/usb/dwc2d/src/enumerate.rs |  8 +++-
- drivers/usb/dwc2d/src/health.rs    | 11 +++++
- drivers/usb/dwc2d/src/main.rs      | 13 ++++++
+ drivers/usb/dwc2d/src/dwc2.rs      | 81 ++++++++++++++++++++++++++++--
+ drivers/usb/dwc2d/src/enumerate.rs |  9 +++-
+ drivers/usb/dwc2d/src/health.rs    | 11 ++++
+ drivers/usb/dwc2d/src/main.rs      | 37 ++++++++++++--
  drivers/usb/dwc2d/src/regs.rs      |  4 ++
- 5 files changed, 98 insertions(+), 6 deletions(-)
+ drivers/usb/dwc2d/src/wakeups.rs   |  8 +--
+ 6 files changed, 137 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 6919922c..b441f15f 100644
+index 6919922c..db98c375 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
-@@ -209,10 +209,68 @@ impl Dwc2 {
+@@ -209,10 +209,81 @@ impl Dwc2 {
      pub fn enable_rx_interrupt(&self, ch: usize) {
          self.write(hcintmsk(ch), HCINT_CH_HLTD);
          self.write(HAINTMSK, 1 << ch);
@@ -56,6 +57,19 @@ index 6919922c..b441f15f 100644
 +        }
 +    }
 +
++    /// Clear HPRT0's change bits (connect, enable, over current): they
++    /// keep the port interrupt raised, and [`Dwc2::root_gone`] counts them
++    /// as a change not yet taken. The rescan looks at the port's state
++    /// itself (#798).
++    pub fn clear_root_port_changes(&self) {
++        let value = self.read(HPRT0);
++        let changes = value & (HPRT0_CONN_DET | HPRT0_ENA_CHG | HPRT0_OVR_CURR_CHG);
++        if changes != 0 {
++            // Writing 1 to the enable bit would disable the port: keep it 0.
++            self.write(HPRT0, (value & !HPRT0_W1C) | changes);
++        }
++    }
++
 +    /// Whether the root port reported a change the rescan has not taken
 +    /// yet.
 +    pub fn root_port_changed(&self) -> bool {
@@ -86,7 +100,7 @@ index 6919922c..b441f15f 100644
      /// Stop every channel, and whether all of them halted. If not, the core
      /// is stuck and only its reset helps (#1300).
      pub fn stop_channels(&self) -> bool {
-@@ -333,7 +391,7 @@ impl Dwc2 {
+@@ -333,7 +404,7 @@ impl Dwc2 {
                  .wait("channel halt", Duration::from_millis(10), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
                  .is_err()
              {
@@ -95,7 +109,7 @@ index 6919922c..b441f15f 100644
                  halted = false;
              }
          }
-@@ -351,7 +409,7 @@ impl Dwc2 {
+@@ -351,7 +422,7 @@ impl Dwc2 {
                  .wait("channel halt", Duration::from_millis(100), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
                  .is_err()
              {
@@ -104,7 +118,7 @@ index 6919922c..b441f15f 100644
              }
          }
          self.write(hcint(ch), u32::MAX);
-@@ -528,7 +586,7 @@ impl Dwc2 {
+@@ -528,7 +599,7 @@ impl Dwc2 {
                  return Ok(status);
              }
              if start.elapsed() > timeout {
@@ -113,7 +127,7 @@ index 6919922c..b441f15f 100644
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
-@@ -755,7 +813,7 @@ impl Dwc2 {
+@@ -755,7 +826,7 @@ impl Dwc2 {
              }
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
@@ -123,10 +137,18 @@ index 6919922c..b441f15f 100644
                  return Err(Error::Timeout("channel halt"));
              }
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index a85fab5b..e8c42278 100644
+index a85fab5b..36ef64fe 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
-@@ -574,11 +574,17 @@ impl Bus {
+@@ -541,6 +541,7 @@ impl Bus {
+         let mut changes = Changes::default();
+         let before: Vec<u8> = self.devices.iter().map(|d| d.address).collect();
+ 
++        self.hc.clear_root_port_changes();
+         let root = self.hc.root_connected();
+         let root_device = self.devices.iter().any(|d| d.parent.is_none());
+         // A disconnect also disables the port; a device still connected to
+@@ -574,11 +575,17 @@ impl Bus {
          // are not asked.
          let mut hubs = self.hubs.clone();
          hubs.sort_by_key(|h| h.depth);
@@ -168,10 +190,18 @@ index 39299926..4e8ba7c7 100644
  pub fn first_in_row() -> bool {
      IN_ROW.load(Relaxed) == 1
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 2e367a31..e99ebea2 100644
+index 2e367a31..8558a145 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -813,6 +813,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -569,6 +569,7 @@ user_data! {
+         Time,
+         Hotplug,
+         Disk,
++        Port,
+     }
+ }
+ 
+@@ -813,6 +814,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  .subscribe(file.as_raw_fd() as usize, Source::Irq, event::EventFlags::READ)
                  .expect("dwc2d: failed to subscribe to the IRQ");
              hc.enable_rx_interrupt(RX_CHANNEL);
@@ -179,18 +209,51 @@ index 2e367a31..e99ebea2 100644
              println!("dwc2d: interrupt {path}");
          }
          _ => eprintln!("dwc2d: no interrupt, polling every {POLL_FALLBACK:?}"),
-@@ -870,6 +871,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -841,6 +843,14 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
+         .expect("dwc2d: failed to subscribe to the timer");
+     hotplug.arm(HOTPLUG_INTERVAL);
++    // A root port change starts one rescan at once (#798). Its own
++    // timer: every arm of a Redox timer is an event of its own, and the
++    // hotplug timer arms itself again after each rescan.
++    let mut port_timer = Timer::new().expect("dwc2d: failed to open /scheme/time");
++    events
++        .subscribe(port_timer.0.as_raw_fd() as usize, Source::Port, event::EventFlags::READ)
++        .expect("dwc2d: failed to subscribe to the timer");
++    let mut port_pending = false;
+     aside::spawn_files();
+ 
+     let mut scheme = NetworkScheme::register(move || net, name.to_string());
+@@ -870,6 +880,11 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  let read = file.read(&mut irq).or_else(|_| file.read(&mut irq));
                  match read {
                      Ok(n) if n == irq.len() => {
 +                        // A root port change: rescan now (#798).
-+                        if hc.port_interrupt() {
-+                            hotplug.arm(Duration::ZERO);
++                        if hc.port_interrupt() && !port_pending {
++                            port_pending = true;
++                            port_timer.arm(Duration::ZERO);
 +                        }
                          // tick() takes the received frame and clears the
                          // channel's interrupt; only then unmask the line.
                          scheme.tick().expect("dwc2d: network scheme failed");
-@@ -957,6 +962,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -909,8 +924,14 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     timer.arm(next);
+                 }
+             }
+-            Source::Hotplug => {
+-                hotplug.fired();
++            Source::Hotplug | Source::Port => {
++                let regular = matches!(event.user_data, Source::Hotplug);
++                if regular {
++                    hotplug.fired();
++                } else {
++                    port_timer.fired();
++                    port_pending = false;
++                }
+                 let mut cycled = Vec::new();
+                 let mut restart_request = false;
+                 let t = Instant::now();
+@@ -957,6 +978,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  wake.part(0, t.elapsed());
                  let t = Instant::now();
                  health::stall_over();
@@ -203,7 +266,7 @@ index 2e367a31..e99ebea2 100644
                  // A stuck controller is not asked for ports until its restart.
                  let stuck_before = matches!(health::verdict(), health::Verdict::Stuck(_));
                  let mut changes = if stuck_before || restart_request || pending_restart {
-@@ -964,6 +975,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -964,6 +991,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  } else {
                      bus.scan()
                  };
@@ -211,7 +274,7 @@ index 2e367a31..e99ebea2 100644
                  wake.part(1, t.elapsed());
                  changes.removed.extend(cycled);
  
-@@ -1014,6 +1026,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -1014,6 +1042,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                          Ok(()) => {
                              if irq_file.is_some() {
                                  hc.enable_rx_interrupt(RX_CHANNEL);
@@ -219,6 +282,17 @@ index 2e367a31..e99ebea2 100644
                              }
                          }
                          Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
+@@ -1121,7 +1150,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 scheme.tick().expect("dwc2d: network scheme failed");
+                 scheme.notify_readers().expect("dwc2d: network scheme failed");
+                 wake.part(3, t.elapsed());
+-                hotplug.arm(HOTPLUG_INTERVAL);
++                if regular {
++                    hotplug.arm(HOTPLUG_INTERVAL);
++                }
+             }
+         }
+         wake.count(source as usize, woke.elapsed());
 diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
 index 3ab35e18..3aabf5ff 100644
 --- a/drivers/usb/dwc2d/src/regs.rs
@@ -234,6 +308,38 @@ index 3ab35e18..3aabf5ff 100644
  
  /// GHWCFG2 bits 14..=17: number of host channels minus one.
  pub const GHWCFG2_NUM_HOST_CHAN_SHIFT: u32 = 14;
+diff --git a/drivers/usb/dwc2d/src/wakeups.rs b/drivers/usb/dwc2d/src/wakeups.rs
+index d71f3de4..59e469ee 100644
+--- a/drivers/usb/dwc2d/src/wakeups.rs
++++ b/drivers/usb/dwc2d/src/wakeups.rs
+@@ -5,7 +5,7 @@
+ use std::time::{Duration, Instant};
+ 
+ const FILE: &str = "/tmp/dwc2d-wakeups";
+-const NAMES: [&str; 5] = ["irq", "scheme", "time", "hotplug", "disk"];
++const NAMES: [&str; 6] = ["irq", "scheme", "time", "hotplug", "disk", "port"];
+ const EVERY: Duration = Duration::from_secs(10);
+ /// The parts of a hotplug rescan, timed on their own.
+ const PARTS: [&str; 4] = ["cycle-request", "scan", "links", "select-tick"];
+@@ -13,15 +13,15 @@ const PARTS: [&str; 4] = ["cycle-request", "scan", "links", "select-tick"];
+ pub struct Wakeups {
+     start: Instant,
+     written: Instant,
+-    count: [u64; 5],
+-    busy: [Duration; 5],
++    count: [u64; 6],
++    busy: [Duration; 6],
+     parts: [Duration; 4],
+ }
+ 
+ impl Wakeups {
+     pub fn new() -> Self {
+         let now = Instant::now();
+-        Self { start: now, written: now, count: [0; 5], busy: [Duration::ZERO; 5], parts: [Duration::ZERO; 4] }
++        Self { start: now, written: now, count: [0; 6], busy: [Duration::ZERO; 6], parts: [Duration::ZERO; 4] }
+     }
+ 
+     /// Time spent in part `part` of a hotplug rescan (see [`PARTS`]).
 -- 
 2.53.0
 
