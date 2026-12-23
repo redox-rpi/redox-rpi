@@ -11,7 +11,16 @@ is no input over Bluetooth. Bluetooth Classic is not covered.
 ```bash
 scripts/build-image.sh --experiment bluetooth
 scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
+scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi --experiment bluetooth   # Pi 400
 ```
+
+**Pi 400** ([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)):
+the same pins, mini UART and BT_ON line (pin 0 of the firmware GPIO
+expander). Its chip is a CYW43456 (Bluetooth part BCM4345C5) with the file
+`BCM4345C5.hcd`; `bt up` and btd pick the file by the chip's subversion
+(Read Local Version: `6119` BCM4345C0, `6606` BCM4345C5). GPIO 43 is the
+SPI flash's chip select there, not a sleep clock; the driver only reads the
+clock manager, so it is never touched. Not yet tested on a Pi 400.
 
 ## Hardware
 
@@ -58,8 +67,11 @@ has them too and Bluetooth can come as packages
 
 - **Default base patch `0267`, `rpi-firmwared`** (module `bluetooth.rs`):
   `/scheme/rpi-firmware/bt_power` (`1`/`0`), `bt_power_config` and
-  `core_clock` (the measured core clock). Pi 3B+ only, except `core_clock`.
-  `wifi_power` is base `0187`.
+  `core_clock` (the measured core clock). Pi 3B+ and, with base `0270`,
+  Pi 400, except `core_clock`. `wifi_power` is base `0187`.
+- **Default base patch `0269`, `bcm2835-gpiod`:** pulls on the BCM2711,
+  which has other pull registers; before it, the pulls of GPIO 30 and 33
+  were lost on the Pi 400.
 - **Default base patch `0268`, `bcm2835-btuartd`:** the source of the mini UART
   driver. Base neither builds nor starts it.
 - **Package `bluetooth`** ([recipe](recipes/other/bluetooth/recipe.toml)):
@@ -126,8 +138,8 @@ has them too and Bluetooth can come as packages
   `bt up` loads the firmware as Linux's btbcm does: Download Minidriver
   (fc2e), the file's Write RAM records (fc4c), Launch RAM (fc4e), a pause,
   Reset. The firmware build goes from 0 (ROM) to the file's build.
-- **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd` and its
-  licence, downloaded at build time from
+- **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
+  `BCM4345C5.hcd` (Pi 400) and their licence, downloaded at build time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
   (pinned commit, checked by SHA-256) and never kept in this repository
   (Cypress licence).

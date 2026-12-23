@@ -25,6 +25,21 @@ pub fn spec_name(version: u8) -> &'static str {
 /// the HCI revision (0 while the chip runs from ROM), as Linux's btbcm
 /// prints it.
 pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
+    local_version(hci).map(|(build, _, line)| (build, line))
+}
+
+/// The chip's name for its firmware file, from the subversion of Read Local
+/// Version in ROM (Linux's `bcm_uart_subver_table`).
+pub fn chip_name(subversion: u16) -> Option<&'static str> {
+    match subversion {
+        0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
+        0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
+        _ => None,
+    }
+}
+
+/// Firmware build, subversion and the line of [`version`].
+fn local_version(hci: &mut Hci) -> io::Result<(u16, u16, String)> {
     let v = hci.command(READ_LOCAL_VERSION, &[])?;
     if v.len() < 8 {
         return Err(error(format!("short version answer: {}", hex(&v))));
@@ -40,7 +55,7 @@ pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
         if manufacturer == 15 { " (Broadcom)" } else { "" },
         revision & 0x0fff
     );
-    Ok((revision & 0x0fff, line))
+    Ok((revision & 0x0fff, subversion, line))
 }
 
 /// Switches the chip off and on, if this board lets us.
@@ -164,12 +179,19 @@ pub fn start(say: Say) -> io::Result<Hci> {
 /// for use, and its firmware build.
 pub fn up(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
-    let (before, line) = version(&mut hci)?;
+    let (before, subversion, line) = local_version(&mut hci)?;
     say(&line);
     if before != 0 {
         say(&format!("firmware: already running build {before}, loading it again"));
     }
-    load_firmware(&mut hci, FIRMWARE, say)?;
+    // The subversion names the chip only while it runs from ROM. A chip
+    // that runs a firmware already (no power control) keeps it, rather than
+    // getting the file of another chip.
+    match chip_name(subversion) {
+        Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
+        None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
+        None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
+    }
     hci.command(RESET, &[])?;
     let (build, line) = version(&mut hci)?;
     say(&line);
@@ -195,4 +217,16 @@ pub fn reported_core() -> Option<String> {
 /// The core clock the firmware measures now, in Hz (`core_clock`).
 pub fn measured_core() -> Option<String> {
     fs::read_to_string(CORE_CLOCK).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chip_names() {
+        assert_eq!(chip_name(0x6119), Some("BCM4345C0"));
+        assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
+        assert_eq!(chip_name(0x410c), None);
+    }
 }
