@@ -115,11 +115,14 @@ maintainer decision 2026-11-10; Pi 3B+ row 205, Zero 2 W row 415 with
 #421). One card serves both boards.
 
 - It is made from the network-boot variant above, which has no `devshd`:
-  `scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/harddrive.img`.
+  `scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/harddrive.img --card-root --data-size 0 --family redox-rpi`.
   Partition 1 (FAT) holds the firmware, `kernel8.img` (`tools/rpi-boot-stub`
-  with the kernel) and the `initramfs` (initfs plus the image's RedoxFS
-  partition); partition 2 is the data partition. The whole system runs from
-  RAM, as with network boot, so the filesystem is at most 256 MiB.
+  with the kernel) and the `initramfs` (the initfs); partition 2 is the root
+  filesystem, with 128 MiB free. It is the last partition: on the first
+  boot `growfs` grows it to the end of the card, and the board restarts
+  once. There is no data partition and no `/scheme/data` on the release
+  card from v0.11.0 on ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252));
+  v0.7.1 to v0.10.0 had one as partition 3, and their root did not grow.
 - Keyboard layout: release cards are US, so `make-sdcard.sh` runs without
   `--keymap` and `cmdline.txt` has no `KEYMAP=` (maintainer decision
   2026-12-12, #36). Internal cards (lab, test, homenode, visit) pass
@@ -266,6 +269,8 @@ agent's session.
    manifest file the `release` line and the image hash. The card is made
    from that copy with `make-sdcard.sh`, with the same options as the
    candidate's card. The build ID stays the same.
+   [`scripts/release-from-candidate.sh`](../scripts/release-from-candidate.sh)
+   does this, and runs the comparison and the candidate checks below.
 
    Why: not every package builds byte for byte the same (relibc does not).
    After a new build, the hashes on the card would differ from the published

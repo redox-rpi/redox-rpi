@@ -87,6 +87,8 @@ tools/desktop-runas/*                   graphics
 tools/rpi-games/*                       graphics
 tools/iced-demo/*                       graphics
 patches/experiments/iced-demo/*         graphics
+tools/wgpu-probe/*                      graphics
+patches/experiments/wgpu-probe/*        graphics
 patches/experiments/orbital/*           graphics
 patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics
@@ -109,6 +111,8 @@ scripts/check-topics.py                 ci
 scripts/pr-order.py                     ci
 scripts/pi-test.py                      ci,quality
 scripts/quality-kpis.py                 quality
+scripts/clippy-redox.py                 quality
+config/clippy-redox*                    quality
 scripts/devsh.py                        ci
 scripts/qemu-*                          ci,quality
 scripts/regression-*                    ci
@@ -141,6 +145,7 @@ tools/bt-firmware/*                     firmware
 tools/net-setup/*                       network,zero2w
 tools/redoxfs-file/*                    sdcard
 tools/reboot/*                          boot
+tools/usbmountd/*                       usb
 tools/tcc-bench/*                       tcc
 .github/workflows/relibc.yml            relibc,ci
 .github/workflows/*                     ci
