@@ -29,6 +29,7 @@ change ([CONTRIBUTING.md](../../CONTRIBUTING.md#topics-and-issues)).
 | Quality: test coverage, regressions, known issues | [quality.md](quality.md) | [topic:quality](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aquality) |
 | DMA | [dma.md](dma.md) | [#21](https://github.com/redox-rpi/redox-rpi/issues/21), [topic:dma](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Adma) |
 | Applications and ported software (own repository, packages) | [apps.md](apps.md) | [redox-rpi/apps](https://github.com/redox-rpi/apps/issues) |
+| WebAssembly apps (wasm32-wasip1, wasmtime) | [wasm.md](wasm.md) | [#1377](https://github.com/redox-rpi/redox-rpi/issues/1377) |
 | Open-source VPU firmware (experiment, own repository) | [open-firmware.md](open-firmware.md) | [topic:boot](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aboot) |
 | Smart home: MQTT, Home Assistant | no topic page yet; user guide [smarthome.md](../smarthome.md) | [topic:smarthome](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Asmarthome) |
 | Verification and validation: Pi tests, regression set | no topic page; queue and reports in [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) | [topic:verification](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Averification) |
