@@ -9,7 +9,8 @@
 #  3. After the next restart Orbital does not start; the text console is back.
 # The screen of boots 2 and 3 is kept as images/autostart-{2-desktop,3-console}.ppm:
 # look at them, boot 2 has to show the launcher bar with restart and
-# power off, boot 3 the login.
+# power off, its menu (autostart-2-desktop-menu.ppm) the names in the
+# language, boot 3 the login.
 #
 # Usage: qemu-autostart-check.sh <harddrive.img> <flat repo> [de|en]
 # The last argument is the language the launcher entries must have (default
@@ -25,7 +26,7 @@ repo="$(cd "${2:?repo dir}" && pwd)"
 lang="${3:-en}"
 port="${PKG_PORT:-18177}"
 [ -f "$repo/repo.toml" ] && [ -f "$repo/id_ed25519.pub.toml" ] || { echo "$repo is not a flat repository" >&2; exit 2; }
-case "$lang" in de) restart="Neu starten" ;; en) restart="Restart" ;; *) echo "language de or en" >&2; exit 2 ;; esac
+case "$lang" in de|en) ;; *) echo "language de or en" >&2; exit 2 ;; esac
 work="$(mktemp -d)"
 mkdir "$work/www"
 cp "$image" "$work/disk.img"
@@ -53,7 +54,16 @@ for _ in range(4000):
     time.sleep(0.5)
 else: sys.exit(1)
 m = socket.socket(socket.AF_UNIX); m.connect(mon)
-m.sendall(f"screendump {out}\n".encode()); time.sleep(3)
+def cmd(c, t=0.3): m.sendall(c.encode() + b"\n"); time.sleep(t)
+cmd(f"screendump {out}", 3)
+if mark == "SHOT2-NOW":
+    # Open the launcher menu (bottom left) for its names: pointer to the top
+    # left corner, then down in steps (QEMU's mouse is relative).
+    for _ in range(10): cmd("mouse_move -200 -200", 0.1)
+    time.sleep(1)
+    for dx, dy in [(22, 50)] + [(0, 50)] * 8 + [(0, 6)]: cmd(f"mouse_move {dx} {dy}", 0.1)
+    time.sleep(1); cmd("mouse_button 1", 0.2); cmd("mouse_button 0", 3)
+    cmd(f"screendump {out[:-4]}-menu.ppm", 3)
 PY
     helper=$!
 }
@@ -62,7 +72,7 @@ boot() {
     local n="$1"; shift
     printf '%s\n' "$@" > "$work/www/steps.ion"
     "$ROOT/scripts/qemu-raspi3b.sh" --image "$work/disk.img" --sd-size 4096 --usb-net \
-        --timeout "${QEMU_TIMEOUT:-1500}" --monitor "$mon" --run "sleep 30" \
+        --device usb-mouse --timeout "${QEMU_TIMEOUT:-1500}" --monitor "$mon" --run "sleep 30" \
         --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu$n.out" 2>&1
     echo "boot $n: qemu status $?"
     tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g' > "$work/boot$n.log"
@@ -81,7 +91,7 @@ boot 2 \
     "sleep 40" \
     "echo PS; ps; echo PS-END" \
     "echo APPS; cat /usr/share/ui/apps/98_restart /usr/share/ui/apps/99_poweroff; echo APPS-END" \
-    "echo SHOT2-NOW; sleep 10" \
+    "echo SHOT2-NOW; sleep 25" \
     "pkg --yes remove desktop-autostart &> /tmp/r.txt; echo REMOVE-STATUS \$?; tail -n 10 /tmp/r.txt; echo REMOVE-END" \
     "echo LEFT; ls /etc/init.d /usr/share/ui/apps; ls /usr/bin/desktop-boot; echo LEFT-END"
 wait "$helper" 2>/dev/null
@@ -101,7 +111,7 @@ grep -aq "^Commit complete" <<< "$inst" && ! grep -aq "error:" <<< "$inst"; chec
 words() { part "$@" | tr -s " " "\n"; }
 words 1 ETC | grep -aqx "20_orbital" && words 1 ETC | grep -aqx "30_console_switch"; check "its entries are in /etc/init.d" $?
 part 2 PS | grep -aq "/usr/bin/orbital" && part 2 PS | grep -aq "launcher"; check "boot 2: Orbital and the launcher run without a login" $?
-part 2 APPS | grep -aqx "name=$restart"; check "boot 2: launcher entries in language $lang" $?
+grep -aq "desktop-boot: starting the desktop, language $lang" "$work/boot2.log" && part 2 APPS | grep -aqx "name\[de\]=Neu starten"; check "boot 2: texts in language $lang (look at the menu screendump)" $?
 rem="$(sed -n '/^REMOVE-STATUS/,/^REMOVE-END$/p' "$work/boot2.log")"
 ! grep -aq "error:" <<< "$rem" && grep -aq "REMOVE-STATUS 0" <<< "$rem"; check "pkg remove desktop-autostart" $?
 ! words 2 LEFT | grep -aqE "^(20_orbital|30_console_switch|98_restart|99_poweroff)$|^/usr/bin/desktop-boot$"; check "boot 2: remove took the entries and programs away" $?

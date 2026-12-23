@@ -1,4 +1,0 @@
-name=Power off
-binary=/usr/bin/desktop-poweroff
-icon=/usr/share/desktop-autostart/poweroff.svg
-description=Power off

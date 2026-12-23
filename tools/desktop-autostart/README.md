@@ -25,10 +25,13 @@ a changed file in `/usr/lib/init.d`.
 The texts are English or German. `desktop-boot` takes `LANG` (for example
 `LANG=de_DE.UTF-8` in a file in `/etc/environment.d`). Without `LANG`, it
 takes German when `/etc/keymap` is `de`. It passes `LANG` on to the
-session, so the COSMIC apps follow it. The launcher has no translated names,
-so `desktop-boot` copies the language's two entries from
-`/usr/share/desktop-autostart/<en|de>/` over the package's own in
-`/usr/share/ui/apps/`.
+session, so the COSMIC apps follow it. The launcher entries carry
+`name[de]=` next to `name=`; the launcher shows it when `LANG` is German
+(orbutils patch 0005 of the experiment `orbital`; an older launcher shows
+the English name).
+
+The package never changes its own files: `pkg remove` keeps a file that
+was changed after the install ("modified locally").
 
 ## Files
 
