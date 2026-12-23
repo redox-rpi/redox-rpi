@@ -9,10 +9,12 @@
 # session, so the COSMIC apps follow it too.
 let lang = "${env::LANG}"
 if test "$lang" = ""
+    # /etc/keymap: comment lines, then the layout name.
     if test -f /etc/keymap
-        let keymap = $(cat /etc/keymap)
-        if test "$keymap" = de
-            let lang = de_DE.UTF-8
+        for line in @lines($(cat /etc/keymap))
+            if test "$line" = de
+                let lang = de_DE.UTF-8
+            end
         end
     end
 end

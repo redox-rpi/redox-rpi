@@ -98,12 +98,13 @@ part() { sed -n "/^$2\$/,/^$2-END\$/p" "$work/boot$1.log"; }
 inst="$(sed -n '/^INSTALL-STATUS/,/^INSTALL-END$/p' "$work/boot1.log")"
 # pkg's exit status is 0 after an error too.
 grep -aq "^Commit complete" <<< "$inst" && ! grep -aq "error:" <<< "$inst"; check "pkg install desktop-autostart" $?
-part 1 ETC | grep -aqx "20_orbital" && part 1 ETC | grep -aqx "30_console_switch"; check "its entries are in /etc/init.d" $?
+words() { part "$@" | tr -s " " "\n"; }
+words 1 ETC | grep -aqx "20_orbital" && words 1 ETC | grep -aqx "30_console_switch"; check "its entries are in /etc/init.d" $?
 part 2 PS | grep -aq "/usr/bin/orbital" && part 2 PS | grep -aq "launcher"; check "boot 2: Orbital and the launcher run without a login" $?
 part 2 APPS | grep -aqx "name=$restart"; check "boot 2: launcher entries in language $lang" $?
 rem="$(sed -n '/^REMOVE-STATUS/,/^REMOVE-END$/p' "$work/boot2.log")"
 ! grep -aq "error:" <<< "$rem" && grep -aq "REMOVE-STATUS 0" <<< "$rem"; check "pkg remove desktop-autostart" $?
-! part 2 LEFT | grep -aqE "^(20_orbital|30_console_switch|98_restart|99_poweroff)$|^/usr/bin/desktop-boot$"; check "boot 2: remove took the entries and programs away" $?
+! words 2 LEFT | grep -aqE "^(20_orbital|30_console_switch|98_restart|99_poweroff)$|^/usr/bin/desktop-boot$"; check "boot 2: remove took the entries and programs away" $?
 grep -aq "^PS-END" "$work/boot3.log" && ! part 3 PS | grep -aq "/usr/bin/orbital"; check "boot 3: Orbital does not start, the login is back" $?
 if [ -f "$shots-2-desktop.ppm" ] && [ -f "$shots-3-console.ppm" ]; then
     p=$(python3 - "$shots-2-desktop.ppm" "$shots-3-console.ppm" <<'PY'
