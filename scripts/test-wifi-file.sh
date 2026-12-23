@@ -69,22 +69,27 @@ boot() { # <name> <qemu args>...
 # 1. Too short a passphrase.
 printf 'ssid=Example net\r\npsk=short\r\n' > "$work/bad.txt"
 put wifi.txt "$work/bad.txt"
-boot bad --run "grep -c 'Example net' /etc/net/config.toml"
+# Each count is printed as Cn=<count>: the commands run on one console line,
+# between boot messages.
+count() { grep -a -o "C$1=[0-9]*" "$work/$2.log" | tail -1; }
+boot bad --run "echo C1=\$(grep -c 'Example net' /etc/net/config.toml)"
 check "bad file: the line and the reason" 'grep -q "net-setup: wifi.txt: passphrase of 5 characters, needs 8 to 63; nothing changed" "$work/bad.log"'
 check "bad file: nothing from the file in the log" '! grep -q "Example net\|short" <(grep "net-setup" "$work/bad.log")'
 check "bad file: it stays" '[ "$(on_card wifi.txt)" = 1 ]'
-check "bad file: settings unchanged" 'grep -aq "^0" <(grep -a -A1 "grep -c" "$work/bad.log" | tail -1)'
+check "bad file: settings unchanged" '[ "$(count 1 bad)" = C1=0 ]'
 
 # 2. A valid file in UTF-16 (Notepad's "Unicode"), with ._wifi.txt.
 python3 -c 'import sys; sys.stdout.buffer.write("ssid=Example net\r\npsk=example passphrase\r\n".encode("utf-16"))' > "$work/good.txt"
 printf 'mac resource fork' > "$work/dot.txt"
 put wifi.txt "$work/good.txt"
 put ._wifi.txt "$work/dot.txt"
-boot good --run "grep -c 'ssid = \"Example net\"' /etc/net/config.toml" --run "grep -c 'psk = \"example passphrase\"' /etc/net/config.toml" \
-    --run "grep -c 'wifi = \"on\"' /etc/net/config.toml" --run "ls -l /etc/net/config.toml"
+boot good --run "echo C1=\$(grep -c '^ssid = \"Example net\"' /etc/net/config.toml)" \
+    --run "echo C2=\$(grep -c '^psk = \"example passphrase\"' /etc/net/config.toml)" \
+    --run "echo C3=\$(grep -c '^wifi = \"on\"' /etc/net/config.toml)" --run "ls -l /etc/net/config.toml"
 check "good file: taken" 'grep -q "net-setup: Wi-Fi settings taken from wifi.txt on the boot partition (network name 11 bytes, passphrase 18 bytes)" "$work/good.log"'
 check "good file: overwritten and deleted" 'grep -q "net-setup: wifi.txt overwritten and deleted" "$work/good.log"'
-check "good file: name, passphrase and wifi on in config.toml" '[ "$(grep -a -A1 "grep -c" "$work/good.log" | grep -ac "^1")" -ge 3 ]'
+check "good file: name, passphrase and wifi on in config.toml" '[ "$(count 1 good) $(count 2 good) $(count 3 good)" = "C1=1 C2=1 C3=1" ]'
+check "good file: no dhcpd line at boot" '! grep -q "net-setup: dhcpd" "$work/good.log"'
 check "good file: config.toml mode 600" 'grep -aq "^-rw------- .*/etc/net/config.toml" "$work/good.log"'
 check "good file: gone from the card" '[ "$(on_card wifi.txt)" = 0 ]'
 check "good file: ._wifi.txt gone" '[ "$(on_card ._wifi.txt)" = 0 ]'
@@ -95,10 +100,10 @@ check "good file: volume marked clean" '[ $(($(boot_part | dd bs=1 skip=$((0x41)
 
 # 3. No file; a file typed on the Pi.
 boot none --run "echo ssid=Other example > /tmp/w.txt" --run "echo psk=other passphrase >> /tmp/w.txt" \
-    --run "net-setup wifi from /tmp/w.txt" --run "grep -c 'ssid = \"Other example\"' /etc/net/config.toml"
+    --run "net-setup wifi from /tmp/w.txt" --run "echo C1=\$(grep -c '^ssid = \"Other example\"' /etc/net/config.toml)"
 check "no file: no line at boot" '! grep -q "net-setup: .*boot partition" "$work/none.log"'
 check "from <file>: taken" 'grep -q "net-setup: from /tmp/w.txt: network name 13 bytes, passphrase 16 bytes" "$work/none.log"'
-check "from <file>: in config.toml" 'grep -a -A1 "grep -c" "$work/none.log" | grep -aq "^1"'
+check "from <file>: in config.toml" '[ "$(count 1 none)" = C1=1 ]'
 check "kernel8.img and initramfs still unchanged" '[ "$(sums)" = "$sums_before" ]'
 
 boot_part > "$work/boot.part"

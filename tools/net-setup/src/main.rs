@@ -288,7 +288,8 @@ fn read_wifi_file(path: &str) -> Result<wifi_file::Settings, String> {
 /// The boot service: takes `wifi.txt` from the boot partition into the
 /// setup file, then overwrites and deletes it. Every problem is one line;
 /// the boot goes on. The Wi-Fi driver starts after this service and reads
-/// the new settings itself; dhcpd already runs and is asked to read them.
+/// the new settings itself. dhcpd reads them when it starts; if it runs
+/// already, it is asked to read them again.
 fn from_card(old: &str) {
     let part = wifi_file::BOOT_PARTITION;
     let (name, s) = match wifi_file::look(part) {
@@ -328,7 +329,7 @@ fn from_card(old: &str) {
             Err(e) => println!("net-setup: {e}; {name} stays and is taken again at the next boot"),
         }
     }
-    reload(DHCPD_RELOAD, "dhcpd");
+    let _ = fs::read(DHCPD_RELOAD);
 }
 
 /// Reads a `reload` file (the read starts the reload, #1004); false (with
