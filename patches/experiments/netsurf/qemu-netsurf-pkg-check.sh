@@ -8,7 +8,7 @@
 #  3. an address typed into the address bar opens a page served by this
 #     script (a.html, with a picture);
 #  4. a click on the link at the top of a.html opens b.html;
-#  5. Page Down and the mouse wheel scroll b.html;
+#  5. Page Down scrolls b.html down, the mouse wheel back up;
 #  6. an https address typed into the address bar opens that page.
 # Steps 3 and 4 are checked in the log of the script's web server, 5 and 6
 # by comparing screendumps (images/netsurf-pkg-*.ppm). Look at the
@@ -25,7 +25,8 @@
 #
 # Usage: qemu-netsurf-pkg-check.sh <card> <repo> [https URL]
 # PKG_PORT (default 18175) and the port after it serve the set and the pages
-# on 127.0.0.1. Prints PASS or FAIL per step; exit status 0 when all pass.
+# on 127.0.0.1. SSH_PORT and DEVSH_PORT go to qemu-raspi3b.sh, for a second
+# QEMU on the same host. Prints PASS or FAIL per step; exit status 0 when all pass.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 card="${1:?card image}"
@@ -62,7 +63,7 @@ rm -f "$log" "$shots"-*.ppm
 python3 - "$work/www/img.png" <<'PY'
 import struct, sys, zlib
 w, h = 160, 80
-rows = b"".join(b"\0" + bytes((x * 255 // w, y * 255 // h, 128) for x in range(w)) for y in range(h))
+rows = b"".join(b"\0" + bytes(v for x in range(w) for v in (x * 255 // w, y * 255 // h, 128)) for y in range(h))
 def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
 open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
@@ -91,7 +92,7 @@ def marker(n):
         except OSError: pass
         time.sleep(0.5)
     sys.exit(1)
-m = socket.socket(socket.AF_UNIX); m.connect(mon)
+m = None
 def cmd(c, t=0.3): m.sendall(c.encode() + b"\n"); time.sleep(t)
 def shot(n): cmd(f"screendump {shots}-{n}.ppm", 3)
 def to(x, y):
@@ -109,6 +110,7 @@ def address(u):
     click(450, 42); time.sleep(1); cmd("mouse_button 1", 0.2); cmd("mouse_button 0", 0.2)
     time.sleep(1); cmd("sendkey ctrl-u", 1); typ(u); cmd("sendkey ret", 1)
 marker("LOGIN-NOW")
+m = socket.socket(socket.AF_UNIX); m.connect(mon)
 for k in "root": cmd("sendkey " + k)
 cmd("sendkey ret", 2)
 for k in "password": cmd("sendkey " + k)
@@ -184,7 +186,7 @@ PY
 }
 pct() { [ -f "$shots-$1.ppm" ] && [ -f "$shots-$2.ppm" ] && differ "$1" "$2" || echo 0; }
 p=$(pct 3-page-b 4-pgdn); echo "Page Down changed $p % of the page"; [ "$p" -ge 5 ]; check "Page Down scrolls" $?
-p=$(pct 4-pgdn 5-wheel); echo "the wheel changed $p % of the page"; [ "$p" -ge 5 ]; check "the mouse wheel scrolls" $?
+p=$(pct 4-pgdn 5-wheel); echo "the wheel changed $p % of the page"; [ "$p" -ge 5 ]; check "the mouse wheel scrolls (back up)" $?
 p=$(pct 5-wheel 6-https); echo "the https address changed $p % of the page"; [ "$p" -ge 20 ]; check "the https page replaced page B (look at the screendump)" $?
 ! grep -aq "RELIBC PANIC" <<< "$out"; check "no relibc panic" $?
 ! grep -aqE "EXCEPTION RAISED|ended by signal SIG(SEGV|ABRT|BUS|ILL)" <<< "$out"; check "no program crashed" $?
