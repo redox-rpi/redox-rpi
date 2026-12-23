@@ -1,6 +1,6 @@
 # Bluetooth of the Pi 3B+ as a package (#54): the driver bcm2835-btuartd and
 # its init service, and the service of the daemon btd (in the package bt).
-# The driver source comes from base patch 0267, but base
+# The driver source comes from base patch 0268, but base
 # neither builds nor starts it; this recipe builds that one crate from
 # base's source, as the package wifi does. It pulls in bt and the firmware
 # file.
