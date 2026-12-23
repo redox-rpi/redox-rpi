@@ -5,6 +5,7 @@
 //! ends. Meanwhile `speed`, `stop` and `battery` drive it. Nothing is said
 //! about the hub but its kind: no name, no address.
 
+use std::cell::Cell;
 use std::future::poll_fn;
 use std::task::Poll;
 
@@ -27,9 +28,9 @@ const GOODBYE: Duration = Duration::from_millis(300);
 const NO_HUB: &str = "no LEGO train hub found: press the button on the hub so that its light flashes";
 
 /// The hubs nearby, strongest first: `hub <number> <kind> rssi <dBm>`.
-pub async fn hubs<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, seconds: u64) -> Result<Vec<String>, String> {
+pub async fn hubs<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &dyn Owner, seconds: u64) -> Result<Vec<String>, String> {
     seen.clear();
-    pair::scan(stack, Duration::from_secs(seconds), || false).await?;
+    pair::scan(stack, Duration::from_secs(seconds), || owner.cancelled()).await?;
     let hubs = seen.hubs();
     let mut lines: Vec<String> = hubs.iter().enumerate().map(|(i, (_, kind, rssi))| format!("hub {} {kind} rssi {rssi}", i + 1)).collect();
     lines.push(format!("hubs: {}", hubs.len()));
@@ -46,8 +47,16 @@ pub async fn drive<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &d
     }
     let (address, kind, _) = seen.hubs().into_iter().next().ok_or(NO_HUB)?;
     owner.say(format!("hub {kind}"));
-    let conn = pair::connect(stack, address).await.map_err(|_| "the hub does not answer; press its button again".to_string())?;
-    let result = async {
+    // Until `ready`, whoever asked may go away at once; after it the motors
+    // brake first.
+    let ready = Cell::new(false);
+    let gone = poll_fn(|_| if owner.cancelled() && !ready.get() { Poll::Ready(()) } else { Poll::Pending });
+    let conn = match select(pair::connect(stack, address), gone).await {
+        Either::First(conn) => conn.map_err(|_| "the hub does not answer; press its button again".to_string())?,
+        Either::Second(()) => return Ok(()),
+    };
+    let gone = poll_fn(|_| if owner.cancelled() && !ready.get() { Poll::Ready(()) } else { Poll::Pending });
+    let work = async {
         let client = Client::new(stack, &conn).await.map_err(|err| format!("cannot talk to the hub: {err:?}"))?;
         let events = async {
             loop {
@@ -58,12 +67,15 @@ pub async fn drive<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &d
                 }
             }
         };
-        match select3(client.task(), events, run(&client, owner)).await {
+        match select3(client.task(), events, run(&client, owner, &ready)).await {
             Either3::First(_) | Either3::Second(()) => Err("the hub ended the connection".to_string()),
             Either3::Third(result) => result,
         }
-    }
-    .await;
+    };
+    let result = match select(work, gone).await {
+        Either::First(result) => result,
+        Either::Second(()) => Ok(()),
+    };
     conn.disconnect();
     let _ = with_timeout(Duration::from_secs(1), async {
         while !matches!(conn.next().await, ConnectionEvent::Disconnected { .. }) {}
@@ -72,7 +84,7 @@ pub async fn drive<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &d
     result
 }
 
-async fn run(client: &Client<'_, '_>, owner: &dyn Owner) -> Result<(), String> {
+async fn run(client: &Client<'_, '_>, owner: &dyn Owner, ready: &Cell<bool>) -> Result<(), String> {
     let services = client.services_by_uuid(&Uuid::from(lego::SERVICE)).await.map_err(|err| format!("cannot ask the hub: {err:?}"))?;
     let service = services.first().ok_or("this is no LEGO hub: it has no LEGO Hub Service")?;
     let value: Characteristic<[u8]> = client
@@ -108,6 +120,7 @@ async fn run(client: &Client<'_, '_>, owner: &dyn Owner) -> Result<(), String> {
     if motors.is_empty() {
         owner.say("no motor reported: port A is driven".into());
     }
+    ready.set(true);
     owner.say("ready".into());
     loop {
         let command = poll_fn(|_| match owner.command() {

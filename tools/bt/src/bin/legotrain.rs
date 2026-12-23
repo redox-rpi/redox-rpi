@@ -23,10 +23,12 @@ use std::time::{Duration, Instant};
 
 const CONTROL: &str = "/scheme/bt/control";
 /// How long btd may take to clean up after the last one.
-const CLEAN_UP: Duration = Duration::from_secs(3);
-/// The scan, connecting and asking the hub: btd's own limits are lower.
-const CONNECT: Duration = Duration::from_secs(40);
-const ANSWER: Duration = Duration::from_secs(5);
+const CLEAN_UP: Duration = Duration::from_secs(5);
+/// Starting the chip (the firmware is loaded at 115200 baud), the scan,
+/// connecting and asking the hub: btd's own limits are lower.
+const CONNECT: Duration = Duration::from_secs(120);
+/// An answer of the hub, or the chip's start and a scan.
+const ANSWER: Duration = Duration::from_secs(60);
 const HELP: &str = "Type a speed from -100 to 100 and Enter, s to stop, b for the battery, q to quit (the train brakes).";
 
 fn error(text: impl Into<String>) -> io::Error {
