@@ -10,7 +10,12 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 image="${1:-$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img}"
-port="${TESTCHAT_PORT:-7070}"
+# Free ports, so a parallel QEMU in another clone does not clash. The guest
+# reaches the daemon at 10.0.2.2:<port> over user networking without a host
+# forward; --usb-net still adds devshd/sshd forwards, so give those free ports.
+free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+port="${TESTCHAT_PORT:-$(free_port)}"
+export DEVSH_PORT="$(free_port)" SSH_PORT="$(free_port)"
 ctrl="$ROOT/images/testchat-check.sock"
 log="$ROOT/images/testchat-chat.jsonl"
 rm -f "$ctrl" "$log"
