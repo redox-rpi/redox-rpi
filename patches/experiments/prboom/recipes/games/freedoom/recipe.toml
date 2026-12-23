@@ -1,0 +1,38 @@
+# Freedoom (#1265): the free game data for PrBoom, Phase 1 and Phase 2
+# (BSD-style licence, LICENSE-FREEDOOM). Upstream's recipe also packs the
+# id Software shareware doom1.wad, which is not free software: left out.
+# Each phase gets a launcher entry on the bar (no category), so the
+# package installs alone and its games show without the start menu.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/freedoom.git"
+rev = "3dc9d9a20e3af641f957e8e0e3f722b8f203a233"
+
+[build]
+template = "custom"
+script = """
+mkdir -pv "${COOKBOOK_STAGE}/usr/games" "${COOKBOOK_STAGE}/usr/share/games/doom" \
+    "${COOKBOOK_STAGE}/usr/share/ui/apps" "${COOKBOOK_STAGE}/usr/share/icons/apps" \
+    "${COOKBOOK_STAGE}/usr/share/doc/freedoom"
+cp -v "${COOKBOOK_SOURCE}/LICENSE-FREEDOOM" "${COOKBOOK_SOURCE}/LICENSE-ICONS" "${COOKBOOK_STAGE}/usr/share/doc/freedoom/"
+n=73
+for game in freedoom1 freedoom2
+do
+    wad="/usr/share/games/doom/$game.wad"
+    cp -v "${COOKBOOK_SOURCE}/$game.wad" "${COOKBOOK_STAGE}$wad"
+    cp -v "${COOKBOOK_SOURCE}/$game.png" "${COOKBOOK_STAGE}/usr/share/icons/apps/$game.png"
+    bin="/usr/games/$game"
+    printf '#!/usr/bin/ion\\n/usr/games/prboom -geom 800x600 -vidmode 32 -iwad %s\\n' "$wad" > "${COOKBOOK_STAGE}$bin"
+    chmod 755 "${COOKBOOK_STAGE}$bin"
+    phase="${game#freedoom}"
+    printf 'name=Freedoom %s\\nbinary=%s\\nicon=/usr/share/icons/apps/%s.png\\ndescription=Freedoom Phase %s with PrBoom: arrows move, Ctrl fires, space opens doors\\n' \
+        "$phase" "$bin" "$game" "$phase" > "${COOKBOOK_STAGE}/usr/share/ui/apps/${n}_$game"
+    n=$((n + 1))
+done
+"""
+
+[package]
+description = "Freedoom Phase 1 and 2: free game data for PrBoom, with launcher entries"
+dependencies = [
+    "ion",
+    "prboom",
+]

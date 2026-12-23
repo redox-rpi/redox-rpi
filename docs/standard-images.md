@@ -36,7 +36,7 @@ deletes it, and the image's service applies again at the next boot.
 
 | Area | Experiments | Note |
 |---|---|---|
-| Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `desktop-autostart`, `netsurf`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
+| Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `desktop-autostart`, `ltris`, `netsurf`, `prboom`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
 | Desktop variants | `orbital-planes`, `orbital-gl`, `sdl2-gles` | same package names as the normal ones: only one of them can be installed |
 | Tools | `assistant`, `assistant-model`, `bugreport`, `bugreport-upload`, `cproc-qbe`, `ddc`, `homesync`, `mkcard`, `redox-fatfs2`, `serverfs`, `tcc`, `timerd` | `homesync` needs `ssh` |
 | Network | `mdns`, `wifi` | `wifi`: the driver's source is in base already, the package builds it (#915) |
