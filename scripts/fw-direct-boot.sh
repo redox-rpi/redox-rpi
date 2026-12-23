@@ -34,8 +34,9 @@
 #             with --qemu the image's RedoxFS partition is the SD card
 #   --board pi4  boot in QEMU raspi4b (BCM2711, the Pi 400's SoC) with the
 #             Pi 4 devicetree instead of raspi3b; the image must be built
-#             with --experiment pi400 (#1372). Its root stays in the
-#             initramfs: QEMU's raspi4b card is not the one the image drives
+#             with --experiment pi400 (#1372). With --card-root the card
+#             sits on EMMC2, the Pi 4 family's card slot, which the
+#             experiment pi400 drives (QEMU's own SD card is on the Arasan)
 
 set -euo pipefail
 
@@ -62,7 +63,6 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$board" in pi3|pi4) ;; *) echo "--board: pi3 or pi4" >&2; exit 1 ;; esac
-[ "$board" = pi3 ] || [ "$card_root" = no ] || { echo "--board pi4 does not go with --card-root" >&2; exit 1; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 if [ "$boot_only" = no ]; then
@@ -83,9 +83,9 @@ tool="$ROOT/tools/redoxfs-file/target/release/redoxfs-file"
 image="$out/harddrive.img"
 for file in etc/issue etc/redox-rpi-release etc/redox-rpi-manifest; do
     "$tool" "$image" get "$file" "$out/release-file"
-    sed -i -E -e 's/^(redox-rpi .*) \((netboot|release-netboot|zero2w), /\1 (direct, /' \
-        -e 's/^IMAGE="(netboot|release-netboot|zero2w)"$/IMAGE="direct"/' \
-        -e 's/^image = "(netboot|release-netboot|zero2w)"$/image = "direct"/' "$out/release-file"
+    sed -i -E -e 's/^(redox-rpi .*) \((netboot|release-netboot|zero2w|sdcard), /\1 (direct, /' \
+        -e 's/^IMAGE="(netboot|release-netboot|zero2w|sdcard)"$/IMAGE="direct"/' \
+        -e 's/^image = "(netboot|release-netboot|zero2w|sdcard)"$/image = "direct"/' "$out/release-file"
     "$tool" "$image" put "$file" "$out/release-file"
 done
 rm "$out/release-file"
@@ -155,7 +155,14 @@ if [ -f "$out/cmdline.txt" ]; then
     size=$(stat -c %s "$out/card.img"); card=1048576
     while [ "$card" -lt "$size" ]; do card=$((card * 2)); done
     truncate -s "$card" "$out/card.img"
-    qemu+=(-drive file="$out/card.img",if=sd,format=raw)
+    if [ "$board" = pi4 ]; then
+        # The first generic-sdhci on the system bus is EMMC2 (as in
+        # scripts/qemu-raspi4b.sh --emmc2).
+        qemu+=(-drive file="$out/card.img",if=none,id=emmc2,format=raw
+            -device sd-card,drive=emmc2,bus=/generic-sdhci/sd-bus)
+    else
+        qemu+=(-drive file="$out/card.img",if=sd,format=raw)
+    fi
     append="$(cat "$out/cmdline.txt")${append:+ $append}"
 fi
 [ -z "$append" ] || qemu+=(-append "$append")
