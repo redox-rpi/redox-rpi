@@ -26,8 +26,12 @@ DYNAMIC_INIT
 # We will just copy instead
 rsync -av --delete "${COOKBOOK_SOURCE}/" ./
 COOKBOOK_CONFIGURE="./configure"
+# High scores per user, in "~/.local/share/SDL Sopwith/hiscores.txt" (#1350):
+# the shared /var/games/sopwith/hiscores.txt belongs to root, the game runs as
+# the desktop user and cannot write it, so no score was kept.
 COOKBOOK_CONFIGURE_FLAGS+=(
     --with-sdl-prefix="${COOKBOOK_SYSROOT}"
+    --with-hiscores-path=
 )
 cookbook_configure
 # The package brings its own launcher entry (#1265), so it installs alone.
