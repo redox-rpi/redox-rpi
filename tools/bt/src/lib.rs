@@ -3,7 +3,8 @@
 //! framing of the Bluetooth spec (H4): a packet type byte, then the packet.
 //!
 //! Used by the adapter `bcm-hcid` (the chip as `/scheme/hci0`, see
-//! [`transport`]), the daemon `btd` and the tool `bt`. The chip starts in ROM
+//! [`transport`]), the daemon `btd` and the tools `bt` and
+//! `legotrain`. The chip starts in ROM
 //! without the firmware (build 0); [`chip::up`] loads the firmware file the
 //! chip's subversion names (`BCM4345C0.hcd`, `BCM4345C5.hcd`), as Linux's
 //! btbcm does.
@@ -18,6 +19,7 @@ pub mod l2cap;
 pub mod sdp;
 pub mod hci;
 pub mod host;
+pub mod lego;
 pub mod loopback;
 pub mod pair;
 pub mod request;
@@ -26,3 +28,4 @@ pub mod scan;
 pub mod session;
 pub mod store;
 pub mod transport;
+pub mod train;

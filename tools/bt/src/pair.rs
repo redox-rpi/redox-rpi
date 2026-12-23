@@ -17,6 +17,7 @@ use trouble_host::prelude::*;
 use crate::classic::{self, Classic};
 use crate::hci::{self, printable};
 use crate::host::{Chip, Pool};
+use crate::lego;
 use crate::rules;
 use crate::scan::Found;
 use crate::session::Owner;
@@ -40,6 +41,8 @@ pub struct Candidate {
     appearance: u16,
     name: String,
     rssi: i8,
+    /// The kind of LEGO hub it is, from its manufacturer data.
+    lego: Option<&'static str>,
 }
 
 impl Candidate {
@@ -69,6 +72,13 @@ impl Seen {
     /// The first address that is the wanted one.
     pub fn address(&self, wanted: impl Fn(&Address) -> bool) -> Option<Address> {
         self.found.borrow().iter().map(|candidate| candidate.address).find(wanted)
+    }
+
+    /// The LEGO train hubs: address, kind, signal strength; strongest first.
+    pub fn hubs(&self) -> Vec<(Address, &'static str, i8)> {
+        let mut hubs: Vec<_> = self.found.borrow().iter().filter_map(|c| Some((c.address, c.lego?, c.rssi))).collect();
+        hubs.sort_by_key(|(_, _, rssi)| std::cmp::Reverse(*rssi));
+        hubs
     }
 
     /// As `bt scan` prints it.
@@ -104,7 +114,7 @@ impl EventHandler for Seen {
             let index = match seen.iter().position(|candidate| candidate.address == address) {
                 Some(index) => index,
                 None if seen.len() < MAX_SEEN => {
-                    seen.push(Candidate { address, hid: false, appearance: 0, name: String::new(), rssi: 0 });
+                    seen.push(Candidate { address, hid: false, appearance: 0, name: String::new(), rssi: 0, lego: None });
                     seen.len() - 1
                 }
                 None => continue,
@@ -118,6 +128,11 @@ impl EventHandler for Seen {
                     (0x02 | 0x03, ids) => candidate.hid |= ids.chunks_exact(2).any(|id| id == HID_SERVICE.to_le_bytes()),
                     (0x19, [low, high]) => candidate.appearance = u16::from_le_bytes([*low, *high]),
                     (0x08 | 0x09, name) => candidate.name = printable(name),
+                    (0xff, data) => {
+                        if let Some(kind) = lego::system_type(data).and_then(lego::hub_kind) {
+                            candidate.lego = Some(kind);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -195,6 +210,14 @@ pub async fn encrypt(conn: &Connection<'_, Pool>, their_turn: Duration, timeout:
         Ok(level) if level != SecurityLevel::NoEncryption => Ok(()),
         _ => Err("the connection is not encrypted".into()),
     }
+}
+
+pub type Client<'a, 'r> = GattClient<'a, Chip<'r>, Pool, 10>;
+
+/// Lets the device have the timing it asks for. Some end the connection if
+/// nobody answers.
+pub async fn agree<'r>(stack: &Stack<'r, Chip<'r>, Pool>, wish: ConnectionParamsRequest) {
+    let _ = wish.accept(None, stack).await;
 }
 
 async fn report_map<'r>(stack: &Stack<'r, Chip<'r>, Pool>, conn: &Connection<'_, Pool>) -> Result<Vec<u8>, String> {
