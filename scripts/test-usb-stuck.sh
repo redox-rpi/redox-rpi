@@ -8,6 +8,7 @@
 #    onboard hub of the 3B+ (#1300); `restart core` does one.
 # 2. `stall`: every transfer times out until the next restart; dwc2d sees
 #    the controller stuck, restarts it, and the network comes back.
+#    Its registers at the first timeout are logged afterwards (#1305).
 # 3. `stall keep 150`: the stall survives restarts for 150 s; restarts
 #    follow with a growing pause and one summary line per minute; once the
 #    stall is over, the next restart brings the network back.
@@ -107,6 +108,8 @@ if ! wait_devsh 60; then
     exit 1
 fi
 
+check "no drop logged in a boot without one" bash -c "! tr -d '\\r' < '$log' | grep -aq 'dwc2d: drop:'"
+
 echo "== 1. restart"
 n=$(lines)
 cycle restart
@@ -139,6 +142,14 @@ cycle stall
 check "stuck controller noticed and restarted" wait_log "$n" "controller stuck \(transfers.*restart 1 " 30
 check "devshd back after the stall" wait_devsh 20
 log_from "$n" | grep -a "controller stuck" | head -3
+
+# The state from the first timeout, printed when USB works again (#1305).
+check "state of the drop logged when USB works again" wait_log "$n" "dwc2d: drop: .* ago: first timeout: address [0-9]+ on channel" 90
+check "with the core's registers" wait_log "$n" "dwc2d: drop: .* ago: HFNUM 0x[0-9a-f]+>0x.* GINTSTS 0x" 5
+check "with the channels" wait_log "$n" "dwc2d: drop: .* ago: ch[0-9]+ (busy|idle) address [0-9]+ .*HCDMA" 5
+check "with the restart's line" wait_log "$n" "dwc2d: drop: .* ago: controller stuck \\(transfers.*restart 1 " 5
+check "the same in /tmp/dwc2d-drop" bash -c "python3 '$ROOT/scripts/devsh.py' 127.0.0.1 $port 'cat /tmp/dwc2d-drop' 2>/dev/null | grep -aq 'first timeout'"
+log_from "$n" | grep -a "dwc2d: drop:"
 
 echo "== 3. stall that survives restarts"
 n=$(lines)

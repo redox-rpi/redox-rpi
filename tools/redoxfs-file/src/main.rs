@@ -5,6 +5,7 @@
 //!   redoxfs-file <image> get <path-in-redoxfs> <local-file>
 //!   redoxfs-file <image> put <path-in-redoxfs> <local-file>
 //!   redoxfs-file <file> mkfs <uuid> [<readme-file>]
+//!   redoxfs-file <image> uuid [<new-uuid>]
 //!
 //! For get and put the RedoxFS partition is located through the GPT, and for
 //! `put` a missing target file is created with the local file's permission
@@ -13,6 +14,8 @@
 //! opens the image again, reads the file back and fails if it differs.
 //! `mkfs` formats the whole file, so a fixed UUID lets Redox find the
 //! filesystem on any disk (`redoxfs --uuid`), optionally with a README.txt.
+//! `uuid` prints the UUID of the RedoxFS in an image, or of a file that is a
+//! RedoxFS as a whole, after setting it when one is given.
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{FileExt, PermissionsExt};
@@ -149,6 +152,35 @@ fn mkfs(path: &str, uuid: &str, readme: Option<&str>) {
     println!("created RedoxFS on {path}, {} MiB", size / 1024 / 1024);
 }
 
+fn uuid(path: &str, new: Option<&str>) {
+    let new = new.map(|text| parse_uuid(text).unwrap_or_else(|| fail(format!("invalid uuid {text}"))));
+    let mut magic = [0; 8];
+    let whole = File::open(path).and_then(|f| f.read_exact_at(&mut magic, 0)).is_ok() && &magic == b"RedoxFS\0";
+    let mut fs = if whole {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(new.is_some())
+            .open(path)
+            .unwrap_or_else(|e| fail(format!("failed to open {path}: {e}")));
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        FileSystem::open(PartitionDisk { file, offset: 0, size }, None, None, new.is_some())
+            .unwrap_or_else(|e| fail(format!("failed to open RedoxFS in {path}: {e}")))
+    } else {
+        open_image(path, new.is_some()).0
+    };
+    if let Some(new) = new {
+        set_uuid(&mut fs, new).unwrap_or_else(|e| fail(format!("failed to write the uuid: {e}")));
+    }
+    let hex: String = fs.header.uuid().iter().map(|b| format!("{b:02x}")).collect();
+    println!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]);
+}
+
+/// The next commit writes the header, and with it the new UUID.
+fn set_uuid(fs: &mut FileSystem<PartitionDisk>, uuid: [u8; 16]) -> Result<()> {
+    fs.header.uuid = uuid;
+    fs.tx(|tx| tx.sync(true).map(|_| ()))
+}
+
 /// Opens the RedoxFS partition of a disk image; also returns its name.
 fn open_image(image: &str, write: bool) -> (FileSystem<PartitionDisk>, String) {
     let file = OpenOptions::new()
@@ -229,9 +261,14 @@ fn main() {
         mkfs(&args[1], &args[3], args.get(4).map(String::as_str));
         return;
     }
+    if matches!(args.len(), 3 | 4) && args[2] == "uuid" {
+        uuid(&args[1], args.get(3).map(String::as_str));
+        return;
+    }
     if args.len() != 5 || !matches!(args[2].as_str(), "get" | "put") {
         eprintln!("usage: redoxfs-file <image> get|put <path-in-redoxfs> <local-file>");
         eprintln!("       redoxfs-file <file> mkfs <uuid> [<readme-file>]");
+        eprintln!("       redoxfs-file <image> uuid [<new-uuid>]");
         exit(1);
     }
     let (image, command, target, local) = (&args[1], &args[2], &args[3], &args[4]);
@@ -273,6 +310,24 @@ mod tests {
         let disk = PartitionDisk { file, offset: 0, size };
         let fs = FileSystem::create(disk, None, 1, 0).unwrap();
         (path, fs)
+    }
+
+    /// A new UUID is there after opening the filesystem again, and so are
+    /// the files.
+    #[test]
+    fn uuid_changes_and_files_stay() {
+        let (path, mut fs) = new_fs("uuid");
+        put(&mut fs, "/a", b"content", 0o644).unwrap();
+        let uuid = parse_uuid("7265646f-7872-7069-2d72-6f6f74000001").unwrap();
+        set_uuid(&mut fs, uuid).unwrap();
+        drop(fs);
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut fs = FileSystem::open(PartitionDisk { file, offset: 0, size }, None, None, false).unwrap();
+        assert_eq!(fs.header.uuid(), uuid);
+        assert_eq!(get(&mut fs, "/a").unwrap(), b"content");
+        drop(fs);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Zeros put over old content are zeros, at sizes around a record (#1275).

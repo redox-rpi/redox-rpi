@@ -80,6 +80,16 @@ sockets for us (PR #146).
 - **Possible fix:** limit the loop to `min(65536, disk.size()? / BLOCK_SIZE)`.
   We don't patch it: our images mount only real RedoxFS partitions.
 
+## futimens stores UTIME_NOW and UTIME_OMIT as a date in 1970 (bug)
+
+Our [#1232](https://github.com/redox-rpi/redox-rpi/issues/1232).
+
+- **Where:** `utimens` in `src/mount/redox/resource.rs`, for files and for
+  directories. relibc passes both values on in `tv_nsec`, also for a NULL
+  `times`. `ramfs` in base does the same (`futimens` in
+  `ramfs/src/scheme.rs`); `virtio-fsd` handles them.
+- **Our fix:** redoxfs `0052`. We do not patch `ramfs`.
+
 ## A file shows old content after it was shortened or overwritten
 
 Our #1275 and #197. Upstream master on 2026-12-19 is `581378a`, the commit

@@ -40,7 +40,7 @@ most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
 It mounts the first RedoxFS partition: the root filesystem of a
 `--card-root` or `--local` card and of `harddrive.img`, the data partition
 of a network-boot or `--direct` card. `--part 3` mounts the data partition
-of a `--card-root` card.
+of a `--card-root` card that has one.
 
 - After `--write`, unmount before the image is written to a card or used
   again: `--unmount` waits until `redoxfs` has written everything.
