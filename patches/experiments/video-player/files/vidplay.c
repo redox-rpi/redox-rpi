@@ -3,8 +3,9 @@
  *   vidplay [--window | --console] [--fullscreen] [--seconds N] [--no-audio]
  *           [--threads N] [file]
  *
- * Keys: space pauses, left and right jump 10 s, f full screen, o open,
- * q ends; Esc leaves full screen, else ends.
+ * Keys: space pauses, left and right jump 10 s, up and down (or + and -)
+ * change the volume by 10, f full screen, o open, q ends; Esc leaves full
+ * screen, else ends.
  *
  * ffmpeg's libraries decode on the CPU. With the desktop running (or
  * --window) the player opens an Orbital window: swscale converts and scales
@@ -669,6 +670,56 @@ static void jump(double by, double length)
 	seek_to = to > 0 ? to : 0;
 }
 
+/* The volume of audiod, 0 to 100, as the tool `volume` sets it; -1 without. */
+static int volume = -1;
+static int want_redraw;
+
+static int read_volume(void)
+{
+	char buf[16];
+	int fd = open("/scheme/audio/volume", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = 0;
+	return atoi(buf);
+}
+
+/* Up, Down, + and - change it by 10 (not saved: `volume` saves it). */
+static void change_volume(int by)
+{
+	int v = read_volume();
+	if (v < 0) {
+		printf("vidplay: no volume control (/scheme/audio/volume)\n");
+		return;
+	}
+	v += by;
+	v = v < 0 ? 0 : v > 100 ? 100 : v;
+	char buf[16];
+	int fd = open("/scheme/audio/volume", O_WRONLY | O_CLOEXEC);
+	int len = snprintf(buf, sizeof(buf), "%d", v);
+	if (fd < 0 || write(fd, buf, len) != len)
+		printf("vidplay: cannot set the volume: %s\n", strerror(errno));
+	if (fd >= 0)
+		close(fd);
+	volume = read_volume();
+	printf("vidplay: volume %d\n", volume);
+	want_redraw = 1;
+}
+
+/* Whether a key event changes the volume, and by how much. */
+static int volume_key(int key, int character)
+{
+	if (key == KEY_UP || character == '+')
+		return 10;
+	if (key == KEY_DOWN || character == '-')
+		return -10;
+	return 0;
+}
+
 /* Keys; with the lock held. */
 static void keys(int consumer, double length)
 {
@@ -677,8 +728,10 @@ static void keys(int consumer, double length)
 	for (ssize_t i = 0; i < n / (ssize_t)sizeof(ev[0]); i++) {
 		if (ev[i].code != EVENT_KEY || !(ev[i].b >> 8 & 1))
 			continue;
-		int key = ev[i].b & 0xff;
-		if (key == KEY_Q || key == KEY_ESC) {
+		int key = ev[i].b & 0xff, by = volume_key(key, (int)ev[i].a);
+		if (by) {
+			change_volume(by);
+		} else if (key == KEY_Q || key == KEY_ESC) {
 			quit = 1;
 		} else if (key == KEY_SPACE) {
 			set_paused(!paused);
@@ -762,7 +815,7 @@ static double convert_sum;
 static int converts;
 
 /* Mouse and bar; main thread only. */
-static int mouse_x = -1, mouse_y = -1, mouse_left, dragging, want_redraw, want_open, bar_drawn, user_quit;
+static int mouse_x = -1, mouse_y = -1, mouse_left, dragging, want_open, bar_drawn, user_quit;
 static double drag_to = -1, bar_until, last_click, last_present;
 
 static void win_write(const char *msg)
@@ -1009,7 +1062,7 @@ static struct bar bar_layout(double length)
 	b.y = win_h - BAR;
 	b.text_x = 2 * BUTTON + 8;
 	b.seek_x0 = b.text_x + text_width(t) + 20;
-	b.seek_x1 = win_w - BUTTON - 16;
+	b.seek_x1 = win_w - BUTTON - 16 - (volume >= 0 ? text_width("Vol 100") + 16 : 0);
 	return b;
 }
 
@@ -1048,6 +1101,11 @@ static void draw_bar(double t, double length, int stands)
 		fill(b.seek_x0, cy - 2, b.seek_x1 - b.seek_x0, 4, DIM);
 		fill(b.seek_x0, cy - 2, k - b.seek_x0, 4, ACCENT);
 		fill(k - 5, cy - 7, 11, 14, FG);
+	}
+	if (volume >= 0) {
+		char v[16];
+		snprintf(v, sizeof(v), "Vol %d", volume);
+		text(b.seek_x1 + 16, cy - FONT_HEIGHT / 2, v, FG, win_w - BUTTON);
 	}
 	icon_full(win_w - BUTTON / 2, cy, FG);
 }
@@ -1150,8 +1208,10 @@ static void win_input(double length)
 		for (ssize_t i = 0; i < n / (ssize_t)sizeof(ev[0]); i++) {
 			struct event *e = &ev[i];
 			if (e->code == EVENT_KEY && (e->b >> 8 & 1)) {
-				int key = e->b & 0xff;
-				if (key == KEY_Q)
+				int key = e->b & 0xff, by = volume_key(key, (int)e->a);
+				if (by)
+					change_volume(by);
+				else if (key == KEY_Q)
 					quit = user_quit = 1;
 				else if (key == KEY_ESC && fullscreen)
 					set_fullscreen(0);
@@ -1498,7 +1558,7 @@ int main(int argc, char **argv)
 	window_mode = force == 1 || (force == 0 && desktop_runs());
 	if (bad || (!file && !window_mode)) {
 		printf("usage: vidplay [--window | --console] [--fullscreen] [--seconds N] [--no-audio] [--threads N] [file]\n"
-		       "keys: space pause, left/right 10 s back/forward, f full screen, o open, q end\n");
+		       "keys: space pause, left/right 10 s back/forward, up/down or +/- volume, f full screen, o open, q end\n");
 		return 2;
 	}
 	if (window_mode) {
@@ -1555,6 +1615,8 @@ static int play(const char *file, int no_audio, int threads, double seconds, int
 		audio_fd = -1;
 	}
 	audio_done = as < 0;
+	if (as >= 0)
+		volume = read_volume();
 	vq.last = &vq.first;
 	aq.last = &aq.first;
 	vq.tb = fmt->streams[vs]->time_base;

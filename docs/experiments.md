@@ -81,7 +81,7 @@ Wi-Fi or compiler.
 |---|---|---|---|
 | [`quiet-boot`](../patches/experiments/quiet-boot/) | K B P | – | HDMI shows only the login, no boot messages |
 | [`video-plane`](../patches/experiments/video-plane/) | P | `vc4d` | video frames on an overlay plane: the HVS converts YUV and scales (#1261); test only |
-| [`video-player`](../patches/experiments/video-player/) | P | `video-plane` (sound with `sound`) | `vidplay`, a small video player for the console (#1261); test only |
+| [`video-player`](../patches/experiments/video-player/) | P | – (the window with `orbital` `desktop`, the console with a `vc4d` that has YUV planes, sound with `sound`) | the package `video-player`: `vidplay` in a desktop window with a file list and a bar, or on the console (#1261) |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
 | [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
