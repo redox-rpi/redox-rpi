@@ -72,6 +72,8 @@ jobs:
           PY
       - name: experiments overview and needs files (#1018)
         run: scripts/check-experiments.py
+      - name: package-origins keeps a ./-listed patch (#1361)
+        run: scripts/test-package-origins.py
 
       - name: cargo test (tool crates with host tests)
         run: |
