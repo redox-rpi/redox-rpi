@@ -1,2 +1,11 @@
 #!/usr/bin/ion
-orbterm /usr/bin/desktop-ask restart
+# The dialog of the package confirm (#1405); without it, the question in a
+# terminal window. Exit 0 of confirm means yes.
+if test -x /usr/bin/confirm
+    if confirm restart
+        echo restart > /tmp/desktop.action
+        pkill -f "^/usr/bin/launcher"
+    end
+else
+    orbterm /usr/bin/desktop-ask restart
+end
