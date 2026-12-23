@@ -885,7 +885,9 @@ impl SchemeSync for FatScheme {
         let Found { is_dir, size, mtime, .. } = self.lookup(&path)?;
         *stat = Stat {
             st_ino: inode(&path),
-            st_mode: if is_dir { MODE_DIR | 0o755 } else { MODE_FILE | 0o644 },
+            // FAT has no owners: everybody who has the scheme may read and
+            // write. No execute bit, so nothing is started from a stick.
+            st_mode: if is_dir { MODE_DIR | 0o777 } else { MODE_FILE | 0o666 },
             st_nlink: 1,
             st_size: size,
             st_blksize: 512,
