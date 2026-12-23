@@ -38,6 +38,9 @@ patch numbers.
 - relibc `0056` (default): `ld.so` finds a program whose argv[0] starts with "-"
   (a login shell, "-ion"); it looks the program up by argv[0] and stopped
   with "failed to locate '-ion'".
+- relibc `0057` (default, #1366): `poll` reports a file that epoll cannot
+  watch (a regular file: EPERM) as ready, as on Linux. Before, `ssh host
+  cmd > file` stopped with "poll: Operation not permitted".
 - SIGCHLD from an exited process without the permission check of `kill()`
   (the pre-authentication child runs as user `sshd`; its SIGCHLD to the
   root parent failed with "Operation not permitted" and `sshd-session`
