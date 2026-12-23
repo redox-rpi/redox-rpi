@@ -116,7 +116,7 @@ Wi-Fi or compiler.
 | [`ipv6`](../patches/experiments/ipv6/) | P | – | patches are default; adds only `net6` |
 | [`multicast`](../patches/experiments/multicast/) | P | – | patches are default; adds only the test tool `mcast` |
 | [`mdns`](../patches/experiments/mdns/) | P | – | mDNS responder, `redox-rpi.local` |
-| [`sshd`](../patches/experiments/sshd/) | B L P | – | OpenSSH server instead of devshd |
+| [`sshd`](../patches/experiments/sshd/) | P | – | OpenSSH server instead of devshd; its relibc, ptyd and ion fixes are default (#1366) |
 | [`eth-speed`](../patches/experiments/eth-speed/) | B P | – | Ethernet speed setting at boot |
 | [`eth-speed-test`](../patches/experiments/eth-speed-test/) | P | `eth-speed` | sets 100 Mbit/s, for the Pi test |
 | [`dwc2d-netstats`](../patches/experiments/dwc2d-netstats/) | B | – | network adapter counters (diagnosis) |
