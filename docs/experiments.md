@@ -144,7 +144,6 @@ Wi-Fi or compiler.
 | [`assistant-netboot`](../patches/experiments/assistant-netboot/) | P | `assistant` | network-boot image with room for the model |
 | [`prebuilt-programs`](../patches/experiments/prebuilt-programs/) | P | – | bash, nano, vim, curl and others from upstream binaries |
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
-| [`usb-fat`](../patches/experiments/usb-fat/) | P | – | USB sticks with FAT, mounted as `/scheme/usb0` by `usbmountd` (#25) |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
 
@@ -221,7 +220,7 @@ old build commands keep working; the README keeps the history.
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
-`timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
+`timesync`, `timezone`, `usb-fat`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 
 Now part of `sound`: `hdmi-audio`, `pwm-audio`.
 

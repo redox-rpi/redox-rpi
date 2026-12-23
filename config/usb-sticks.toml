@@ -1,0 +1,73 @@
+# USB sticks with FAT are mounted as /scheme/usb0, usb1, ... (#25,
+# docs/usb-sticks.md).
+#
+# scripts/build-image.sh includes this file after the image's config for
+# every image without the experiment pi400: there the USB ports are on an
+# xHCI controller, and upstream's stick driver for it (usbscsid) is switched
+# off, so usbmountd would have nothing to do.
+
+[packages]
+# `fatfsd`, one process for each mounted partition; none without a stick.
+redox-fatfs2 = "source"
+# Watches for USB disks and starts fatfsd (tools/usbmountd).
+usbmountd = "source"
+
+[[files]]
+path = "/usr/lib/init.d/70_usbmountd.service"
+data = """
+[unit]
+description = "Mount USB sticks"
+requires_weak = ["00_base.target"]
+
+[service]
+cmd = "usbmountd"
+type = "oneshot_async"
+"""
+
+# Login gives a user only the schemes listed here. Upstream's list from
+# config/base.toml, plus "usb?" for the sticks; keep it in step (the
+# experiments rpi-fb and vc4d have the same file). The disk itself,
+# disk.usb-*, stays with root.
+[[files]]
+path = "/etc/login_schemes.toml"
+data = """
+[user_schemes.root]
+schemes = ["*"]
+[user_schemes.user]
+schemes = [
+  # Kernel schemes
+  "debug",
+  "event",
+  "memory",
+  "pipe",
+  "time",
+  "sys",
+  # Base schemes
+  "rand",
+  "null",
+  "zero",
+  "log",
+  # Network schemes
+  "ip",
+  "icmp",
+  "tcp",
+  "udp",
+  # IPC schemes
+  "shm",
+  "chan",
+  "uds_stream",
+  "uds_dgram",
+  # File schemes
+  "file",
+  # USB sticks: usb0 to usb9, also those plugged in after login (base 0266)
+  "usb?",
+  # Display schemes
+  "display*",
+  # Other schemes
+  "proc",
+  "pty",
+  "sudo",
+  "audio",
+  "orbital",
+]
+"""
