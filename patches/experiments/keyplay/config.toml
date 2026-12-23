@@ -1,0 +1,5 @@
+# Experiment keyplay (test-only, #1391): plays a key script through inputd,
+# so an automated Pi row can drive a game without a person.
+
+[packages]
+keyplay = "source"
