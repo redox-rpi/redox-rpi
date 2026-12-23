@@ -64,7 +64,7 @@ patch numbers.
 - base `0041` and `0046` (a listening socket is readable only when a
   connection waits; several connections can wait) are now one default
   patch, base `0254` (#1269).
-- base `0266` (default): when the PTY master closes (the SSH session ends), `ptyd`
+- base `0267` (default): when the PTY master closes (the SSH session ends), `ptyd`
   sends SIGHUP and SIGCONT to every process group that was in front on
   that terminal, and `tcgetattr` on it fails with EIO, as on Linux. It
   logs one line per hangup.
@@ -80,7 +80,7 @@ patch numbers.
 
 The results below use the experiment's old numbers: relibc `0040`–`0043`
 (`0001`–`0004` before 2026-10-30), base `0042`, ion `0001`. Since #1366
-they are relibc `0053`–`0056`, base `0266` and ion `0002`.
+they are relibc `0053`–`0056`, base `0267` and ion `0002`.
 
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment serial-rx --experiment sshd
