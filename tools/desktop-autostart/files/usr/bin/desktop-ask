@@ -1,0 +1,26 @@
+#!/usr/bin/ion
+# desktop-ask poweroff|restart: in a terminal window, asks and does it.
+clear
+echo
+if test "${env::DESKTOP_TEXTS}" = de
+    if test @args[1] = poweroff
+        echo "  Den Computer ausschalten?"
+    else
+        echo "  Den Computer neu starten?"
+    end
+    echo
+    echo "  Eingabetaste: ja"
+    echo "  Fenster schliessen: nein"
+else
+    if test @args[1] = poweroff
+        echo "  Power off the computer?"
+    else
+        echo "  Restart the computer?"
+    end
+    echo
+    echo "  Enter: yes"
+    echo "  Close the window: no"
+end
+head -n 1 > /dev/null
+echo @args[1] > /tmp/desktop.action
+pkill -f "^/usr/bin/launcher"

@@ -1,0 +1,6 @@
+# Experiment desktop-autostart: the package desktop-autostart
+# (tools/desktop-autostart/, #1344). With --pkg-only it is only built for
+# a package repository; as --experiment the image starts the desktop at
+# boot, without a login. Build after desktop.
+[packages]
+desktop-autostart = "source"

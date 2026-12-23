@@ -1,0 +1,15 @@
+# desktop-autostart (#1344, #1382): the desktop at boot, without a login,
+# on any card with rpi-desktop, either board. README.md says how it takes
+# over the image's init entries and gives them back on `pkg remove`.
+[build]
+template = "custom"
+script = """
+cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
+chmod 755 "${COOKBOOK_STAGE}/usr/bin/"desktop-*
+"""
+
+[package]
+description = "Starts the desktop at boot without a login; launcher entries to restart and power off"
+dependencies = [
+    "rpi-desktop",
+]

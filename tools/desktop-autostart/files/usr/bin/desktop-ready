@@ -1,0 +1,11 @@
+#!/usr/bin/ion
+# desktop-autostart: the session, desktop-session without the welcome window.
+if test "${env::DESKTOP_TEXTS}" = de
+    export LAUNCHER_EXIT_LABEL="Desktop neu starten"
+else
+    export LAUNCHER_EXIT_LABEL="Restart the desktop"
+end
+oomnotice &!
+# Become the launcher: the session ends when it ends. Not `launcher &` and
+# `wait`: ion can take a background job for ended while it still runs.
+exec launcher

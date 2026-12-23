@@ -28,6 +28,11 @@ usr/bin/ssh*
 usr/bin/sshd
 etc/net
 
+# USB sticks
+usr/lib/init.d/70_usbmountd.service
+usr/bin/usbmountd
+usr/bin/fatfsd
+
 # Sound
 usr/lib/init.d/20_audiod.service
 usr/lib/init.d/21_startup-sound.service

@@ -62,6 +62,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop-autostart`](../patches/experiments/desktop-autostart/) | P | `desktop` | the package `desktop-autostart`: the desktop at boot without a login, restart and power off in the launcher (#1344) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
@@ -145,7 +146,6 @@ Wi-Fi or compiler.
 | [`assistant-netboot`](../patches/experiments/assistant-netboot/) | P | `assistant` | network-boot image with room for the model |
 | [`prebuilt-programs`](../patches/experiments/prebuilt-programs/) | P | – | bash, nano, vim, curl and others from upstream binaries |
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
-| [`usb-fat`](../patches/experiments/usb-fat/) | P | – | USB sticks with FAT, mounted as `/scheme/usb0` by `usbmountd` (#25) |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
 
@@ -222,7 +222,7 @@ old build commands keep working; the README keeps the history.
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
-`timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
+`timesync`, `timezone`, `usb-fat`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 
 Now part of `sound`: `hdmi-audio`, `pwm-audio`.
 
