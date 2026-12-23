@@ -15,10 +15,14 @@
 # UpdateRects copies the visible part.
 # orbital-cursor.patch: ORBITAL_ShowWMCursor had no return value, so SDL
 # could draw a software cursor next to Orbital's pointer (#1228).
+# orbital-joystick.patch: a joystick driver for Redox, as SDL2's (#1417):
+# one joystick, "Redox OS Controller", 6 axes and 15 buttons in SDL2's
+# numbering, fed by the Orbital event loop from the controller events of
+# usbhidd and dwc2d. Without it SDL1 programs saw no gamepad.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
 rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
-patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch"]
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch", "orbital-joystick.patch"]
 
 [build]
 template = "configure"
