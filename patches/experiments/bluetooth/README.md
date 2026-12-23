@@ -67,9 +67,9 @@ has them too and Bluetooth can come as packages
 
 - **Default base patch `0267`, `rpi-firmwared`** (module `bluetooth.rs`):
   `/scheme/rpi-firmware/bt_power` (`1`/`0`), `bt_power_config` and
-  `core_clock` (the measured core clock). Pi 3B+ and, with base `0270`,
+  `core_clock` (the measured core clock). Pi 3B+ and, with base `0272`,
   Pi 400, except `core_clock`. `wifi_power` is base `0187`.
-- **Default base patch `0269`, `bcm2835-gpiod`:** pulls on the BCM2711,
+- **Default base patch `0271`, `bcm2835-gpiod`:** pulls on the BCM2711,
   which has other pull registers; before it, the pulls of GPIO 30 and 33
   were lost on the Pi 400.
 - **Default base patch `0268`, `bcm2835-btuartd`:** the source of the mini UART
