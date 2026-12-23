@@ -1,0 +1,177 @@
+From 0fa8cf1a16da17ad9578a4ccdc743189f6ff08db Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 00:36:48 +0000
+Subject: [PATCH] cp, touch, install: keep file dates on Redox
+
+cp and touch set times through the filetime crate and install through
+File::set_times. Both end in Rust's standard library, which refuses on
+Redox: "setting file times not supported". cp -p then fails, cp -rp
+stops at the first file, touch -d fails for directories and links, and
+install -p keeps no date. Call utimensat of relibc instead
+(redox-rpi #1232).
+---
+ src/uu/cp/src/cp.rs               |  8 ++++++++
+ src/uu/install/src/install.rs     | 23 +++++++++++++++--------
+ src/uu/touch/Cargo.toml           |  2 +-
+ src/uu/touch/src/touch.rs         | 29 +++++++++++++++++++++--------
+ src/uucore/src/lib/features/fs.rs | 28 ++++++++++++++++++++++++++++
+ 5 files changed, 73 insertions(+), 17 deletions(-)
+
+diff --git a/src/uu/cp/src/cp.rs b/src/uu/cp/src/cp.rs
+index 6bfd8a53d..b6e97bd88 100644
+--- a/src/uu/cp/src/cp.rs
++++ b/src/uu/cp/src/cp.rs
+@@ -2027,6 +2027,14 @@ pub(crate) fn copy_attributes(
+         };
+         #[cfg(not(unix))]
+         let no_open = dest.is_symlink();
++        #[cfg(target_os = "redox")]
++        uucore::fs::set_times(
++            dest,
++            (atime.unix_seconds(), atime.nanoseconds()),
++            (mtime.unix_seconds(), mtime.nanoseconds()),
++            !no_open,
++        )?;
++        #[cfg(not(target_os = "redox"))]
+         if no_open {
+             filetime::set_symlink_file_times(dest, atime, mtime)?;
+         } else {
+diff --git a/src/uu/install/src/install.rs b/src/uu/install/src/install.rs
+index 50e59a22f..af846e4c7 100644
+--- a/src/uu/install/src/install.rs
++++ b/src/uu/install/src/install.rs
+@@ -1183,14 +1183,21 @@ fn set_ownership_and_permissions(to: &Path, b: &Behavior) -> UResult<()> {
+ ///
+ fn preserve_timestamps(from: &Path, to: &Path) -> UResult<()> {
+     let meta = metadata(from).map_err(InstallError::MetadataFailed)?;
+-    let modified_time = meta.modified()?;
+-    let accessed_time = meta.accessed()?;
+-
+-    let times = fs::FileTimes::new()
+-        .set_accessed(accessed_time)
+-        .set_modified(modified_time);
+-    let file = File::options().write(true).open(to)?;
+-    if let Err(e) = file.set_times(times) {
++    #[cfg(target_os = "redox")]
++    let result = uucore::fs::set_times(
++        to,
++        (meta.atime(), meta.atime_nsec() as u32),
++        (meta.mtime(), meta.mtime_nsec() as u32),
++        true,
++    );
++    #[cfg(not(target_os = "redox"))]
++    let result = {
++        let times = fs::FileTimes::new()
++            .set_accessed(meta.accessed()?)
++            .set_modified(meta.modified()?);
++        File::options().write(true).open(to)?.set_times(times)
++    };
++    if let Err(e) = result {
+         show_error!("{e}");
+         // ignore error
+     }
+diff --git a/src/uu/touch/Cargo.toml b/src/uu/touch/Cargo.toml
+index c7d574bd8..d11cf5550 100644
+--- a/src/uu/touch/Cargo.toml
++++ b/src/uu/touch/Cargo.toml
+@@ -24,7 +24,7 @@ fluent = { workspace = true }
+ jiff = { workspace = true }
+ parse_datetime = { workspace = true }
+ thiserror = { workspace = true }
+-uucore = { workspace = true, features = ["libc", "parser"] }
++uucore = { workspace = true, features = ["fs", "libc", "parser"] }
+ 
+ [dev-dependencies]
+ temp-env = { workspace = true }
+diff --git a/src/uu/touch/src/touch.rs b/src/uu/touch/src/touch.rs
+index ae6b05860..8fba02c4d 100644
+--- a/src/uu/touch/src/touch.rs
++++ b/src/uu/touch/src/touch.rs
+@@ -12,9 +12,9 @@ mod platform;
+ use clap::builder::{PossibleValue, ValueParser};
+ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
+ use filetime::FileTime;
+-#[cfg(all(any(not(unix), target_os = "redox"), not(target_os = "wasi")))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ use filetime::set_file_times;
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(not(any(target_os = "wasi", target_os = "redox")))]
+ use filetime::set_symlink_file_times;
+ use jiff::civil::Time;
+ use jiff::fmt::strtime;
+@@ -724,14 +724,27 @@ fn set_times_by_path(path: &Path, atime: FileTime, mtime: FileTime) -> std::io::
+     .map_err(|e| Error::from_raw_os_error(e.raw_os_error()))
+ }
+ 
+-/// Set file times by path on Redox, which lacks `rustix::fs::utimensat`.
+-///
+-/// Falls back to `filetime::set_file_times`; unlike on other unixes this may
+-/// block on a reader-less FIFO, but Redox has no FIFO support so the FIFO
+-/// edge case the `utimensat` path guards against does not arise here.
++/// Set file times by path on Redox, which lacks `rustix::fs::utimensat` and
++/// where the `filetime` crate cannot set times.
+ #[cfg(target_os = "redox")]
+ fn set_times_by_path(path: &Path, atime: FileTime, mtime: FileTime) -> std::io::Result<()> {
+-    set_file_times(path, atime, mtime)
++    uucore::fs::set_times(
++        path,
++        (atime.unix_seconds(), atime.nanoseconds()),
++        (mtime.unix_seconds(), mtime.nanoseconds()),
++        true,
++    )
++}
++
++/// Set the times of a symbolic link itself on Redox.
++#[cfg(target_os = "redox")]
++fn set_symlink_file_times(path: &Path, atime: FileTime, mtime: FileTime) -> std::io::Result<()> {
++    uucore::fs::set_times(
++        path,
++        (atime.unix_seconds(), atime.nanoseconds()),
++        (mtime.unix_seconds(), mtime.nanoseconds()),
++        false,
++    )
+ }
+ 
+ /// Set file times via file descriptor using `futimens`.
+diff --git a/src/uucore/src/lib/features/fs.rs b/src/uucore/src/lib/features/fs.rs
+index 221d03873..ac8fa3be1 100644
+--- a/src/uucore/src/lib/features/fs.rs
++++ b/src/uucore/src/lib/features/fs.rs
+@@ -38,6 +38,34 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
+ #[cfg(windows)]
+ use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+ 
++/// Set the access and modification time of `path`, each given as seconds and
++/// nanoseconds (`UTIME_NOW` and `UTIME_OMIT` are passed on).
++///
++/// For Redox, where Rust's `File::set_times` (and with it the `filetime`
++/// crate) always fails with "setting file times not supported" and `rustix`
++/// has no `utimensat`.
++#[cfg(target_os = "redox")]
++pub fn set_times(
++    path: &Path,
++    atime: (i64, u32),
++    mtime: (i64, u32),
++    follow: bool,
++) -> IOResult<()> {
++    use std::os::unix::ffi::OsStrExt;
++    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
++    let times = [atime, mtime].map(|(secs, nanos)| libc::timespec {
++        tv_sec: secs as _,
++        tv_nsec: nanos as _,
++    });
++    let flag = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
++    // SAFETY: `path` ends with a NUL byte and `times` holds two timespecs.
++    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), flag) } == 0 {
++        Ok(())
++    } else {
++        Err(Error::last_os_error())
++    }
++}
++
+ /// Maximum number of symlinks followed while resolving a single path.
+ ///
+ /// Matches the limit Linux enforces during path lookup; going past it is
+-- 
+2.53.0
+

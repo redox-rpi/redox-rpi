@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 12:53:54 +0000
+Subject: [PATCH] randd: /scheme/rand/seeded only opens with a real seed
+
+Without an entropy source randd goes on with predictable numbers, and only
+the log says so. A program that makes keys can now open
+/scheme/rand/seeded instead: it gives the same numbers, but fails with
+ENODATA where they can be predicted (redox-rpi #1204).
+---
+ randd/src/main.rs | 58 +++++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 48 insertions(+), 10 deletions(-)
+
+diff --git a/randd/src/main.rs b/randd/src/main.rs
+index b9700611..797b5118 100644
+--- a/randd/src/main.rs
++++ b/randd/src/main.rs
+@@ -10,7 +10,7 @@ use scheme_utils::{Blocking, FpathWriter, HandleMap};
+ use syscall::data::Stat;
+ use syscall::flag::{EventFlags, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
+ use syscall::schemev2::NewFdFlags;
+-use syscall::{Error, Result, EACCES, EBADF, EEXIST, ENOENT, EPERM, MODE_CHR};
++use syscall::{Error, Result, EACCES, EBADF, EEXIST, ENODATA, ENOENT, EPERM, MODE_CHR};
+ 
+ #[cfg(any(target_arch = "aarch64", test))]
+ mod hardware_rng;
+@@ -31,8 +31,9 @@ const SEED_BYTES: usize = 32;
+ /// Create a true random seed for the RNG if hardware support is present.
+ /// On Intel x64 from rdrand instruction.
+ /// On AArch64 from RNDRRS system register.
+-/// Will seed with a zero (insecure) if getting support is not present.
+-fn create_rdrand_seed() -> [u8; SEED_BYTES] {
++/// Will seed with a zero (insecure) if getting support is not present; the
++/// second value says whether the seed is a real one.
++fn create_rdrand_seed() -> ([u8; SEED_BYTES], bool) {
+     let mut rng = [0; SEED_BYTES];
+     let mut have_seeded = false;
+     #[cfg(target_arch = "x86_64")]
+@@ -83,7 +84,7 @@ fn create_rdrand_seed() -> [u8; SEED_BYTES] {
+     if !have_seeded {
+         println!("randd: Seeding failed, no entropy source.  Random numbers on this platform are NOT SECURE");
+     }
+-    rng
++    (rng, have_seeded)
+ }
+ 
+ /// Finds the hardware random number generator of a Raspberry Pi in the
+@@ -192,9 +193,27 @@ impl Handle {
+     }
+ }
+ 
++/// The paths there are. All of them give the same random numbers:
++/// - `/scheme/rand` and `/scheme/rand/urandom` always open,
++/// - `/scheme/rand/seeded` only opens if they cannot be predicted, and fails
++///   with ENODATA otherwise. It is for programs that must not go on without,
++///   such as those that make keys.
++fn check_path(path: &str, seeded: bool) -> Result<()> {
++    match path.trim_start_matches('/') {
++        "" | "urandom" => Ok(()),
++        "seeded" if seeded => Ok(()),
++        "seeded" => Err(Error::new(ENODATA)),
++        _ => Err(Error::new(ENOENT)),
++    }
++}
++
+ /// Struct to represent the rand scheme.
+ struct RandScheme {
+     prng: ChaCha20Rng,
++    /// Whether `prng` started from a real seed. Writes are mixed into the old
++    /// state, so they cannot spoil it; and nobody knows how good they are, so
++    /// they do not make up for a missing one.
++    seeded: bool,
+     // ChaCha20 is a Cryptographically Secure PRNG
+     // https://docs.rs/rand/0.5.0/rand/prng/chacha/struct.ChaChaRng.html
+     // Allows 2^64 streams of random numbers, which we will equate with file numbers
+@@ -204,8 +223,10 @@ struct RandScheme {
+ impl RandScheme {
+     /// Create new rand scheme from a message socket
+     fn new() -> RandScheme {
++        let (seed, seeded) = create_rdrand_seed();
+         RandScheme {
+-            prng: ChaCha20Rng::from_seed(create_rdrand_seed()),
++            prng: ChaCha20Rng::from_seed(seed),
++            seeded,
+             handles: HandleMap::new(),
+         }
+     }
+@@ -240,11 +261,7 @@ impl RandScheme {
+     }
+ 
+     fn open_inner(&mut self, path: &str, flags: usize, ctx: &CallerCtx) -> Result<OpenResult> {
+-        // We are only allowing
+-        // reads/writes from /scheme/rand/ and /scheme/rand/urandom - the root directory on its own is passed as an empty slice
+-        if !path.is_empty() && path != "/urandom" {
+-            return Err(Error::new(ENOENT));
+-        }
++        check_path(path, self.seeded)?;
+ 
+         if flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL {
+             return Err(Error::new(EEXIST));
+@@ -378,3 +395,24 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+ fn main() {
+     daemon::SchemeDaemon::new(daemon);
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn paths() {
++        for seeded in [false, true] {
++            for path in ["", "/", "urandom", "/urandom"] {
++                assert!(check_path(path, seeded).is_ok(), "{path}");
++            }
++            for path in ["random", "seeded/", "seeded2", "/x/seeded"] {
++                assert_eq!(check_path(path, seeded).unwrap_err().errno, ENOENT, "{path}");
++            }
++        }
++        for path in ["seeded", "/seeded"] {
++            assert!(check_path(path, true).is_ok());
++            assert_eq!(check_path(path, false).unwrap_err().errno, ENODATA);
++        }
++    }
++}
+-- 
+2.53.0
+

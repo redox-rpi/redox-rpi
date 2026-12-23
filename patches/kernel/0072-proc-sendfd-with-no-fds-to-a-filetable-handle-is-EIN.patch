@@ -1,0 +1,46 @@
+From cbcd2bf405e3f3a5af3f12f0e90d4a94db81933c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 19:53:44 +0000
+Subject: [PATCH] proc: sendfd with no fds to a filetable handle is EINVAL, not
+ a panic
+
+ProcScheme::kfdwrite closed the fd named in metadata[0] and then took
+descs.first().unwrap(). sendfd (SYS_CALL with FD | WRITE) passes an
+empty list through when the payload is empty, so any process could
+panic the kernel with its own filetable handle (redox-rpi#1052).
+
+Check for the fd before anything is closed and return EINVAL without it.
+Pipes and user schemes still accept an empty list; only the proc
+filetable needs an fd.
+---
+ src/scheme/proc.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
+index ee9f049..31c71ce 100644
+--- a/src/scheme/proc.rs
++++ b/src/scheme/proc.rs
+@@ -926,6 +926,12 @@ impl KernelScheme for ProcScheme {
+         };
+ 
+         let target_fd = metadata.first().ok_or(Error::new(EINVAL))?;
++        // The first fd goes into the slot target_fd. Check that there is one
++        // before that slot is closed: sendfd with an empty list reached
++        // descs.first().unwrap() and panicked the kernel (redox-rpi#1052).
++        let Some(file) = descs.first() else {
++            return Err(Error::new(EINVAL));
++        };
+ 
+         if let Some(file) = {
+             let mut context = context.read(token.token());
+@@ -935,7 +941,6 @@ impl KernelScheme for ProcScheme {
+             file.close(token)?;
+         }
+ 
+-        let file = descs.first().unwrap();
+         let mut context = context.write(token.token());
+         let (context, mut token) = context.token_split();
+         context
+-- 
+2.53.0
+

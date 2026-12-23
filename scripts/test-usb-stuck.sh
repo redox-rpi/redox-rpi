@@ -4,8 +4,11 @@
 #
 # 1. `restart`: the controller is restarted; keyboard and network card come
 #    back (devshd answers, a key pressed arrives).
+# 1b. Two restarts in a row go without a core reset, which can lose the
+#    onboard hub of the 3B+ (#1300); `restart core` does one.
 # 2. `stall`: every transfer times out until the next restart; dwc2d sees
 #    the controller stuck, restarts it, and the network comes back.
+#    Its registers at the first timeout are logged afterwards (#1305).
 # 3. `stall keep 150`: the stall survives restarts for 150 s; restarts
 #    follow with a growing pause and one summary line per minute; once the
 #    stall is over, the next restart brings the network back.
@@ -105,6 +108,8 @@ if ! wait_devsh 60; then
     exit 1
 fi
 
+check "no drop logged in a boot without one" bash -c "! tr -d '\\r' < '$log' | grep -aq 'dwc2d: drop:'"
+
 echo "== 1. restart"
 n=$(lines)
 cycle restart
@@ -119,12 +124,32 @@ check "keyboard back after the restart" wait_log "$n" "dwc2d: keyboard: usage 0x
 devsh "rm /tmp/dwc2d-input-log" > /dev/null
 check "USB works again after a minute" wait_log "$n" "USB works again after 1 restart" 90
 
+echo "== 1b. three restarts in a row, the third with a core reset"
+n=$(lines)
+cycle restart
+wait_devsh 20
+cycle restart
+check "second restart in a row without a core reset" wait_log "$n" "restart 2 \\(channels and root port\\)" 15
+wait_devsh 20
+cycle "restart core"
+check "core reset on request" wait_log "$n" "restart 3 \\(core reset\\)" 15
+check "devshd back after the core reset" wait_devsh 20
+check "USB works again after three restarts" wait_log "$n" "USB works again after 3 restart" 90
+
 echo "== 2. stall until the next restart"
 n=$(lines)
 cycle stall
 check "stuck controller noticed and restarted" wait_log "$n" "controller stuck \(transfers.*restart 1 " 30
 check "devshd back after the stall" wait_devsh 20
 log_from "$n" | grep -a "controller stuck" | head -3
+
+# The state from the first timeout, printed when USB works again (#1305).
+check "state of the drop logged when USB works again" wait_log "$n" "dwc2d: drop: .* ago: first timeout: address [0-9]+ on channel" 90
+check "with the core's registers" wait_log "$n" "dwc2d: drop: .* ago: HFNUM 0x[0-9a-f]+>0x.* GINTSTS 0x" 5
+check "with the channels" wait_log "$n" "dwc2d: drop: .* ago: ch[0-9]+ (busy|idle) address [0-9]+ .*HCDMA" 5
+check "with the restart's line" wait_log "$n" "dwc2d: drop: .* ago: controller stuck \\(transfers.*restart 1 " 5
+check "the same in /tmp/dwc2d-drop" bash -c "python3 '$ROOT/scripts/devsh.py' 127.0.0.1 $port 'cat /tmp/dwc2d-drop' 2>/dev/null | grep -aq 'first timeout'"
+log_from "$n" | grep -a "dwc2d: drop:"
 
 echo "== 3. stall that survives restarts"
 n=$(lines)
