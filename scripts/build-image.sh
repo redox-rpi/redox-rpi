@@ -930,11 +930,8 @@ fs_config="$CONFIG"
 exp_configs=()
 pkg_only_configs=()
 [ "$CONFIG_NAME" = zero2w ] || exp_configs+=("$ROOT/config/raspi3bp-http-client.toml")
-# USB sticks are mounted on every board but the Pi 400 (config/usb-sticks.toml).
-case " ${experiments[*]} " in
-    *" pi400 "*) ;;
-    *) exp_configs+=("$ROOT/config/usb-sticks.toml") ;;
-esac
+# USB sticks are mounted on every board (config/usb-sticks.toml).
+exp_configs+=("$ROOT/config/usb-sticks.toml")
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
     [ -f "$conf" ] || continue
