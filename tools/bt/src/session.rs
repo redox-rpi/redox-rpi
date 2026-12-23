@@ -686,7 +686,7 @@ impl<'a, 'r> Session<'a, 'r> {
                     Ok(())
                 }
                 Request::Hubs(seconds) => {
-                    let lines = train::hubs(self.stack, self.seen, seconds).await?;
+                    let lines = train::hubs(self.stack, self.seen, self.owner, seconds).await?;
                     lines.into_iter().for_each(|line| self.owner.say(line));
                     Ok(())
                 }
