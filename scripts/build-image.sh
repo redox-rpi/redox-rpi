@@ -710,16 +710,24 @@ for exp in "${experiments[@]}"; do
     for file in "$ROOT/patches/experiments/$exp"/recipes/**/recipe.toml; do
         [ -e "$file" ] || continue
         rel="${file#"$ROOT/patches/experiments/$exp/recipes/"}"
-        mkdir -p "$(dirname "$REDOX/recipes/$rel")"
+        destdir="$(dirname "$REDOX/recipes/$rel")"
+        mkdir -p "$destdir"
         cp "$file" "$REDOX/recipes/$rel"
         # Its patches go with it under their own names: a whole recipe lists
         # them in its own [source] (recipe_dirs above leaves its folder out).
+        # The list may also name an upstream recipe's own patch (sshd's
+        # openssh lists redox.patch), which the git checkout above left in
+        # place.
         for patch in "$(dirname "$file")"/*.patch; do
-            [ -e "$patch" ] && cp "$patch" "$(dirname "$REDOX/recipes/$rel")/"
+            [ -e "$patch" ] && cp "$patch" "$destdir/"
         done
+        # Every patch the recipe names must now be next to it, or the cook
+        # would stop much later with a blake3 "No such file"; a half-built or
+        # earlier-experiment clone could otherwise drop one (#1353).
+        python3 "$ROOT/scripts/check-recipe-patches.py" "$destdir"
         if [ -x "$REDOX/target/release/repo" ]; then
             (cd "$REDOX" && ./target/release/repo clean-target "$(basename "$(dirname "$rel")")")
-            reset_source "$(dirname "$REDOX/recipes/$rel")" || true
+            reset_source "$destdir" || true
         fi
     done
 done

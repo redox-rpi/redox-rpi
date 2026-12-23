@@ -72,6 +72,8 @@ jobs:
           PY
       - name: experiments overview and needs files (#1018)
         run: scripts/check-experiments.py
+      - name: Experiment whole-recipe patches are all present (#1353)
+        run: scripts/test-recipe-patches.sh
 
       - name: cargo test (tool crates with host tests)
         run: |
