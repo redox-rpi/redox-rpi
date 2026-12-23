@@ -222,7 +222,7 @@ old build commands keep working; the README keeps the history.
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
-`timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
+`timesync`, `timezone`, `usb-fat`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 
 Now part of `sound`: `hdmi-audio`, `pwm-audio`.
 
