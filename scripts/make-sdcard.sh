@@ -100,6 +100,10 @@
 #                      partition is FAT16, which the Pi firmware reads as well.
 #                      With --data-size 0 this is the whole image: 32 fits a
 #                      64 MB card.
+#   --menu-delay <s>   the U-Boot boot menu (#243) waits this long before
+#                      the card boots (0 skips it; default: what boot.scr
+#                      says, 3 s on cards with Redox on them). Written as the
+#                      first line of the card's boot.scr.
 #   --data-size <MiB>  size of the data partition (default 960, 0 for none;
 #                      64 with --card-root). Only on a --card-root card does
 #                      it grow with the card (growfs); otherwise pick the
@@ -137,6 +141,7 @@ manifest=
 card_root=
 board=pi3
 keymap=
+menu_delay=
 serial=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -155,6 +160,7 @@ while [ $# -gt 0 ]; do
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
+        --menu-delay) menu_delay="$2"; shift 2 ;;
         --serial)
             case "$2" in
                 verbose|quiet|off) serial="$2" ;;
@@ -282,6 +288,23 @@ elif [ -n "$image" ]; then
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
 else
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
+fi
+
+# --menu-delay: the same boot script with the delay set in its first line
+# (its own lines set it only when it is still empty).
+if [ -n "$menu_delay" ]; then
+    [[ "$menu_delay" =~ ^(-1|[0-9]+)$ ]] || { echo "--menu-delay needs seconds, 0 or -1" >&2; exit 1; }
+    [ -z "$direct" ] || { echo "--menu-delay does not go with --direct (no U-Boot)" >&2; exit 1; }
+    mkimage="$ROOT/build/u-boot/obj/tools/mkimage"
+    [ -x "$mkimage" ] || { echo "$mkimage missing, build U-Boot first (scripts/netboot.sh)" >&2; exit 1; }
+    menu_cmd="$(mktemp)"
+    {
+        echo "setenv redox_menu_delay $menu_delay"
+        # Header of a legacy script image: 64 bytes, then the size table.
+        dd if="$bootscr" bs=1 skip=72 status=none
+    } > "$menu_cmd"
+    "$mkimage" -q -A arm64 -T script -C none -n "redox-rpi boot menu" -d "$menu_cmd" "$menu_cmd.scr"
+    bootscr="$menu_cmd.scr"
 fi
 
 fetch_firmware "$ROOT"
