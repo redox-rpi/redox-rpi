@@ -59,6 +59,11 @@
 #define QUEUE_BYTES (24 << 20)
 
 extern ssize_t redox_fpath(int fd, void *buf, size_t count);
+/* libredox in relibc: unlike mmap(), these do not round the length up to a
+ * whole page, which Orbital refuses for a window that does not end on one. */
+extern size_t redox_mmap_v1(void *addr, size_t unaligned_len, uint32_t prot, uint32_t flags, size_t fd,
+			    uint64_t offset);
+extern size_t redox_munmap_v1(void *addr, size_t unaligned_len);
 
 /* inputd sends orbclient events. */
 struct __attribute__((packed)) event {
@@ -835,15 +840,17 @@ static void win_title(const char *title)
 static int win_map(void)
 {
 	if (win_px)
-		munmap(win_px, win_size);
+		redox_munmap_v1(win_px, win_size);
 	win_px = NULL;
 	win_size = (size_t)win_w * win_h * 4;
 	if (!win_size)
 		return 0;
-	void *p = mmap(NULL, win_size, PROT_READ | PROT_WRITE, MAP_SHARED, win_fd, 0);
-	if (p == MAP_FAILED)
+	size_t p = redox_mmap_v1(NULL, win_size, PROT_READ | PROT_WRITE, MAP_SHARED, (size_t)win_fd, 0);
+	if (p > (size_t)-4096) {
+		errno = (int)-(ssize_t)p;
 		return fail("mmap of the window");
-	win_px = p;
+	}
+	win_px = (uint32_t *)p;
 	return 0;
 }
 
