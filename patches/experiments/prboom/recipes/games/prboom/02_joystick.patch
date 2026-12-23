@@ -1,0 +1,42 @@
+Gamepads on Redox (redox-rpi #1417): use_joystick is 1 by default, so a
+pad works without editing prboom.cfg, and the D-pad, which SDL's Redox
+driver gives as buttons 11 to 14, moves like the stick.
+
+--- a/src/m_misc.c
++++ b/src/m_misc.c
+@@ -537,8 +537,16 @@
+    0,MAX_KEY,def_key,ss_keys}, // key to take a screenshot
+ 
+   {"Joystick settings",{NULL},{0},UL,UL,def_none,ss_none},
++#ifdef __redox__
++  /* On by default, so a gamepad works without editing prboom.cfg
++     (redox-rpi #1417). SDL's Redox driver always has joystick 1; without a
++     gamepad it stays at rest. A prboom.cfg written before keeps its 0. */
++  {"use_joystick",{&usejoystick},{1},0,2,
++   def_int,ss_none}, // number of joystick to use (0 for none)
++#else
+   {"use_joystick",{&usejoystick},{0},0,2,
+    def_int,ss_none}, // number of joystick to use (0 for none)
++#endif
+   {"joy_left",{&joyleft},{0},  UL,UL,def_int,ss_none},
+   {"joy_right",{&joyright},{0},UL,UL,def_int,ss_none},
+   {"joy_up",  {&joyup},  {0},  UL,UL,def_int,ss_none},
+--- a/src/SDL/i_joy.c
++++ b/src/SDL/i_joy.c
+@@ -81,6 +81,16 @@
+   axis_value = SDL_JoystickGetAxis(joystick, 1) / 3000;
+   if (abs(axis_value)<10) axis_value=0;
+   ev.data3 = axis_value;
++#ifdef __redox__
++  /* SDL's Redox driver gives the D-pad as buttons 11 up, 12 down, 13 right,
++     14 left (redox-rpi #1417); many pads have no stick. */
++  if (SDL_JoystickNumButtons(joystick) > 14) {
++    if (SDL_JoystickGetButton(joystick, 11)) ev.data3 = -32767 / 3000;
++    if (SDL_JoystickGetButton(joystick, 12)) ev.data3 = 32767 / 3000;
++    if (SDL_JoystickGetButton(joystick, 13)) ev.data2 = 32767 / 3000;
++    if (SDL_JoystickGetButton(joystick, 14)) ev.data2 = -32767 / 3000;
++  }
++#endif
+ 
+   D_PostEvent(&ev);
+ #endif

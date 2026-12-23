@@ -13,3 +13,8 @@ PrBoom 2.5.0 (GPL-2.0) with
 `recipes/games/freedoom/recipe.toml` differs from upstream's: it pins the
 source, leaves out the non-free shareware `doom1.wad`, and its entries have
 no category, so they show on the launcher bar.
+
+Gamepads ([#1417](https://github.com/redox-rpi/redox-rpi/issues/1417)): `02_joystick.patch` turns
+`use_joystick` on by default and lets the D-pad move like the stick. It
+needs the joystick driver in `sdl1` (`orbital-joystick.patch`). A
+`~/.prboom/prboom.cfg` written before keeps its `use_joystick 0`.
