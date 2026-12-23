@@ -1,11 +1,12 @@
 #!/usr/bin/ion
-# The dialog of the package confirm (#1405); without it, the question in a
-# terminal window. Exit 0 of confirm means yes.
-if test -x /usr/bin/confirm
-    if confirm poweroff
-        echo poweroff > /tmp/desktop.action
-        pkill -f "^/usr/bin/launcher"
-    end
-else
+# The dialog of the package confirm (#1405): exit status 0 is yes, 1 is no.
+# Without confirm, or when it fails (another status), the question in a
+# terminal window.
+if not test -x /usr/bin/confirm
+    orbterm /usr/bin/desktop-ask poweroff
+else if confirm poweroff
+    echo poweroff > /tmp/desktop.action
+    pkill -f "^/usr/bin/launcher"
+else if test $? -ne 1
     orbterm /usr/bin/desktop-ask poweroff
 end
