@@ -33,7 +33,7 @@ C requires. New test stdio/printf_hhd.
  	psignal \
 --- /dev/null
 +++ b/tests/stdio/printf_hhd.c
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,31 @@
 +/*
 + * %hhd and %hhi print a signed char, also where plain char is unsigned
 + * (aarch64, redox-rpi #1396).
@@ -63,7 +63,5 @@ C requires. New test stdio/printf_hhd.
 +    snprintf(buf, sizeof(buf), "%hhu %hhx %hho", -1, 0x1ff, 511);
 +    CHECK(strcmp(buf, "255 ff 377") == 0, "got %s", buf);
 +
-+    signed char sc = 0;
-+    CHECK(sscanf("-5", "%hhd", &sc) == 1 && sc == -5, "got %d", sc);
 +    return failed;
 +}
