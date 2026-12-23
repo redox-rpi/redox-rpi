@@ -107,7 +107,7 @@ recipe does not regenerate it.
                  break;
 --- a/src/joystick/redox/SDL_sysjoystick.c
 +++ b/src/joystick/redox/SDL_sysjoystick.c
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,74 @@
 +/*
 +    SDL - Simple DirectMedia Layer
 +    Copyright (C) 1997-2012 Sam Lantinga
@@ -143,9 +143,10 @@ recipe does not regenerate it.
 +
 +int SDL_SYS_JoystickInit(void)
 +{
-+	/* inputd tells no count; there is always one, as in SDL2. */
++	/* inputd tells no count; there is always one, as in SDL2. SDL 1.2
++	   takes the count from the return value (SDL_JoystickInit). */
 +	SDL_numjoysticks = 1;
-+	return(0);
++	return(1);
 +}
 +
 +const char *SDL_SYS_JoystickName(int index)
