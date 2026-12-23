@@ -23,8 +23,8 @@ when the table was loaded. New test stdio/scanf_sign.
 +                    // An optional sign, as strtol() and strtod() take it
 +                    // (redox-rpi #1399); the field width counts it.
 +                    let mut negative = false;
-+                    if (character == - || character == +) && width.map(|w| w > 0).unwrap_or(true) {
-+                        negative = character == -;
++                    if (character == '-' || character == '+') && width.map(|w| w > 0).unwrap_or(true) {
++                        negative = character == '-';
 +                        width = width.map(|w| w - 1);
 +                        if !read!() {
 +                            return Ok(matched);
