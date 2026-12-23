@@ -2,4 +2,4 @@
 # for the console. Run make-clips.sh first. See README.md.
 
 [packages]
-vidplay = "source"
+video-player = "source"

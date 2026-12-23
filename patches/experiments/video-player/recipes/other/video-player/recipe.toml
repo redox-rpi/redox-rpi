@@ -1,6 +1,9 @@
-# vidplay (#1261): a small video player on vc4d's overlay plane, with the
-# parts of ffmpeg (upstream's ffmpeg6 source, LGPL) it needs linked in.
-# Its own source is in the experiment's files/.
+# video-player (#1261): vidplay, a small video player for the desktop (an
+# Orbital window, swscale converts) and the console (vc4d's overlay plane),
+# with the parts of ffmpeg (upstream's ffmpeg6 source, LGPL) it needs linked
+# in. Its own source, the launcher entry and the font are in the experiment's
+# files/. The sample clips (make-clips.sh) go into the optional package
+# "clips", if they are there.
 [source]
 tar = "https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz"
 blake3 = "4879074c357102f85932673044c57c144b0c188ae58edec2a115965536ee340f"
@@ -28,7 +31,7 @@ COOKBOOK_CONFIGURE_FLAGS=(
     --disable-everything
     --disable-avfilter
     --disable-avdevice
-    --disable-swscale
+    --enable-swscale
     --enable-decoder=h264,hevc,mpeg1video,mpeg2video,mpeg4,vp8,vp9
     --enable-decoder=aac,mp3float,ac3,eac3,alac,opus,vorbis,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be
     --enable-parser=h264,hevc,mpegvideo,mpeg4video,vp8,vp9,aac,mpegaudio,ac3,opus,vorbis,flac
@@ -43,10 +46,22 @@ EXP="${COOKBOOK_ROOT}/../../patches/experiments/video-player"
 "${CC}" ${CFLAGS} ${CPPFLAGS} -I. "-I${COOKBOOK_SOURCE}" \\
     "-I${COOKBOOK_SYSROOT}/include" "-I${COOKBOOK_SYSROOT}/include/libdrm" \\
     "-I${COOKBOOK_SYSROOT}/usr/include" "-I${COOKBOOK_SYSROOT}/usr/include/libdrm" \\
-    -O2 -Wall -Wno-deprecated-declarations -o vidplay "${EXP}/files/vidplay.c" \\
-    libavformat/libavformat.a libavcodec/libavcodec.a libswresample/libswresample.a libavutil/libavutil.a \\
+    "-I${EXP}/files" -O2 -Wall -Wno-deprecated-declarations -o vidplay "${EXP}/files/vidplay.c" \\
+    libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libswresample/libswresample.a \\
+    libavutil/libavutil.a \\
     ${LDFLAGS} -ldrm -lz -lm
-mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/vidplay"
+mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/ui/apps"
 cp -v vidplay "${COOKBOOK_STAGE}/usr/bin/vidplay"
-cp -v "${EXP}"/clips/*.mp4 "${COOKBOOK_STAGE}/usr/share/vidplay/"
+cp -v "${EXP}/files/manifest" "${COOKBOOK_STAGE}/usr/share/ui/apps/60_video-player"
+if ls "${EXP}"/clips/*.mp4 >/dev/null 2>&1; then
+    mkdir -pv "${COOKBOOK_STAGE}/usr/share/vidplay"
+    cp -v "${EXP}"/clips/*.mp4 "${COOKBOOK_STAGE}/usr/share/vidplay/"
+fi
 """
+
+[package]
+dependencies = ["libdrm", "zlib"]
+
+[[optional-packages]]
+name = "clips"
+files = ["usr/share/vidplay/*"]
