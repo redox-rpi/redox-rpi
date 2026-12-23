@@ -1,0 +1,83 @@
+From d796a1190aaba2e5857d36bdbcfb77c66635c5e8 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 23:21:42 +0000
+Subject: [PATCH] stripcore.sh: strip fma from compiler_builtins too
+
+On aarch64 the Rust compiler_builtins crate defines a weak hidden fma.
+stripcore.sh strips these copies so that the openlibm functions win,
+but fma was not in its list (fmaf was). The hidden copy then made the
+openlibm fma hidden as well, so libc.so did not export fma and programs
+that call it failed to link. The new test calls fma and fmaf through
+pointers and checks that fma rounds once (redox-rpi #1395).
+---
+ stripcore.sh            |  2 +-
+ tests/Makefile.tests.mk |  1 +
+ tests/math_fma.c        | 32 ++++++++++++++++++++++++++++++++
+ 3 files changed, 34 insertions(+), 1 deletion(-)
+ create mode 100644 tests/math_fma.c
+
+diff --git a/stripcore.sh b/stripcore.sh
+index e711ea64..4269101a 100755
+--- a/stripcore.sh
++++ b/stripcore.sh
+@@ -12,6 +12,6 @@ if [ -z "$target" ]; then
+ fi
+ 
+ for sym in cbrtf ceilf copysignf fabsf fdimf floorf fmaf fmaxf fminf fmodf rintf roundf sqrtf truncf \
+-            cbrt ceil copysign fabs fdim floor fmax fmin fmod rint round sqrt trunc; do \
++            cbrt ceil copysign fabs fdim floor fma fmax fmin fmod rint round sqrt trunc; do \
+     "$OBJCOPY" --globalize-symbol=$sym --strip-symbol=$sym "$target"; \
+ done
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 2e54e70e..daef9841 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -238,6 +238,7 @@ VARIED_NAMES=\
+ 	limits \
+ 	limits_cpp \
+ 	locale/setlocale-env \
++	math_fma \
+ 	poll/poll \
+ 	pthread/timedwait \
+ 	pty/forkpty \
+diff --git a/tests/math_fma.c b/tests/math_fma.c
+new file mode 100644
+index 00000000..539f20c4
+--- /dev/null
++++ b/tests/math_fma.c
+@@ -0,0 +1,32 @@
++// fma and fmaf must be exported from libc.so. On aarch64 the Rust
++// compiler_builtins crate brought a hidden weak fma that hid openlibm fma
++// in libc.so, so programs that call fma through libc failed to link
++// (redox-rpi #1395).
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++// Through a pointer, so the compiler cannot use the fmadd instruction
++// in place of the libc call.
++static double (*volatile fma_ptr)(double, double, double) = fma;
++static float (*volatile fmaf_ptr)(float, float, float) = fmaf;
++
++int main(void) {
++    int bad = 0;
++
++    double r = fma_ptr(2.0, 3.0, 4.0);
++    printf("fma(2, 3, 4) = %g %s\n", r, r == 10.0 ? "ok" : "FAIL");
++    bad |= r != 10.0;
++
++    // (1 + 2^-52) * (1 - 2^-52) - 1 is -2^-104 only with one rounding.
++    double e = 0x1p-52;
++    r = fma_ptr(1.0 + e, 1.0 - e, -1.0);
++    printf("fma single rounding = %a %s\n", r, r == -0x1p-104 ? "ok" : "FAIL");
++    bad |= r != -0x1p-104;
++
++    float f = fmaf_ptr(2.0f, 3.0f, 4.0f);
++    printf("fmaf(2, 3, 4) = %g %s\n", (double)f, f == 10.0f ? "ok" : "FAIL");
++    bad |= f != 10.0f;
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+
