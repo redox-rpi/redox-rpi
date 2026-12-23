@@ -4,3 +4,4 @@
 [packages]
 prboom = "source"
 freedoom = "source"
+freepats = "source"

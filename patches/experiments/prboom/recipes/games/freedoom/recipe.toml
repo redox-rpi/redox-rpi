@@ -32,7 +32,10 @@ done
 
 [package]
 description = "Freedoom Phase 1 and 2: free game data for PrBoom, with launcher entries"
+# freepats: the MIDI instruments with /etc/timidity/freepats.cfg, where
+# SDL_mixer looks; without them PrBoom plays no music.
 dependencies = [
     "ion",
     "prboom",
+    "freepats",
 ]
