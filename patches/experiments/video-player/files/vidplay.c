@@ -865,14 +865,40 @@ static void win_resized(int w, int h)
 	want_redraw = 1;
 }
 
+static int screen_w, screen_h;
+
 /* Whether the desktop runs: Orbital answers for its screen's size. */
 static int desktop_runs(void)
 {
 	int fd = open("/scheme/orbital/99.0", O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return 0;
+	char path[256];
+	ssize_t n = redox_fpath(fd, path, sizeof(path) - 1);
+	if (n > 0) {
+		/* [orbital:]99.0/width/height/scale */
+		path[n] = 0;
+		char *slash = strchr(path, '/');
+		if (!slash || sscanf(slash, "/%d/%d", &screen_w, &screen_h) != 2)
+			screen_w = screen_h = 0;
+	}
 	close(fd);
 	return 1;
+}
+
+/* The window's size as Orbital made it, which may be smaller than asked
+ * for (orbclient's sync_path). */
+static int win_size_now(void)
+{
+	char path[512];
+	ssize_t n = redox_fpath(win_fd, path, sizeof(path) - 1);
+	if (n <= 0)
+		return -1;
+	path[n] = 0;
+	/* [orbital:]flags/x/y/w/h/title */
+	char *slash = strchr(path, '/');
+	int x, y;
+	return slash && sscanf(slash, "/%d/%d/%d/%d", &x, &y, &win_w, &win_h) == 4 ? 0 : -1;
 }
 
 /* Opens the window, or takes over the one the player had before it chose
@@ -883,28 +909,26 @@ static int win_open(const char *title)
 	if (env) {
 		win_fd = atoi(env);
 		unsetenv("VIDPLAY_WINDOW_FD");
-		char path[512];
-		ssize_t n = redox_fpath(win_fd, path, sizeof(path) - 1);
-		if (n > 0) {
-			path[n] = 0;
-			/* [orbital:]flags/x/y/w/h/title */
-			char *slash = strchr(path, '/');
-			int x, y;
-			if (slash && sscanf(slash, "/%d/%d/%d/%d", &x, &y, &win_w, &win_h) == 4) {
-				win_title(title);
-				want_redraw = 1;
-				return win_map();
-			}
+		if (win_size_now() == 0) {
+			win_title(title);
+			want_redraw = 1;
+			return win_map();
 		}
 		close(win_fd);
 	}
 	char path[512];
+	/* 960x540 for the picture, or three quarters of a smaller screen. */
 	win_w = 960;
-	win_h = 540 + BAR;
+	if (screen_w > 0 && win_w > screen_w * 3 / 4)
+		win_w = screen_w * 3 / 4;
+	win_h = win_w * 9 / 16 + BAR;
+	if (screen_h > 0 && win_h > screen_h * 3 / 4)
+		win_h = screen_h * 3 / 4;
 	snprintf(path, sizeof(path), "/scheme/orbital/ar/-1/-1/%d/%d/%s", win_w, win_h, title);
 	win_fd = open(path, O_RDWR);
 	if (win_fd < 0)
 		return fail("open a window on the desktop");
+	win_size_now();
 	want_redraw = 1;
 	return win_map();
 }
