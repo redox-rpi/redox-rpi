@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:52:58 +0000
+Subject: [PATCH] dwc2d: a root port unplug is a removal, not a stuck
+ controller (redox-rpi #798)
+
+---
+ drivers/usb/dwc2d/src/dwc2.rs   | 68 ++++++++++++++++++++++++++++++---
+ drivers/usb/dwc2d/src/health.rs | 11 ++++++
+ drivers/usb/dwc2d/src/main.rs   | 13 +++++++
+ drivers/usb/dwc2d/src/regs.rs   |  4 ++
+ 4 files changed, 91 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 6919922c..b441f15f 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -209,10 +209,68 @@ impl Dwc2 {
+     pub fn enable_rx_interrupt(&self, ch: usize) {
+         self.write(hcintmsk(ch), HCINT_CH_HLTD);
+         self.write(HAINTMSK, 1 << ch);
+-        self.write(GINTMSK, GINTSTS_HCHINT);
++        self.write(GINTMSK, self.read(GINTMSK) | GINTSTS_HCHINT);
+         self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
+     }
+ 
++    /// Raise the controller's interrupt when the root port changes or its
++    /// device goes away, so the rescan runs at once instead of with the
++    /// next second (#798).
++    pub fn enable_port_interrupt(&self) {
++        self.write(GINTSTS, GINTSTS_DISCONNINT);
++        self.write(GINTMSK, self.read(GINTMSK) | GINTSTS_PRTINT | GINTSTS_DISCONNINT);
++        self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
++    }
++
++    /// After an interrupt: whether it was the root port. The port
++    /// interrupt stays raised until the rescan clears HPRT0's change bits,
++    /// so it is masked until [`Dwc2::rearm_port_interrupt`].
++    pub fn port_interrupt(&self) -> bool {
++        let status = self.read(GINTSTS) & self.read(GINTMSK);
++        if status & GINTSTS_DISCONNINT != 0 {
++            self.write(GINTSTS, GINTSTS_DISCONNINT);
++        }
++        if status & GINTSTS_PRTINT != 0 {
++            self.write(GINTMSK, self.read(GINTMSK) & !GINTSTS_PRTINT);
++        }
++        status & (GINTSTS_PRTINT | GINTSTS_DISCONNINT) != 0
++    }
++
++    /// Unmask the port interrupt again after a rescan, if it is in use.
++    pub fn rearm_port_interrupt(&self) {
++        let mask = self.read(GINTMSK);
++        if mask & GINTSTS_DISCONNINT != 0 && mask & GINTSTS_PRTINT == 0 {
++            self.write(GINTMSK, mask | GINTSTS_PRTINT);
++        }
++    }
++
++    /// Whether the root port reported a change the rescan has not taken
++    /// yet.
++    pub fn root_port_changed(&self) -> bool {
++        self.read(HPRT0) & (HPRT0_CONN_DET | HPRT0_ENA_CHG) != 0
++    }
++
++    /// Whether the root port lost its device, was disabled or changed:
++    /// a transfer that ends without an answer then is a device going
++    /// away, no sign of a stuck controller (#798).
++    fn root_gone(&self) -> bool {
++        let port = self.read(HPRT0);
++        port & (HPRT0_CONN_STS | HPRT0_ENA) != HPRT0_CONN_STS | HPRT0_ENA
++            || port & (HPRT0_CONN_DET | HPRT0_ENA_CHG) != 0
++    }
++
++    fn count_timeout(&self, address: u8) {
++        if !self.root_gone() {
++            health::timeout(address);
++        }
++    }
++
++    fn count_halt_failure(&self) {
++        if !self.root_gone() {
++            health::halt_failed();
++        }
++    }
++
+     /// Stop every channel, and whether all of them halted. If not, the core
+     /// is stuck and only its reset helps (#1300).
+     pub fn stop_channels(&self) -> bool {
+@@ -333,7 +391,7 @@ impl Dwc2 {
+                 .wait("channel halt", Duration::from_millis(10), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
+                 .is_err()
+             {
+-                health::halt_failed();
++                self.count_halt_failure();
+                 halted = false;
+             }
+         }
+@@ -351,7 +409,7 @@ impl Dwc2 {
+                 .wait("channel halt", Duration::from_millis(100), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
+                 .is_err()
+             {
+-                health::halt_failed();
++                self.count_halt_failure();
+             }
+         }
+         self.write(hcint(ch), u32::MAX);
+@@ -528,7 +586,7 @@ impl Dwc2 {
+                 return Ok(status);
+             }
+             if start.elapsed() > timeout {
+-                health::timeout(phase.dev_addr);
++                self.count_timeout(phase.dev_addr);
+                 self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+@@ -755,7 +813,7 @@ impl Dwc2 {
+             }
+             if start.elapsed() > timeout {
+                 // Halt the channel so it can be reused.
+-                health::timeout(phase.dev_addr);
++                self.count_timeout(phase.dev_addr);
+                 self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+index 39299926..4e8ba7c7 100644
+--- a/drivers/usb/dwc2d/src/health.rs
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -105,6 +105,17 @@ pub fn halt_failed() {
+     HALT_FAILED.store(true, Relaxed);
+ }
+ 
++/// The root port lost its device or changed (#798): the timeouts of the
++/// current row went to devices that left, not to a stuck controller.
++pub fn forget_row() {
++    IN_ROW.store(0, Relaxed);
++    let mut state = STATE.lock().unwrap();
++    state.row_devices = 0;
++    state.row_start = None;
++    state.device = [0; 128];
++    DEVICE_TIMEOUTS.store(false, Relaxed);
++}
++
+ /// Whether the latest timeout is the first one of its row.
+ pub fn first_in_row() -> bool {
+     IN_ROW.load(Relaxed) == 1
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 2e367a31..e99ebea2 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -813,6 +813,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 .subscribe(file.as_raw_fd() as usize, Source::Irq, event::EventFlags::READ)
+                 .expect("dwc2d: failed to subscribe to the IRQ");
+             hc.enable_rx_interrupt(RX_CHANNEL);
++            hc.enable_port_interrupt();
+             println!("dwc2d: interrupt {path}");
+         }
+         _ => eprintln!("dwc2d: no interrupt, polling every {POLL_FALLBACK:?}"),
+@@ -870,6 +871,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 let read = file.read(&mut irq).or_else(|_| file.read(&mut irq));
+                 match read {
+                     Ok(n) if n == irq.len() => {
++                        // A root port change: rescan now (#798).
++                        if hc.port_interrupt() {
++                            hotplug.arm(Duration::ZERO);
++                        }
+                         // tick() takes the received frame and clears the
+                         // channel's interrupt; only then unmask the line.
+                         scheme.tick().expect("dwc2d: network scheme failed");
+@@ -957,6 +962,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 wake.part(0, t.elapsed());
+                 let t = Instant::now();
+                 health::stall_over();
++                // A root port change: what timed out went to devices that
++                // left, so the rescan takes the change instead of a
++                // restart (#798).
++                if hc.root_port_changed() || (!hc.root_connected() && !bus.devices.is_empty()) {
++                    health::forget_row();
++                }
+                 // A stuck controller is not asked for ports until its restart.
+                 let stuck_before = matches!(health::verdict(), health::Verdict::Stuck(_));
+                 let mut changes = if stuck_before || restart_request || pending_restart {
+@@ -964,6 +975,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 } else {
+                     bus.scan()
+                 };
++                hc.rearm_port_interrupt();
+                 wake.part(1, t.elapsed());
+                 changes.removed.extend(cycled);
+ 
+@@ -1014,6 +1026,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         Ok(()) => {
+                             if irq_file.is_some() {
+                                 hc.enable_rx_interrupt(RX_CHANNEL);
++                                hc.enable_port_interrupt();
+                             }
+                         }
+                         Err(err) => println!("dwc2d: controller restart failed: {err:?}"),
+diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
+index 3ab35e18..3aabf5ff 100644
+--- a/drivers/usb/dwc2d/src/regs.rs
++++ b/drivers/usb/dwc2d/src/regs.rs
+@@ -32,6 +32,10 @@ pub const GRSTCTL_AHB_IDLE: u32 = 1 << 31;
+ pub const GINTSTS_CUR_MODE_HOST: u32 = 1 << 0;
+ /// GINTSTS/GINTMSK: a host channel has an interrupt (see HAINT).
+ pub const GINTSTS_HCHINT: u32 = 1 << 25;
++/// GINTSTS/GINTMSK: the root port changed (see HPRT0's change bits).
++pub const GINTSTS_PRTINT: u32 = 1 << 24;
++/// GINTSTS/GINTMSK: the device on the root port went away (write 1 to clear).
++pub const GINTSTS_DISCONNINT: u32 = 1 << 29;
+ 
+ /// GHWCFG2 bits 14..=17: number of host channels minus one.
+ pub const GHWCFG2_NUM_HOST_CHAN_SHIFT: u32 = 14;
+-- 
+2.53.0
+
