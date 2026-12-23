@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 19:40:00 +0000
+Subject: [PATCH] scanf: take a sign on numbers (redox-rpi #1399)
+
+The numeric conversions took only digits, so sscanf("-9000", "%d")
+matched nothing; "+5" failed the same way. C requires d, i, o, u, x, X,
+a, e, f and g to take an optional sign, as strtol() and strtod() do.
+An optional - or + is now read before the digits; the field width
+counts it. Integers are parsed as a magnitude and negated as strtoul()
+does: unsigned conversions wrap, and the most negative signed value
+(INT_MIN) fits.
+
+Seen in Sopwith: a high score line such as "AAA -9000 0 0" was skipped
+when the table was loaded. New test stdio/scanf_sign.
+---
+--- a/src/header/stdio/scanf.rs
++++ b/src/header/stdio/scanf.rs
+@@ -202,6 +202,17 @@
+                     let mut prefixed = false;
+                     let mut dot = false;
+ 
++                    // An optional sign, as strtol() and strtod() take it
++                    // (redox-rpi #1399); the field width counts it.
++                    let mut negative = false;
++                    if (character == - || character == +) && width.map(|w| w > 0).unwrap_or(true) {
++                        negative = character == -;
++                        width = width.map(|w| w - 1);
++                        if !read!() {
++                            return Ok(matched);
++                        }
++                    }
++
+                     while width.map(|w| w > 0).unwrap_or(true)
+                         && (('0'..='7').contains(&character)
+                             || (radix >= 10 && ('8'..='9').contains(&character))
+@@ -257,6 +268,7 @@
+                             } else {
+                                 n.parse::<$type>().map_err(|_| 0)?
+                             };
++                            let n = if negative { -n } else { n };
+                             if !ignore {
+                                 unsafe { *ap.next_arg::<*mut $type>() = n };
+                                 matched += 1;
+@@ -276,7 +288,11 @@
+                                 if prefixed { 0 as $type }
+                                 else { return Ok(matched); }
+                             } else {
+-                                $type::from_str_radix(&n, radix).map_err(|_| 0)?
++                                // The magnitude, negated as strtoul() does: an
++                                // unsigned conversion wraps, and the most
++                                // negative signed value fits.
++                                let m = u128::from_str_radix(&n, radix).map_err(|_| 0)?;
++                                (if negative { m.wrapping_neg() } else { m }) as $type
+                             };
+                             if !ignore {
+                                 unsafe { *ap.next_arg::<*mut $final>() = n as $final };
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -304,6 +304,7 @@
+ 	stdio/tmpnam \
+ 	stdlib/bsearch \
+ 	stdlib/mktemp \
++	stdio/scanf_sign \
+ 	stdlib/realpath \
+ 	sys_epoll/epoll \
+ 	sys_epoll/epoll_del \
+--- /dev/null
++++ b/tests/stdio/scanf_sign.c
+@@ -0,0 +1,44 @@
++/*
++ * scanf() takes a sign on numbers (redox-rpi #1399).
++ */
++#include <limits.h>
++#include <stdio.h>
++#include <string.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++int main(void)
++{
++    int i = 0, j = 0, k = 0;
++    long l = 0;
++    long long ll = 0;
++    unsigned u = 0;
++    float f = 0;
++    double d = 0;
++    char name[4] = "";
++
++    CHECK(sscanf("-9000", "%d", &i) == 1 && i == -9000, "got %d", i);
++    CHECK(sscanf("+42", "%d", &i) == 1 && i == 42, "got %d", i);
++    CHECK(sscanf("AAA -9000 0 1", "%3s %d %d %d", name, &i, &j, &k) == 4
++          && strcmp(name, "AAA") == 0 && i == -9000 && j == 0 && k == 1,
++          "got %s %d %d %d", name, i, j, k);
++    CHECK(sscanf("-2147483648", "%d", &i) == 1 && i == INT_MIN, "got %d", i);
++    CHECK(sscanf("-123456789012", "%ld", &l) == 1 && l == -123456789012L, "got %ld", l);
++    CHECK(sscanf("-9", "%lld", &ll) == 1 && ll == -9, "got %lld", ll);
++    CHECK(sscanf("-1", "%u", &u) == 1 && u == UINT_MAX, "got %u", u);
++    CHECK(sscanf("-0x10", "%i", &i) == 1 && i == -16, "got %d", i);
++    CHECK(sscanf("-ff", "%x", &u) == 1 && u == (unsigned)-0xff, "got %x", u);
++    CHECK(sscanf("-1.5", "%f", &f) == 1 && f == -1.5f, "got %f", f);
++    CHECK(sscanf("+2.25", "%lf", &d) == 1 && d == 2.25, "got %f", d);
++    /* The width counts the sign: "-12" in 2 chars is -1. */
++    CHECK(sscanf("-12", "%2d%d", &i, &j) == 2 && i == -1 && j == 2, "got %d %d", i, j);
++    /* A sign alone is no number. */
++    i = 7;
++    CHECK(sscanf("- 5", "%d", &i) == 0 && i == 7, "got %d", i);
++    return failed;
++}
