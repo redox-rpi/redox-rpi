@@ -128,6 +128,9 @@ Both halves share the chip and WL_ON:
   (pinned commit, checked by SHA-256) and never kept in this repository
   (Cypress licence).
 
+- **Tool `legotrain`** (`tools/bt/src/bin/legotrain.rs`): drives a LEGO
+  train through `btd` ([below](#lego-train)).
+
 `bt scan` and `bt info` print names and addresses of real devices. Keep
 them out of reports; `bt scan 10 | grep ^scan:` prints only the count.
 
@@ -247,6 +250,40 @@ programs work as with a USB keyboard.
   moment.
 - Nothing that is typed gets into the log.
 
+## LEGO train
+
+`legotrain` drives a LEGO Powered Up train (#1331): the train hub 88009 with a
+train motor, or a Duplo train. It talks LEGO's published
+[LEGO Wireless Protocol 3.0](https://lego.github.io/lego-ble-wireless-protocol-docs/)
+over GATT (`tools/bt/src/lego.rs`, `train.rs`). The hub needs no pairing.
+
+```
+legotrain scan [seconds]          the train hubs nearby, by kind and signal
+legotrain                         connect, then type a speed (-100 to 100),
+                                  s (stop), b (battery) or q (quit)
+legotrain run <speed> <seconds>   drive this long, then brake
+legotrain battery                 the hub's battery in per cent
+```
+
+- **Finding the hub:** press its button so that its light flashes. `btd`
+  takes the strongest hub that advertises with LEGO's company identifier and
+  the system type of a train hub (0x41) or a Duplo train (0x20).
+- **Motors:** the hub says what is plugged in. Every port with a train
+  motor, a simple motor or the Duplo train's motor gets the speed. If the hub
+  says nothing, port A does.
+- **Stop:** `s`, `0` and `stop` brake. When `legotrain` ends, also with
+  Ctrl-C, `btd` brakes the motors and lets go of the hub: the program's
+  `control` is closed.
+- **Lost connection:** `legotrain` says so and ends. What the motor does then
+  is up to the hub.
+- **btd:** requests `hubs <seconds>` and `train`, then `speed <n>`, `stop` and
+  `battery` while the train is driven. Paired keyboards stay connected
+  meanwhile. Names and addresses are never shown, only the kind of hub.
+
+`train-check.sh` drives a hub that `partner.py` plays (kind `legohub`) through
+the same code that `btd` runs: scan, speed, battery, stop, the brake at the
+end, and a hub that goes away.
+
 ## Pairing checks
 
 They need the source of [Bumble](https://github.com/google/bumble)
@@ -257,6 +294,7 @@ devices with it.
 ```bash
 export BUMBLE=<folder>
 patches/experiments/bluetooth/pair-check.sh               # build host, 6 min
+patches/experiments/bluetooth/train-check.sh              # LEGO train, build host, 1 min
 patches/experiments/bluetooth/pair-qemu-check.sh [image]  # btd and bt in QEMU
 patches/experiments/bluetooth/keyboard-qemu-check.sh [image]  # typing in QEMU
 ```

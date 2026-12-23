@@ -21,6 +21,7 @@ use trouble_host::prelude::*;
 use crate::hci::{self, printable};
 use crate::host::{Chip, Pool};
 use crate::keys::KeyMap;
+use crate::lego;
 use crate::rules;
 use crate::scan::Found;
 use crate::session::Owner;
@@ -60,6 +61,8 @@ pub struct Candidate {
     services: Vec<u16>,
     name: String,
     rssi: i8,
+    /// The kind of LEGO hub it is, from its manufacturer data.
+    lego: Option<&'static str>,
 }
 
 impl Candidate {
@@ -146,6 +149,13 @@ impl Seen {
         self.found.borrow().iter().map(|candidate| candidate.address).find(wanted)
     }
 
+    /// The LEGO train hubs: address, kind, signal strength; strongest first.
+    pub fn hubs(&self) -> Vec<(Address, &'static str, i8)> {
+        let mut hubs: Vec<_> = self.found.borrow().iter().filter_map(|c| Some((c.address, c.lego?, c.rssi))).collect();
+        hubs.sort_by_key(|(_, _, rssi)| std::cmp::Reverse(*rssi));
+        hubs
+    }
+
     /// As `bt scan` prints it.
     pub fn lines(&self) -> Vec<String> {
         let found = self.found.borrow();
@@ -217,7 +227,7 @@ impl EventHandler for Seen {
             let index = match seen.iter().position(|candidate| candidate.address == address) {
                 Some(index) => index,
                 None if seen.len() < MAX_SEEN => {
-                    seen.push(Candidate { address, hid: false, appearance: 0, services: Vec::new(), name: String::new(), rssi: 0 });
+                    seen.push(Candidate { address, hid: false, appearance: 0, services: Vec::new(), name: String::new(), rssi: 0, lego: None });
                     seen.len() - 1
                 }
                 None => continue,
@@ -239,6 +249,11 @@ impl EventHandler for Seen {
                     }
                     (0x19, [low, high]) => candidate.appearance = u16::from_le_bytes([*low, *high]),
                     (0x08 | 0x09, name) => candidate.name = printable(name),
+                    (0xff, data) => {
+                        if let Some(kind) = lego::system_type(data).and_then(lego::hub_kind) {
+                            candidate.lego = Some(kind);
+                        }
+                    }
                     _ => {}
                 }
             }
