@@ -1220,6 +1220,15 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
+# binary is built by the cook below (make fstools), not before the restore,
+# so on a fresh clone it does not exist yet and the first build fails in
+# pkg-store.py before anything is cooked (#1385). Build it first when missing;
+# a warm clone already has it, so the guard skips it.
+if [ -n "$pkg_store" ] && [ "${1:-all}" = all ] && [ ! -x target/release/repo ]; then
+    echo "building the cookbook tools before the package-store restore (fresh clone)" >&2
+    make fstools "${make_vars[@]}"
+fi
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
     python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
         "${store_skip[@]}"
