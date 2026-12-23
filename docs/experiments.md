@@ -61,6 +61,8 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`orbital`](../patches/experiments/orbital/) | P | – (a display: `rpi-fb` or `vc4d`) | Orbital, orbterm, launcher |
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
+| [`ltris`](../patches/experiments/ltris/) | P | `desktop` | the game LTris from LGames (SDL 1.2), with its launcher entry (#1265) |
+| [`prboom`](../patches/experiments/prboom/) | P | `desktop` | PrBoom with the free game data Freedoom Phase 1 and 2, launcher entries (#1265) |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
