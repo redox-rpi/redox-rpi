@@ -32,6 +32,10 @@
 #             --out (scripts/console-image.sh --test); implies --qemu
 #   --card-root  root filesystem on the card instead of in the initramfs;
 #             with --qemu the image's RedoxFS partition is the SD card
+#   --board pi4  boot in QEMU raspi4b (BCM2711, the Pi 400's SoC) with the
+#             Pi 4 devicetree instead of raspi3b; the image must be built
+#             with --experiment pi400 (#1372). Its root stays in the
+#             initramfs: QEMU's raspi4b card is not the one the image drives
 
 set -euo pipefail
 
@@ -43,6 +47,7 @@ test=no
 append=""
 boot_only=no
 card_root=no
+board=pi3
 while [ $# -gt 0 ]; do
     case "$1" in
         --image) image="$2"; shift 2 ;;
@@ -52,9 +57,12 @@ while [ $# -gt 0 ]; do
         --append) append="$2"; shift 2 ;;
         --boot-only) boot_only=yes; qemu=yes; shift ;;
         --card-root) card_root=yes; shift ;;
+        --board) board="$2"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
+case "$board" in pi3|pi4) ;; *) echo "--board: pi3 or pi4" >&2; exit 1 ;; esac
+[ "$board" = pi3 ] || [ "$card_root" = no ] || { echo "--board pi4 does not go with --card-root" >&2; exit 1; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 if [ "$boot_only" = no ]; then
@@ -114,17 +122,30 @@ fi
 
 # The mainline devicetree with what config.txt does on a real Pi, as in
 # scripts/qemu-raspi3b.sh: console on the PL011, SD card on Arasan.
-dtb="$ROOT/build/u-boot/dtb/bcm2837-rpi-3-b-plus.dtb"
+if [ "$board" = pi4 ]; then
+    # As scripts/qemu-raspi4b.sh: the Pi 4 devicetree, console on the PL011.
+    # The peripherals are at 0xFE000000 there; the stub reads that from /soc.
+    dtb="$ROOT/build/u-boot/dtb/bcm2711-rpi-4-b.dtb"
+else
+    dtb="$ROOT/build/u-boot/dtb/bcm2837-rpi-3-b-plus.dtb"
+fi
 [ -f "$dtb" ] || { echo "$dtb missing, run scripts/build-uboot.sh" >&2; exit 1; }
 cp "$dtb" "$out/qemu.dtb"
 fdtput -t s "$out/qemu.dtb" /chosen stdout-path "serial0:115200n8"
 # With the root on the card, sdhost stays: the initfs starts bcm2835-sdhostd,
 # and QEMU moves the card to sdhost when the driver sets GPIO 48-53 to ALT0.
-[ -f "$out/cmdline.txt" ] || fdtput -t s "$out/qemu.dtb" /soc/mmc@7e202000 status disabled
+[ "$board" = pi4 ] || [ -f "$out/cmdline.txt" ] || fdtput -t s "$out/qemu.dtb" /soc/mmc@7e202000 status disabled
 
-qemu=(qemu-system-aarch64 -M raspi3b -smp 4 -m 1024
-    -kernel "$out/kernel8.img" -initrd "$out/initramfs" -dtb "$out/qemu.dtb"
-    -display none -usb -device usb-kbd)
+if [ "$board" = pi4 ]; then
+    # raspi4b has no USB (no PCIe) and wants 1 or 2 GB.
+    qemu=(qemu-system-aarch64 -M raspi4b -smp 4 -m 2G
+        -kernel "$out/kernel8.img" -initrd "$out/initramfs" -dtb "$out/qemu.dtb"
+        -display none)
+else
+    qemu=(qemu-system-aarch64 -M raspi3b -smp 4 -m 1024
+        -kernel "$out/kernel8.img" -initrd "$out/initramfs" -dtb "$out/qemu.dtb"
+        -display none -usb -device usb-kbd)
+fi
 if [ -f "$out/cmdline.txt" ]; then
     # The card: the image's RedoxFS partition alone is enough, redoxfs finds
     # it by its UUID. QEMU wants a power-of-two size for an SD card.
