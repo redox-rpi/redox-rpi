@@ -42,6 +42,7 @@ net-setup off eth1
 net-setup wifi                     # network from the scan list or typed, passphrase (not shown); Wi-Fi on
 net-setup wifi off
 net-setup wifi scan                # the networks the Wi-Fi driver sees
+net-setup wifi from wifi.txt       # network and passphrase from a file (below)
 net-setup apply                    # apply the file after an edit by hand
 ```
 
@@ -57,6 +58,49 @@ or joined and the link).
 name question keeps the current one. For that same network, Enter at the
 passphrase question keeps the passphrase too (Test 915). The passphrase
 is never shown.
+
+## Wi-Fi from a file
+
+For a Pi without a keyboard (#1337): put a plain text file `wifi.txt` on
+the card's boot partition (`REDOXBOOT` on a computer) before the boot:
+
+```
+# Lines with # are ignored
+ssid=Example network
+psk=example passphrase
+```
+
+At boot, `49_wifi-file.service` (package `wifi`) runs
+`net-setup wifi from-card` before the Wi-Fi driver starts: it takes the
+settings into this file, switches Wi-Fi on, then overwrites `wifi.txt`
+with zeros and deletes it. The console and the log get one line with the
+length of name and passphrase, never the text.
+
+- No `psk` line, or an empty one: an open network. The lengths are those
+  of `net-setup wifi`: name 1 to 32 bytes, passphrase 8 to 63 characters.
+- One pair of `"` around a value goes, so a value can start or end with a
+  space. Key names in any case; `wifi.txt.txt` is taken too (Windows
+  hides the ending).
+- Windows line ends, a UTF-8 BOM and UTF-16 (Notepad's "Unicode") work. A
+  file saved as RTF (TextEdit's default on a Mac) is refused with a line
+  that says so; use Format → Make Plain Text.
+- A file with an error stays, and so do the old settings; the line names
+  the line number and the problem, nothing from the file. The boot goes
+  on.
+- macOS's `._wifi.txt` next to it is deleted too, never read.
+- After a network boot the root is in RAM and would forget the settings,
+  so the file stays on the card.
+- A power cut while the file is erased leaves either the file or its
+  zeros; the next boot finishes the job. Overwriting is no strong
+  protection on an SD card, which may keep the old block elsewhere.
+- If the boot partition is open for writing elsewhere (`fatfsd` started
+  by hand), the settings are taken and the file stays, with a line.
+
+`net-setup wifi from <file>` does the same with any file, for example on a
+USB stick (`net-setup wifi from /scheme/usb0/wifi.txt`), applies it at once
+like `net-setup wifi`, and leaves the file where it is.
+
+## Scripts
 
 `net-setup wifi hidden` is for scripts over the serial console, which is
 often logged (#1311): no list of networks, both questions without echo,

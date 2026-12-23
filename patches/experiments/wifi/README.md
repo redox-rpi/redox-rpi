@@ -21,7 +21,9 @@ without Wi-Fi has only the source of `bcm2835-sdiod`, plus the dhcpd
 changes (`0198`, `0202`, `0204`) and `wifi_power` (`0187`). The driver,
 its init service and the dependencies come in the package `wifi`
 (`recipes/other/wifi/`, built from base's source with `same_as`):
-`pkg install wifi` pulls in `wifi-firmware` and `net-setup`. This
+`pkg install wifi` pulls in `wifi-firmware` and `net-setup`. The package
+also has `49_wifi-file.service`, which takes `wifi.txt` from the boot
+partition (#1337, [network-config.md](../../../docs/network-config.md#wi-fi-from-a-file)). This
 experiment adds that package and the `wlan0` section of
 `/etc/net/config.toml` to the image.
 

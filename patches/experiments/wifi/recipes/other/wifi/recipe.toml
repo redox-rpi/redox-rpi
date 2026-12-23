@@ -1,5 +1,6 @@
 # Wi-Fi for the Pi 3B+ and the Pi Zero 2 W as a package (#915): the driver
-# bcm2835-sdiod and its init service. The driver source is in base (patches
+# bcm2835-sdiod and its init service, and the service that takes wifi.txt
+# from the boot partition before it (#1337). The driver source is in base (patches
 # 0188-0203), but base neither builds nor starts it; this recipe builds that
 # one crate from base's source. `pkg install wifi` also pulls in the
 # firmware (wifi-firmware) and net-setup.
@@ -25,6 +26,20 @@ condition_board = ["raspi3bp"]
 [service]
 cmd = "/usr/lib/drivers/bcm2835-sdiod"
 type = "oneshot_async"
+SERVICE
+# Before the driver, which then reads the new settings. A oneshot: the
+# driver waits for it. Without the file it only reads the partition's
+# start and root directory.
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/49_wifi-file.service" << SERVICE
+[unit]
+description = "Wi-Fi settings from wifi.txt on the boot partition"
+condition_architecture = ["aarch64"]
+condition_board = ["raspi3bp"]
+
+[service]
+cmd = "/usr/bin/net-setup"
+args = ["wifi", "from-card"]
+type = "oneshot"
 SERVICE
 """
 

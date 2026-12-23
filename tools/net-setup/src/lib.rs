@@ -9,6 +9,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
+pub mod wifi_file;
+
 pub const CONFIG: &str = "/etc/net/config.toml";
 
 /// The text of the setup file; empty when there is none.
@@ -154,7 +156,13 @@ pub fn write_config(text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&new, CONFIG)
+    fs::rename(&new, CONFIG)?;
+    // The rename too, before anything relies on it (a boot service deletes
+    // its source after this, #1337). Not every scheme syncs a directory.
+    if let Ok(dir) = fs::File::open("/etc/net") {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Checks the lengths the Wi-Fi driver accepts.
