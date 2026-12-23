@@ -1,0 +1,4 @@
+name=Restart
+binary=/usr/bin/desktop-restart
+icon=/usr/share/desktop-autostart/restart.svg
+description=Restart the computer
