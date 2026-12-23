@@ -108,7 +108,7 @@ index b441f15f..ff907e38 100644
                  return Err(Error::Timeout("channel halt"));
              }
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index a85fab5b..695adf1f 100644
+index e8c42278..117346bc 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -8,6 +8,8 @@ use common::dma::Dma;
@@ -228,7 +228,7 @@ index a85fab5b..695adf1f 100644
              for address in before.iter().copied() {
                  changes.removed.push(address);
              }
-@@ -603,29 +647,65 @@ impl Bus {
+@@ -609,29 +653,65 @@ impl Bus {
      }
  
      fn scan_port(&mut self, hub: Hub, port: u16, removed: &mut Vec<u8>) -> Result<(), Error> {

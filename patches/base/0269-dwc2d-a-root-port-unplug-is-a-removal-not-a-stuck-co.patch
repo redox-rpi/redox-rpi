@@ -5,11 +5,12 @@ Subject: [PATCH] dwc2d: a root port unplug is a removal, not a stuck
  controller (redox-rpi #798)
 
 ---
- drivers/usb/dwc2d/src/dwc2.rs   | 68 ++++++++++++++++++++++++++++++---
- drivers/usb/dwc2d/src/health.rs | 11 ++++++
- drivers/usb/dwc2d/src/main.rs   | 13 +++++++
- drivers/usb/dwc2d/src/regs.rs   |  4 ++
- 4 files changed, 91 insertions(+), 5 deletions(-)
+ drivers/usb/dwc2d/src/dwc2.rs      | 68 +++++++++++++++++++++++++++---
+ drivers/usb/dwc2d/src/enumerate.rs |  8 +++-
+ drivers/usb/dwc2d/src/health.rs    | 11 +++++
+ drivers/usb/dwc2d/src/main.rs      | 13 ++++++
+ drivers/usb/dwc2d/src/regs.rs      |  4 ++
+ 5 files changed, 98 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
 index 6919922c..b441f15f 100644
@@ -121,6 +122,29 @@ index 6919922c..b441f15f 100644
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
+diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
+index a85fab5b..e8c42278 100644
+--- a/drivers/usb/dwc2d/src/enumerate.rs
++++ b/drivers/usb/dwc2d/src/enumerate.rs
+@@ -574,11 +574,17 @@ impl Bus {
+         // are not asked.
+         let mut hubs = self.hubs.clone();
+         hubs.sort_by_key(|h| h.depth);
+-        for hub in hubs {
++        'hubs: for hub in hubs {
+             for port in 1..=hub.ports {
+                 if !self.hubs.iter().any(|h| h.address == hub.address) {
+                     break;
+                 }
++                // The root port changed meanwhile: its hubs may be gone, and
++                // asking their ports would only wait for timeouts. The next
++                // rescan, which the port interrupt starts, takes it (#798).
++                if self.hc.root_port_changed() || !self.hc.root_connected() {
++                    break 'hubs;
++                }
+                 match self.scan_port(hub, port, &mut changes.removed) {
+                     // Timeouts piling up: the other ports would only add a
+                     // second each; the first port still tells each rescan
 diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
 index 39299926..4e8ba7c7 100644
 --- a/drivers/usb/dwc2d/src/health.rs
