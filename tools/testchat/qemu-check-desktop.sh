@@ -29,31 +29,45 @@ for _ in $(seq 50); do [ -S "$ctrl" ] && break; sleep 0.1; done
 python3 "$ROOT/scripts/testchat.py" --control "$ctrl" send "Person test: tap Ja, Nein or jetzt"
 python3 "$ROOT/scripts/testchat.py" --control "$ctrl" send "This window is the test chat"
 
-# Coordinator: once testchat has launched and Orbital has had time to draw it,
-# close a welcome window if one is up and take a screenshot.
+# Coordinator: screenshot once the testchat window is live. The daemon logs
+# "Pi says hello" the moment the window connects, which is the precise signal
+# that it is up on the desktop; then wait for the monitor socket and screendump.
 (
     for _ in $(seq 900); do
-        tr -d '\r' < "$qlog" 2>/dev/null | grep -aq '^TC-LAUNCHED' && break
+        grep -aq "Pi says hello" "$dlog" 2>/dev/null && break
         sleep 1
     done
-    sleep 25
+    sleep 8   # let Orbital draw the window and the replayed steps
+    for _ in $(seq 60); do [ -S "$mon" ] && break; sleep 1; done
     python3 - "$mon" "$shot" <<'PY'
-import socket, sys, time
-m = socket.socket(socket.AF_UNIX); m.connect(sys.argv[1]); time.sleep(0.2)
-# A welcome window may be in front; Enter closes it, then the testchat window
-# is frontmost. Harmless if there is none.
+import os, socket, sys, time
+mon, shot = sys.argv[1], sys.argv[2]
+m = socket.socket(socket.AF_UNIX)
+for _ in range(60):
+    try:
+        m.connect(mon); break
+    except OSError:
+        time.sleep(1)
+else:
+    print("coordinator: monitor socket never appeared:", mon); sys.exit(0)
+time.sleep(0.3)
+# A welcome window may be in front; Enter closes it, then testchat is frontmost.
 m.sendall(b"sendkey ret\n"); time.sleep(2)
-m.sendall(f"screendump {sys.argv[2]}\n".encode()); time.sleep(3)
+for _ in range(10):
+    m.sendall(f"screendump {shot}\n".encode()); time.sleep(3)
+    if os.path.exists(shot) and os.path.getsize(shot) > 0:
+        break
 PY
 ) &
 
 # Orbital is a system scheme, so testchat run from the serial shell opens a
-# window on the desktop. --usb-net gives the guest the host at 10.0.2.2.
+# window on the desktop. --usb-net gives the guest the host at 10.0.2.2. The
+# long final sleep keeps QEMU alive while the coordinator screenshots.
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --usb-net --timeout 1200 --monitor "$mon" \
     --run "sleep 20; desktop --yes" \
     --run "sleep 30; echo DESKTOP-UP" \
     --run "testchat 10.0.2.2 $port & echo TC-LAUNCHED" \
-    --run "sleep 40" > /dev/null 2>&1
+    --run "sleep 90" > /dev/null 2>&1
 echo "qemu status $?"
 
 [ -f "$shot" ] && command -v ffmpeg >/dev/null && ffmpeg -loglevel error -y -i "$shot" "$png" 2>/dev/null
