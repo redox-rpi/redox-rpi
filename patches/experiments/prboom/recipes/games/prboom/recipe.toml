@@ -1,9 +1,13 @@
 # Upstream's recipes/games/prboom (#1265) with the link line of our
 # sdl1-mixer, which is built with libmodplug (C++). 01_redox.patch is
-# upstream's file, not listed there either. Compare when the pin moves.
+# upstream's file, not listed there either (so not applied: PrBoom reads
+# ~/.prboom/prboom.cfg). Compare when the pin moves.
+# 02_joystick.patch (#1417): use_joystick 1 by default and the D-pad
+# (buttons 11 to 14 of SDL's Redox driver) as the stick.
 [source]
 tar = "https://downloads.sourceforge.net/project/prboom/prboom%20stable/2.5.0/prboom-2.5.0.tar.gz"
 blake3 = "24c1b9b5aa15fd73e59162055f2c6d8faa82759b76ddfca9828cd2a5c8dc6b2a"
+patches = ["02_joystick.patch"]
 script = """
 autotools_recursive_regenerate
 wget -O autotools/config.sub "https://gitlab.redox-os.org/redox-os/gnu-config/-/raw/master/config.sub?inline=false"
