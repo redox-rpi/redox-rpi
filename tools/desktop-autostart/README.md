@@ -14,6 +14,8 @@ back. Any card with `rpi-desktop` (Pi 3B+, Pi 400).
 
 - `/etc/init.d/20_orbital`: runs `desktop-boot` instead of the image's entry.
 - `/etc/init.d/30_console_switch`: empty, so the screen stays on Orbital's VT.
+- `/etc/desktop/no-welcome`: `desktop-session` of `rpi-desktop` then opens no
+  welcome window, also when the desktop is started by hand with `desktop`.
 
 The image's files are not touched. `pkg remove` deletes the two files, and
 at the next boot `init` uses the image's entries again. A package for the
