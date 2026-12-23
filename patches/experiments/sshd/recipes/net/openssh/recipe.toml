@@ -12,6 +12,8 @@ patches = [
     "0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
     "0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
     "0004-session-set-TTY-to-the-session-pty-on-Redox-1147.patch",
+    "0005-sshd-accept-a-relibc-without-setitimer-and-setgroups.patch",
+    "0006-session-no-dash-before-the-login-shell-on-Redox.patch",
 ]
 [build]
 template = "custom"

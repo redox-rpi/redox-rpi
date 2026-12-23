@@ -1,0 +1,28 @@
+session: no '-' before the login shell's name on Redox (redox-rpi#1365)
+
+ld.so of the v0.10.0 cards looks the program up by argv[0] and fails
+with "failed to locate '-ion'", so a login with a shell ended at once.
+On Redox argv[0] is now the shell's name without the '-'.
+
+--- a/session.c
++++ b/session.c
+@@ -1655,11 +1655,19 @@
+ 	if (!command) {
+ 		char argv0[256];
+ 
++#ifdef __redox__
++		/*
++		 * No '-' on Redox: ld.so of the v0.10.0 cards finds the program
++		 * by argv[0] and fails on "-ion".
++		 */
++		if (strlcpy(argv0, shell0, sizeof(argv0)) >= sizeof(argv0)) {
++#else
+ 		/* Start the shell.  Set initial character to '-'. */
+ 		argv0[0] = '-';
+ 
+ 		if (strlcpy(argv0 + 1, shell0, sizeof(argv0) - 1)
+ 		    >= sizeof(argv0) - 1) {
++#endif
+ 			errno = EINVAL;
+ 			perror(shell);
+ 			exit(1);

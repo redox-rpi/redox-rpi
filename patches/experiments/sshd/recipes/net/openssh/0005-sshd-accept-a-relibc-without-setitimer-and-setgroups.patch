@@ -1,0 +1,92 @@
+sshd: accept a relibc without setitimer and setgroups (redox-rpi#1365)
+
+relibc of the v0.10.0 cards returns ENOSYS for setitimer and setgroups.
+sshd-session then ended every connection with "login grace time
+setitimer failed", and the pre-authentication child stopped on
+setgroups. On ENOSYS the login grace time now uses alarm(), and a
+missing setgroups is accepted: Redox has no supplementary groups, so
+there is nothing to drop. With a relibc that has both calls nothing
+changes.
+
+--- a/sshd-session.c
++++ b/sshd-session.c
+@@ -1204,8 +1204,15 @@
+ 		itv.it_value.tv_sec += ujitter / 1000000;
+ 		itv.it_value.tv_usec = ujitter % 1000000; 
+ 
+-		if (setitimer(ITIMER_REAL, &itv, NULL) == -1)
++		if (setitimer(ITIMER_REAL, &itv, NULL) == -1) {
++#ifdef __redox__
++			/* relibc without setitimer (v0.10.0 cards): alarm() */
++			if (errno == ENOSYS)
++				alarm(itv.it_value.tv_sec + 1);
++			else
++#endif
+ 			fatal("login grace time setitimer failed");
++		}
+ 	}
+ 
+ 	ssh_packet_set_nonblocking(ssh);
+@@ -1239,8 +1246,14 @@
+ 	 */
+ 	timerclear(&itv.it_interval);
+ 	timerclear(&itv.it_value);
+-	if (setitimer(ITIMER_REAL, &itv, NULL) == -1)
++	if (setitimer(ITIMER_REAL, &itv, NULL) == -1) {
++#ifdef __redox__
++		if (errno == ENOSYS)
++			alarm(0);
++		else
++#endif
+ 		fatal("login grace time clear failed");
++	}
+ 	ssh_signal(SIGALRM, SIG_DFL);
+ 	authctxt->authenticated = 1;
+ 	if (startup_pipe != -1) {
+--- a/uidswap.h
++++ b/uidswap.h
+@@ -15,3 +15,13 @@
+ void	 temporarily_use_uid(struct passwd *);
+ void	 restore_uid(void);
+ void	 permanently_set_uid(struct passwd *);
++
++#ifdef __redox__
++/*
++ * Redox has no supplementary groups. A relibc without setgroups (v0.10.0
++ * cards) returns ENOSYS: there is nothing to drop or set, so go on.
++ */
++#define SETGROUPS_FAILED() (errno != ENOSYS)
++#else
++#define SETGROUPS_FAILED() 1
++#endif
+--- a/uidswap.c
++++ b/uidswap.c
+@@ -116,7 +116,7 @@
+ 		user_groups_uid = pw->pw_uid;
+ 	}
+ 	/* Set the effective uid to the given (unprivileged) uid. */
+-	if (setgroups(user_groupslen, user_groups) == -1)
++	if (setgroups(user_groupslen, user_groups) == -1 && SETGROUPS_FAILED())
+ 		fatal("setgroups: %.100s", strerror(errno));
+ #ifndef SAVED_IDS_WORK_WITH_SETEUID
+ 	/* Propagate the privileged gid to all of our gids. */
+@@ -167,7 +167,7 @@
+ 		fatal_f("setgid failed: %s", strerror(errno));
+ #endif /* SAVED_IDS_WORK_WITH_SETEUID */
+ 
+-	if (setgroups(saved_egroupslen, saved_egroups) == -1)
++	if (setgroups(saved_egroupslen, saved_egroups) == -1 && SETGROUPS_FAILED())
+ 		fatal("setgroups: %.100s", strerror(errno));
+ 	temporarily_use_uid_effective = 0;
+ }
+--- a/sshd-auth.c
++++ b/sshd-auth.c
+@@ -210,7 +210,7 @@
+ 		debug3("privsep user:group %u:%u", (u_int)privsep_pw->pw_uid,
+ 		    (u_int)privsep_pw->pw_gid);
+ 		gidset[0] = privsep_pw->pw_gid;
+-		if (setgroups(1, gidset) == -1)
++		if (setgroups(1, gidset) == -1 && SETGROUPS_FAILED())
+ 			fatal("setgroups: %.100s", strerror(errno));
+ 		permanently_set_uid(privsep_pw);
+ 	}
