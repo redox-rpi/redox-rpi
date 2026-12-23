@@ -41,8 +41,9 @@ was changed after the install ("modified locally").
   20 times; then the text console.
 - `/usr/bin/desktop-ready`: the session, the launcher itself.
 - `/usr/bin/desktop-restart`, `desktop-poweroff`: the two launcher entries.
-  They ask with the dialog `confirm` (package from redox-rpi/apps, a
-  dependency; exit 0 means yes) and, if it is missing, with `desktop-ask` in
-  a terminal window.
+  They ask with the dialog `confirm` (package from redox-rpi/apps; exit 0
+  means yes) and, if it is missing, with `desktop-ask` in a terminal window.
+  `confirm` is not a dependency, as its recipe is not in this repository:
+  `pkg install desktop-autostart confirm`.
 
 COSMIC Edit is a package of its own: `pkg install cosmic-edit`.

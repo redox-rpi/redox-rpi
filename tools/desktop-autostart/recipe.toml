@@ -10,9 +10,10 @@ chmod 755 "${COOKBOOK_STAGE}/usr/bin/"desktop-*
 
 [package]
 description = "Starts the desktop at boot without a login; launcher entries to restart and power off"
-# confirm (redox-rpi/apps): the yes/no dialog of desktop-poweroff and
-# desktop-restart (#1405).
+# Not confirm (redox-rpi/apps), the dialog of desktop-poweroff and
+# desktop-restart (#1405): the cookbook resolves a dependency by its recipe,
+# and confirm has none here. Install it next to this package; without it
+# they ask in a terminal window.
 dependencies = [
     "rpi-desktop",
-    "confirm",
 ]
