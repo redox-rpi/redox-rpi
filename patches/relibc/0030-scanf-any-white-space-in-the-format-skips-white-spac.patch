@@ -52,10 +52,10 @@ index 5d285341..ef63a720 100644
  	$(BUILD)/stdio/getline.in \
  	$(BUILD)/stdio/ungetc_ftell.c \
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 9655a160..661ebc61 100644
+index 02b321ed..98345e2d 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -105,6 +105,7 @@ EXPECT_NAMES=\
+@@ -107,6 +107,7 @@ EXPECT_NAMES=\
  	stdio/fscanf \
  	stdio/printf_neg_pad \
  	stdlib/a64l \
@@ -98,5 +98,5 @@ index 00000000..107f8f69
 +    printf("%d %d %d\n", n, a, b);
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

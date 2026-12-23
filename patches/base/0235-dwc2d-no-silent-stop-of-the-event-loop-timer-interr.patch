@@ -1,4 +1,4 @@
-From 0ab5ed4dc81bd74f0f69c057ef025141f2f5ed7e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 20:45:35 +0000
 Subject: [PATCH] dwc2d: no silent stop of the event loop (timer, interrupt)
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 40 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 5931e03e..3afb395b 100644
+index cd5c250c..6f6a45b0 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -473,15 +473,31 @@ impl Timer {
@@ -61,7 +61,7 @@ index 5931e03e..3afb395b 100644
      }
  
      /// Consume the event.
-@@ -727,12 +743,26 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -733,12 +749,26 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Irq => {
                  let file = irq_file.as_mut().unwrap();
                  let mut irq = [0; 8];
@@ -94,3 +94,6 @@ index 5931e03e..3afb395b 100644
                  }
              }
              Source::Scheme => {
+-- 
+2.53.0
+

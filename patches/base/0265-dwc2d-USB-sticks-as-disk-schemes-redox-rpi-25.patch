@@ -41,10 +41,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/usb/dwc2d/src/storage.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 786fcefe..ed3b0f29 100644
+index f7f42891..0383a349 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -899,6 +899,7 @@ version = "0.1.0"
+@@ -900,6 +900,7 @@ version = "0.1.0"
  dependencies = [
   "common",
   "daemon",

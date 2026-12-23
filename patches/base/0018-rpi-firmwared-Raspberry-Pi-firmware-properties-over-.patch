@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/40_rpi-firmwared.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index ecd23be9..9f1e0fb8 100644
+index cfea9986..01d49f3b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -55,6 +55,7 @@ members = [
@@ -564,5 +564,5 @@ index 00000000..019a7b7b
 +cmd = "rpi-firmwared"
 +type = { scheme = "rpi-firmware" }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

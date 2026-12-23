@@ -5,7 +5,6 @@ Subject: [PATCH] netstack: ifaces/<name>/link from the driver link file
 
 1 with a link, 0 without. Drivers without the file read as 1. dhcpd
 waits for it (redox-rpi #560).
-
 ---
  netstack/src/adapters.rs          | 13 +++++++++----
  netstack/src/link/ethernet.rs     | 17 +++++++++++++++++
@@ -139,10 +138,10 @@ index 409b3750..68425172 100644
  
  #[derive(Default)]
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index d0512cf2..d492c756 100644
+index fad11363..e85a5ec6 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -318,6 +318,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
+@@ -316,6 +316,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
      if let Some(file) = adapter.multicast {
          link.set_multicast_file(unsafe { File::from_raw_fd(file.into_raw() as RawFd) });
      }
@@ -174,5 +173,5 @@ index ae87afb9..e21202a9 100644
                      "list" => {
                          ro [devices, name]
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

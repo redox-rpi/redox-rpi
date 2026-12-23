@@ -9,13 +9,12 @@ brackets. getaddrinfo asks for AAAA records too (A first for AF_UNSPEC)
 and returns sockaddr_in6. The resolver tries every name server, IPv4 or
 IPv6 from /etc/net/dns, then those from /scheme/netcfg/resolv/nameserver6,
 with a 5 s timeout each, and closes its socket.
-
 ---
  src/header/netdb/lookup.rs   | 317 +++++++++++++++++++++--------------
  src/header/netdb/mod.rs      |  54 ++++--
  src/header/netdb/redox.rs    |  21 ++-
- src/platform/redox/socket.rs |  67 +++++++-
- 4 files changed, 313 insertions(+), 146 deletions(-)
+ src/platform/redox/socket.rs |  63 ++++++-
+ 4 files changed, 311 insertions(+), 144 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 index cdf9e664..26e5c023 100644
@@ -579,7 +578,7 @@ index e213c627..f5fc5702 100644
 +        .collect()
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 4cad01c6..e6f2e2cb 100644
+index da8b326b..f59689b8 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -22,7 +22,7 @@ use crate::{
@@ -656,25 +655,7 @@ index 4cad01c6..e6f2e2cb 100644
      let mut unparsed_addr = Vec::from(part);
  
      let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
-@@ -587,7 +638,7 @@ impl PalSocket for Sys {
-     fn bind(socket: c_int, address_raw: &[u8]) -> Result<()> {
-         let _siglock = tmp_disable_signals();
-         match extract_sa_family(address_raw)? {
--            AF_INET => {
-+            AF_INET | AF_INET6 => {
-                 (bind_or_connect_into(SocketCall::Bind, socket, address_raw))?;
-             }
-             AF_UNIX => {
-@@ -659,7 +710,7 @@ impl PalSocket for Sys {
- 
-     fn connect(socket: c_int, address_raw: &[u8]) -> Result<c_int> {
-         match extract_sa_family(address_raw)? {
--            AF_INET => bind_or_connect_into(SocketCall::Connect, socket, address_raw),
-+            AF_INET | AF_INET6 => bind_or_connect_into(SocketCall::Connect, socket, address_raw),
-             AF_UNIX => {
-                 let path_bytes = address_raw
-                     .get(mem::offset_of!(sockaddr_un, sun_path)..)
-@@ -1116,7 +1167,7 @@ impl PalSocket for Sys {
+@@ -1125,7 +1176,7 @@ impl PalSocket for Sys {
  
      // FIXME use protocol variable
      fn socket(domain: c_int, kind: c_int, _protocol: c_int) -> Result<c_int> {
@@ -683,7 +664,7 @@ index 4cad01c6..e6f2e2cb 100644
              return Err(Errno(EAFNOSUPPORT));
          }
          // if protocol != 0 {
-@@ -1129,8 +1180,12 @@ impl PalSocket for Sys {
+@@ -1138,8 +1189,12 @@ impl PalSocket for Sys {
          // The tcp: and udp: schemes allow using no path,
          // and later specifying one using `dup`.
          Ok(match (domain, kind) {
@@ -699,5 +680,5 @@ index 4cad01c6..e6f2e2cb 100644
                  redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)? as c_int
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

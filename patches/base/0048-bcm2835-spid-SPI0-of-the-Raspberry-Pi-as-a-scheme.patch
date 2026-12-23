@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-spid.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index abb44576..b2eb2c93 100644
+index dce56093..f57b245d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -58,6 +58,7 @@ members = [
@@ -538,5 +538,5 @@ index 00000000..47a6f02b
 +cmd = "bcm2835-spid"
 +type = { scheme = "spi" }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

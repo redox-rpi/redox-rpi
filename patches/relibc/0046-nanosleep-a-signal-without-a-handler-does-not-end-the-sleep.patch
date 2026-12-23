@@ -1,4 +1,4 @@
-From e088d4e4cd3fae44f2fad44e009be45da62fe6f3 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 08:20:01 +0000
 Subject: [PATCH] nanosleep: a signal without a handler does not end the sleep
@@ -93,7 +93,7 @@ index 05f88ce9..28f746a9 100644
  
      // Set sigmask to sa_mask and unmark the signal as pending.
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 0b22a3de..0a64bcd2 100644
+index c895ebb2..b9ba6cb7 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
 @@ -52,6 +52,7 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
@@ -128,3 +128,6 @@ index 0b22a3de..0a64bcd2 100644
  }
  pub fn setns(fd: usize) -> Option<FdGuardUpper> {
      let mut info = DYNAMIC_PROC_INFO.lock();
+-- 
+2.53.0
+

@@ -5,13 +5,12 @@ Subject: [PATCH] socket: pass IPPROTO_IPV6 options to the network stack
 
 IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP join IPv6 multicast groups, the way
 IPPROTO_IP options already do for IPv4.
-
 ---
  src/platform/redox/socket.rs | 15 +++++++++++----
  1 file changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index e6f2e2cb..427951c9 100644
+index f59689b8..40acbbb1 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -22,7 +22,10 @@ use crate::{
@@ -26,7 +25,7 @@ index e6f2e2cb..427951c9 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1131,9 +1134,13 @@ impl PalSocket for Sys {
+@@ -1140,9 +1143,13 @@ impl PalSocket for Sys {
                  }
              }
          }
@@ -44,5 +43,5 @@ index e6f2e2cb..427951c9 100644
                  SocketCall::SetSockOpt as u64,
                  option_name as u64,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

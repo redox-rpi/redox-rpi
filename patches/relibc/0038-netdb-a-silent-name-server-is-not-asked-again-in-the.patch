@@ -13,7 +13,6 @@ it: 12 s for one name, 24 s for a short name (redox-rpi #1061).
 A server that timed out is now skipped for the rest of that lookup.
 When no server is left, the query ends at once with ETIMEDOUT
 (EAI_AGAIN).
-
 ---
  src/header/netdb/lookup.rs | 37 ++++++++++++++++++++++++++++---------
  1 file changed, 28 insertions(+), 9 deletions(-)
@@ -110,5 +109,5 @@ index 26e5c023..c4738809 100644
      let names: Vec<_> = response
          .answers
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

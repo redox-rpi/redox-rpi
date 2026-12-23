@@ -1,4 +1,4 @@
-From 893d2789b4e56e39ee7b5b02fc33e2f9aa81884f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 15 Dec 2026 07:56:34 +0000
 Subject: [PATCH] procmgr: no warning for a cancellation after the answer
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 16 insertions(+), 6 deletions(-)
 
 diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
-index e2f03d9..29ceac7 100644
+index e2f03d91..29ceac79 100644
 --- a/bootstrap/src/procmgr.rs
 +++ b/bootstrap/src/procmgr.rs
 @@ -369,12 +369,18 @@ fn handle_scheme<'a>(
@@ -97,3 +97,6 @@ index e2f03d9..29ceac7 100644
                      Pending => {
                          *state = PendingState::AwaitingStatusChange {
                              waiter,
+-- 
+2.53.0
+

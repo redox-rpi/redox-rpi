@@ -10,7 +10,6 @@ after a reset, and dwc2d panicked on head[7] (index out of bounds, len
 fetched with request_min: a short reply is asked for again up to three
 times, then the request fails with Error::Short instead of the code
 indexing past the end.
-
 ---
  drivers/usb/dwc2d/src/dwc2.rs      |  2 ++
  drivers/usb/dwc2d/src/enumerate.rs | 45 +++++++++++++++++++++++++++---
@@ -114,5 +113,5 @@ index 9320af94..7ffe442b 100644
          let power_on_delay = Duration::from_millis(u64::from(desc[5]) * 2);
          // wHubCharacteristics, bits 1:0: 00 all ports powered together,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

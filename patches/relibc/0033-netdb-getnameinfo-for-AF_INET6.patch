@@ -10,7 +10,6 @@ numeric form, with %<scope id> for a link-local address, or EAI_NONAME
 with NI_NAMEREQD. An IPv4 address without a PTR name now falls back to
 the numeric form too, as POSIX asks, instead of leaving host unset.
 Test: tests/netdb/getnameinfo.
-
 ---
  src/header/netdb/mod.rs   | 117 +++++++++++++++++---------------------
  tests/Makefile.tests.mk   |   1 +
@@ -169,10 +168,10 @@ index 6d8deff0..8d819502 100644
      }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 661ebc61..ed4b8774 100644
+index 98345e2d..02a491c5 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -342,6 +342,7 @@ VARIED_NAMES=\
+@@ -345,6 +345,7 @@ VARIED_NAMES=\
  	net/if \
  	netdb/getaddrinfo \
  	netdb/getaddrinfo_null \
@@ -265,5 +264,5 @@ index 00000000..44678b92
 +    return EXIT_SUCCESS;
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

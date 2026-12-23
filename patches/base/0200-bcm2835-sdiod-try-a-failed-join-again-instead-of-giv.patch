@@ -10,7 +10,6 @@ until the next boot (pi-tests Test 850). The driver now disassociates and
 joins again after 5 s, doubling up to 60 s, without end. It keeps taking
 what the firmware sends meanwhile. Setup errors (bad settings, no
 supplicant, bus errors) still end the driver.
-
 ---
  drivers/net/bcm2835-sdiod/src/main.rs    |  4 +-
  drivers/net/bcm2835-sdiod/src/sdpcm.rs   |  1 +
@@ -159,5 +158,5 @@ index 1b3c1b51..da60e0e0 100644
  }
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

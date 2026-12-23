@@ -20,8 +20,11 @@ places drop entries that will never wake anyone, as the first one does
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ src/context/switch.rs | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 697ce98..dc367c1 100644
+index d8387b61..0b9324c0 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
 @@ -629,6 +629,20 @@ fn select_next_context(

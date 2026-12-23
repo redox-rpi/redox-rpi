@@ -8,7 +8,6 @@ never matched and ["raspi3bp"] matched everywhere. dhcpd now reads the
 devicetree root compatible: a section applies when one of its boards is a
 short name for this board (raspi3bp, raspi3b, zero2w, raspi4b, pi400) or
 one of its compatible strings (redox-rpi #653).
-
 ---
  Cargo.lock        |  1 +
  dhcpd/Cargo.toml  |  2 ++
@@ -16,7 +15,7 @@ one of its compatible strings (redox-rpi #653).
  3 files changed, 55 insertions(+), 9 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index e717009f..ec6355e4 100644
+index fda23659..c3353c70 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -595,6 +595,7 @@ dependencies = [
@@ -136,5 +135,5 @@ index b66022f6..fcf23e10 100644
  
      use super::*;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -5,7 +5,6 @@ Subject: [PATCH] dhcpd: reload /etc/net/config.toml through the scheme dhcpd
  (redox-rpi #956)
 
 net-setup opens /scheme/dhcpd/reload after it changed the file: dhcpd reads it again, drops address and routes of every interface whose setting changed and starts the new setting as at boot. /scheme/dhcpd/status gives the status lines. With a file dhcpd now stays even when it starts nothing, so a reload can start something later; without a file it still exits.
-
 ---
  dhcpd/Cargo.toml  |   4 ++
  dhcpd/src/ctl.rs  | 164 ++++++++++++++++++++++++++++++++++++++++++++++
@@ -462,5 +461,5 @@ index 08ef7df8..928aec21 100644
      fn static_test() {
          use super::{parse_start, Lease, Start};
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

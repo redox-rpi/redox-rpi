@@ -10,7 +10,6 @@ so the LINK event never arrived (no link within 20 s, keyed true).
 Superframes are now split into their event and data frames. As in
 brcmfmac (brcmf_is_linkup with the firmware supplicant), SET_SSID success
 plus PSK_SUP keyed also counts as link up.
-
 ---
  drivers/net/bcm2835-sdiod/src/sdpcm.rs   | 76 ++++++++++++++++++++++++
  drivers/net/bcm2835-sdiod/src/station.rs | 10 +++-
@@ -220,5 +219,5 @@ index 349793cc..680f73d6 100644
  
      /// Reads one frame from function 2, or `None` when there is none.
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
