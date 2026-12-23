@@ -43,8 +43,16 @@ stick="$ROOT/images/usb-exfat-test.img"
 port=${FAT_PORT:-12323}
 failed=0
 
+# devsh output is a terminal's: drop escape sequences and the prompt lines.
 devsh() {
-    python3 "$ROOT/scripts/devsh.py" 127.0.0.1 "$port" "$@" 2>/dev/null | tr -d '\r'
+    python3 "$ROOT/scripts/devsh.py" 127.0.0.1 "$port" "$@" 2>/dev/null | python3 -c '
+import re, sys
+s = sys.stdin.buffer.read().decode(errors="replace")
+s = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", s).replace("\x00", "")
+for line in s.replace("\r", "\n").split("\n"):
+    if line.strip() and "# " not in line and "login:" not in line and "password:" not in line:
+        print(line)
+'
 }
 
 monitor() {
@@ -120,7 +128,7 @@ check "200 of 300 small files (100 deleted)" bash -c "[ \$(grep -aoE '(^|[[:spac
 check "deleted file not listed" bash -c "! grep -aqE '(^|[[:space:]])datei-3\.txt' <<< \"\$1\"" _ "$out"
 check "file with a long Unicode name" bash -c "grep -aq 'Grüße aus' <<< \"\$1\"" _ "$out"
 
-out=$(devsh "echo x > /scheme/usb0/new.txt" "rm /scheme/usb0/datei-1.txt" "mkdir /scheme/usb0/neu" \
+out=$(devsh "echo x > /scheme/usb0/new.txt" "rm -f /scheme/usb0/datei-1.txt" "mkdir /scheme/usb0/neu" \
     "ls /scheme/usb0/new.txt /scheme/usb0/neu" "cat /scheme/usb0/datei-1.txt")
 echo "$out" | grep -avE '^$' | sed 's/^/      /'
 check "writes refused (read only)" bash -c "grep -aqi 'read-only' <<< \"\$1\"" _ "$out"
