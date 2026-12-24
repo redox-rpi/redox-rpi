@@ -28,6 +28,12 @@ Orbital on a new VT for that user, with no second login
   (`ORBITAL_VT_FILE`); `desktop` prints it and switches there when Orbital
   already runs (Test 855: a second `desktop`
   after Exit opened on VT 4 while the display stayed on the console).
+- after 10 minutes without a key press or mouse move, Orbital
+  (`recipes/gui/orbital/0003`, `ORBITAL_IDLE_BLANK` in seconds, set by
+  `desktop`) turns the screen off: it sets the display's CRTC without a
+  mode, which vc4d shows as an empty, black picture. The next key press or
+  mouse move turns it on again and is not passed on to the window.
+  `/etc/desktop-idle-blank` holds another time in seconds, `0` for never.
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:

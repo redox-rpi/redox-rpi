@@ -1,0 +1,201 @@
+From 56f4e78993838701f250db5dc880970f1b247db4 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:15:20 +0000
+Subject: [PATCH] Turn the screen off after ORBITAL_IDLE_BLANK seconds without
+ input
+
+With ORBITAL_IDLE_BLANK=<seconds> (unset or 0: never), Orbital sets every
+CRTC without a mode when no input came for that long, and back to its
+framebuffer and mode at the next input. That input only wakes the screen and
+is not passed on. A monotonic timer wakes Orbital when the idle time would be
+over; input in between only moves that moment, so idle input costs nothing.
+
+redox-rpi #1503
+---
+ src/compositor/display.rs | 16 ++++++++++
+ src/compositor/mod.rs     | 14 +++++++++
+ src/core.rs               | 66 ++++++++++++++++++++++++++++++++++++++-
+ src/scheme.rs             |  4 +++
+ 4 files changed, 99 insertions(+), 1 deletion(-)
+
+diff --git a/src/compositor/display.rs b/src/compositor/display.rs
+index 7d17ba4..8a6da8d 100644
+--- a/src/compositor/display.rs
++++ b/src/compositor/display.rs
+@@ -92,6 +92,18 @@ impl V2DisplayMap {
+         Ok(true)
+     }
+ 
++    /// Screen off (redox-rpi #1503): the CRTC without a mode shows nothing
++    /// (vc4d then scans out an empty display list); with the connector's
++    /// mode and Orbital's framebuffer again, the picture is back.
++    fn set_blank(&self, display_handle: &DrmHandle, blank: bool) -> io::Result<()> {
++        if blank {
++            display_handle.set_crtc(self.crtc, None, (0, 0), &[], None)
++        } else {
++            let mode = display_handle.get_connector(self.connector, true)?.modes()[0];
++            display_handle.set_crtc(self.crtc, Some(self.fb), (0, 0), &[self.connector], Some(mode))
++        }
++    }
++
+     fn image_mut(&mut self) -> ImageRef<'_> {
+         let (width, height) = self.buffer.buffer().size();
+         let display_slice = unsafe {
+@@ -401,6 +413,10 @@ impl Display {
+         )
+     }
+ 
++    pub(super) fn set_blank(&self, display_handle: &DrmHandle, blank: bool) -> io::Result<()> {
++        self.map.set_blank(display_handle, blank)
++    }
++
+     pub(super) fn disable_cursor(&mut self, display_handle: &DrmHandle) -> io::Result<()> {
+         #[allow(deprecated)]
+         display_handle.set_cursor2(self.map.crtc, None::<&DumbBuffer>, (0, 0))
+diff --git a/src/compositor/mod.rs b/src/compositor/mod.rs
+index 140baf8..fe15649 100644
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -151,6 +151,20 @@ impl Compositor {
+         any_resized
+     }
+ 
++    /// Turns every display off (blank) or on again (redox-rpi #1503). On
++    /// again, the whole screen is drawn anew.
++    pub fn set_blank(&mut self, blank: bool) {
++        for (i, display) in self.displays.displays.iter().enumerate() {
++            if let Err(err) = display.set_blank(&self.displays.display_handle, blank) {
++                error!("failed to turn display {} {}: {}", i, if blank { "off" } else { "on" }, err);
++            }
++        }
++        if !blank {
++            let rect = self.screen_rect();
++            self.schedule(rect);
++        }
++    }
++
+     pub fn schedule(&mut self, request: Rect) {
+         if request.is_empty() {
+             return;
+diff --git a/src/core.rs b/src/core.rs
+index adae979..142a71a 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -1,6 +1,7 @@
+ use std::{
+     collections::{HashMap, VecDeque},
+-    io::{self, Write},
++    fs::File,
++    io::{self, Read, Write},
+     mem,
+     os::unix::io::AsRawFd,
+     rc::Rc,
+@@ -131,6 +132,7 @@ impl Orbital {
+                 Scheme,
+                 Input,
+                 DisplayHandle,
++                Timer,
+             }
+         }
+ 
+@@ -160,6 +162,40 @@ impl Orbital {
+             event::EventFlags::READ,
+         )?;
+ 
++        // Screen off after an idle time (redox-rpi #1503): with
++        // ORBITAL_IDLE_BLANK=<seconds> (unset or 0: never), Orbital turns the
++        // displays off when no input came for that long, and on again at
++        // the next input, which is not passed on (it only wakes the
++        // screen). A monotonic timer wakes Orbital at the moment the idle
++        // time would be over; input in between only moves that moment.
++        let idle_blank = std::env::var("ORBITAL_IDLE_BLANK")
++            .ok()
++            .and_then(|v| v.trim().parse::<i64>().ok())
++            .filter(|&secs| secs > 0);
++        let mut idle_timer = match idle_blank {
++            Some(secs) => {
++                let timer = File::open(format!("/scheme/time/{}", libredox::flag::CLOCK_MONOTONIC))?;
++                event_queue.subscribe(timer.as_raw_fd() as usize, Source::Timer, event::EventFlags::READ)?;
++                log::info!("orbital: the screen turns off after {} s without input", secs);
++                Some(timer)
++            }
++            None => None,
++        };
++        let monotonic_secs =
++            || libredox::call::clock_gettime(libredox::flag::CLOCK_MONOTONIC).map(|t| t.tv_sec).unwrap_or(0);
++        let arm = |timer: &mut File, at: i64| -> io::Result<()> {
++            let mut buf = [0_u8; mem::size_of::<libredox::data::TimeSpec>()];
++            let time = libredox::data::timespec_from_mut_bytes(&mut buf);
++            time.tv_sec = at;
++            time.tv_nsec = 0;
++            timer.write(&buf).map(|_| ())
++        };
++        let mut last_input = monotonic_secs();
++        let mut blanked = false;
++        if let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) {
++            arm(timer, last_input + secs)?;
++        }
++
+         let mut session = login_cmd.spawn()?;
+         // With ORBITAL_EXIT_WITH_SESSION set, Orbital ends when the session
+         // it started ends: the desktop can then be quit, and the console
+@@ -286,6 +322,17 @@ impl Orbital {
+                                     }
+                                 }
+ 
++                                last_input = monotonic_secs();
++                                if blanked {
++                                    blanked = false;
++                                    log::info!("orbital: input, the screen is on again");
++                                    self.handler.set_blank(false);
++                                    if let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) {
++                                        arm(timer, last_input + secs)?;
++                                    }
++                                    continue;
++                                }
++
+                                 self.handler.handle_input(events);
+                             }
+                             ConsumerHandleEvent::Handoff => {}
+@@ -297,6 +344,23 @@ impl Orbital {
+                     self.handler.handle_display_event();
+                     self.handle_after()?;
+                 }
++                Source::Timer => {
++                    let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) else {
++                        continue;
++                    };
++                    let mut buf = [0_u8; mem::size_of::<libredox::data::TimeSpec>()];
++                    if timer.read(&mut buf)? < buf.len() || blanked {
++                        continue;
++                    }
++                    let now = monotonic_secs();
++                    if now - last_input >= secs {
++                        blanked = true;
++                        log::info!("orbital: no input for {} s, the screen is off", now - last_input);
++                        self.handler.set_blank(true);
++                    } else {
++                        arm(timer, last_input + secs)?;
++                    }
++                }
+             }
+         }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..c6feb3a 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1621,6 +1621,10 @@ impl OrbitalScheme {
+         None
+     }
+ 
++    pub(crate) fn set_blank(&mut self, blank: bool) {
++        self.compositor.set_blank(blank);
++    }
++
+     pub(crate) fn display_event_handle(&self) -> BorrowedFd<'_> {
+         self.compositor.display_event_handle()
+     }
+-- 
+2.53.0
+
