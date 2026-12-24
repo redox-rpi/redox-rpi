@@ -1,4 +1,4 @@
-From 8b2d9151f77d3d92a36a4c20c0ff92cd5f20a891 Mon Sep 17 00:00:00 2001
+From cd5b76688f693148ea5dcc8fc944c29f13cad028 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:07:47 +0000
 Subject: [PATCH] fcntl: F_SETLKW and F_OFD_SETLKW wait for the lock
@@ -18,7 +18,7 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
  create mode 100644 tests/fcntl/setlkw.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index 9572a521..a77a217c 100644
+index 65182f5c..732e4d77 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
 @@ -36,7 +36,7 @@ use crate::{
@@ -89,11 +89,11 @@ index 9572a521..a77a217c 100644
          }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 99c647c7..4867b1a5 100644
+index c5425039..ad129dd7 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -246,6 +246,7 @@ VARIED_NAMES=\
- 	sa_restart \
+@@ -250,6 +250,7 @@ VARIED_NAMES=\
+ 	signals/siglongjmp \
  	signals/kill-self \
  	fcntl/getlk \
 +	fcntl/setlkw \
