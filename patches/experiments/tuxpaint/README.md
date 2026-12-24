@@ -51,10 +51,12 @@ Left out:
   alternative through a temporary file is used, as on macOS and Windows.
 
 **Size:** 47 MB to download and as much installed, with all its libraries
-(`tuxpaint` itself 17 MB). Without
-[#1283](https://github.com/redox-rpi/redox-rpi/pull/1283) `pkg` keeps the
-download in `/tmp/pkg_download`, and the card needs about 90 MB until that is
-deleted.
+(`tuxpaint` itself 17 MB). `pkg` keeps its downloads in `/tmp/pkg_download`
+until the next boot, so the install needs 87 MB free (QEMU, v0.10.0 card: 104 MB
+free after the desktop, 18 MB after Tux Paint). Next to Ri-li, which leaves
+67 MB after a restart, it does not fit on the v0.10.0 card. If
+other packages were installed in the same boot, restart first or delete that
+folder.
 
 **QEMU check:** `qemu-tuxpaint-pkg-check.sh <card> <dir>` takes a card
 without the desktop and the packages from above. It installs `rpi-desktop` and

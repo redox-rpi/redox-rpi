@@ -1,0 +1,56 @@
+From 1d5e2b4d7af70389dc2a6a4588d6f4eaa94f78f6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:38:32 +0000
+Subject: [PATCH] cp: copy 1 MiB at a time on Redox
+
+std::io::copy moves 8 KiB per read and write. On Redox each one is a
+request to a scheme daemon, which costs about 1.4 ms on a Raspberry Pi
+3B+ whatever its size. A 100 MiB cp to a USB stick took 27 s, dd with
+bs=1M 8 s. Copy with a 1 MiB buffer on Redox (redox-rpi #1426).
+---
+ src/uu/cp/src/platform/other_unix.rs | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/uu/cp/src/platform/other_unix.rs b/src/uu/cp/src/platform/other_unix.rs
+index 754fa87..7c9c1da 100644
+--- a/src/uu/cp/src/platform/other_unix.rs
++++ b/src/uu/cp/src/platform/other_unix.rs
+@@ -78,8 +78,34 @@ pub(crate) fn copy_on_write(
+             translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+         )
+     })?;
+-    std::io::copy(&mut src_file, &mut dst_file)
++    copy_file(&mut src_file, &mut dst_file)
+         .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+ 
+     Ok(copy_debug)
+ }
++
++/// `std::io::copy` moves 8 KiB per read and write. On Redox each of them is
++/// a request to a scheme daemon, and a request costs about as much for 8 KiB
++/// as for 1 MiB: cp to a USB stick took three times as long as dd with
++/// bs=1M (redox-rpi #1426). Copy 1 MiB at a time there.
++#[cfg(target_os = "redox")]
++fn copy_file(src: &mut std::fs::File, dst: &mut std::fs::File) -> std::io::Result<u64> {
++    use std::io::{ErrorKind, Read, Write};
++    let mut buf = vec![0u8; 1 << 20];
++    let mut total = 0;
++    loop {
++        let n = match src.read(&mut buf) {
++            Ok(0) => return Ok(total),
++            Ok(n) => n,
++            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
++            Err(e) => return Err(e),
++        };
++        dst.write_all(&buf[..n])?;
++        total += n as u64;
++    }
++}
++
++#[cfg(not(target_os = "redox"))]
++fn copy_file(src: &mut std::fs::File, dst: &mut std::fs::File) -> std::io::Result<u64> {
++    std::io::copy(src, dst)
++}
+-- 
+2.53.0
+

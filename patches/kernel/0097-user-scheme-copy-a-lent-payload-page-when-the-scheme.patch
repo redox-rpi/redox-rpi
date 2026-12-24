@@ -1,0 +1,340 @@
+From 047f967203be6be2b5e0f62aea33a6dfd05c675c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 11:34:04 +0000
+Subject: [PATCH] user scheme: copy a lent payload page when the scheme writes
+ to it
+
+Without CallFlags::READ the whole pages of a call's payload are lent to the
+scheme read-only, but the scheme gets them as `&mut [u8]`. One call by any
+user ended ptyd, udsd or netstack this way (redox-rpi #1202).
+
+Give such a page its own copy when the scheme first writes to it. The scheme
+never writes to the caller's page, and a payload that is only read costs no
+copy. One call copies at most 16 pages. After that all further written pages
+are mapped to the last copy: the scheme goes on, the call uses no more than
+64 KiB for copies, and it fails with EFAULT.
+
+A call with neither READ nor WRITE, the form of an older libc, also fails
+with EFAULT if the scheme wrote to a whole page: its caller may expect an
+answer there.
+---
+ src/context/memory.rs | 124 +++++++++++++++++++++++++++++++++++++++++-
+ src/scheme/proc.rs    |   1 +
+ src/scheme/user.rs    |  31 +++++++++--
+ 3 files changed, 149 insertions(+), 7 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 5ae5a2c..3e5b4d7 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -10,7 +10,7 @@ use core::{
+     mem::ManuallyDrop,
+     num::NonZeroUsize,
+     ops::{Bound, Deref},
+-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
++    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+ };
+ use rmm::{Arch as _, FrameAllocator, FrameCount, PageFlush};
+ use smallvec::SmallVec;
+@@ -21,8 +21,9 @@ use crate::{
+     cpu_set::LogicalCpuSet,
+     memory::{
+         deallocate_contiguous, deallocate_frame, get_page_info, init_frame, the_zeroed_frame,
+-        AddRefError, Enomem, Frame, Page, PageFlags, PageInfo, PageMapper, RaiiFrame, RefCount,
+-        RefKind, RmmA, TableKind, TheFrameAllocator, VirtualAddress, PAGE_SIZE,
++        AddRefError, Enomem, Frame, Page, PageFlags, PageInfo, PageMapper, PhysicalAddress,
++        RaiiFrame, RefCount, RefKind, RmmA, TableKind, TheFrameAllocator, VirtualAddress,
++        PAGE_SIZE,
+     },
+     percpu::PercpuBlock,
+     scheme::KernelSchemes,
+@@ -1379,6 +1380,9 @@ pub enum Provider {
+         address_space: Arc<AddrSpaceWrapper>,
+         src_base: Page,
+         is_pinned_userscheme_borrow: bool,
++        /// Set if a write to this grant, which is mapped read-only, gets a
++        /// private copy of the page instead of a fault.
++        private_writes: Option<Arc<PrivateWrites>>,
+     },
+ 
+     /// The memory is MAP_SHARED borrowed from a scheme.
+@@ -1392,6 +1396,75 @@ pub enum Provider {
+     },
+ }
+ 
++/// Writes by a scheme to whole pages of a payload that the caller did not offer
++/// for an answer (no `CallFlags::READ`). The scheme cannot see that, and must
++/// not fault (redox-rpi #1202). The pages are lent read-only; a page is copied
++/// when the scheme first writes to it, so a payload that is only read costs no
++/// copy. The caller never sees these writes.
++///
++/// Protected by the lock of the address space the grant is in.
++#[derive(Debug, Default)]
++pub struct PrivateWrites {
++    /// Pages copied so far, at most `MAX_PAGES`.
++    copied: AtomicUsize,
++    /// Physical address of the last copy.
++    last: AtomicUsize,
++    exceeded: AtomicBool,
++}
++
++impl PrivateWrites {
++    /// The most memory one call can make the kernel use for copies: 64 KiB.
++    /// After that all further pages the scheme writes to share the last copy,
++    /// and the call fails, see `exceeded`.
++    pub const MAX_PAGES: usize = 16;
++
++    /// The scheme wrote to more than `MAX_PAGES` pages, so what it read back may
++    /// have been wrong.
++    pub fn exceeded(&self) -> bool {
++        self.exceeded.load(Ordering::Relaxed)
++    }
++
++    /// The scheme wrote to at least one page.
++    pub fn written(&self) -> bool {
++        self.copied.load(Ordering::Relaxed) > 0
++    }
++
++    /// The frame to map, writable, in place of `old`, with a reference for that
++    /// mapping.
++    fn frame_for_write(&self, old: Frame) -> Result<Frame, PfError> {
++        let copied = self.copied.load(Ordering::Relaxed);
++
++        if copied < Self::MAX_PAGES {
++            // Memory without a PageInfo is not RAM the kernel could copy.
++            let is_ram = get_page_info(old).is_some();
++
++            match init_frame(RefCount::One, !is_ram) {
++                Ok(new) => {
++                    if is_ram {
++                        unsafe { copy_frame_to_frame_directly(new, old) };
++                    } else {
++                        self.exceeded.store(true, Ordering::Relaxed);
++                    }
++                    self.last.store(new.base().data(), Ordering::Relaxed);
++                    self.copied.store(copied + 1, Ordering::Relaxed);
++                    return Ok(new);
++                }
++                Err(err) if copied == 0 => return Err(err),
++                Err(_) => (),
++            }
++        }
++
++        // The last copy stays mapped as long as this grant exists.
++        let last = Frame::containing(PhysicalAddress::new(self.last.load(Ordering::Relaxed)));
++        get_page_info(last)
++            .expect("all allocated frames need a PageInfo")
++            .add_ref(RefKind::Shared)
++            .map_err(|_| PfError::Oom)?;
++        self.exceeded.store(true, Ordering::Relaxed);
++        Ok(last)
++    }
++}
++
+ #[derive(Debug)]
+ pub struct Grant {
+     pub(crate) base: Page,
+@@ -1654,6 +1727,7 @@ impl Grant {
+                     src_base,
+                     address_space: src_address_space_lock,
+                     is_pinned_userscheme_borrow: false,
++                    private_writes: None,
+                 },
+             },
+         })
+@@ -1837,6 +1911,7 @@ impl Grant {
+         eager: bool,
+         _allow_phys: bool,
+         is_pinned_userscheme_borrow: bool,
++        private_writes: Option<Arc<PrivateWrites>>,
+     ) -> Result<Grant> {
+         let flags = page_flags(map_flags);
+ 
+@@ -1942,6 +2017,7 @@ impl Grant {
+                     address_space: src_address_space_lock,
+                     src_base,
+                     is_pinned_userscheme_borrow,
++                    private_writes,
+                 },
+             },
+         })
+@@ -2394,6 +2470,7 @@ impl Grant {
+                         address_space: Arc::clone(address_space),
+                         src_base,
+                         is_pinned_userscheme_borrow: false,
++                        private_writes: None,
+                     },
+                     Provider::Allocated {
+                         ref cow_file_ref, ..
+@@ -2465,6 +2542,7 @@ impl Grant {
+                         address_space: Arc::clone(address_space),
+                         src_base,
+                         is_pinned_userscheme_borrow: false,
++                        private_writes: None,
+                     },
+ 
+                     Provider::PhysBorrowed { base } => Provider::PhysBorrowed {
+@@ -2857,6 +2935,46 @@ impl<'a> PageFaultCtx<'a> {
+         let pages_from_grant_start = faulting_page.offset_from(grant_base);
+ 
+         let grant_flags = grant_info.flags();
++
++        if self.access == AccessMode::Write
++            && !grant_flags.has_write()
++            && let Provider::External {
++                private_writes: Some(ref private_writes),
++                ..
++            } = grant_info.provider
++        {
++            let Some((phys, cur_flags)) = addr_space
++                .table
++                .utable
++                .translate(faulting_page.start_address())
++            else {
++                // Map the caller's page first.
++                drop(flusher);
++                drop(addr_space);
++                let read = PageFaultCtx {
++                    access: AccessMode::Read,
++                    ..self
++                };
++                let flush = read.correct(token)?;
++                unsafe { flush.ignore() };
++                return Ok(None);
++            };
++            if cur_flags.has_write() {
++                // Another thread was faster.
++                return Ok(Some(PageFlush::new(faulting_page.start_address())));
++            }
++
++            let old_frame = Frame::containing(phys);
++            let new_frame = private_writes.frame_for_write(old_frame)?;
++            let res = self.map_frame(&mut addr_space, new_frame, grant_flags.write(true))?;
++            if get_page_info(old_frame).is_some() {
++                // This grant's reference to the caller's page.
++                flusher.queue(old_frame, None, TlbShootdownActions::FREE);
++            }
++            drop(flusher);
++            return Ok(Some(res));
++        }
++
+         self.access.check_grant(grant_flags)?;
+ 
+         // By now, the memory at the faulting page is actually valid, but simply not yet mapped, either
+diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
+index 705895b..fefad60 100644
+--- a/src/scheme/proc.rs
++++ b/src/scheme/proc.rs
+@@ -587,6 +587,7 @@ impl KernelScheme for ProcScheme {
+                                 true,
+                                 true,
+                                 false,
++                                None,
+                             )
+                         },
+                     )?
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index b1ed800..0414fb4 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -21,7 +21,7 @@ use crate::{
+         file::{FileDescription, FileDescriptor, InternalFlags, LockedFileDescription},
+         memory::{
+             handle_notify_files, AddrSpace, AddrSpaceWrapper, BorrowedFmapSource, Grant,
+-            GrantFileRef, MmapMode, PageSpan, UnmapVec, DANGLING,
++            GrantFileRef, MmapMode, PageSpan, PrivateWrites, UnmapVec, DANGLING,
+         },
+         unblock_context, wakeup_context, BorrowedHtBuf, ContextLock, PreemptGuardL1, Status,
+     },
+@@ -432,8 +432,11 @@ impl UserInner {
+     /// cannot see the flag, so a handler that answers into such a payload must
+     /// not fault (redox-rpi #1193): it writes into the kernel's copy.
+     ///
+-    /// Only the parts of the payload that do not fill a whole page are copies.
+-    /// Whole pages are lent to the scheme, read-only.
++    /// The parts of the payload that do not fill a whole page are always copies.
++    /// Whole pages are lent to the scheme read-only, and copied when it writes to
++    /// them, see `PrivateWrites`. What it wrote there never reaches the caller: a
++    /// call with `WRITE` did not ask for it, and one without any flags, the form
++    /// of an older libc, fails with `EFAULT`.
+     fn capture_call_payload(
+         &self,
+         buf: UserSlice<true, false>,
+@@ -490,6 +493,7 @@ impl UserInner {
+             len,
+             destroyed: false,
+             try_copy_back: false,
++            private_writes: None,
+             head: CopyInfo {
+                 src: Some(tail),
+                 dst: None,
+@@ -539,6 +543,7 @@ impl UserInner {
+             return Ok(CaptureGuard {
+                 destroyed: false,
+                 try_copy_back: false,
++                private_writes: None,
+                 base: DANGLING,
+                 len: 0,
+                 head: CopyInfo {
+@@ -574,6 +579,7 @@ impl UserInner {
+             return Ok(CaptureGuard {
+                 destroyed: false,
+                 try_copy_back: false,
++                private_writes: None,
+                 base: user_buf.addr(),
+                 len: user_buf.len(),
+                 head: CopyInfo {
+@@ -689,6 +695,10 @@ impl UserInner {
+             (free_span.base, src_page)
+         };
+ 
++        let private_writes = (unread_answer.is_some() && middle_page_count > 0)
++            .then(|| Arc::new(PrivateWrites::default()));
++        let grant_private_writes = private_writes.clone();
++
+         if let Some(middle_page_count) = NonZeroUsize::new(middle_page_count) {
+             dst_space.mmap(
+                 &dst_space_lock,
+@@ -722,6 +732,7 @@ impl UserInner {
+                         eager,
+                         allow_phys,
+                         is_pinned_userscheme_borrow,
++                        grant_private_writes,
+                     )
+                 },
+             )?;
+@@ -763,6 +774,7 @@ impl UserInner {
+         Ok(CaptureGuard {
+             destroyed: false,
+             try_copy_back,
++            private_writes,
+             base,
+             len: user_buf.len(),
+             head,
+@@ -1336,6 +1348,7 @@ pub struct CaptureGuard<const READ: bool, const WRITE: bool> {
+     destroyed: bool,
+     /// Copying back may fail, see `UnreadAnswer::TryCopyBack`.
+     try_copy_back: bool,
++    private_writes: Option<Arc<PrivateWrites>>,
+     base: usize,
+     len: usize,
+     span: PageSpan,
+@@ -1414,7 +1427,17 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
+                 res?;
+             }
+         }
+-        self.release_inner_drop(token)
++        let private_writes = self.private_writes.take();
++        self.release_inner_drop(token)?;
++
++        // Either the scheme wrote too much to have read it back correctly, or the
++        // caller may expect an answer that it cannot get.
++        if private_writes
++            .is_some_and(|writes| writes.exceeded() || (self.try_copy_back && writes.written()))
++        {
++            return Err(Error::new(EFAULT));
++        }
++        Ok(())
+     }
+     pub fn release(mut self, token: &mut CleanLockToken) -> Result<()> {
+         self.release_inner(token)?;
