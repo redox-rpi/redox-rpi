@@ -813,6 +813,11 @@ for exp in "${experiments[@]}"; do
         for patch in "$(dirname "$file")"/*.patch; do
             [ -e "$patch" ] && cp "$patch" "$destdir/"
         done
+        # Plain data the recipe reads from ${COOKBOOK_RECIPE} (relibc-tests'
+        # skip.txt).
+        for data in "$(dirname "$file")"/*.txt; do
+            [ -e "$data" ] && cp "$data" "$destdir/"
+        done
         # Every patch the recipe names must now be next to it, or the cook
         # would stop much later with a blake3 "No such file"; a half-built or
         # earlier-experiment clone could otherwise drop one (#1353).
