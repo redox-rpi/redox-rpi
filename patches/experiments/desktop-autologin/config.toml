@@ -1,0 +1,40 @@
+# Experiment desktop-autologin: the desktop starts at boot, logged in as
+# `user`, with no login window (Pi 400 daily card). Build after desktop.
+#
+# Orbital runs as root, as with orblogin, and starts the session through
+# desktop-runas as `user`, as the `desktop` command does. Exit in the
+# launcher ends the session and Orbital with it (ORBITAL_EXIT_WITH_SESSION);
+# the text console keeps its normal login (Super+F2), and the serial
+# console too, so automated tests still see `redox login:`.
+
+# Experiment desktop turns the start at boot off: on again, with the
+# session in place of orblogin.
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait VT=3 ORBITAL_EXIT_WITH_SESSION=1 ORBITAL_VT_FILE=/tmp/desktop.vt orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
+"""
+
+# Stay on Orbital's VT instead of switching to the text console on VT 2.
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+"""
+
+# desktop-session without the welcome window, which explains the
+# `desktop` command to someone who typed it on the console.
+[[files]]
+path = "/usr/bin/desktop-autologin-session"
+mode = 0o755
+data = """
+#!/usr/bin/ion
+# Desktop session at boot (experiment desktop-autologin): the launcher,
+# and the notice when memory runs out (#791). Exit in the launcher ends
+# the session; desktop-quit ends the rest.
+export LAUNCHER_EXIT_LABEL=Exit
+oomnotice &!
+launcher &
+wait
+/usr/bin/desktop-quit
+"""
