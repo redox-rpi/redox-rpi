@@ -1,4 +1,4 @@
-From b615052eb6c44952b7913c1714290904f81d7a21 Mon Sep 17 00:00:00 2001
+From f6c3b25c105d1e834986842428ca58f9b2cc76b4 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 15:04:31 +0000
 Subject: [PATCH 2/2] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth
@@ -9,9 +9,9 @@ builds nor starts it; the package bluetooth of the experiment does.
 ---
  Cargo.toml                          |   1 +
  drivers/bcm2835-btuartd/Cargo.toml  |  18 +
- drivers/bcm2835-btuartd/src/main.rs | 565 ++++++++++++++++++++++++++++
- drivers/bcm2835-btuartd/src/uart.rs | 175 +++++++++
- 4 files changed, 759 insertions(+)
+ drivers/bcm2835-btuartd/src/main.rs | 632 ++++++++++++++++++++++++++++
+ drivers/bcm2835-btuartd/src/uart.rs | 175 ++++++++
+ 4 files changed, 826 insertions(+)
  create mode 100644 drivers/bcm2835-btuartd/Cargo.toml
  create mode 100644 drivers/bcm2835-btuartd/src/main.rs
  create mode 100644 drivers/bcm2835-btuartd/src/uart.rs
@@ -54,17 +54,20 @@ index 00000000..aa8342c0
 +workspace = true
 diff --git a/drivers/bcm2835-btuartd/src/main.rs b/drivers/bcm2835-btuartd/src/main.rs
 new file mode 100644
-index 00000000..3a62d3df
+index 00000000..7193d12c
 --- /dev/null
 +++ b/drivers/bcm2835-btuartd/src/main.rs
-@@ -0,0 +1,565 @@
+@@ -0,0 +1,632 @@
 +//! The mini UART of the Raspberry Pi 3B+ on GPIO 30 to 33, where the
 +//! Bluetooth half of the Wi-Fi/Bluetooth chip sits, as a scheme:
 +//!
 +//! - `/scheme/btuart/data`: the byte stream. A write sends the bytes; a read
-+//!   returns what has arrived, waiting up to 100 ms for the first byte, and
-+//!   returns 0 bytes if nothing came (EAGAIN would make the scheme handler
-+//!   park the request for good). Offsets are ignored.
++//!   returns what has arrived. Opened with `O_NONBLOCK`, a read without data
++//!   gives EAGAIN at once, and a read event comes when the first byte
++//!   arrives in the empty buffer: read until EAGAIN, then wait. Without it,
++//!   a read waits up to 100 ms for the first byte and returns 0 bytes if
++//!   nothing came. Only one program can have the file open, the next one
++//!   gets EBUSY. Offsets are ignored.
 +//! - `/scheme/btuart/baud`: the baud rate; writing sets the nearest one the
 +//!   divider allows (115200 at start, the chip's default).
 +//! - `/scheme/btuart/clock`: the core clock in Hz that the baud rate is
@@ -102,12 +105,12 @@ index 00000000..3a62d3df
 +
 +use fdt::Fdt;
 +use redox_scheme::scheme::SchemeSync;
-+use redox_scheme::{CallerCtx, OpenResult, Socket};
++use redox_scheme::{CallerCtx, OpenResult, Response, SignalBehavior, Socket};
 +use scheme_utils::{Blocking, FpathWriter, HandleMap};
 +use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
-+use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, ENOTDIR, EROFS, ETIMEDOUT};
++use syscall::error::{Error, Result, EACCES, EAGAIN, EBADF, EBUSY, EINVAL, EISDIR, ENOENT, ENOTDIR, EROFS, ETIMEDOUT};
 +use syscall::schemev2::NewFdFlags;
-+use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
++use syscall::{EventFlags, MODE_DIR, MODE_FILE, O_NONBLOCK, O_WRONLY};
 +
 +mod uart;
 +
@@ -132,8 +135,11 @@ index 00000000..3a62d3df
 +/// How long the transmitter may wait for CTS per byte.
 +const SEND_TIMEOUT: Duration = Duration::from_millis(500);
 +const POLL: Duration = Duration::from_millis(1);
-+/// How long after a read or write the receive thread polls without sleeping.
++/// How long after a write or a waiting read the receive thread polls without
++/// sleeping.
 +const BUSY: Duration = Duration::from_millis(500);
++/// The same after a received byte: the rest of its packet follows at once.
++const BUSY_RECEIVING: Duration = Duration::from_millis(10);
 +
 +/// Whether a short sleep comes back; if not, the polling loops yield.
 +static SLEEP_WORKS: AtomicBool = AtomicBool::new(false);
@@ -145,9 +151,9 @@ index 00000000..3a62d3df
 +    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 +}
 +
-+/// Marks the port in use for BUSY from now.
-+fn mark_busy() {
-+    BUSY_UNTIL.store(now_ms() + BUSY.as_millis() as u64, Ordering::Relaxed);
++/// Marks the port in use for `time` from now, or longer if it already is.
++fn mark_busy(time: Duration) {
++    BUSY_UNTIL.fetch_max(now_ms() + time.as_millis() as u64, Ordering::Relaxed);
 +}
 +
 +/// Waits a little between polls: sleeps for POLL, or only yields where
@@ -203,6 +209,11 @@ index 00000000..3a62d3df
 +    bytes: VecDeque<u8>,
 +    /// Bytes the FIFO or the buffer lost.
 +    lost: u64,
++    /// The open `data` handle, if it asked for read events.
++    listener: Option<usize>,
++    /// Read events posted, and reads that found nothing.
++    events: u64,
++    empty_reads: u64,
 +}
 +
 +struct BtUartScheme {
@@ -220,6 +231,8 @@ index 00000000..3a62d3df
 +    baud_wanted: u32,
 +    flow: Flow,
 +    handles: HandleMap<Handle>,
++    /// The one open handle of `data`.
++    data: Option<usize>,
 +}
 +
 +impl BtUartScheme {
@@ -232,7 +245,14 @@ index 00000000..3a62d3df
 +    }
 +
 +    fn status(&self) -> String {
-+        format!("{}lost {}\n", self.uart.status(), self.received.lock().unwrap().lost)
++        let received = self.received.lock().unwrap();
++        format!(
++            "{}lost {}\nevents {}\nempty_reads {}\n",
++            self.uart.status(),
++            received.lost,
++            received.events,
++            received.empty_reads
++        )
 +    }
 +
 +    fn set(&mut self, setting: Setting, value: &str) -> Result<()> {
@@ -294,11 +314,13 @@ index 00000000..3a62d3df
 +        )
 +    }
 +
-+    fn receive(&self, buf: &mut [u8]) -> Result<usize> {
++    fn receive(&self, buf: &mut [u8], nonblock: bool) -> Result<usize> {
 +        // Polls with yields: neither a timed Condvar wait nor a sleep came
 +        // back in this (the scheme's) thread on Redox; the RX thread can
 +        // sleep.
-+        mark_busy();
++        if !nonblock {
++            mark_busy(BUSY);
++        }
 +        let deadline = Instant::now() + READ_WAIT;
 +        let mut received = loop {
 +            let mut received = self.received.lock().unwrap();
@@ -306,10 +328,17 @@ index 00000000..3a62d3df
 +            if !received.bytes.is_empty() {
 +                break received;
 +            }
-+            drop(received);
++            // The lock is held from the look into the FIFO to this answer, so
++            // a byte that comes now finds the buffer empty and posts an event.
++            if nonblock {
++                received.empty_reads += 1;
++                return Err(Error::new(EAGAIN));
++            }
 +            if Instant::now() > deadline {
++                received.empty_reads += 1;
 +                return Ok(0);
 +            }
++            drop(received);
 +            thread::yield_now();
 +        };
 +        let len = buf.len().min(received.bytes.len());
@@ -340,6 +369,7 @@ index 00000000..3a62d3df
 +        let write = flags & O_WRONLY != 0;
 +        let handle = match path.trim_matches('/') {
 +            "" => Handle::Dir,
++            "data" if self.data.is_some() => return Err(Error::new(EBUSY)),
 +            "data" => Handle::Data,
 +            "status" if write => return Err(Error::new(EROFS)),
 +            "status" => Handle::File(self.status().into_bytes()),
@@ -359,8 +389,13 @@ index 00000000..3a62d3df
 +            }
 +            _ => return Err(Error::new(ENOENT)),
 +        };
++        let is_data = matches!(handle, Handle::Data);
++        let number = self.handles.insert(handle);
++        if is_data {
++            self.data = Some(number);
++        }
 +        Ok(OpenResult::ThisScheme {
-+            number: self.handles.insert(handle),
++            number,
 +            flags: NewFdFlags::POSITIONED,
 +        })
 +    }
@@ -370,7 +405,7 @@ index 00000000..3a62d3df
 +        id: usize,
 +        buf: &mut [u8],
 +        offset: u64,
-+        _fcntl_flags: u32,
++        fcntl_flags: u32,
 +        _ctx: &CallerCtx,
 +    ) -> Result<usize> {
 +        match self.handles.get(id)? {
@@ -381,7 +416,7 @@ index 00000000..3a62d3df
 +                Ok(len)
 +            }
 +            Handle::Data if buf.is_empty() => Ok(0),
-+            Handle::Data => self.receive(buf),
++            Handle::Data => self.receive(buf, fcntl_flags as usize & O_NONBLOCK != 0),
 +            Handle::Write(_) => Err(Error::new(EBADF)),
 +            _ => Err(Error::new(EISDIR)),
 +        }
@@ -401,12 +436,27 @@ index 00000000..3a62d3df
 +                self.set(setting, value)?;
 +            }
 +            Handle::Data => {
-+                mark_busy();
++                mark_busy(BUSY);
 +                self.uart.send(buf, SEND_TIMEOUT).map_err(|()| Error::new(ETIMEDOUT))?
 +            }
 +            _ => return Err(Error::new(EBADF)),
 +        }
 +        Ok(buf.len())
++    }
++
++    /// Read events on `data`; what has already arrived counts at once.
++    fn fevent(&mut self, id: usize, flags: EventFlags, _ctx: &CallerCtx) -> Result<EventFlags> {
++        if !matches!(self.handles.get(id)?, Handle::Data) {
++            return Ok(EventFlags::empty());
++        }
++        let mut received = self.received.lock().unwrap();
++        received.listener = flags.contains(EventFlags::EVENT_READ).then_some(id);
++        drain(&self.uart, &mut received);
++        if received.listener.is_some() && !received.bytes.is_empty() {
++            Ok(EventFlags::EVENT_READ)
++        } else {
++            Ok(EventFlags::empty())
++        }
 +    }
 +
 +    // Shells truncate a file before writing to it.
@@ -464,6 +514,10 @@ index 00000000..3a62d3df
 +
 +    fn on_close(&mut self, id: usize) {
 +        self.handles.remove(id);
++        if self.data == Some(id) {
++            self.data = None;
++            self.received.lock().unwrap().listener = None;
++        }
 +    }
 +}
 +
@@ -486,15 +540,27 @@ index 00000000..3a62d3df
 +    got
 +}
 +
-+/// Moves received bytes into the buffer.
-+fn receive_loop(uart: Arc<MiniUart>, received: Arc<Mutex<Received>>) -> ! {
++/// Moves received bytes into the buffer, and tells the reader when the first
++/// one comes.
++fn receive_loop(uart: Arc<MiniUart>, received: Arc<Mutex<Received>>, socket: Arc<Socket>) -> ! {
 +    let mut reported = 0;
 +    loop {
-+        let (got, lost) = {
++        let (got, lost, listener) = {
 +            let mut buffer = received.lock().unwrap();
-+            (drain(&uart, &mut buffer), buffer.lost)
++            let was_empty = buffer.bytes.is_empty();
++            let got = drain(&uart, &mut buffer);
++            let listener = buffer.listener.filter(|_| was_empty && got);
++            buffer.events += u64::from(listener.is_some());
++            (got, buffer.lost, listener)
 +        };
++        if let Some(id) = listener {
++            let event = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
++            if let Err(err) = socket.write_response(event, SignalBehavior::Restart) {
++                eprintln!("bcm2835-btuartd: cannot post a read event: {err}");
++            }
++        }
 +        if got {
++            mark_busy(BUSY_RECEIVING);
 +            continue;
 +        }
 +        if lost != reported {
@@ -589,10 +655,11 @@ index 00000000..3a62d3df
 +    let baud = uart.set_baud(core_hz, DEFAULT_BAUD);
 +    println!("bcm2835-btuartd: mini UART at 0x{phys:08x}, {baud} baud (core {} MHz)", core_hz / 1_000_000);
 +
++    let socket = Arc::new(Socket::create().expect("bcm2835-btuartd: failed to create the btuart scheme"));
 +    let received = Arc::new(Mutex::new(Received::default()));
 +    {
-+        let (uart, received) = (uart.clone(), received.clone());
-+        thread::spawn(move || receive_loop(uart, received));
++        let (uart, received, socket) = (uart.clone(), received.clone(), socket.clone());
++        thread::spawn(move || receive_loop(uart, received, socket));
 +    }
 +
 +    let mut scheme = BtUartScheme {
@@ -605,9 +672,9 @@ index 00000000..3a62d3df
 +        baud_wanted: DEFAULT_BAUD,
 +        flow: Flow::AutoLow,
 +        handles: HandleMap::new(),
++        data: None,
 +    };
-+    let socket = Socket::create().expect("bcm2835-btuartd: failed to create the btuart scheme");
-+    let handler = Blocking::new(Box::new(socket), 16);
++    let handler = Blocking::new(socket, 16);
 +    let _ = daemon.ready_sync_scheme(handler.socket(), &mut scheme);
 +
 +    libredox::call::setrens(0, 0).expect("bcm2835-btuartd: failed to enter the null namespace");

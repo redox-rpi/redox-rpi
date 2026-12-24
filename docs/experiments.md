@@ -26,15 +26,19 @@ State: v0.10.0 (2026-12-19), 133 experiments.
 | P | packages, recipes or files only (`config.toml`, `recipes/`) | yes, once the packages are in a repository ([packages.md](packages.md)) |
 
 **Needs**: experiments that must be given before it, in this order. They
-are in the experiment's `needs` file, which holds the whole list in build
-order; the column names the direct ones. `build-image.sh` refuses a build
-where one is missing or comes later and names the fix; `check-patches.sh`
-and CI read the same file (#1018). A test experiment that a chosen one
-needs is put right before it. Text in brackets is not checked: what it is
-usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
+are in the experiment's `needs` file, one per line in build order, and the
+column names them. The file may list only the direct needs: the build and
+the recipe-list CI resolve the rest transitively with
+`scripts/experiment-needs.sh` and refuse a cycle (#1476), so a chain such
+as `desktop-autologin` needs `desktop` needs `orbital` works without
+`desktop-autologin` repeating `orbital`. `build-image.sh` still refuses a
+build where a needed experiment is missing or comes later and names the
+fix; `check-patches.sh` reads the same file (#1018). A test experiment that
+a chosen one needs is put right before it. Text in brackets is not checked:
+what it is usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
 `scripts/check-experiments.py` (CI, every pull request) fails when a
-directory under `patches/experiments/` has no row here or a row names one
-that is gone, and when a `needs` file is incomplete.
+directory under `patches/experiments/` has no row here, a row names one
+that is gone, or a `needs` file names a missing experiment or forms a cycle.
 
 **Sets that must apply together**: two experiments can each apply alone
 and still change the same lines, so their patches fail in `cook` when an
@@ -62,6 +66,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop-autologin`](../patches/experiments/desktop-autologin/) | P | `desktop` | the desktop at boot, logged in as `user` without a login window (Pi 400 daily card) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
@@ -105,6 +110,7 @@ Wi-Fi or compiler.
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
 | [`sdl2-gles`](../patches/experiments/sdl2-gles/) | P | `mesa-v3d` `orbital-apps` | SDL2 with OpenGL ES |
+| [`wgpu-probe`](../patches/experiments/wgpu-probe/) | P | `mesa-v3d` `scanf-pipe` | prints wgpu's OpenGL ES adapter and draws a triangle off-screen (#1215) |
 | [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` | V3D renders into the display buffer; test only |
 | [`orbital-gl`](../patches/experiments/orbital-gl/) | P | `v3d-prime` and its needs | Orbital composites with OpenGL ES; test only |
 
@@ -115,7 +121,7 @@ Wi-Fi or compiler.
 | [`ipv6`](../patches/experiments/ipv6/) | P | – | patches are default; adds only `net6` |
 | [`multicast`](../patches/experiments/multicast/) | P | – | patches are default; adds only the test tool `mcast` |
 | [`mdns`](../patches/experiments/mdns/) | P | – | mDNS responder, `redox-rpi.local` |
-| [`sshd`](../patches/experiments/sshd/) | B L P | – | OpenSSH server instead of devshd |
+| [`sshd`](../patches/experiments/sshd/) | P | – | OpenSSH server instead of devshd; its relibc, ptyd and ion fixes are default (#1366) |
 | [`eth-speed`](../patches/experiments/eth-speed/) | B P | – | Ethernet speed setting at boot |
 | [`eth-speed-test`](../patches/experiments/eth-speed-test/) | P | `eth-speed` | sets 100 Mbit/s, for the Pi test |
 | [`dwc2d-netstats`](../patches/experiments/dwc2d-netstats/) | B | – | network adapter counters (diagnosis) |
@@ -185,7 +191,11 @@ Wi-Fi or compiler.
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
+| [`ffmpeg-bench`](../patches/experiments/ffmpeg-bench/) | P | – | H.264 decoding speed with ffmpeg (#1261); needs ffmpeg with libx264 on the build host; test only |
+| [`sbc-bench`](../patches/experiments/sbc-bench/) | P | – | our SBC encoder (`tools/sbc`) and its speed benchmark `sbc-encode --bench` (#1497); test only |
+| [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
+| [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |
 | [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
 | [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
@@ -216,7 +226,7 @@ old build commands keep working; the README keeps the history.
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
-`timesync`, `timezone`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
+`timesync`, `timezone`, `usb-fat`, `usb-hotplug`, `usb-mouse`, `usb-port-power`.
 
 Now part of `sound`: `hdmi-audio`, `pwm-audio`.
 
