@@ -124,9 +124,9 @@ impl Hci {
     }
 
     /// The first ready adapter, else the chip's UART itself (no adapter
-    /// driver running): for `bt`'s debug commands.
+    /// is on, or no adapter driver runs): for `bt`'s debug commands.
     pub fn any(say: Say) -> io::Result<Self> {
-        match crate::transport::choose() {
+        match crate::transport::choose().filter(|name| crate::transport::is_ready(name)) {
             Some(name) => Self::adapter(&name, say),
             None => Self::open(say),
         }

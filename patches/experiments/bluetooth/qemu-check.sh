@@ -34,7 +34,7 @@ done
     --run "bt info" \
     --run "echo H1; cat /scheme/hci0/ctl" \
     --run "bt loopback 64" \
-    --run "bt cmd fc96; bt up" \
+    --run "echo power off > /scheme/hci0/ctl; bt cmd fc96; bt up" \
     --run "bt up 115200; echo U1 \$(cat /scheme/btuart/baud)" \
     --run "bt up 460800; echo U2 \$(cat /scheme/btuart/baud)" \
     --run "bt up" \
