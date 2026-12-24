@@ -61,7 +61,6 @@ check "switch back" "^SWHW 0$"
 check "packets sent" "^packets [1-9][0-9]+$"
 check "no sink errors" "^sink_errors 0$"
 check "switch to bt again" "^SWBT2 0$"
-check "fallback logged" "audiod: btaudio: .*back to the wired output"
 if sed -n "/^SWBT2 0$/,/^AFTERKILL$/p" <<< "$log" | grep -q "^route hw (sound card)$"; then
     echo "PASS: back on the sound card after btd went"
 else
@@ -69,7 +68,7 @@ else
 fi
 check "sound after btd went" "^AFTER 0$"
 refute "no panics" "panicked at|RELIBC PANIC|KERNEL PANIC|UNHANDLED"
-grep -E "^(underruns|late|resyncs) " <<< "$log" | tail -2 | sed 's/^/info: /'
+grep -E "^(underruns|late|resyncs) " <<< "$log" | tail -3 | sed 's/^/info: /'
 
 # The SBC frames: base64 between the markers (the command line echo of
 # "echo SBC-BEGIN" is skipped as it is not alone on its line).

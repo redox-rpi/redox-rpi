@@ -16,15 +16,43 @@ sound goes back to the wired output (HDMI on the Pi 400).
 audiod's namespace gets the pattern `btaudio*`, so it can open the
 scheme btd registers after audiod started (redox-rpi #1497 step 8).
 ---
- audiod/src/main.rs   | 21 +++++++++++++++++++--
+ audiod/src/main.rs   | 39 +++++++++++++++++++++++++++++++++++++--
  audiod/src/scheme.rs | 44 ++++++++++++++++++++++++++++++++++++++++----
- 2 files changed, 59 insertions(+), 6 deletions(-)
+ 2 files changed, 77 insertions(+), 6 deletions(-)
 
 diff --git a/audiod/src/main.rs b/audiod/src/main.rs
-index cd5dfdd..1a912f7 100644
+index cd5dfdd..1176ab3 100644
 --- a/audiod/src/main.rs
 +++ b/audiod/src/main.rs
-@@ -69,9 +69,9 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+@@ -2,6 +2,7 @@
+ use std::mem::MaybeUninit;
+ use std::ptr::addr_of_mut;
+ use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
+ use std::{process, thread};
+ 
+ use anyhow::Context;
+@@ -66,12 +67,29 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+     }
+ }
+ 
++/// Write one chunk to btaudio, waiting up to a second for room.
++///
++/// The file is non-blocking: btd answers at once, with EWOULDBLOCK while its
++/// ring is full. A blocking write would sit in btd, and when btd is killed in
++/// that moment the write never comes back, so audiod would hang for good.
++fn write_bt(bt: &Fd, chunk: &[u8]) -> Result<usize> {
++    let deadline = Instant::now() + Duration::from_secs(1);
++    loop {
++        match bt.write(chunk) {
++            Err(err) if err.is_wouldblock() && Instant::now() < deadline => {
++                thread::sleep(Duration::from_millis(5));
++            }
++            other => return other,
++        }
++    }
++}
++
  fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file: Fd) -> Result<()> {
      block_sigusr1_in_this_thread();
      loop {
@@ -36,14 +64,14 @@ index cd5dfdd..1a912f7 100644
          };
          // Wake up the scheme thread
          libredox::call::kill(pid, libredox::flag::SIGUSR1 as u32)?;
-@@ -80,6 +80,21 @@ fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file:
+@@ -80,6 +98,21 @@ fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file:
              core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size_of_val(&buffer))
          };
  
 +        // Bluetooth headphones when chosen (`audio-output bt`). When their
 +        // stream ends (EPIPE) or btd goes, back to the wired output.
 +        if let Some(bt) = bt {
-+            match bt.write(buffer_u8) {
++            match write_bt(&bt, buffer_u8) {
 +                Ok(_) => continue,
 +                Err(err) => {
 +                    eprintln!("audiod: btaudio: {err}, back to the wired output");
@@ -58,7 +86,7 @@ index cd5dfdd..1a912f7 100644
          hw_file.write(buffer_u8)?;
      }
  }
-@@ -111,6 +126,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
+@@ -111,6 +144,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
      let ns = libredox::call::mkns(&[
          IoSlice::new(b"memory"),
          IoSlice::new(b"rand"), // for HashMap
@@ -68,7 +96,7 @@ index cd5dfdd..1a912f7 100644
      .context("failed to make namespace")?;
      libredox::call::setns(ns).context("failed to set namespace")?;
 diff --git a/audiod/src/scheme.rs b/audiod/src/scheme.rs
-index a358032..1260e9a 100644
+index a358032..b84c162 100644
 --- a/audiod/src/scheme.rs
 +++ b/audiod/src/scheme.rs
 @@ -3,10 +3,11 @@ use std::str;
@@ -162,7 +190,7 @@ index a358032..1260e9a 100644
 +                "bt" if inner.bt.is_some() => {}
 +                // ENODEV while no headphones stream.
 +                "bt" => {
-+                    let fd = Fd::open("/scheme/btaudio", flag::O_WRONLY | flag::O_CLOEXEC, 0)
++                    let fd = Fd::open("/scheme/btaudio", flag::O_WRONLY | flag::O_NONBLOCK | flag::O_CLOEXEC, 0)
 +                        .map_err(|err| Error::new(err.errno()))?;
 +                    inner.bt = Some(Arc::new(fd));
 +                }
