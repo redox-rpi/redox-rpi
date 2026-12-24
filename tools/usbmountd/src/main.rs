@@ -187,8 +187,9 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
     for part in parts {
         let path = format!("/scheme/{scheme}/{part}");
         match kind(&path) {
-            Kind::Fat => fat.push((part, path)),
-            Kind::ExFat => println!("usbmountd: {path}: exFAT is not supported, only FAT12/16/32"),
+            Kind::Fat => fat.push((part, path, "FAT")),
+            // exFAT is served read only (#1422).
+            Kind::ExFat => fat.push((part, path, "exFAT, read only")),
             Kind::Other => {}
         }
     }
@@ -203,8 +204,8 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
             .unwrap_or_default();
         let is_efi = |part: &str| part.split_once('p').and_then(|(_, n)| n.parse().ok()).is_some_and(|n| efi.contains(&n));
         // Nothing but EFI partitions: then that is what the stick is for.
-        if !fat.iter().all(|(part, _)| is_efi(part)) {
-            fat.retain(|(part, path)| {
+        if !fat.iter().all(|(part, _, _)| is_efi(part)) {
+            fat.retain(|(part, path, _)| {
                 if is_efi(part) {
                     println!("usbmountd: {path}: EFI partition, not mounted");
                 }
@@ -212,11 +213,11 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
             });
         }
     }
-    for (_, path) in fat {
+    for (_, path, what) in fat {
         let name = free_name(mounts, present);
         match Command::new("fatfsd").arg(&path).arg(&name).spawn() {
             Ok(child) => {
-                println!("usbmountd: {path} (FAT) on /scheme/{name}");
+                println!("usbmountd: {path} ({what}) on /scheme/{name}");
                 let _ = fs::remove_file(failed_file(&name));
                 let _ = fs::write(pid_file(&name), format!("{}\n{disk}\n", child.id()));
                 mounts.push(Mount { name, disk: disk.to_string(), child });
