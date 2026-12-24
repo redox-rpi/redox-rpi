@@ -10,12 +10,17 @@
 //! sequential reads and writes do not walk the cluster chain again. fatfsd
 //! stays in the foreground, start it with `&`.
 //!
+//! An exFAT partition (sticks over 32 GB) is served read only, by
+//! [`exfat`] and [`exfat_scheme`]; the crate has no exFAT.
+//!
 //! SIGTERM unmounts: the FAT32 free-space info and the volume's dirty flag
 //! are updated, the device writes out its cache, and fatfsd ends (status 0).
 //! A disk that goes away ends it too (status 2, [`GONE`]). Either way it
 //! removes its scheme name, so a stick plugged in again can use it.
 
 mod dates;
+mod exfat;
+mod exfat_scheme;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1003,9 +1008,27 @@ impl FatScheme {
     }
 }
 
+/// SIGTERM sets [`UNMOUNT`].
+fn catch_sigterm() {
+    // SAFETY: an all-zero sigaction is valid, and the handler only stores to
+    // an atomic. Without SA_RESTART, so that waiting for a request returns
+    // EINTR.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigterm as *const () as usize;
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    }
+}
+
 fn run(disk: &str, name: &str) -> io::Result<()> {
     let start = std::time::Instant::now();
-    let disk_file = Disk::open(disk)?;
+    let mut disk_file = Disk::open(disk)?;
+    let mut head = [0u8; 512];
+    disk_file.read_exact(&mut head)?;
+    disk_file.seek(SeekFrom::Start(0))?;
+    if exfat::is_exfat(&head) {
+        return exfat_scheme::run(disk_file, disk, name, start);
+    }
     let block = disk_file.size;
     let mut scheme = FatScheme::new(disk_file, name)?;
     let fs = scheme.fs;
@@ -1016,15 +1039,7 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
     register_sync_scheme(&socket, name, &mut scheme).map_err(io::Error::from)?;
     let _ = SCHEME_NAME.set(name.to_string());
     eprintln!("fatfsd: serving /scheme/{name} after {} ms", start.elapsed().as_millis());
-
-    // SAFETY: an all-zero sigaction is valid, and the handler only stores to
-    // an atomic. Without SA_RESTART, so that waiting for a request returns
-    // EINTR.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_sigterm as *const () as usize;
-        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
-    }
+    catch_sigterm();
 
     loop {
         if UNMOUNT.load(Ordering::SeqCst) {
@@ -1066,7 +1081,7 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {
-        eprintln!("usage: fatfsd <disk> <scheme>   e.g. fatfsd /scheme/disk.mmc/0p0 boot");
+        eprintln!("usage: fatfsd <disk> <scheme>   e.g. fatfsd /scheme/disk.mmc/0p0 boot (FAT, or exFAT read only)");
         process::exit(1);
     }
     if let Err(err) = run(&args[1], &args[2]) {
