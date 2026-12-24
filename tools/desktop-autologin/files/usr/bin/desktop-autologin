@@ -8,6 +8,14 @@
 export VT=3
 export ORBITAL_EXIT_WITH_SESSION=1
 export ORBITAL_VT_FILE=/tmp/desktop.vt
+# Screen off after 10 minutes without input (Orbital patch 0003 of
+# experiment desktop, #1503); /etc/desktop-idle-blank holds other seconds,
+# 0 for never. Without that patch the variable does nothing.
+let blank = 600
+if test -f /etc/desktop-idle-blank
+    let blank = $(cat /etc/desktop-idle-blank)
+end
+export ORBITAL_IDLE_BLANK=$blank
 orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
 # After Exit inputd shows the VT active before Orbital, at boot VT 1 with
 # the boot log: show the text console's login instead.
