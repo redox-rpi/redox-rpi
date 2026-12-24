@@ -69,6 +69,7 @@ bootloader https://gitlab.redox-os.org/redox-os/bootloader.git
 redoxfs    https://gitlab.redox-os.org/redox-os/redoxfs.git
 pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
+redox-scheme https://gitlab.redox-os.org/redox-os/redox-scheme.git
 netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
 
 # Experiments that apply only after others: the experiment's file "needs"

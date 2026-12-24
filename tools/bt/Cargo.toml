@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+# The SBC encoder for Bluetooth headphones (btaudio, #1497).
+sbc = { path = "../sbc" }
 # TrouBLE, the Bluetooth LE host, and what it needs: pairing (pair.rs).
 critical-section = { version = "1", features = ["std"] }
 embassy-futures = "0.1"

@@ -6,7 +6,12 @@
 //! audio-output jack     switch to the headphone jack and keep the choice
 //! audio-output hdmi     switch to HDMI and keep the choice
 //! audio-output restore  set the kept choice (startup sound, at boot)
+//! audio-output bt       switch to Bluetooth headphones (not kept)
 //! ```
+//!
+//! `bt` sends `audiod`'s sound to `/scheme/btaudio` (btd) while headphones
+//! stream; when they go, `audiod` goes back to the wired output by itself.
+//! `jack` and `hdmi` also leave the headphones (redox-rpi #1497).
 //!
 //! Switching needs root. The choice is kept in `/etc/audio-output`; on
 //! network and direct boot, where `/` lives in RAM, in
@@ -21,7 +26,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const SCHEME: &str = "/scheme/audiohw/output";
-const USAGE: &str = "usage: audio-output [jack | hdmi | restore]";
+/// `hw` or `bt`: where audiod sends the sound.
+const ROUTE: &str = "/scheme/audio/output";
+const USAGE: &str = "usage: audio-output [jack | hdmi | bt | restore]";
 
 /// Where the choice is kept: the data partition on images that have one
 /// (they run / from RAM), else /etc.
@@ -37,6 +44,23 @@ fn read_state() -> Result<String, String> {
     fs::read_to_string(SCHEME).map_err(|err| format!("{SCHEME}: {err} (no sound driver?)"))
 }
 
+/// Sends audiod's sound to the sound card (`hw`) or the headphones (`bt`).
+/// An audiod without the file only knows the sound card.
+fn route(to: &str) -> Result<(), String> {
+    match fs::write(ROUTE, to) {
+        Ok(()) => Ok(()),
+        Err(err) if to == "hw" && err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(match err.kind() {
+            ErrorKind::PermissionDenied => format!("switching needs root: sudo audio-output {to}"),
+            // ENODEV: btd runs but no headphones stream; ENOENT: no btd.
+            _ if err.raw_os_error() == Some(19) || err.kind() == ErrorKind::NotFound => {
+                "bt: no Bluetooth headphones playing (btd, /scheme/btaudio)".to_string()
+            }
+            _ => format!("{ROUTE}: {err}"),
+        }),
+    }
+}
+
 fn switch(name: &str) -> Result<(), String> {
     fs::write(SCHEME, name).map_err(|err| match err.kind() {
         ErrorKind::PermissionDenied => format!("switching needs root: sudo audio-output {name}"),
@@ -47,9 +71,19 @@ fn switch(name: &str) -> Result<(), String> {
 
 fn run(arg: Option<&str>) -> Result<(), String> {
     let Some(arg) = arg else {
+        match fs::read_to_string(ROUTE).as_deref().map(str::trim) {
+            Ok("bt") => println!("route bt (Bluetooth headphones)"),
+            Ok(_) => println!("route hw (sound card)"),
+            Err(_) => {}
+        }
         print!("{}", read_state()?);
         return Ok(());
     };
+    if arg == "bt" {
+        route("bt")?;
+        println!("bt");
+        return Ok(());
+    }
     if arg == "restore" {
         let path = saved_path();
         let Ok(text) = fs::read_to_string(path) else {
@@ -77,6 +111,7 @@ fn run(arg: Option<&str>) -> Result<(), String> {
         return Err(USAGE.to_string());
     }
     switch(arg)?;
+    route("hw")?;
     let path = saved_path();
     if let Err(err) = fs::write(path, format!("{arg}\n")) {
         eprintln!("audio-output: not kept, {path}: {err}");
