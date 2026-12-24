@@ -1,4 +1,4 @@
-From bffb33a1a7414c5f5d1717ffed05d88d9bcdbe56 Mon Sep 17 00:00:00 2001
+From e543f4b59460187ea062b0ba984b06114997830d Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 14:33:27 +0000
 Subject: [PATCH] udsd: listen() with a backlog, ESPIPE for pread and pwrite
@@ -8,10 +8,14 @@ listen(). A bound socket therefore took connections, and listen() could
 not fail. pread() and pwrite() on a socket read and wrote as if there
 were no offset.
 
-- relibc sends listen() as setsockopt(SO_ACCEPTCONN) with the backlog.
-  Sent with -1 before bind(), it says that listen() will come, and bind()
-  no longer listens. Programs built with an older relibc still listen
-  at bind().
+- listen() is its own socket call, SocketCall::Listen (10, the next
+  value after Shutdown in libredox), with the backlog. Until libredox
+  has it, udsd and relibc name the value locally; it is part of the
+  upstream proposal.
+- relibc sends Listen with a reserved value (LISTEN_ANNOUNCE) right
+  after socket(): listen() will come, so bind() no longer listens.
+  Programs built with an older relibc never send it; their sockets
+  still listen at bind() and can still connect after a bind().
 - listen() on an unbound socket gives EDESTADDRREQ, and on a connected
   one EINVAL. A listening socket refuses connect() with EOPNOTSUPP.
 - connect() to a bound socket that is not listening gives ECONNREFUSED
@@ -27,15 +31,75 @@ were no offset.
 
 Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
 ---
- udsd/src/scheme.rs | 12 +++++--
- udsd/src/stream.rs | 81 +++++++++++++++++++++++++++++++++++++---------
- 2 files changed, 76 insertions(+), 17 deletions(-)
+ udsd/src/dgram.rs  |  4 +++
+ udsd/src/scheme.rs | 35 ++++++++++++++++++---
+ udsd/src/stream.rs | 76 ++++++++++++++++++++++++++++++++++++----------
+ 3 files changed, 94 insertions(+), 21 deletions(-)
 
+diff --git a/udsd/src/dgram.rs b/udsd/src/dgram.rs
+index 695470f8..32fb7804 100644
+--- a/udsd/src/dgram.rs
++++ b/udsd/src/dgram.rs
+@@ -258,6 +258,10 @@ impl super::scheme::Socket for Socket {
+         Ok(0)
+     }
+ 
++    fn handle_listen_call(&mut self, _value: u64) -> Result<usize> {
++        Err(Error::new(EOPNOTSUPP))
++    }
++
+     fn handle_shutdown(
+         _scheme: &UdsScheme<Self>,
+         _socket: &RefCell<Self>,
 diff --git a/udsd/src/scheme.rs b/udsd/src/scheme.rs
-index 5d6b63e5..43577ba0 100644
+index 5d6b63e5..3d0d3c2e 100644
 --- a/udsd/src/scheme.rs
 +++ b/udsd/src/scheme.rs
-@@ -400,10 +400,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -15,6 +15,17 @@ use syscall::flag::*;
+ use syscall::schemev2::NewFdFlags;
+ use syscall::{Error, Stat};
+ 
++/// `SocketCall::Listen`: the next value after `SocketCall::Shutdown` (9) in
++/// libredox; the metadata word after it is the backlog. Proposed upstream
++/// with this change; until libredox has it, relibc (patch 0079) and udsd
++/// name it here.
++pub(super) const SOCKET_CALL_LISTEN: u64 = 10;
++
++/// `Listen` with this value instead of a backlog: relibc announces right
++/// after socket() that it will call listen(), so bind() alone must not
++/// listen. Specific to redox-rpi.
++pub(super) const LISTEN_ANNOUNCE: u64 = u64::MAX;
++
+ /// Hang-up and error events. The kernel knows them (bits 4 and 8), the
+ /// redox_syscall version base uses does not name them yet.
+ pub(super) const EVENT_HUP: EventFlags = EventFlags::from_bits_retain(4);
+@@ -68,6 +79,9 @@ pub trait Socket: Sized {
+     ) -> Result<usize>;
+ 
+     fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize>;
++
++    /// `SocketCall::Listen`: a backlog, or `LISTEN_ANNOUNCE`.
++    fn handle_listen_call(&mut self, value: u64) -> Result<usize>;
+     fn handle_getsockopt(
+         scheme: &UdsScheme<Self>,
+         socket: &RefCell<Self>,
+@@ -292,9 +306,12 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+         metadata: &[u64],
+         ctx: &CallerCtx,
+     ) -> Result<usize> {
+-        let Some(verb) =
+-            SocketCall::try_from_raw(*metadata.first().ok_or(Error::new(EINVAL))? as usize)
+-        else {
++        let raw = *metadata.first().ok_or(Error::new(EINVAL))?;
++        if raw == SOCKET_CALL_LISTEN {
++            let value = *metadata.get(1).ok_or(Error::new(EINVAL))?;
++            return self.get_socket(id)?.borrow_mut().handle_listen_call(value);
++        }
++        let Some(verb) = SocketCall::try_from_raw(raw as usize) else {
+             eprintln!("call_inner: Invalid verb in metadata: {:?}", metadata);
+             return Err(Error::new(EINVAL));
+         };
+@@ -400,10 +417,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
          &mut self,
          id: usize,
          buf: &[u8],
@@ -51,7 +115,7 @@ index 5d6b63e5..43577ba0 100644
          S::write_inner(self, self.get_socket(id)?, buf, ctx)
      }
  
-@@ -426,10 +430,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -426,10 +447,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
          &mut self,
          id: usize,
          buf: &mut [u8],
@@ -68,9 +132,18 @@ index 5d6b63e5..43577ba0 100644
      }
  
 diff --git a/udsd/src/stream.rs b/udsd/src/stream.rs
-index 728e3f11..d34506f0 100644
+index 728e3f11..be855eb6 100644
 --- a/udsd/src/stream.rs
 +++ b/udsd/src/stream.rs
+@@ -16,7 +16,7 @@ use crate::common::{
+     get_uid_gid_from_pid, path_buf_to_str, read_msghdr_info, read_num, AncillaryData, Credential,
+     DataPacket, MsgWriter, MIN_RECV_MSG_LEN,
+ };
+-use crate::scheme::{MsgFlags, UdsScheme, EVENT_ERR, EVENT_HUP};
++use crate::scheme::{MsgFlags, UdsScheme, EVENT_ERR, EVENT_HUP, LISTEN_ANNOUNCE};
+ 
+ pub type UdsStreamScheme<'sock> = UdsScheme<'sock, Socket>;
+ 
 @@ -176,6 +176,12 @@ pub struct Socket {
      shut_wr: bool,
      /// The peer shut down reading. Sends fail with EPIPE.
@@ -132,21 +205,33 @@ index 728e3f11..d34506f0 100644
          }
  
          Ok(0)
-@@ -656,6 +658,13 @@ impl super::scheme::Socket for Socket {
-                 // FIXME: implement
-                 Ok(0)
-             }
-+            // relibc's listen(): the backlog, or -1 before bind() to say that
-+            // listen() will come.
-+            libc::SO_ACCEPTCONN => {
-+                let backlog = read_num::<i32>(value_slice)?;
-+                self.handle_listen_call(backlog)?;
-+                Ok(value_slice.len())
+@@ -597,6 +599,25 @@ impl super::scheme::Socket for Socket {
+         connecting_res
+     }
+ 
++    fn handle_listen_call(&mut self, value: u64) -> Result<usize> {
++        if value == LISTEN_ANNOUNCE {
++            // Sent after socket(): listen() will come.
++            if self.state != State::Unbound {
++                return Err(Error::new(EINVAL));
 +            }
-             _ => {
-                 eprintln!(
-                     "socket_setsockopt(id: {}): Unsupported option: {}",
-@@ -689,6 +698,10 @@ impl super::scheme::Socket for Socket {
++            self.listen_on_bind = false;
++            return Ok(0);
++        }
++        match self.state {
++            State::Unbound => return Err(Error::new(EDESTADDRREQ)),
++            State::Bound => self.state = State::Listening,
++            State::Listening => {}
++            _ => return Err(Error::new(EINVAL)),
++        }
++        self.backlog = value as usize;
++        Ok(0)
++    }
++
+     fn handle_shutdown(
+         scheme: &UdsScheme<Self>,
+         socket_rc: &RefCell<Self>,
+@@ -689,6 +710,10 @@ impl super::scheme::Socket for Socket {
          };
          match option {
              libc::SO_DOMAIN => write_value(&AF_UNIX.to_le_bytes()),
@@ -157,7 +242,7 @@ index 728e3f11..d34506f0 100644
              libc::SO_PEERCRED => {
                  let (_, remote_rc) = Socket::get_connected_peer(scheme, socket)?;
                  let remote = remote_rc.borrow();
-@@ -790,7 +803,11 @@ impl super::scheme::Socket for Socket {
+@@ -790,7 +815,11 @@ impl super::scheme::Socket for Socket {
      }
  
      fn handle_unbind(&mut self) -> Result<usize> {
@@ -170,33 +255,7 @@ index 728e3f11..d34506f0 100644
              return Err(Error::new(EINVAL));
          }
  
-@@ -1085,6 +1102,25 @@ impl super::scheme::Socket for Socket {
- }
- 
- impl Socket {
-+    fn handle_listen_call(&mut self, backlog: i32) -> Result<()> {
-+        if backlog < 0 {
-+            // Sent before bind(): listen() will come.
-+            if self.state != State::Unbound {
-+                return Err(Error::new(EINVAL));
-+            }
-+            self.listen_on_bind = false;
-+            return Ok(());
-+        }
-+        match self.state {
-+            State::Unbound => return Err(Error::new(EDESTADDRREQ)),
-+            State::Bound => self.state = State::Listening,
-+            State::Listening => {}
-+            _ => return Err(Error::new(EINVAL)),
-+        }
-+        self.backlog = backlog as usize;
-+        Ok(())
-+    }
-+
-     /// EPIPE once this side may no longer send.
-     fn check_send(&self) -> Result<()> {
-         if self.shut_wr || self.peer_shut_rd {
-@@ -1107,13 +1143,28 @@ impl Socket {
+@@ -1107,13 +1136,28 @@ impl Socket {
              // relibc's bind() also starts listening, so a bound client is
              // "listening" until it connects.
              State::Unbound | State::Bound => {}
