@@ -18,6 +18,8 @@ pub const STATUS: &str = "/scheme/btuart/status";
 pub const LPO: &str = "/scheme/btuart/lpo";
 pub const POWER_CONFIG: &str = "/scheme/rpi-firmware/bt_power_config";
 pub const WL_POWER: &str = "/scheme/rpi-firmware/wifi_power";
+/// The firmware's board revision (`revision 0x…`).
+pub const BOARD: &str = "/scheme/rpi-firmware/board";
 /// Where the firmware files are (package `bt-firmware`).
 pub const FIRMWARE_DIR: &str = "/usr/lib/firmware/brcm";
 /// How long the chip gets after BT_ON before the first command.
