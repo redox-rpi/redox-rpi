@@ -101,12 +101,15 @@ jobs:
         id: boot
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           run=1
-          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ] &&
-             git fetch -q --depth=1 origin "$BASE_SHA" &&
-             files="$(git diff --name-only "$BASE_SHA" HEAD)" && [ -n "$files" ]; then
+          # HEAD is the merge commit GitHub made for the run; its first
+          # parent is the base it was merged onto. The event's base SHA can be
+          # older (a reopened pull request), and a diff against it would also
+          # list what main changed since (#1476).
+          if [ "$EVENT" = pull_request ] &&
+             git rev-parse -q --verify HEAD^2 > /dev/null &&
+             files="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$files" ]; then
             echo "$files"
             grep -qE '^(patches/(kernel|fdt|u-boot)/|config/(upstream\.lock|u-boot\.config)|scripts/(build-kernel|build-uboot|qemu-raspi3b)\.sh$|scripts/kconfig/|tools/redoxfs-file/|\.github/workflows/qemu-boot\.yml$)' <<< "$files" || run=0
           fi
