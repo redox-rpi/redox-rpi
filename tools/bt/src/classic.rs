@@ -359,6 +359,10 @@ pub async fn setup(classic: &RefCell<Classic>) -> String {
             Err(_) => done.push(format!("{name}:no-answer")),
         }
     }
+    // TrouBLE asks only the LE buffers.
+    if let Ok(ret) = command(classic, READ_BUFFER_SIZE, &[]).await {
+        classic.borrow_mut().router.note(READ_BUFFER_SIZE, &ret);
+    }
     let setup = done.join(",");
     classic.borrow_mut().setup = setup.clone();
     setup
