@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 15:40:00 +0000
+Subject: [PATCH] poll: a file that epoll cannot watch is always ready
+ (redox-rpi #1366)
+
+poll() put every fd into an epoll set and failed with the error of
+EPOLL_CTL_ADD for anything but EBADF. A regular file cannot be watched
+(the event scheme answers EPERM; a scheme without events ENODEV), so
+the OpenSSH client stopped with "poll: Operation not permitted" when
+its output went to a file (`ssh host cmd > file`). On Linux, poll()
+reports regular files as always ready for reading and writing. Such an
+entry now gets the POLLIN/POLLOUT it asked for, and poll() then does
+not wait for the other fds, only collects what is ready.
+---
+--- a/src/platform/redox/poll.rs
++++ b/src/platform/redox/poll.rs
+@@ -45,6 +45,7 @@
+         };
+ 
+         let mut closed = 0;
++        let mut always_ready = 0;
+         for i in 0..fds.len() {
+             fds[i].revents = 0;
+ 
+@@ -77,6 +78,19 @@
+                         closed += 1;
+                     }
+                 }
++                // A file that cannot be watched (a regular file: the event
++                // scheme answers EPERM, a scheme without events ENODEV) is
++                // always ready, as poll reports it on Linux. `ssh host cmd >
++                // file` polls its output file and stopped with "poll:
++                // Operation not permitted".
++                Err(Errno(errno::EPERM | errno::ENODEV)) => {
++                    let fd = fds[i].fd;
++                    for pfd in fds[i..].iter_mut().filter(|pfd| pfd.fd == fd) {
++                        pfd.revents |= pfd.events
++                            & (poll::POLLIN | poll::POLLRDNORM | poll::POLLOUT | poll::POLLWRNORM);
++                        always_ready += 1;
++                    }
++                }
+                 Err(Errno(err)) => {
+                     return Err(Errno(err));
+                 }
+@@ -91,6 +105,8 @@
+         }
+ 
+         let mut events = [sys_epoll::epoll_event::default(); 32];
++        // Something is ready already: only collect what else is, do not wait.
++        let timeout = if always_ready > 0 { 0 } else { timeout };
+ 
+         match Self::redox_epoll_pwait(ep.as_raw_fd(), &mut events, timeout, sigmask) {
+             Ok(res) => {

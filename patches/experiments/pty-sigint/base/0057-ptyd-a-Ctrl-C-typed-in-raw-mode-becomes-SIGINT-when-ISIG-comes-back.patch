@@ -1,8 +1,8 @@
 diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
-index 638419dd..4695ccab 100644
+index 5103dbed..76950652 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
-@@ -248,6 +248,35 @@ impl Pty {
+@@ -252,6 +252,35 @@ impl Pty {
          self.update();
      }
  
@@ -39,7 +39,7 @@ index 638419dd..4695ccab 100644
          //TODO: more output flags
  
 diff --git a/ptyd/src/termios.rs b/ptyd/src/termios.rs
-index 5630d22e..d239bbed 100644
+index 25cfddf2..d26e1e41 100644
 --- a/ptyd/src/termios.rs
 +++ b/ptyd/src/termios.rs
 @@ -1,6 +1,7 @@
@@ -47,10 +47,10 @@ index 5630d22e..d239bbed 100644
  use std::rc::Weak;
  
 +use redox_termios::ISIG;
- use syscall::error::{Error, Result, EBADF, EINVAL, EPIPE};
+ use syscall::error::{Error, Result, EBADF, EINVAL, EIO, EPIPE};
  use syscall::flag::{EventFlags, F_GETFL, F_SETFL, O_ACCMODE};
  
-@@ -55,6 +56,7 @@ impl Resource for PtyTermios {
+@@ -57,6 +58,7 @@ impl Resource for PtyTermios {
      fn write(&mut self, buf: &[u8]) -> Result<usize> {
          if let Some(pty_lock) = self.pty.upgrade() {
              let mut pty = pty_lock.borrow_mut();
@@ -58,7 +58,7 @@ index 5630d22e..d239bbed 100644
              let termios: &mut [u8] = &mut pty.termios;
  
              let mut i = 0;
-@@ -62,6 +64,9 @@ impl Resource for PtyTermios {
+@@ -64,6 +66,9 @@ impl Resource for PtyTermios {
                  termios[i] = buf[i];
                  i += 1;
              }

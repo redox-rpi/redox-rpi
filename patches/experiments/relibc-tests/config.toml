@@ -148,6 +148,7 @@ data = '''
 -s./bins_dynamic/netdb/getnameinfo
 -s./bins_dynamic/waitpid
 -s./bins_dynamic/waitpid_multiple
+-s./bins_dynamic/fcntl/lock-fork
 -s./bins_dynamic/redox_ring_ramfs
 -s./bins_dynamic/locale/setlocale-env
 -s./bins_dynamic/stdio/printf-wide
