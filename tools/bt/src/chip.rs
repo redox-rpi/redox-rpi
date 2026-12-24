@@ -175,8 +175,6 @@ pub fn start(say: Say) -> io::Result<Hci> {
     }
 }
 
-/// Power cycle, reset, load the firmware, reset. Returns the chip, ready
-/// for use, and its firmware build.
 /// The chip of the board, from the firmware's revision code: for a chip in
 /// autobaud mode, which does not say its version.
 pub fn board_chip() -> Option<&'static str> {
@@ -197,6 +195,8 @@ pub fn board_chip_of(revision: u32) -> Option<&'static str> {
     }
 }
 
+/// Power cycle, reset, load the firmware, reset. Returns the chip, ready
+/// for use, and its firmware build.
 pub fn up(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
     let (before, subversion, line) = match local_version(&mut hci) {
