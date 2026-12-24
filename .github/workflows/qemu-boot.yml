@@ -156,6 +156,11 @@ jobs:
       - name: Recipe list of build-image.sh (default)
         run: scripts/build-image.sh --recipes-only
 
+      # --list-recipes, not --recipes-only: it gives the same recipe list
+      # without preparing the tree 139 times, the slow part of this job
+      # (#1421). scripts/test-recipes-list.sh (nightly) guards that the two
+      # stay in step; the default --recipes-only above still prepares the tree
+      # and runs the core-recipe check once.
       - name: Recipe list of build-image.sh (each experiment)
         if: steps.reclist.outputs.run_experiments == '1'
         run: |
@@ -164,7 +169,7 @@ jobs:
             # image would be built (#841).
             args=()
             for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
-            scripts/build-image.sh --recipes-only --no-test-experiments \
+            scripts/build-image.sh --list-recipes --no-test-experiments \
               "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
           done
 
