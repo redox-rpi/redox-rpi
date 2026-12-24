@@ -3,7 +3,8 @@
 # a clone plus the scaled copy; its layout menu shows the layout set at
 # boot (0002, #36); the launcher's clock shows local time (0003, #941) and
 # the menu's Logout entry can take another name from LAUNCHER_EXIT_LABEL
-# (0004, #943). Upstream's recipe, pinned. Light desktop (#56, #1019): the
+# (0004, #943); with LAUNCHER_POWER_FILE it offers Shut down and Restart
+# in its place (0005, #1489). Upstream's recipe, pinned. Light desktop (#56, #1019): the
 # launcher still starts `background`, which here only runs true and exits,
 # so no full-screen picture window is composed on every redraw; part of the
 # package, so `pkg install rpi-desktop` has no file conflict.
@@ -15,6 +16,7 @@ patches = [
     "0002-orblogin-show-the-keyboard-layout-set-at-boot.patch",
     "0003-launcher-show-the-clock-in-local-time.patch",
     "0004-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch",
+    "0005-launcher-Shut-down-and-Restart-with-LAUNCHER_POWER_F.patch",
 ]
 
 [build]
