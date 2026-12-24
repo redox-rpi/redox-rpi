@@ -1,4 +1,4 @@
-From 897d4080158f4e5e606dec8ec792e5ae29d8bb24 Mon Sep 17 00:00:00 2001
+From 4ab85a2d36383cdc7439736524dc894c3a155ef0 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:41:08 +0000
 Subject: [PATCH] fcntl: a lock conflict is EAGAIN, not EWOULDBLOCK

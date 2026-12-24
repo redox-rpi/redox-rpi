@@ -1,4 +1,4 @@
-From 5f7fd5077626c9f033bfa737adf0e388bf46b149 Mon Sep 17 00:00:00 2001
+From 8b2d9151f77d3d92a36a4c20c0ff92cd5f20a891 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:07:47 +0000
 Subject: [PATCH] fcntl: F_SETLKW and F_OFD_SETLKW wait for the lock
@@ -11,10 +11,10 @@ F_SETLKW only logged "not yet implemented" and did nothing.
 
 Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
 ---
- src/platform/redox/mod.rs |  31 ++++++---
+ src/platform/redox/mod.rs |  31 +++++---
  tests/Makefile.tests.mk   |   1 +
- tests/fcntl/setlkw.c      | 143 ++++++++++++++++++++++++++++++++++++++
- 3 files changed, 165 insertions(+), 10 deletions(-)
+ tests/fcntl/setlkw.c      | 147 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 169 insertions(+), 10 deletions(-)
  create mode 100644 tests/fcntl/setlkw.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
@@ -102,10 +102,10 @@ index 99c647c7..4867b1a5 100644
  	signals/kill-permission \
 diff --git a/tests/fcntl/setlkw.c b/tests/fcntl/setlkw.c
 new file mode 100644
-index 00000000..74ba6d40
+index 00000000..5b6f05ce
 --- /dev/null
 +++ b/tests/fcntl/setlkw.c
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,147 @@
 +// F_SETLKW and F_OFD_SETLKW wait until the lock is free (#1457).
 +// Short waits: the test suite gives a test about 2 s.
 +#include <errno.h>
@@ -114,7 +114,6 @@ index 00000000..74ba6d40
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
-+#include <sys/time.h>
 +#include <sys/wait.h>
 +#include <time.h>
 +#include <unistd.h>
@@ -144,7 +143,12 @@ index 00000000..74ba6d40
 +    return fcntl(fd, cmd, &fl);
 +}
 +
-+static void on_alarm(int sig) { (void)sig; }
++static void on_signal(int sig) { (void)sig; }
++
++static void nap_ms(long ms) {
++    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
++    nanosleep(&ts, NULL);
++}
 +
 +int main(void) {
 +    char path[] = "/tmp/setlkw-XXXXXX";
@@ -182,7 +186,7 @@ index 00000000..74ba6d40
 +        }
 +        _exit(0);
 +    }
-+    usleep(150 * 1000);
++    nap_ms(150);
 +    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks");
 +    char res = 0;
 +    check(read(up[0], &res, 1) == 1 && res == 'y', "child F_SETLKW waited and got the lock");
@@ -201,21 +205,21 @@ index 00000000..74ba6d40
 +
 +    // 2. A signal ends the wait with EINTR; no lock is left.
 +    check(setlk(fd, F_SETLK, F_WRLCK, 0, 0) == 0, "parent locks for the signal case");
++    // The handler is set before the fork, so the child has it from its
++    // start; no SA_RESTART, so the wait ends with EINTR.
++    struct sigaction sa;
++    memset(&sa, 0, sizeof(sa));
++    sa.sa_handler = on_signal;
++    sigaction(SIGUSR1, &sa, NULL);
 +    pid = fork();
 +    if (pid == 0) {
-+        struct sigaction sa;
-+        memset(&sa, 0, sizeof(sa));
-+        sa.sa_handler = on_alarm; // no SA_RESTART
-+        sigaction(SIGALRM, &sa, NULL);
 +        int cfd = open(path, O_RDWR);
-+        struct itimerval it;
-+        memset(&it, 0, sizeof(it));
-+        it.it_value.tv_usec = 150 * 1000;
-+        setitimer(ITIMER_REAL, &it, NULL);
 +        errno = 0;
 +        int r = setlk(cfd, F_SETLKW, F_WRLCK, 0, 1);
 +        _exit(r == -1 && errno == EINTR ? 0 : 3);
 +    }
++    nap_ms(150);
++    kill(pid, SIGUSR1);
 +    waitpid(pid, &status, 0);
 +    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "F_SETLKW ended by a signal: EINTR");
 +    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks after the signal case");
@@ -236,7 +240,7 @@ index 00000000..74ba6d40
 +        int r = setlk(b, F_OFD_SETLKW, F_WRLCK, 0, 0);
 +        _exit(r == 0 && now() - t0 >= 0.1 ? 0 : 4);
 +    }
-+    usleep(150 * 1000);
++    nap_ms(150);
 +    close(a);
 +    waitpid(pid, &status, 0);
 +    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "F_OFD_SETLKW waited for the close");
