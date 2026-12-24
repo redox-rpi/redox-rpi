@@ -238,3 +238,16 @@ cmd = "ion"
 args = ["-c", "echo milestone: root mounted > /scheme/debug"]
 type = "oneshot"
 """
+
+# OpenSSH's privilege separation (#1366): sshd runs the part before
+# authentication as this user, in /var/empty. Both are on every image, so
+# `pkg install openssh` is enough on a plain card (#1365).
+[users.sshd]
+password = ""
+shell = "/usr/bin/false"
+
+[[files]]
+path = "/var/empty"
+data = ""
+directory = true
+mode = 0o755
