@@ -189,12 +189,16 @@ jobs:
         if: steps.reclist.outputs.run_experiments == '1'
         run: |
           for exp in patches/experiments/*/; do
-            # With the experiments it needs first (its needs file), as an
-            # image would be built (#841).
+            # Its needs resolved transitively and in build order, the
+            # experiment itself last, as an image would be built (#841, #1476:
+            # a two-level chain, desktop-autologin needs desktop needs orbital,
+            # left orbital out when only direct needs were added).
             args=()
-            for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
+            for n in $(scripts/experiment-needs.sh "$(basename "$exp")"); do
+              args+=(--experiment "$n")
+            done
             scripts/build-image.sh --list-recipes --no-test-experiments \
-              "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
+              "${args[@]}" > /dev/null
           done
 
       # What one build does to the recipes must not change the next one
