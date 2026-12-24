@@ -33,7 +33,7 @@ netutils = "source"
 # (config/static-recipes.conf, #799).
 ion = "source"
 # coreutils from source with patches/coreutils: chown -R, user and group
-# names, chgrp (#827).
+# names, chgrp (#827); df lists the file systems from /scheme (#1455).
 coreutils = "source"
 # userutils (login, sudo, su, passwd) from source, linked statically
 # (config/static-recipes.conf, #799).
