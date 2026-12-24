@@ -31,10 +31,11 @@ data = """
 #!/usr/bin/ion
 # Desktop session at boot (experiment desktop-autologin): the launcher,
 # and the notice when memory runs out (#791). Exit in the launcher ends
-# the session; desktop-quit ends the rest.
+# the session; desktop-quit ends the rest. The launcher runs in the
+# foreground: with `launcher &` and `wait`, ion's wait returned as soon as
+# oomnotice ended, and the desktop closed after 3 s (pi-tests Test 1258).
 export LAUNCHER_EXIT_LABEL=Exit
 oomnotice &!
-launcher &
-wait
+launcher
 /usr/bin/desktop-quit
 """
