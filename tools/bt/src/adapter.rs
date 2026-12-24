@@ -45,6 +45,12 @@ pub trait Transport: Send {
     fn start(&mut self, speed: Option<u32>, log: &mut Vec<String>) -> io::Result<File>;
     /// Stops it; the port is closed already.
     fn stop(&mut self);
+    /// Whether the adapter lost its power since it was started, seen
+    /// without talking to it. Such an adapter is started again before a
+    /// program gets `data`, and nothing is sent to it first.
+    fn lost(&mut self) -> bool {
+        false
+    }
     /// Whether the adapter that answered Read Local Version with `ret`
     /// (status first) still runs as started.
     fn healthy(&self, _ret: &[u8]) -> bool {
@@ -200,7 +206,7 @@ impl<T: Transport> Scheme<T> {
         if !self.ready() {
             return Err(Error::new(ENODEV));
         }
-        let fine = self.version().is_some_and(|ret| ret.first() == Some(&0) && self.transport.healthy(&ret));
+        let fine = !self.transport.lost() && self.version().is_some_and(|ret| ret.first() == Some(&0) && self.transport.healthy(&ret));
         if !fine {
             println!("{}: {}: the adapter was reset or does not answer, starting it again", self.transport.kind(), self.name);
             self.stop();

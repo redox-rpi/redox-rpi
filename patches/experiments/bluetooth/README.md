@@ -116,7 +116,12 @@ has them too and Bluetooth can come as packages
   `data` is for one program at a time (`EBUSY`). Opening it asks the chip
   its version first: a chip that was reset (switching Wi-Fi does that) or
   does not answer gets its firmware again, and a `data` opened before
-  then gives `EIO`, so its program opens it again. The chip is off until
+  then gives `EIO`, so its program opens it again. BT_ON alone does not
+  reset the chip while WL_ON stays on (Pi test 1279), so `power off` first
+  sets the chip back to 115200 baud, and a start whose Reset gets no
+  answer tries the fast rates too. When WL_ON goes off (Wi-Fi switched off)
+  the whole chip loses its power: `bcm-hcid` watches WL_ON and starts the
+  chip again without sending it anything at the fast rate. The chip is off until
   a program writes `power on` or `reset`; `power off` also lets go of the
   UART. The keys of `ctl` are only ever added, never renamed.
 - **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): talks

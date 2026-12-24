@@ -14,7 +14,8 @@
 fn main() {
     use std::process;
 
-    if let Err(err) = bt::adapter::serve(bcm::Bcm { build: 0 }, false) {
+    bcm::watch_power();
+    if let Err(err) = bt::adapter::serve(bcm::Bcm { build: 0, lost: false }, false) {
         eprintln!("bcm-hcid: {err}");
         process::exit(1);
     }
@@ -27,13 +28,31 @@ fn main() {
 
 #[cfg(target_os = "redox")]
 mod bcm {
-    use std::fs::File;
+    use std::fs::{self, File};
     use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::thread;
+    use std::time::Duration;
 
     use bt::adapter::Transport;
     use bt::chip::{self, FAST_BAUDS};
-    use bt::hci::START_BAUD;
+    use bt::hci::{START_BAUD, WL_POWER};
+
+    /// WL_ON was seen off: the whole chip lost its power (Wi-Fi switched
+    /// off), and is back at the start rate without firmware.
+    static POWER_LOST: AtomicBool = AtomicBool::new(false);
+
+    /// Looks at WL_ON four times a second. A Wi-Fi off and on in between
+    /// goes unseen; then the version check at the fast rate finds no answer.
+    pub fn watch_power() {
+        thread::spawn(|| loop {
+            if fs::read_to_string(WL_POWER).is_ok_and(|s| s.trim() == "0") {
+                POWER_LOST.store(true, Ordering::Relaxed);
+            }
+            thread::sleep(Duration::from_millis(250));
+        });
+    }
 
     /// The steps of the start under way: [`chip::up_at`] tells them to a
     /// plain function.
@@ -46,6 +65,8 @@ mod bcm {
     pub struct Bcm {
         /// The firmware build; 0 while the chip is off.
         pub build: u16,
+        /// The chip lost its power while it ran.
+        pub lost: bool,
     }
 
     impl Transport for Bcm {
@@ -60,6 +81,8 @@ mod bcm {
                 Some(rate) => vec![rate],
             };
             STEPS.lock().unwrap().clear();
+            POWER_LOST.store(false, Ordering::Relaxed);
+            self.lost = false;
             let result = chip::up_at(step, &bauds);
             log.append(&mut STEPS.lock().unwrap());
             let (hci, build) = result?;
@@ -68,8 +91,17 @@ mod bcm {
         }
 
         fn stop(&mut self) {
-            chip::power_off();
+            chip::power_down(self.build != 0 && !self.lost, step);
+            STEPS.lock().unwrap().clear();
             self.build = 0;
+        }
+
+        fn lost(&mut self) -> bool {
+            self.lost |= self.build != 0 && POWER_LOST.swap(false, Ordering::Relaxed);
+            if self.lost {
+                println!("bcm-uart: the chip lost its power (WL_ON was off)");
+            }
+            self.lost
         }
 
         /// The firmware build is in the low 12 bits of the HCI revision,
