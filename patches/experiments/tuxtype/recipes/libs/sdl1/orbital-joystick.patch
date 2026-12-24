@@ -58,7 +58,7 @@ recipe does not regenerate it.
  
  #include <unistd.h>
  
-@@ -149,6 +153,46 @@
+@@ -149,6 +153,55 @@
              case OrbEventOption_Screen:
                  // oeo.screen.width, oeo.screen.height
                  break;
@@ -92,8 +92,17 @@ recipe does not regenerate it.
 +                    int sdl_button = -1;
 +                    if (orb_button >= ORB_CONTROLLER_A && orb_button <= ORB_CONTROLLER_GUIDE) {
 +                        sdl_button = orb_button - ORB_CONTROLLER_A;
-+                    } else if (orb_button >= ORB_CONTROLLER_DPAD_UP && orb_button <= ORB_CONTROLLER_DPAD_LEFT) {
-+                        sdl_button = orb_button - ORB_CONTROLLER_DPAD_UP + 11;
++                    } else {
++                        /* The D-pad in SDL's standard order (#1440): up 11,
++                           down 12, left 13, right 14. Orbital sends up, down,
++                           right, left. */
++                        switch (orb_button) {
++                        case ORB_CONTROLLER_DPAD_UP:    sdl_button = 11; break;
++                        case ORB_CONTROLLER_DPAD_DOWN:  sdl_button = 12; break;
++                        case ORB_CONTROLLER_DPAD_LEFT:  sdl_button = 13; break;
++                        case ORB_CONTROLLER_DPAD_RIGHT: sdl_button = 14; break;
++                        default: break;
++                        }
 +                    }
 +                    if (sdl_button >= 0) {
 +                        SDL_PrivateJoystickButton(SDL_REDOX_joystick, (Uint8)sdl_button,
