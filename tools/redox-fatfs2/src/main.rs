@@ -40,7 +40,7 @@ use syscall::flag::{
     O_TRUNC,
 };
 use syscall::schemev2::NewFdFlags;
-use syscall::data::{Stat, StatVfs, TimeSpec};
+use syscall::data::{Stat, TimeSpec};
 
 /// The disk device with byte access on top of whole-block reads and writes.
 /// The block size is the device's `st_blksize` (512 on SD cards and most USB
@@ -79,7 +79,7 @@ struct Dirty {
     part: bool,
 }
 
-const CLEAN: usize = 256;
+const CLEAN: usize = 64;
 /// `dirty` goes to the disk when it holds this many bytes.
 const DIRTY_BYTES: usize = 1 << 20;
 /// Longest single write, and what a file read in order is read ahead: the
@@ -151,36 +151,13 @@ impl Disk {
             return Ok(&self.dirty[&n].data);
         }
         if !self.clean.contains_key(&n) {
-            // Parts of blocks (FAT entries, directory entries) are mostly
-            // read in order, and each read is one request to the driver: a
-            // count of the free clusters on a USB stick, block by block,
-            // took 10 s (#1449). So the blocks that follow come along, up to
-            // RUN_BYTES; dirty ones stay out, `dirty` has them.
-            let size = self.size;
-            let left = if self.len == 0 { u64::MAX } else { self.len / size as u64 - n.min(self.len / size as u64) };
-            let count = ((RUN_BYTES / size).min(CLEAN / 2) as u64).min(left).max(1) as usize;
-            let mut data = vec![0; count * size];
-            let start = SeekFrom::Start(n * size as u64);
-            #[cfg(test)]
-            self.reads.set(self.reads.get() + 1);
-            let run = self.file.seek(start).and_then(|_| self.file.read_exact(&mut data));
-            let count = if run.is_ok() {
-                count
-            } else {
-                // A bad block further on is no error of this read.
-                data.truncate(size);
-                Disk::check(self.file.seek(start).and_then(|_| self.file.read_exact(&mut data)))?;
-                1
-            };
-            if self.clean.len() + count > CLEAN {
+            let mut data = vec![0; self.size];
+            let start = SeekFrom::Start(n * self.size as u64);
+            Disk::check(self.file.seek(start).and_then(|_| self.file.read_exact(&mut data)))?;
+            if self.clean.len() >= CLEAN {
                 self.clean.clear();
             }
-            for (i, block) in data.chunks(size).take(count).enumerate() {
-                let m = n + i as u64;
-                if !self.dirty.contains_key(&m) {
-                    self.clean.insert(m, block.to_vec());
-                }
-            }
+            self.clean.insert(n, data);
         }
         Ok(&self.clean[&n])
     }
@@ -956,20 +933,6 @@ impl SchemeSync for FatScheme {
         Ok(n)
     }
 
-    /// Sizes in clusters. With this, `df` and `sync()` (which looks for
-    /// schemes that answer `fstatvfs`, redox-rpi #1449) find the volume.
-    /// FAT32 keeps the free count; on FAT12/16 the crate counts it on the
-    /// first call and keeps it.
-    fn fstatvfs(&mut self, id: usize, stat: &mut StatVfs, _ctx: &CallerCtx) -> Result<()> {
-        self.path(id)?;
-        let stats = self.fs.stats().map_err(io_err)?;
-        stat.f_bsize = stats.cluster_size();
-        stat.f_blocks = u64::from(stats.total_clusters());
-        stat.f_bfree = u64::from(stats.free_clusters());
-        stat.f_bavail = stat.f_bfree;
-        Ok(())
-    }
-
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
         self.path(id)?;
         // Finished requests are on the disk; what is left is its own cache.
@@ -1285,32 +1248,6 @@ mod tests {
         assert!(reads.get() <= 2 * data.len().div_ceil(RUN_BYTES), "{} reads", reads.get());
         check(&s, "odd pieces");
         s.unmount().unwrap();
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    /// The free-cluster count (`fstatvfs`, which `sync()` asks) reads the FAT
-    /// in runs, not block by block (#1449). FAT16 keeps no count, so the
-    /// crate counts.
-    #[test]
-    fn free_count_reads_the_fat_in_runs() {
-        let path = std::env::temp_dir().join(format!("fatfsd-free-{}", process::id()));
-        File::create(&path).unwrap().set_len(32 << 20).unwrap();
-        let open = || Disk::open(path.to_str().unwrap()).unwrap();
-        let options = fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat16).bytes_per_cluster(512);
-        fatfs::format_volume(open(), options).unwrap();
-        let s = FatScheme::new(open(), "t").unwrap();
-        s.fs.root_dir().create_file("one").unwrap().write_all(&[7; 5000]).unwrap();
-        drop(s);
-
-        let s = FatScheme::new(open(), "t").unwrap();
-        let reads = s.disk.0.borrow().reads.clone();
-        reads.set(0);
-        let stats = s.fs.stats().unwrap();
-        // 5000 bytes are 10 clusters of 512.
-        assert_eq!(stats.total_clusters() - stats.free_clusters(), 10);
-        let fat_blocks = (stats.total_clusters() as usize + 2) * 2 / 512;
-        assert!(fat_blocks > 200, "{fat_blocks} FAT blocks");
-        assert!(reads.get() <= fat_blocks.div_ceil(RUN_BYTES / 512) + 2, "{} reads", reads.get());
         std::fs::remove_file(&path).unwrap();
     }
 
