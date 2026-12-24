@@ -32,6 +32,7 @@ data = '''
 -s./bins_dynamic/tls_probe
 -s./bins_dynamic/dirent/main
 -s./bins_dynamic/dirent/posix_getdents
+-s./bins_dynamic/fcntl/getlk
 -s./bins_dynamic/includes
 -s./bins_dynamic/kill-waitpid
 -s./bins_dynamic/limits
