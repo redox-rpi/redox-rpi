@@ -101,11 +101,11 @@ expect "one experiment, then another" "$TMP/order-test-b" --experiment order-tes
 rm -r "$W/patches/experiments/order-test-b"
 expect "an experiment this tree no longer has" "$TMP/none"
 
-# pkgutils: our patches only when the build asks for it from source. The
-# default image takes upstream's binary.
+# pkgutils: every image builds it from source with our patches
+# (config/raspi3bp-sdcard.toml, #1500), with or without a pkg-* experiment.
 pkgutils_patches() { grep -c "^patches = .*0001-pkg-a-flat-repository" "$CORE/pkgutils/recipe.toml" || true; }
-[ "$(pkgutils_patches)" = 0 ] && pass "pkgutils without our patches when it is a binary" ||
-    fail "pkgutils: our patches listed, but the image takes the binary"
+[ "$(pkgutils_patches)" = 1 ] && pass "pkgutils from source with our patches in the default image" ||
+    fail "pkgutils: the default image lacks our patches (#1500)"
 prepare --experiment pkg-hold || fail "pkg-hold: build-image.sh stopped"
 [ "$(pkgutils_patches)" = 1 ] && pass "pkgutils from source (pkg-hold) with our patches" ||
     fail "pkgutils with pkg-hold: our patches are missing"
