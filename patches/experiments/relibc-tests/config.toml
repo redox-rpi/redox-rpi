@@ -41,6 +41,7 @@ data = '''
 -s./bins_dynamic/psignal
 -s./bins_dynamic/pwd
 -s./bins_dynamic/sa_restart
+-s./bins_dynamic/signals/siglongjmp
 -s./bins_dynamic/signals/kill-self
 -s./bins_dynamic/signals/kill0-self
 -s./bins_dynamic/signals/kill-invalid
