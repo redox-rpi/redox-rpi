@@ -1,0 +1,288 @@
+From 0c08c6e3ecb2244ad74d4e50d5ebd939f4b52f1e Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:59:55 +0000
+Subject: [PATCH] xhcid: usb-trace, log transfers that wait and early events
+ (diagnostic)
+
+For redox-rpi#1403 (Tests 1251, 1253): a large write to a USB stick on
+the Pi 400 never completes. Log every endpoint transfer that waits more
+than 3 s with the endpoint context (state, TR dequeue pointer) and the
+TRB it waits for, and every early event kept, dropped unmatched or
+matched late, with slot, endpoint, TRB pointer and completion code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/xhci.rs                 |  18 +++
+ drivers/usb/xhcid/src/xhci/transfer.rs        |   7 +
+ .../xhcid/src/xhci/transfer/irq_reactor.rs    |  27 +++-
+ drivers/usb/xhcid/src/xhci/watch.rs           | 144 ++++++++++++++++++
+ 4 files changed, 191 insertions(+), 5 deletions(-)
+ create mode 100644 drivers/usb/xhcid/src/xhci/watch.rs
+
+diff --git a/drivers/usb/xhcid/src/xhci.rs b/drivers/usb/xhcid/src/xhci.rs
+index 49f70cb7..39a0457d 100644
+--- a/drivers/usb/xhcid/src/xhci.rs
++++ b/drivers/usb/xhcid/src/xhci.rs
+@@ -29,6 +29,7 @@ mod controller;
+ mod device;
+ pub mod scheme;
+ mod transfer;
++pub(crate) mod watch;
+ 
+ pub use self::capability::CapabilityRegs;
+ use self::context::{DeviceContextList, InputContext, ScratchpadBufferArray, StreamContextArray};
+@@ -262,6 +263,23 @@ impl<const N: usize> Xhci<N> {
+ pub fn start_irq_reactor<const N: usize>(hci: &Arc<Xhci<N>>, irq_file: Option<InterruptVector>) {
+     let hci_clone = Arc::clone(&hci);
+ 
++    {
++        use common::io::Io;
++        let hci_w = Arc::clone(hci);
++        watch::set_reader(Box::new(move |slot, dci| {
++            match hci_w.dev_ctx.contexts.get(slot as usize) {
++                Some(ctx) if dci >= 1 => {
++                    let i = dci as usize - 1;
++                    let (a, b) = (ctx.endpoints[i].a.read(), ctx.endpoints[i].b.read());
++                    let trdp = (u64::from(ctx.endpoints[i].trh.read()) << 32)
++                        | u64::from(ctx.endpoints[i].trl.read());
++                    format!("ctx state {} trdp {:#x} (a {:#x} b {:#x})", a & 7, trdp, a, b)
++                }
++                _ => "no ctx".to_owned(),
++            }
++        }));
++    }
++
+     debug!("About to start IRQ reactor");
+ 
+     *hci.irq_reactor.lock().unwrap() = Some(thread::spawn(move || {
+diff --git a/drivers/usb/xhcid/src/xhci/transfer.rs b/drivers/usb/xhcid/src/xhci/transfer.rs
+index 002028e1..72516224 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -266,6 +266,7 @@ impl<const N: usize> Xhci<N> {
+ 
+             match d(trb, cycle) {
+                 ControlFlow::Break => {
++                    super::watch::note_trb(ring.trb_phys_ptr(self.cap.ac64(), &ring.trbs[last_index]));
+                     ring.hand_over_link();
+                     break self.next_transfer_event_trb(
+                         RingId {
+@@ -485,6 +486,11 @@ impl<const N: usize> Xhci<N> {
+         // (before, every TRB pointed at the buffer's start).
+         let mut next_buffer = buffer;
+ 
++        let watch = super::watch::start(
++            format!("port {} endp {:?} {:?} {} bytes", port_num, endp_num, direction, dma_buf.as_ref().map(|b| b.len()).unwrap_or(0)),
++            port_state.slot,
++            endp_desc.xhci_dci(),
++        );
+         drop(port_state);
+ 
+         let event = self
+@@ -540,6 +546,7 @@ impl<const N: usize> Xhci<N> {
+                 },
+             )
+             .await?;
++        watch.done(event.completion_code());
+         //self.event_handler_finished();
+ 
+         let bytes_transferred = dma_buf
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index a4404b29..bcbe9e21 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+@@ -407,9 +407,11 @@ impl<const N: usize> IrqReactor<N> {
+                     let (trb, _) = self.early_events.remove(index);
+                     self.early_matched += 1;
+                     let n = self.early_matched;
+-                    if n <= 10 || n % 1000 == 0 {
+-                        info!("xhcid: transfer event before its waiter, matched late (#{n})");
+-                    }
++                    info!(
++                        "usb-trace: early event matched late (#{n}): slot {} ep {} ptr {:#x} cc {} len {}",
++                        trb.event_slot(), trb.endpoint_id(),
++                        trb.transfer_event_trb_pointer().unwrap_or(0), trb.completion_code(), trb.transfer_length()
++                    );
+                     let src_trb = trb
+                         .transfer_event_trb_pointer()
+                         .and_then(|ptr| self.hci.get_transfer_trb(ptr, ring_id));
+@@ -547,9 +549,24 @@ impl<const N: usize> IrqReactor<N> {
+         // a second, handle_requests matches it when the state comes.
+         if trb.trb_type() == TrbType::Transfer as u8 && trb.transfer_event_trb_pointer().is_some() {
+             let now = std::time::Instant::now();
+-            self.early_events
+-                .retain(|(_, t)| now.duration_since(*t) < std::time::Duration::from_secs(1));
++            self.early_events.retain(|(old, t)| {
++                let keep = now.duration_since(*t) < std::time::Duration::from_secs(1);
++                if !keep {
++                    info!(
++                        "usb-trace: early event dropped unmatched: slot {} ep {} ptr {:#x} cc {} len {}",
++                        old.event_slot(), old.endpoint_id(),
++                        old.transfer_event_trb_pointer().unwrap_or(0), old.completion_code(), old.transfer_length()
++                    );
++                }
++                keep
++            });
+             if self.early_events.len() < 64 {
++                info!(
++                    "usb-trace: early event kept: slot {} ep {} ptr {:#x} cc {} len {} (now {})",
++                    trb.event_slot(), trb.endpoint_id(),
++                    trb.transfer_event_trb_pointer().unwrap_or(0), trb.completion_code(), trb.transfer_length(),
++                    self.early_events.len() + 1
++                );
+                 self.early_events.push((trb, now));
+                 return;
+             }
+diff --git a/drivers/usb/xhcid/src/xhci/watch.rs b/drivers/usb/xhcid/src/xhci/watch.rs
+new file mode 100644
+index 00000000..c31ae464
+--- /dev/null
++++ b/drivers/usb/xhcid/src/xhci/watch.rs
+@@ -0,0 +1,144 @@
++//! usb-trace (diagnostic, redox-rpi#1403, Tests 1251 and 1253): a watchdog
++//! for endpoint transfers. Each transfer registers here while it waits for
++//! its event; a monitor thread logs every transfer that has waited longer
++//! than 3 s, with the endpoint context as the xHC sees it (state and TR
++//! dequeue pointer), and again every 10 s while it keeps waiting.
++
++use std::cell::Cell;
++use std::collections::BTreeMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Mutex, Once};
++use std::time::{Duration, Instant};
++
++use log::info;
++
++struct Entry {
++    what: String,
++    slot: u8,
++    dci: u8,
++    trb: u64,
++    start: Instant,
++    logged: Option<Instant>,
++}
++
++static NEXT: AtomicU64 = AtomicU64::new(1);
++static IN_FLIGHT: Mutex<BTreeMap<u64, Entry>> = Mutex::new(BTreeMap::new());
++type Reader = Box<dyn Fn(u8, u8) -> String + Send + Sync>;
++static READER: Mutex<Option<Reader>> = Mutex::new(None);
++static MONITOR: Once = Once::new();
++
++thread_local! {
++    static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
++}
++
++/// How the monitor reads an endpoint context: (slot, dci) -> text.
++pub fn set_reader(reader: Reader) {
++    *READER.lock().unwrap() = Some(reader);
++    MONITOR.call_once(|| {
++        std::thread::spawn(monitor);
++    });
++}
++
++pub struct Watch {
++    id: u64,
++}
++
++pub fn start(what: String, slot: u8, dci: u8) -> Watch {
++    let id = NEXT.fetch_add(1, Ordering::Relaxed);
++    IN_FLIGHT.lock().unwrap().insert(
++        id,
++        Entry {
++            what,
++            slot,
++            dci,
++            trb: 0,
++            start: Instant::now(),
++            logged: None,
++        },
++    );
++    CURRENT.with(|c| c.set(Some(id)));
++    Watch { id }
++}
++
++/// The last TRB of the transfer that is being queued on this thread.
++pub fn note_trb(phys: u64) {
++    if let Some(id) = CURRENT.with(|c| c.get()) {
++        if let Some(entry) = IN_FLIGHT.lock().unwrap().get_mut(&id) {
++            entry.trb = phys;
++        }
++    }
++}
++
++impl Watch {
++    pub fn done(self, completion_code: u8) {
++        if let Some(entry) = IN_FLIGHT.lock().unwrap().get(&self.id) {
++            let secs = entry.start.elapsed().as_secs_f32();
++            if secs >= 1.0 {
++                info!(
++                    "usb-trace: {} slot {} dci {} trb {:#x} done after {:.1} s, cc {}",
++                    entry.what, entry.slot, entry.dci, entry.trb, secs, completion_code
++                );
++            }
++        }
++    }
++}
++
++impl Drop for Watch {
++    fn drop(&mut self) {
++        if let Some(entry) = IN_FLIGHT.lock().unwrap().remove(&self.id) {
++            if entry.logged.is_some() {
++                info!(
++                    "usb-trace: {} slot {} dci {} trb {:#x} left after {:.1} s",
++                    entry.what,
++                    entry.slot,
++                    entry.dci,
++                    entry.trb,
++                    entry.start.elapsed().as_secs_f32()
++                );
++            }
++        }
++        CURRENT.with(|c| {
++            if c.get() == Some(self.id) {
++                c.set(None);
++            }
++        });
++    }
++}
++
++fn monitor() {
++    loop {
++        std::thread::sleep(Duration::from_secs(1));
++        let now = Instant::now();
++        let mut lines = Vec::new();
++        {
++            let mut map = IN_FLIGHT.lock().unwrap();
++            for entry in map.values_mut() {
++                let waited = now.duration_since(entry.start);
++                let due = match entry.logged {
++                    None => waited >= Duration::from_secs(3),
++                    Some(at) => now.duration_since(at) >= Duration::from_secs(10),
++                };
++                if due {
++                    entry.logged = Some(now);
++                    lines.push((
++                        format!(
++                            "usb-trace: {} slot {} dci {} trb {:#x} waiting {:.1} s",
++                            entry.what,
++                            entry.slot,
++                            entry.dci,
++                            entry.trb,
++                            waited.as_secs_f32()
++                        ),
++                        entry.slot,
++                        entry.dci,
++                    ));
++                }
++            }
++        }
++        let reader = READER.lock().unwrap();
++        for (line, slot, dci) in lines {
++            let ctx = reader.as_ref().map(|r| r(slot, dci)).unwrap_or_default();
++            info!("{line}; {ctx}");
++        }
++    }
++}
+-- 
+2.53.0
+
