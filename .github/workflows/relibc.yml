@@ -40,9 +40,12 @@ jobs:
         run: |
           # Each relibc experiment with the experiments it needs, resolved
           # transitively and in build order, space-joined (#1476).
+          # paste joins the resolver's newline-separated names into one
+          # space-joined line per experiment, keeping the trailing newline so
+          # jq -R reads one JSON string per experiment (not all glued).
           list=$(for d in patches/experiments/*/relibc; do
                    e=$(basename "$(dirname "$d")")
-                   scripts/experiment-needs.sh "$e" | tr '\n' ' ' | sed 's/ *$//'
+                   scripts/experiment-needs.sh "$e" | paste -sd ' ' -
                  done | jq -R . | jq -sc '[""] + .')
           echo "experiments=$list" >> "$GITHUB_OUTPUT"
           echo "$list"
