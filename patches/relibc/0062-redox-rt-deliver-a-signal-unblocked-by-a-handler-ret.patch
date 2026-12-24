@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 22:00:00 +0000
+Subject: [PATCH] redox-rt: deliver a signal unblocked by a handler return
+ on aarch64 (redox-rpi #1414)
+
+A signal that a handler's sa_mask kept blocked, and that was raised
+inside that handler, stayed pending after the handler returned until the
+next context switch. x86_64 re-enters the signal entry at once
+(arch_ret_to_sig); aarch64 cannot. When the last tmp_disable_signals()
+guard drops and a signal is pending and unblocked, enter the signal
+entry from there. os-test basic/signal/sigaction. New test
+signals/pending_after_handler.
+---
+--- a/redox-rt/src/signal.rs
++++ b/redox-rt/src/signal.rs
+@@ -852,6 +852,18 @@
+ 
+             if *depth == 0 {
+                 let ctl = &current_sigctl().control_flags;
++                // On aarch64 the signal entry cannot return straight into a new
++                // signal (x86_64 does that with `arch_ret_to_sig`). A signal that
++                // a handler's mask kept blocked, and that its return unblocked
++                // while this guard was held, would wait for the next context
++                // switch. Deliver it now, before the guarded call returns
++                // (redox-rpi #1414). Delivery stays inhibited until the entry
++                // returns through `svc #0x5352`.
++                #[cfg(target_arch = "aarch64")]
++                if currently_pending_unblocked() != 0 {
++                    manually_enter_trampoline();
++                    return;
++                }
+                 ctl.store(
+                     ctl.load(Ordering::Relaxed) & !syscall::flag::INHIBIT_DELIVERY.bits(),
+                     Ordering::Release,
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -262,6 +262,7 @@
+ 	signals/pthread_kill-self \
+ 	signals/pthread_kill0-self \
+ 	signals/raise-compliance \
++	signals/pending_after_handler \
+ 	signals/sigismember-invalid \
+ 	signals/sigismember-valid \
+ 	signals/sigaddset-add \
+--- /dev/null
++++ b/tests/signals/pending_after_handler.c
+@@ -0,0 +1,78 @@
++/*
++ * A signal that a handler's sa_mask keeps blocked, and that is raised inside
++ * that handler, is delivered as soon as the handler returns: before the
++ * raise() or kill() that started the handler returns (redox-rpi #1414,
++ * os-test basic/signal/sigaction).
++ */
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++static volatile sig_atomic_t got1, got2, got2_inside;
++static int use_kill;
++
++static void handler(int signo)
++{
++    if (signo == SIGUSR2) {
++        got2 = 1;
++        return;
++    }
++    got1 = 1;
++    if (use_kill) {
++        kill(getpid(), SIGUSR2);
++    } else {
++        raise(SIGUSR2);
++    }
++    got2_inside = got2;
++}
++
++int main(void)
++{
++    struct sigaction sa;
++    memset(&sa, 0, sizeof(sa));
++    sa.sa_handler = handler;
++    sigemptyset(&sa.sa_mask);
++    sigaddset(&sa.sa_mask, SIGUSR1);
++    sigaddset(&sa.sa_mask, SIGUSR2);
++    sigaction(SIGUSR1, &sa, NULL);
++    sigaction(SIGUSR2, &sa, NULL);
++
++    /* raise(): a thread-directed signal */
++    raise(SIGUSR1);
++    CHECK(got1 == 1 && got2_inside == 0 && got2 == 1,
++          "raise: got1=%d got2_inside=%d got2=%d", got1, got2_inside, got2);
++
++    /* kill(): a process-directed signal */
++    got1 = got2 = got2_inside = 0;
++    use_kill = 1;
++    kill(getpid(), SIGUSR1);
++    CHECK(got1 == 1 && got2_inside == 0 && got2 == 1,
++          "kill: got1=%d got2_inside=%d got2=%d", got1, got2_inside, got2);
++
++    /* sigprocmask(): unblocking a pending signal delivers it at once */
++    got2 = 0;
++    sigset_t set;
++    sigemptyset(&set);
++    sigaddset(&set, SIGUSR2);
++    sigprocmask(SIG_BLOCK, &set, NULL);
++    raise(SIGUSR2);
++    int before = got2;
++    sigprocmask(SIG_UNBLOCK, &set, NULL);
++    CHECK(before == 0 && got2 == 1, "unblock: before=%d after=%d", before, got2);
++
++    sigset_t pending;
++    sigpending(&pending);
++    CHECK(!sigismember(&pending, SIGUSR1) && !sigismember(&pending, SIGUSR2),
++          "still pending: USR1=%d USR2=%d",
++          sigismember(&pending, SIGUSR1), sigismember(&pending, SIGUSR2));
++
++    return failed;
++}

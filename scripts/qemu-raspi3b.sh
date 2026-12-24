@@ -22,7 +22,9 @@
 #   --uboot ours      our U-Boot from scripts/build-uboot.sh (default if built),
 #                     with the mainline devicetree adjusted like the config.txt
 #                     overlays on a real Pi (PL011 console, SD on Arasan)
-#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox
+#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox (the mirror now
+#                     returns 403; use "ours", the default, built by
+#                     scripts/build-uboot.sh)
 #   --direct <dir>    no U-Boot: kernel8.img and initramfs from
 #                     scripts/fw-direct-boot.sh in <dir> (issue #15), loaded
 #                     the way the Pi firmware does; --image is then only the
@@ -148,7 +150,10 @@ sha256() {
 
 our_uboot="$ROOT/build/u-boot/u-boot.bin"
 if [ -z "$uboot" ]; then
-    if [ -f "$our_uboot" ]; then uboot=ours; else uboot=redox; fi
+    # Default to our own U-Boot. A missing build/u-boot/u-boot.bin then gives a
+    # clear "run scripts/build-uboot.sh" message below, rather than silently
+    # falling back to the prebuilt download, which now returns 403 (#1386).
+    uboot=ours
 fi
 case "$uboot" in
     ours|direct)
@@ -171,7 +176,11 @@ case "$uboot" in
         extra_serial=(-serial null)
         ;;
     redox)
-        [ -f u-boot-rpi-3-b-plus.bin ] || curl -fsSLO "$UBOOT_URL"
+        if [ ! -f u-boot-rpi-3-b-plus.bin ] && ! curl -fsSLO "$UBOOT_URL"; then
+            echo "downloading the prebuilt U-Boot failed: $UBOOT_URL" >&2
+            echo "(the Redox mirror returns 403). Build our own with scripts/build-uboot.sh and use --uboot ours (the default)." >&2
+            exit 1
+        fi
         firmware=(-kernel u-boot-rpi-3-b-plus.bin)
         extra_serial=()
         ;;
