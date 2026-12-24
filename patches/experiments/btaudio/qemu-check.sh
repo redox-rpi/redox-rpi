@@ -17,7 +17,8 @@ LIBSBC_REV=6e505650145c9973d08a0bdd5e5f5e1914305e40
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 S=/scheme/btaudio/status
-"$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 900 \
+"$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 1500 \
+    --run "audio-output; echo SHOW \$?" \
     --run "audio-output bt; echo NOBTD \$?" \
     --run "btd --audio-only &" \
     --run "sleep 1; ls /scheme | grep btaudio" \
@@ -26,17 +27,16 @@ S=/scheme/btaudio/status
     --run "btd --audio-only --fake-sink /tmp/bt.sbc &" \
     --run "sleep 1; cat $S" \
     --run "audio-output bt; echo SWBT \$?" \
-    --run "cat /scheme/audio/output" \
     --run "audio-output" \
     --run "tone -s 2 > /scheme/audio; echo TONE \$?" \
     --run "sleep 1; audio-output hdmi; echo SWHW \$?" \
-    --run "cat /scheme/audio/output" \
+    --run "audio-output" \
     --run "cat $S" \
-    --run "echo SBC-BEGIN; base64 /tmp/bt.sbc; echo SBC-END" \
     --run "audio-output bt; echo SWBT2 \$?" \
     --run "pkill btd; sleep 2" \
-    --run "cat /scheme/audio/output" \
-    --run "tone -s 1 > /scheme/audio; echo AFTER \$?" > /dev/null 2>&1
+    --run "audio-output; echo AFTERKILL" \
+    --run "tone -s 1 > /scheme/audio; echo AFTER \$?" \
+    --run "echo SBC-BEGIN; base64 /tmp/bt.sbc; echo SBC-END" > /dev/null 2>&1
 status=$?
 log="$(tr -d '\r' < "$ROOT/images/qemu-test.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
 failed=0
@@ -47,7 +47,7 @@ refute() {
     if grep -qE "$2" <<< "$log"; then echo "FAIL: $1"; failed=1; else echo "PASS: $1"; fi
 }
 [ $status -eq 0 ] || { echo "FAIL: QEMU run ($status)"; failed=1; }
-check "audiod runs" "^hw$"
+check "audiod runs, route shown" "^route hw \\(sound card\\)$"
 check "bt refused without btd" "audio-output: bt: no Bluetooth headphones playing"
 refute "bt refused without btd: exit status" "^NOBTD 0$"
 check "btaudio scheme" "^btaudio$"
@@ -55,16 +55,21 @@ refute "bt refused without a stream" "^NOSTREAM 0$"
 check "fake sink" "btd: btaudio: fake sink /tmp/bt.sbc"
 check "stream status" "^stream sbc 44100 Hz JointStereo 16 blocks 8 subbands Loudness bitpool 53, 327 kbit/s, 5 frames per packet$"
 check "switch to bt" "^SWBT 0$"
-check "route shown" "^route bt \(Bluetooth headphones\)$"
+check "route bt shown" "^route bt \\(Bluetooth headphones\\)$"
 check "tone through btaudio" "^TONE 0$"
 check "switch back" "^SWHW 0$"
 check "packets sent" "^packets [1-9][0-9]+$"
 check "no sink errors" "^sink_errors 0$"
 check "switch to bt again" "^SWBT2 0$"
 check "fallback logged" "audiod: btaudio: .*back to the wired output"
+if sed -n "/^SWBT2 0$/,/^AFTERKILL$/p" <<< "$log" | grep -q "^route hw (sound card)$"; then
+    echo "PASS: back on the sound card after btd went"
+else
+    echo "FAIL: back on the sound card after btd went"; failed=1
+fi
 check "sound after btd went" "^AFTER 0$"
 refute "no panics" "panicked at|RELIBC PANIC|KERNEL PANIC|UNHANDLED"
-grep -E "^(underruns|late) " <<< "$log" | tail -2 | sed 's/^/info: /'
+grep -E "^(underruns|late|resyncs) " <<< "$log" | tail -2 | sed 's/^/info: /'
 
 # The SBC frames: base64 between the markers (the command line echo of
 # "echo SBC-BEGIN" is skipped as it is not alone on its line).

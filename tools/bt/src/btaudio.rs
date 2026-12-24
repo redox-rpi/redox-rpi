@@ -33,6 +33,13 @@ pub const FRAME_BYTES: usize = 4;
 pub const RING_FRAMES: usize = 1024;
 /// The chunk `audiod` writes.
 pub const CHUNK_FRAMES: usize = 512;
+/// How long the pacing thread waits for PCM that is late before it fills
+/// the packet up with silence. A late packet is better than a gap: the
+/// headphones buffer far more than this.
+pub const LATE_PCM_WAIT: Duration = Duration::from_millis(50);
+/// When the pacing thread is so far behind the sample clock (a busy or slow
+/// CPU), it restarts the clock rather than sending a burst to catch up.
+pub const RESYNC_AFTER: Duration = Duration::from_millis(100);
 /// At most so many SBC frames per media packet (4 bits in the SBC header).
 pub const MAX_PACKET_FRAMES: usize = 15;
 
@@ -85,10 +92,13 @@ pub struct Stats {
     pub streams: u64,
     pub packets: u64,
     pub frames: u64,
-    /// Packets that had to be filled up with silence: the writer was late.
+    /// Packets that had to be filled up with silence: no PCM came within
+    /// [`LATE_PCM_WAIT`].
     pub underruns: u64,
     /// Packets sent more than one packet time after they were due.
     pub late: u64,
+    /// Times the clock was restarted: more than [`RESYNC_AFTER`] behind.
+    pub resyncs: u64,
     /// Streams that ended with a sink error.
     pub sink_errors: u64,
 }
@@ -231,7 +241,7 @@ impl BtAudio {
             None => "stream none\n".to_string(),
         };
         format!(
-            "{stream}ring {} of {} frames\nstreams {}\npackets {}\nframes {}\nunderruns {}\nlate {}\nsink_errors {}\n",
+            "{stream}ring {} of {} frames\nstreams {}\npackets {}\nframes {}\nunderruns {}\nlate {}\nresyncs {}\nsink_errors {}\n",
             inner.ring.len(),
             inner.capacity,
             s.streams,
@@ -239,6 +249,7 @@ impl BtAudio {
             s.frames,
             s.underruns,
             s.late,
+            s.resyncs,
             s.sink_errors
         )
     }
@@ -300,6 +311,14 @@ impl BtAudio {
                     }
                     inner = self.work.wait(inner).unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
+                // Late PCM: wait for it a little rather than send silence.
+                let waited = Instant::now();
+                while inner.ring.len() < samples && inner.generation == generation {
+                    let Some(left) = LATE_PCM_WAIT.checked_sub(waited.elapsed()) else {
+                        break;
+                    };
+                    inner = self.work.wait_timeout(inner, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+                }
                 if inner.generation != generation {
                     return;
                 }
@@ -325,9 +344,16 @@ impl BtAudio {
                     Err(_) => return,
                 }
             }
-            let start = *epoch.get_or_insert_with(Instant::now);
-            let due = start + Duration::from_secs_f64(sent as f64 / f64::from(RATE));
+            let offset = Duration::from_secs_f64(sent as f64 / f64::from(RATE));
             let now = Instant::now();
+            let mut start = *epoch.get_or_insert(now);
+            let mut resync = false;
+            if now > start + offset + RESYNC_AFTER {
+                start = now - offset;
+                epoch = Some(start);
+                resync = true;
+            }
+            let due = start + offset;
             let late = if due > now {
                 std::thread::sleep(due - now);
                 false
@@ -349,6 +375,9 @@ impl BtAudio {
             inner.stats.frames += count as u64;
             if late {
                 inner.stats.late += 1;
+            }
+            if resync {
+                inner.stats.resyncs += 1;
             }
             sent += samples as u64;
             timestamp = timestamp.wrapping_add(samples as u32);
@@ -526,6 +555,27 @@ mod tests {
         assert_eq!(stats.frames, 5 * stats.packets);
         assert_eq!(stats.streams, 1);
         assert_eq!(stats.sink_errors, 0);
+    }
+
+    /// PCM that comes 30 ms late gives a late packet, not silence.
+    #[test]
+    fn late_pcm_is_waited_for() {
+        let audio = BtAudio::new();
+        let pacer = {
+            let audio = audio.clone();
+            thread::spawn(move || audio.run())
+        };
+        let (tx, rx) = mpsc::channel();
+        audio.start(Stream { config: a2dp(), payload_max: FAKE_PAYLOAD_MAX, sink: Box::new(ChannelSink(tx)) }).unwrap();
+        audio.write(&chunk(1024, 1000), true).unwrap();
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // 384 frames left; the next packet needs 640.
+        thread::sleep(Duration::from_millis(30));
+        audio.write(&chunk(512, 1000), true).unwrap();
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(audio.stats().underruns, 0);
+        audio.quit();
+        pacer.join().unwrap();
     }
 
     #[test]

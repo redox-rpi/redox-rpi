@@ -71,8 +71,10 @@ fn switch(name: &str) -> Result<(), String> {
 
 fn run(arg: Option<&str>) -> Result<(), String> {
     let Some(arg) = arg else {
-        if fs::read_to_string(ROUTE).is_ok_and(|r| r.trim() == "bt") {
-            println!("route bt (Bluetooth headphones)");
+        match fs::read_to_string(ROUTE).as_deref().map(str::trim) {
+            Ok("bt") => println!("route bt (Bluetooth headphones)"),
+            Ok(_) => println!("route hw (sound card)"),
+            Err(_) => {}
         }
         print!("{}", read_state()?);
         return Ok(());
