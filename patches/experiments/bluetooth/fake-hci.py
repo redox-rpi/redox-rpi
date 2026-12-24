@@ -77,12 +77,14 @@ def answer(opcode, params, state):
         return complete(opcode, b"\x00" + struct.pack("<HBHH", 1021, 64, 8, 1))
     if opcode == 0x1802:
         state["loopback"] = params[:1] == b"\x01"
-        out = complete(opcode, b"\x00")
+        out = b""
         if state["loopback"]:
-            # Connection Complete for an ACL link (handle 0x0b) and a SCO one.
+            # Connection Complete for an ACL link (handle 0x0b) and a SCO one,
+            # before the Command Complete as the Pi 400's chip sends them
+            # (Pi test 1281).
             out += event(0x03, b"\x00\x0b\x00" + ADDR + b"\x01\x00")
             out += event(0x03, b"\x00\x0c\x00" + ADDR + b"\x00\x00")
-        return out
+        return out + complete(opcode, b"\x00")
     if opcode == 0xFC98:  # only here: what switching Wi-Fi off and on does to the chip
         state["build"], state["minidriver"] = 0, False
         return complete(opcode, b"\x00")

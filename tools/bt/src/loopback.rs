@@ -78,20 +78,30 @@ pub fn run(hci: &mut Hci, bytes: usize) -> io::Result<Report> {
     let (len, count) = buffer_size(&hci.command(READ_BUFFER_SIZE, &[])?).ok_or_else(|| error("short Read Buffer Size answer".into()))?;
     let size = len.clamp(1, 1021);
     let mut credits = count.clamp(1, WINDOW);
-    hci.command(WRITE_LOOPBACK_MODE, &[1])?;
+    // The Pi 400's chip sends the Connection Complete events before the
+    // Command Complete of Write Loopback Mode, the 3B+'s after it (Pi test
+    // 1281): take both in either order.
+    hci.send(WRITE_LOOPBACK_MODE, &[1])?;
+    let op = WRITE_LOOPBACK_MODE.to_le_bytes();
     let deadline = Instant::now() + Duration::from_secs(2);
+    let (mut handle, mut done) = (None, false);
     let handle = loop {
         match hci.event(deadline)? {
-            Some((EVENT_CONNECTION_COMPLETE, p)) => {
-                if let Some(handle) = acl_handle(&p) {
-                    break handle;
+            Some((EVENT_CONNECTION_COMPLETE, p)) => handle = handle.or(acl_handle(&p)),
+            Some((EVENT_COMMAND_COMPLETE, p)) if p.len() >= 4 && p[1..3] == op => {
+                if p[3] != 0 {
+                    return Err(error(format!("Write Loopback Mode refused (status {:02x})", p[3])));
                 }
+                done = true;
             }
             Some(_) => {}
             None => {
                 hci.command(WRITE_LOOPBACK_MODE, &[0]).ok();
-                return Err(error("no ACL link in loopback mode".into()));
+                return Err(error(if done { "no ACL link in loopback mode" } else { "no answer to Write Loopback Mode" }.into()));
             }
+        }
+        if let (Some(handle), true) = (handle, done) {
+            break handle;
         }
     };
     let mut report = Report { packets: bytes.div_ceil(size), size, ..Report::default() };
