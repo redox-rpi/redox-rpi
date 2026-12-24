@@ -1,0 +1,27 @@
+[package]
+name = "testpkg"
+description = "For tests: use the packages of an open pull request on a standard image, and go back"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+# Only a service with a scheme needs these; the build host goes without.
+# The versions base has: libredox and redox_syscall must fit together.
+# The versions base has: libredox and redox_syscall must fit together.
+# The versions base has: libredox and redox_syscall must fit together.
+# The versions base has: libredox and redox_syscall must fit together.
+[target.'cfg(target_os = "redox")'.dependencies]
+libredox = { version = "=0.2.0", features = ["call"] }
+redox_syscall = { version = "=0.9.5", features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

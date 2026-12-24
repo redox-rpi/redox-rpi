@@ -35,7 +35,7 @@ and `vc4d`. The file has to move into the package's recipe, as `wifi` and
 | Tools | `assistant`, `assistant-model`, `bugreport`, `bugreport-upload`, `cproc-qbe`, `ddc`, `homesync`, `mkcard`, `redox-fatfs2`, `serverfs`, `tcc`, `timerd` | `homesync` needs `ssh` |
 | Network | `mdns`, `wifi` | `wifi`: the driver's source is in base already, the package builds it (#915) |
 | Sound | `sound` | in the standard image today, because the nightly test checks it |
-| Test programs | `chaos`, `ffmpeg-bench`, `gamepad-test`, `icachetest`, `ipv6`, `kerncheck`, `mmap-stop`, `multicast`, `oom-test`, `pointer-bench`, `service-sleep`, `sigregs-test`, `wgpu-probe` | `ipv6` and `multicast` add only their test tools `net6` and `mcast` |
+| Test programs | `chaos`, `ffmpeg-bench`, `gamepad-test`, `icachetest`, `ipv6`, `kerncheck`, `mmap-stop`, `multicast`, `oom-test`, `pointer-bench`, `service-sleep`, `sigregs-test`, `testpkg`, `wgpu-probe` | `ipv6` and `multicast` add only their test tools `net6` and `mcast` |
 | V3D daemons | `v3dd`, `v3d-vc4`, `v3d21d` | `v3dd` needs `v3d-power` in the image |
 
 ## Should become a package

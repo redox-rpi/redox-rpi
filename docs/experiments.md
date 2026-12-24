@@ -146,6 +146,7 @@ Wi-Fi or compiler.
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
+| [`testpkg`](../patches/experiments/testpkg/) | P | – | tests only: packages of an open pull request on a standard image, and back; starts services without a reboot (#1344) |
 
 ### Packages
 
