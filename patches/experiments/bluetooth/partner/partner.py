@@ -66,6 +66,9 @@ class Chip(Controller):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.le_features = LeFeatureMask.LE_ENCRYPTION
+        # The BCM4345C0 of the 3B+ in ROM: btd loads the firmware file that
+        # this subversion names.
+        self.lmp_subversion = 0x6119
 
     def on_hci_command_packet(self, command):
         if command.op_code >> 10 == 8 and command.op_code & 0x3FF > 0x21:
