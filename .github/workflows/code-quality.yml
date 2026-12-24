@@ -76,6 +76,8 @@ jobs:
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)
         run: scripts/test-package-origins.py
+      - name: pi400-min package repository is whole (#1418)
+        run: scripts/test-check-pkg-repo.py
       - name: Experiment whole-recipe patches are all present (#1353)
         run: scripts/test-recipe-patches.sh
 
