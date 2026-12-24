@@ -127,6 +127,7 @@ data = '''
 -s./bins_dynamic/unistd/gethostname
 -s./bins_dynamic/unistd/getid
 -s./bins_dynamic/unistd/getpagesize
+-s./bins_dynamic/unistd/sync
 -s./bins_dynamic/unistd/pathconf
 -s./bins_dynamic/unistd/setid
 -s./bins_dynamic/unistd/setuid-drop
