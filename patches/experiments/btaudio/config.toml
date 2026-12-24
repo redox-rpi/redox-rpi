@@ -1,0 +1,8 @@
+# Experiment btaudio (#1497 step 8): Bluetooth headphones as a sound
+# output. btd serves /scheme/btaudio (tools/bt, bt::btaudio), audiod sends
+# its sound there after `audio-output bt` (base 0287) and goes back to the
+# wired output when the headphones go. Applies on top of sound (needs).
+# Until AVDTP (step 7) the only stream is the test one:
+# `btd --audio-only --fake-sink <file>`. See README.md.
+[packages]
+bt = "source"
