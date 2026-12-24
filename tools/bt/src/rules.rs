@@ -24,6 +24,28 @@ pub fn kind_name(appearance: u16) -> &'static str {
     }
 }
 
+/// What a classic device's class of device says it is, for the user
+/// (Assigned Numbers, 2.8).
+pub fn class_name(class: u32) -> &'static str {
+    let (major, minor) = ((class >> 8) & 0x1f, (class >> 2) & 0x3f);
+    match (major, minor) {
+        (0x04, 0x01 | 0x02) => "headset",
+        (0x04, 0x05) => "loudspeaker",
+        (0x04, 0x06) => "headphones",
+        (0x04, _) => "audio device",
+        (0x05, _) => "input device",
+        (0x02, _) => "phone",
+        (0x01, _) => "computer",
+        _ => "device",
+    }
+}
+
+/// Classic devices that `bt pair` offers: audio only, until classic input
+/// devices have their own rules.
+pub fn classic_offered(class: u32) -> bool {
+    (class >> 8) & 0x1f == 0x04
+}
+
 /// The application collections of a HID report map. Nothing for a map that
 /// ends inside an item.
 pub fn kinds(map: &[u8]) -> Kinds {

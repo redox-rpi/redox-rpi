@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# QEMU check of classic pairing (#1497 step 3): `bt pair` finds headphones
+# by an inquiry and pairs them with Secure Simple Pairing (Just Works), the
+# link key goes into the key file, they connect again with the stored key
+# after they were away and after a restart, and `bt forget` ends that. The
+# chip and the headphones are played by partner/partner.py (Bumble).
+#
+# Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/classic-qemu-check.sh [image]
+
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+image="${1:-$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img}"
+port="${QEMU_BT_PORT:-12398}"
+: "${BUMBLE:?the source folder of https://github.com/google/bumble}"
+export BUMBLE
+mkdir -p "$ROOT/images"
+work="$(mktemp -d)"
+it="$ROOT/images/bt-classic.log"
+qemu_log="$ROOT/images/qemu-test.log"
+rm -f "$qemu_log"
+python3 "$(dirname "$0")/partner/partner.py" --port "$port" --kinds headset --do "$work/do" --keys "$work/keys" > "$it" 2>&1 &
+partner=$!
+# The headphones are away (off) for 8 s after A5.
+(
+    until tr -d '\r' 2> /dev/null < "$qemu_log" | grep -q "^A5$"; do sleep 0.1; done
+    echo "sleep 8" > "$work/do.new" && mv "$work/do.new" "$work/do"
+) &
+events=$!
+trap 'kill $partner $events 2>/dev/null; rm -rf "$work"' EXIT
+for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
+
+file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
+"$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 600 \
+    --mini-uart "tcp:127.0.0.1:$port" \
+    --run "echo A1; bt list; echo A1 \$?" \
+    --run "echo A2; echo 1 | bt pair; echo A2 \$?" \
+    --run "echo A3; bt list" \
+    --run "echo A4; head -1 $file/devices; grep -c '^2 ' $file/devices" \
+    --run "sleep 2; echo A5" \
+    --run "sleep 3; bt list; sleep 40; echo A6; bt list; echo A7" > /dev/null 2>&1
+status=$?
+[ -s "$qemu_log" ] || { echo "FAIL: QEMU did not start ($status)"; exit 1; }
+cp "$qemu_log" "$work/first.log"
+# The same card once more: the headphones are on and wait.
+mv "$ROOT/images/run.img" "$work/second.img"
+"$ROOT/scripts/qemu-raspi3b.sh" --image "$work/second.img" --timeout 400 \
+    --mini-uart "tcp:127.0.0.1:$port" \
+    --run "sleep 25; echo C7; bt list; cat /scheme/bt/status; echo C8" \
+    --run "bt forget 1; echo F \$?; sleep 3; bt list; echo C9" > /dev/null 2>&1
+second=$?
+log="$(cat "$work/first.log" "$qemu_log" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
+first="$(tr -d '\r' < "$work/first.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
+failed=0
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; failed=1; }
+part() { sed -n "/^$1\( [0-9]*\)\?\$/,/^$2\( [0-9]*\)\?\$/p" <<< "$log"; }
+check() { if grep -qE "$4" <<< "$(part "$2" "$3")"; then pass "$1"; else fail "$1"; part "$2" "$3" | tail -6 | sed 's/^/    /'; fi; }
+count() { if [ "$(grep -cE "$3" <<< "$4")" "$2" ]; then pass "$1"; else fail "$1 ($(grep -cE "$3" <<< "$4"))"; fi; }
+[ $status -eq 0 ] || fail "QEMU run ($status)"
+[ $second -eq 0 ] || fail "second QEMU run ($second)"
+partner_log="$(cat "$it")"
+check "nothing is paired at first" A1 A2 "^A1 0$"
+check "bt pair lists the headphones" A2 A3 "^  1 headphones Test headset$"
+check "bt pair pairs them" A2 A3 "^Paired\."
+check "and ends well" A2 A3 "^A2 0$"
+check "bt list shows them connected" A3 A4 "^1 headphones Test headset \(classic(, numbers compared)?, connected\)$"
+check "the key file is version 2" A4 A5 "^redox-rpi bluetooth 2$"
+check "with one classic line" A4 A5 "^1$"
+count "the headphones were paired once" "-eq 1" "^headset: paired$" "$partner_log"
+count "Just Works: nobody was asked to compare" "-eq 0" "^confirm" "$log"
+check "they connect again after they were away" A6 A7 "^1 headphones Test headset \(.*, connected\)$"
+count "btd logs both connections" "-ge 2" "^btd: device 1 connected$" "$first"
+count "btd logs that they were away" "-ge 1" "^btd: device 1 disconnected$" "$first"
+check "after a restart they connect without pairing" C7 C8 "^1 headphones Test headset \(.*, connected\)$"
+count "with the stored key each time" "-ge 2" "^chip: stored key given$" "$partner_log"
+count "the links are encrypted" "-ge 3" "^chip: classic link encrypted$" "$partner_log"
+check "bt forget" C8 C9 "^F 0$"
+if part C8 C9 | grep -q "headphones"; then fail "the list is empty after bt forget"; else pass "the list is empty after bt forget"; fi
+if [ "$(sed -n '/^C7$/,$p' <<< "$log" | grep -c "^btd: device 1 paired$")" -eq 0 ]; then pass "no new pairing after the restart"; else fail "no new pairing after the restart"; fi
+count "forget ends the link" "-ge 2" "^headset: disconnected" "$partner_log"
+# No keys in the logs: the key file is never printed.
+if grep -qE "(^| )[0-2] [0-9a-f]{12} [0-9a-f]{32}" <<< "$log"; then fail "no key in the serial log"; else pass "no key in the serial log"; fi
+if grep -qE "panicked at|KERNEL PANIC|RELIBC PANIC" <<< "$log"; then fail "no panic"; else pass "no panic"; fi
+exit $failed
