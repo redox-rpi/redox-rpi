@@ -249,6 +249,26 @@ fn reset_fast(mut hci: Hci, say: Say) -> Option<Hci> {
     None
 }
 
+/// The chip of the board, from the firmware's revision code: for a chip in
+/// autobaud mode, which does not say its version.
+pub fn board_chip() -> Option<&'static str> {
+    let board = fs::read_to_string(BOARD).ok()?;
+    let revision = board.lines().find_map(|l| l.strip_prefix("revision 0x"))?;
+    board_chip_of(u32::from_str_radix(revision.trim(), 16).ok()?)
+}
+
+/// New-style revision codes (bit 23) by board type (bits 4 to 11).
+pub fn board_chip_of(revision: u32) -> Option<&'static str> {
+    if revision & (1 << 23) == 0 {
+        return None;
+    }
+    match (revision >> 4) & 0xff {
+        0x0d => Some("BCM4345C0"), // Pi 3B+
+        0x13 => Some("BCM4345C5"), // Pi 400
+        _ => None,
+    }
+}
+
 /// Power cycle, reset, load the firmware, reset, then the fastest of
 /// [`FAST_BAUDS`] that works. Returns the chip, ready for use, and its
 /// firmware build.
@@ -294,7 +314,18 @@ pub fn up_at(say: Say, bauds: &[u32]) -> io::Result<(Hci, u16)> {
 /// Power cycle, reset, load the firmware, reset, all at the start rate.
 fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
-    let (before, subversion, line) = local_version(&mut hci)?;
+    let (before, subversion, line) = match local_version(&mut hci) {
+        Ok(version) => version,
+        // A chip in autobaud mode takes Reset and the firmware download,
+        // but not Read Local Version until its firmware runs (Linux:
+        // brcm,requires-autobaud-mode; Pi tests 1276 and 1280 on the Pi 400).
+        Err(err) => {
+            let name = board_chip().ok_or(err)?;
+            say(&format!("version: no answer (autobaud mode?), loading the board's {name}"));
+            load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?;
+            return finish(hci, say);
+        }
+    };
     say(&line);
     if before != 0 {
         say(&format!("firmware: already running build {before}, loading it again"));
@@ -307,6 +338,11 @@ fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
         None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
         None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
     }
+    finish(hci, say)
+}
+
+/// Reset after the firmware download, and its build.
+fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
     hci.command(RESET, &[])?;
     let (build, line) = version(&mut hci)?;
     say(&line);
@@ -352,6 +388,15 @@ pub fn measured_core() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_chips() {
+        use super::board_chip_of;
+        assert_eq!(board_chip_of(0x00a020d3), Some("BCM4345C0")); // 3B+
+        assert_eq!(board_chip_of(0x00c03130), Some("BCM4345C5")); // Pi 400
+        assert_eq!(board_chip_of(0x00a02082), None); // 3B
+        assert_eq!(board_chip_of(0x0000000e), None); // old style
+    }
+
     use super::*;
 
     #[test]
