@@ -251,6 +251,15 @@ pub fn up_at(say: Say, bauds: &[u32]) -> io::Result<(Hci, u16)> {
             }
         }
     }
+    // Without a power cycle (no bt_power) the chip may still run at a rate
+    // of an earlier start: back to the start rate then.
+    if baud().is_some_and(|b| b.abs_diff(START_BAUD) > START_BAUD / 50) {
+        match set_speed(&mut hci, START_BAUD) {
+            Ok(Speed::Changed(_)) => {}
+            Ok(Speed::Refused(status)) => say(&format!("uart: the chip refused {START_BAUD} baud (status {status:02x})")),
+            Err(err) => return Err(err),
+        }
+    }
     say(&format!("uart: {} baud", baud().unwrap_or(START_BAUD)));
     Ok((hci, build))
 }

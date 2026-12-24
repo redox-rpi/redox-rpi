@@ -120,8 +120,9 @@ check "a clock set by hand stays" "^uart: core clock 400000000 Hz set by hand"
 check "diag: core clock idle and under load" "^core clock under load: firmware reports [0-9]+, measures"
 check "diag: reset at the driver's clock" "^reset at the driver's clock, flow auto-low: 04 0e 04 01 03 0c 00  <- Command Complete$"
 check "the sweep gives the clock back to the firmware" "^firmware$"
-# QEMU's core clock is 350 MHz: 115131 baud every time, also after the sweep.
-if grep -E "^uart: core clock 350000000 Hz set by firmware" <<< "$log" | grep -qv " 115131 baud,"; then
+# QEMU's core clock is 350 MHz: 115131 baud every time, also after the sweep,
+# or the divider's rate for 921600 (930851) and 460800 (460526) after bt up.
+if grep -E "^uart: core clock 350000000 Hz set by firmware" <<< "$log" | grep -qvE " (115131|930851|460526) baud,"; then
     echo "FAIL: the baud rate does not drift over the sweep"; failed=1
 else
     echo "PASS: the baud rate does not drift over the sweep"
