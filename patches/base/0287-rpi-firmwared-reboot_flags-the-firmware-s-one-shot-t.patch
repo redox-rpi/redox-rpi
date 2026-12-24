@@ -1,0 +1,89 @@
+From 1f097775259c31847078453f7476f4eadca4c893 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 20:31:05 +0000
+Subject: [PATCH] rpi-firmwared: reboot_flags, the firmware's one-shot tryboot
+ flag
+
+Writing tryboot to /scheme/rpi-firmware/reboot_flags sets the firmware's
+tryboot flag (mailbox tag SET_REBOOT_FLAGS, as Linux's reboot
+"0 tryboot"): the next reset, and only that one, boots with tryboot.txt
+instead of config.txt. none clears it; reading says which is set.
+reboot --try uses it. Step 1 of the system update design.
+
+redox-rpi #1519.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/rpi-firmwared/src/main.rs | 25 +++++++++++++++++++++++--
+ drivers/rpi-firmwared/src/mbox.rs |  4 ++++
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 558218c9..74e06d76 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -64,9 +64,9 @@ use mbox::*;
+ const MBOX_BUS_ADDR: usize = 0x7e00_b880;
+ const PAGE_SIZE: usize = 4096;
+ 
+-const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
++const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "reboot_flags", "temperature", "throttled", "wifi_power"];
+ /// Files that can be written: settings.
+-const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
++const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "reboot_flags", "wifi_power"];
+ 
+ const THROTTLE_POLL: Duration = Duration::from_secs(5);
+ 
+@@ -108,6 +108,13 @@ impl FirmwareScheme {
+                 // Active low: the LED is on when the pin is low.
+                 writeln!(text, "{}", if state == 0 { "on" } else { "off" }).unwrap();
+             }
++            "reboot_flags" => {
++                // `tryboot` when the next reset reads tryboot.txt instead of
++                // config.txt, else `none` (redox-rpi #1519).
++                let flags = mbox.property(TAG_GET_REBOOT_FLAGS, &[0], 1).map_err(log)?;
++                let flags = flags.first().copied().unwrap_or(0);
++                writeln!(text, "{}", if flags & 1 != 0 { "tryboot" } else { "none" }).unwrap();
++            }
+             "temperature" => {
+                 let value = mbox.value_of(TAG_GET_TEMPERATURE, 0).map_err(log)?;
+                 writeln!(text, "{value}").unwrap();
+@@ -202,6 +209,20 @@ impl FirmwareScheme {
+                 println!("rpi-firmwared: ARM clock {} MHz, governor off", rate / 1_000_000);
+                 Ok(())
+             }
++            "reboot_flags" => {
++                // The firmware's one-shot tryboot flag: the next reset, and
++                // only that one, boots with tryboot.txt instead of config.txt
++                // (Linux: reboot "0 tryboot"). `reboot --try` sets it right
++                // before the reset; `none` clears it (redox-rpi #1519).
++                let flags = match value {
++                    "tryboot" => 1,
++                    "none" => 0,
++                    _ => return Err(Error::new(EINVAL)),
++                };
++                mbox.set_property(TAG_SET_REBOOT_FLAGS, &[flags]).map_err(log)?;
++                println!("rpi-firmwared: reboot flags {value}");
++                Ok(())
++            }
+             "wifi_power" => {
+                 let gpio = wifi_power_gpio(mbox).ok_or(Error::new(ENOENT))?;
+                 let state = match value {
+diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
+index 85b06e98..6443d0aa 100644
+--- a/drivers/rpi-firmwared/src/mbox.rs
++++ b/drivers/rpi-firmwared/src/mbox.rs
+@@ -46,6 +46,10 @@ pub const TAG_GET_MIN_CLOCK_RATE: u32 = 0x0003_0007;
+ pub const TAG_SET_CLOCK_RATE: u32 = 0x0003_8002;
+ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
+ pub const TAG_SET_GPIO_STATE: u32 = 0x0003_8041;
++/// The firmware's reboot flags; bit 0 is tryboot (Linux's
++/// `RPI_FIRMWARE_GET_REBOOT_FLAGS`/`SET_REBOOT_FLAGS`).
++pub const TAG_GET_REBOOT_FLAGS: u32 = 0x0003_0064;
++pub const TAG_SET_REBOOT_FLAGS: u32 = 0x0003_8064;
+ 
+ /// Clock id of the ARM cores.
+ pub const CLOCK_ARM: u32 = 3;
+-- 
+2.53.0
+
