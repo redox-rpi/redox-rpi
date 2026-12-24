@@ -1,0 +1,355 @@
+From 8e87a93497602ad05cf101a26a725eb591db4cbb Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 02:49:01 +0000
+Subject: [PATCH] printf: %a and %A, hexadecimal floating point
+
+printf had no %a or %A case, so the format failed to parse and the
+whole call printed nothing. Doubles print as glibc does: shortest exact
+fraction, or the given precision with round to nearest even; flags
+'#', '+', ' ', '-', '0' and width work. %La prints all 112 fraction bits
+of the binary128 long double on aarch64 and riscv64; other targets go
+through double, like the other long double conversions (redox-rpi #1437).
+---
+ src/header/stdio/printf.rs | 204 +++++++++++++++++++++++++++++++++++--
+ tests/Makefile.tests.mk    |   1 +
+ tests/stdio/printf_a.c     |  55 ++++++++++
+ 3 files changed, 254 insertions(+), 6 deletions(-)
+ create mode 100644 tests/stdio/printf_a.c
+
+diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
+index bb509245..b87e4c90 100644
+--- a/src/header/stdio/printf.rs
++++ b/src/header/stdio/printf.rs
+@@ -56,6 +56,7 @@ pub(crate) enum FmtKind {
+     Scientific,
+     Decimal,
+     AnyNotation,
++    HexFloat,
+ 
+     String,
+     Char,
+@@ -153,10 +154,16 @@ impl VaArg {
+                 VaArg::ssize_t(unsafe { ap.next_arg::<ssize_t>() })
+             }
+ 
+-            (FmtKind::AnyNotation | FmtKind::Decimal | FmtKind::Scientific, IntKind::LongLong) => {
++            (FmtKind::AnyNotation
++            | FmtKind::Decimal
++            | FmtKind::Scientific
++            | FmtKind::HexFloat, IntKind::LongLong) => {
+                 VaArg::c_longdouble(unsafe { VaArg::extract_longdouble(ap) })
+             }
+-            (FmtKind::AnyNotation | FmtKind::Decimal | FmtKind::Scientific, _) => {
++            (FmtKind::AnyNotation
++            | FmtKind::Decimal
++            | FmtKind::Scientific
++            | FmtKind::HexFloat, _) => {
+                 VaArg::c_double(unsafe { ap.next_arg::<c_double>() })
+             }
+ 
+@@ -318,10 +325,16 @@ impl VaArg {
+                 VaArg::ssize_t(unsafe { untyped.ssize_t })
+             }
+ 
+-            (FmtKind::AnyNotation | FmtKind::Decimal | FmtKind::Scientific, IntKind::LongLong) => {
++            (FmtKind::AnyNotation
++            | FmtKind::Decimal
++            | FmtKind::Scientific
++            | FmtKind::HexFloat, IntKind::LongLong) => {
+                 VaArg::c_longdouble(unsafe { untyped.c_longdouble })
+             }
+-            (FmtKind::AnyNotation | FmtKind::Decimal | FmtKind::Scientific, _) => {
++            (FmtKind::AnyNotation
++            | FmtKind::Decimal
++            | FmtKind::Scientific
++            | FmtKind::HexFloat, _) => {
+                 VaArg::c_double(unsafe { untyped.c_double })
+             }
+ 
+@@ -565,6 +578,158 @@ fn fmt_float_normal<W: Write>(
+     Ok(string.len())
+ }
+ 
++/// A finite floating-point value split up for `%a`: `lead.frac * 2^exp`.
++/// `frac` holds `frac_bits` bits; `lead` is 1 for normal numbers and 0 for
++/// zero and subnormals.
++struct HexFloatParts {
++    negative: bool,
++    lead: u32,
++    frac: u128,
++    frac_bits: u32,
++    exp: i32,
++}
++
++impl HexFloatParts {
++    /// Ok for finite values, Err with the value for infinity and NaN.
++    fn from_f64(float: c_double) -> Result<Self, c_double> {
++        if !float.is_finite() {
++            return Err(float);
++        }
++        let bits = float.to_bits();
++        let biased = ((bits >> 52) & 0x7ff) as i32;
++        let frac = u128::from(bits & ((1 << 52) - 1));
++        Ok(Self {
++            negative: bits >> 63 != 0,
++            lead: u32::from(biased != 0),
++            frac,
++            frac_bits: 52,
++            exp: match (biased, frac) {
++                (0, 0) => 0,
++                (0, _) => -1022,
++                _ => biased - 1023,
++            },
++        })
++    }
++
++    /// aarch64 and riscv64: long double is IEEE binary128, so all 112
++    /// fraction bits are printed.
++    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
++    fn from_longdouble(ld: c_longdouble) -> Result<Self, c_double> {
++        let biased = ((ld >> 112) & 0x7fff) as i32;
++        let frac = ld & ((1u128 << 112) - 1);
++        if biased == 0x7fff {
++            return Err(unsafe { relibc_ldtod(&raw const ld) });
++        }
++        Ok(Self {
++            negative: ld >> 127 != 0,
++            lead: u32::from(biased != 0),
++            frac,
++            frac_bits: 112,
++            exp: match (biased, frac) {
++                (0, 0) => 0,
++                (0, _) => -16382,
++                _ => biased - 16383,
++            },
++        })
++    }
++
++    /// Other architectures: like the other long double conversions, through
++    /// double.
++    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
++    fn from_longdouble(ld: c_longdouble) -> Result<Self, c_double> {
++        Self::from_f64(unsafe { relibc_ldtod(&raw const ld) })
++    }
++}
++
++/// `%a` and `%A`: hexadecimal floating point as glibc prints it, for
++/// example `0x1.8p+1`, `-0x1p-104`, `0x0p+0` (redox-rpi #1437).
++#[expect(clippy::too_many_arguments)]
++fn fmt_hex_float<W: Write>(
++    w: &mut W,
++    parts: &HexFloatParts,
++    precision: Option<usize>,
++    case: FmtCase,
++    alternate: bool,
++    sign_always: bool,
++    sign_reserve: bool,
++    left: bool,
++    pad_space: usize,
++    pad_zero: usize,
++) -> io::Result<()> {
++    // The fraction as whole hex digits.
++    let all_digits = parts.frac_bits.div_ceil(4) as usize;
++    let mut frac = parts.frac << (all_digits as u32 * 4 - parts.frac_bits);
++    let mut lead = parts.lead;
++    let mut digits = all_digits;
++    let mut extra_zeros = 0;
++    match precision {
++        Some(p) if p < all_digits => {
++            // Round to nearest, ties to even, on the dropped bits.
++            let drop = ((all_digits - p) * 4) as u32;
++            let rest = frac & ((1u128 << drop) - 1);
++            let half = 1u128 << (drop - 1);
++            frac >>= drop;
++            // With no fraction digits left, the leading digit decides
++            // the tie.
++            let odd = if p == 0 { lead & 1 == 1 } else { frac & 1 == 1 };
++            if rest > half || (rest == half && odd) {
++                frac += 1;
++                if p == 0 || frac >> (p * 4) != 0 {
++                    // The carry goes into the leading digit (0x1.f -> 0x2).
++                    frac &= if p == 0 { 0 } else { (1u128 << (p * 4)) - 1 };
++                    lead += 1;
++                }
++            }
++            digits = p;
++        }
++        Some(p) => extra_zeros = p - all_digits,
++        None => {
++            while digits > 0 && frac & 0xf == 0 {
++                frac >>= 4;
++                digits -= 1;
++            }
++        }
++    }
++
++    let upper = matches!(case, FmtCase::Upper);
++    let sign = if parts.negative {
++        "-"
++    } else if sign_always {
++        "+"
++    } else if sign_reserve {
++        " "
++    } else {
++        ""
++    };
++    let mut body = String::new();
++    body.push_str(if upper { "0X" } else { "0x" });
++    body.push(char::from_digit(lead, 16).unwrap_or('?'));
++    if digits > 0 || extra_zeros > 0 || alternate {
++        body.push('.');
++    }
++    if digits > 0 {
++        if upper {
++            body.push_str(&format!("{:0w$X}", frac, w = digits));
++        } else {
++            body.push_str(&format!("{:0w$x}", frac, w = digits));
++        }
++    }
++    for _ in 0..extra_zeros {
++        body.push('0');
++    }
++    body.push(if upper { 'P' } else { 'p' });
++    body.push_str(&format!("{:+}", parts.exp));
++
++    let len = sign.len() + body.len();
++    pad(w, !left, b' ', len..pad_space)?;
++    w.write_all(sign.as_bytes())?;
++    w.write_all(&body.as_bytes()[..2])?;
++    pad(w, !left, b'0', len..pad_zero)?;
++    w.write_all(&body.as_bytes()[2..])?;
++    pad(w, left, b' ', len..pad_space)?;
++    Ok(())
++}
++
+ /// Write ±infinity or ±NaN representation for any floating-point style
+ fn fmt_float_nonfinite<W: Write>(
+     w: &mut W,
+@@ -715,6 +880,7 @@ impl<'a, T: c_str::Kind> Iterator for PrintfIter<'a, T> {
+             'e' | 'E' => FmtKind::Scientific,
+             'f' | 'F' | 'L' => FmtKind::Decimal,
+             'g' | 'G' => FmtKind::AnyNotation,
++            'a' | 'A' => FmtKind::HexFloat,
+             's' => FmtKind::String,
+             'c' => FmtKind::Char,
+             // XSI: %C is %lc and %S is %ls, as in glibc and musl.
+@@ -866,8 +1032,8 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+         let fmtcase = match fmt {
+             'b' if T::IS_THIN_NOT_WIDE => Some(FmtCase::Lower),
+             'B' if T::IS_THIN_NOT_WIDE => Some(FmtCase::Upper),
+-            'x' | 'f' | 'e' | 'g' => Some(FmtCase::Lower),
+-            'X' | 'F' | 'E' | 'G' => Some(FmtCase::Upper),
++            'x' | 'f' | 'e' | 'g' | 'a' => Some(FmtCase::Lower),
++            'X' | 'F' | 'E' | 'G' | 'A' => Some(FmtCase::Upper),
+             _ => None,
+         };
+ 
+@@ -1071,6 +1237,32 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+                     fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
+                 }
+             }
++            FmtKind::HexFloat => {
++                let parts = match unsafe {
++                    varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
++                } {
++                    VaArg::c_double(i) => HexFloatParts::from_f64(i),
++                    VaArg::c_longdouble(i) => HexFloatParts::from_longdouble(i),
++                    _ => panic!("this should not be possible"),
++                };
++                match parts {
++                    Ok(parts) => fmt_hex_float(
++                        w,
++                        &parts,
++                        precision,
++                        fmtcase.unwrap(),
++                        alternate,
++                        sign_always,
++                        sign_reserve,
++                        left,
++                        pad_space,
++                        pad_zero,
++                    )?,
++                    Err(float) => {
++                        fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?
++                    }
++                }
++            }
+             FmtKind::String => {
+                 let ptr = match unsafe {
+                     varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index e8e3e0e8..a194d172 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -300,6 +300,7 @@ VARIED_NAMES=\
+ 	stdio/exit_flush \
+ 	stdio/fmemopen \
+ 	stdio/open_memstream \
++	stdio/printf_a \
+ 	stdio/tempnam \
+ 	stdio/tmpnam \
+ 	stdlib/bsearch \
+diff --git a/tests/stdio/printf_a.c b/tests/stdio/printf_a.c
+new file mode 100644
+index 00000000..ebec5a83
+--- /dev/null
++++ b/tests/stdio/printf_a.c
+@@ -0,0 +1,55 @@
++// printf %a and %A (redox-rpi #1437). relibc had no %a: the whole call
++// printed nothing. Expected strings are glibc's.
++#include <float.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int bad;
++
++#define CHECK(want, ...) do { \
++    char got[128]; \
++    snprintf(got, sizeof got, __VA_ARGS__); \
++    int ok = strcmp(got, want) == 0; \
++    printf("%-28s %s\n", #__VA_ARGS__, ok ? "ok" : "FAIL"); \
++    if (!ok) printf("  got \"%s\", want \"%s\"\n", got, want); \
++    bad |= !ok; \
++} while (0)
++
++int main(void) {
++    CHECK("0x1.8p+1", "%a", 3.0);
++    CHECK("0x1.680a3d70a3d71p+6", "%a", 90.01);
++    CHECK("-0x1.8ae147ae147aep+3", "%a", -12.34);
++    CHECK("0x1p-104", "%a", 0x1p-104);
++    CHECK("0x0p+0", "%a", 0.0);
++    CHECK("-0x0p+0", "%a", -0.0);
++    CHECK("0x0.0000000000001p-1022", "%a", 4.9406564584124654e-324);
++    CHECK("0x1.fffffffffffffp+1023", "%a", DBL_MAX);
++    CHECK("0X1.8P+1", "%A", 3.0);
++    CHECK("0x1.681p+6", "%.3a", 90.01);
++    CHECK("0x2p+0", "%.0a", 1.5);
++    CHECK("0x1p+1", "%.0a", 2.5);
++    CHECK("0x1.0p+0", "%.1a", 1.03125);
++    CHECK("0x1.2p+0", "%.1a", 1.09375);
++    CHECK("0x1.p+0", "%#.0a", 1.0);
++    CHECK("0x1.000p+0", "%.3a", 1.0);
++    CHECK("+0x1p+0", "%+a", 1.0);
++    CHECK(" 0x1p+0", "% a", 1.0);
++    CHECK("    0x1p+0", "%10a", 1.0);
++    CHECK("0x1p+0    ", "%-10a", 1.0);
++    CHECK("0x00001p+0", "%010a", 1.0);
++    CHECK("-0x0001p+0", "%010a", -1.0);
++    CHECK("inf", "%a", INFINITY);
++    CHECK("-INF", "%A", -INFINITY);
++    CHECK("nan", "%a", NAN);
++    CHECK("0x1.8p+1 x 7", "%a x %d", 3.0, 7);
++#if LDBL_MANT_DIG == 113
++    // binary128 long double (aarch64, riscv64): all 112 fraction bits.
++    CHECK("0x1.8p+1", "%La", 3.0L);
++    CHECK("0x1.68p+6", "%La", 90.0L);
++    CHECK("0x1.0000000000000000000000000001p+0", "%La", 1.0L + LDBL_EPSILON);
++    CHECK("0x0.0000000000000000000000000001p-16382", "%La", LDBL_TRUE_MIN);
++#endif
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+
