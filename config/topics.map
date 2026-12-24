@@ -85,6 +85,7 @@ patches/experiments/pointer-bench/*     graphics
 patches/experiments/vc4d-trace/*        graphics
 tools/pointer-bench/*                   graphics
 tools/desktop-runas/*                   graphics
+tools/orbital-boot/*                    graphics
 tools/rpi-games/*                       graphics
 tools/iced-demo/*                       graphics
 patches/experiments/iced-demo/*         graphics

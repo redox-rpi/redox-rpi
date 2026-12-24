@@ -1,0 +1,29 @@
+# orbital-boot (#1487): Orbital at boot on VT 3 with the login window, then
+# the launcher, as upstream's config/desktop-minimal.toml starts it. files/
+# holds what the experiment orbital used to write from its config.toml, so
+# `pkg update` can fix these files on a card that is already written.
+#
+# It owns 20_orbital and 30_console_switch; on an image these replace the
+# files the configs write (the installer writes [[files]] before it
+# installs packages). Experiment desktop leaves it out (Orbital only on
+# `desktop`), and desktop-autologin owns the same two files.
+[build]
+template = "custom"
+script = """
+cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
+chmod 644 "${COOKBOOK_STAGE}/usr/lib/init.d/"*
+# The launcher opens a terminal with Super-T, but asks for cosmic-term,
+# which is large (iced) and not in this image: give it orbterm. Package
+# rpi-desktop has the same link.
+mkdir -p "${COOKBOOK_STAGE}/usr/bin"
+ln -sfv orbterm "${COOKBOOK_STAGE}/usr/bin/cosmic-term"
+"""
+
+[package]
+description = "redox-rpi: start Orbital at boot with the login window"
+dependencies = [
+    "orbital",
+    "orbdata",
+    "orbterm",
+    "orbutils",
+]
