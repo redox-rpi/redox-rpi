@@ -179,6 +179,12 @@ has them too and Bluetooth can come as packages
   needs an encrypted link. The other side may open none yet (step 5 adds
   SDP). Test: `bt l2cap <number> [psm] [times] [bytes]` opens and closes a
   channel to a paired device `times` times and reports the channels left.
+- **SDP** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 5, `tools/bt/src/sdp.rs`): a server with our A2DP Source record
+  (A2DP 1.4, AVDTP 1.3 on PSM 0x0019) on SDP's PSM, which the other side may
+  open without encryption, and a client: `bt info <number>` lists a paired
+  classic device's services (classes, profiles, protocols, features; no
+  names the device chose).
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`
