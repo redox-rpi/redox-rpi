@@ -617,7 +617,7 @@ cat > .cargo/config.toml <<END
 redox-scheme = { path = "$RSCHEME" }
 END
 log="\${COOKBOOK_BUILD}/redox-scheme-update.log"
-cargo update -p redox-scheme@0.12.0 > "\$log" 2>&1 || { cat "\$log" >&2; exit 1; }
+cargo update --offline -p redox-scheme@0.12.0 > "\$log" 2>&1 || { cat "\$log" >&2; exit 1; }
 if grep -q "was not used" "\$log"; then
     cat "\$log" >&2
     echo "$name: the redox-scheme patch was not used (#1457)" >&2
@@ -806,6 +806,8 @@ if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
         for src in "${dirty_names[@]}"; do
             case "$src" in
                 "$REDOX"/recipes/*) echo "  rm -rf ${src%/source}/source ${src%/source}/target" >&2 ;;
+                # Pinned crates: the next build clones and patches them again.
+                "$FDT" | "$RSCHEME") echo "  rm -rf $src" >&2 ;;
             esac
         done
         echo "  then build again." >&2
