@@ -1,7 +1,7 @@
 From fad17c3634c9e3f54c2cf52d89848fd403601e20 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:48:48 +0000
-Subject: [PATCH 4/4] F_GETLK: read the query from the payload, where relibc
+Subject: [PATCH 4/5] F_GETLK: read the query from the payload, where relibc
  sends it
 
 relibc sends F_GETLK's query in the payload: the start (bit 63: OFD)

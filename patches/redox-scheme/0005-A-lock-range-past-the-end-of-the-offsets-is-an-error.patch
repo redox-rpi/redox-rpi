@@ -1,0 +1,60 @@
+From ae5d4d94b79380b4cd6241dd8fa964b9e6bd9a47 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:58:57 +0000
+Subject: [PATCH 5/5] A lock range past the end of the offsets is an error, not
+ a panic
+
+MountLockSet::lock asserted that the first lock on a file succeeds,
+because there is nothing to conflict with. LockSet::lock can still fail
+with Overflow (start + len past OFFSET_MAX), so an F_SETLK with
+l_start near i64::MAX panicked the scheme: any user could stop the file
+system. Return the error; the caller answers EINVAL.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/advisory_flock.rs | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/src/advisory_flock.rs b/src/advisory_flock.rs
+index 8273e8f..8ffb464 100644
+--- a/src/advisory_flock.rs
++++ b/src/advisory_flock.rs
+@@ -40,11 +40,12 @@ impl MountLockSet {
+             Some(locks) => locks.lock(kind, owner, start, len),
+             None => {
+                 let mut locks = LockSet::new();
+-                let ret = locks.lock(kind, owner, start, len);
+-                assert!(ret.is_ok()); // tree was empty, no contention
++                // The tree is empty, so no conflict; a range past the end
++                // of the offsets is still an error (EINVAL), not a panic.
++                locks.lock(kind, owner, start, len)?;
+                 assert!(!locks.is_empty());
+                 self.file_locks.insert(target, locks);
+-                ret
++                Ok(())
+             }
+         }
+     }
+@@ -446,6 +447,19 @@ mod tests {
+         assert!(set.lock(LockKind::Exclusive, PID2, 89, 1).is_err());
+     }
+ 
++    #[test]
++    fn a_range_past_the_end_is_an_error_on_a_new_file() {
++        let mut set = MountLockSet::new();
++        let file = LockTarget::Inode { inode: 1 };
++        let fd1 = LockOwner::Resource { fd: 1 };
++        let end = i64::MAX as u64;
++        assert_eq!(
++            set.lock(LockKind::Exclusive, fd1, file, end - 1, 10),
++            Err(LockError::Overflow)
++        );
++        assert!(set.file_locks.is_empty());
++    }
++
+     #[test]
+     fn len_counts_the_last_byte() {
+         let mut set = MountLockSet::new();
+-- 
+2.53.0
+

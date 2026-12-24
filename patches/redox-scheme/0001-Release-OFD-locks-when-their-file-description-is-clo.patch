@@ -1,7 +1,7 @@
 From 5ebc6dee913f926984599e4e4ff2446e83ba5d55 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:24:02 +0000
-Subject: [PATCH 1/4] Release OFD locks when their file description is closed
+Subject: [PATCH 1/5] Release OFD locks when their file description is closed
 
 An OFD lock (F_OFD_SETLK) belongs to the file description and must go
 when its last handle is closed. SchemeState::on_close was empty, and no
