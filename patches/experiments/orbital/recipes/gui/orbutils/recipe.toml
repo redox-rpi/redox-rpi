@@ -17,6 +17,7 @@ patches = [
     "0003-launcher-show-the-clock-in-local-time.patch",
     "0004-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch",
     "0005-launcher-a-translated-name-per-language-name-de-by-L.patch",
+    "0006-launcher-Shut-down-and-Restart-with-LAUNCHER_POWER_F.patch",
 ]
 
 [build]
