@@ -36,6 +36,9 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
 - `base/0030`: `hwd` starts from the root filesystem (#866). Base 0156
   took it out of the initfs, and on the BCM2711 it is what starts `pcid`;
   without it there was no `xhcid`, so no keyboard and no USB network.
+- `base/0036`: `bcmgenetd` starts from the root filesystem, like the
+  other Pi drivers (#642); netstack waits for it. A fault in it no longer
+  stops the early boot.
 - The external-abort fix (#311) is on main as `patches/kernel/0051`.
 - SD card slot through EMMC2 (#307):
   - `base/0003`: `bcm2835-sdhcid` drives EMMC2; on the Pi 3 it exits and
