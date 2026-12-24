@@ -456,6 +456,28 @@ pub async fn inquiry(classic: &RefCell<Classic>, seconds: u64) -> io::Result<BTr
     Ok(seen)
 }
 
+/// An inquiry straight on the adapter, without TrouBLE: for `bt` and for
+/// btd while no device is paired (no session runs then).
+pub fn inquiry_direct(hci: &mut crate::hci::Hci, seconds: u64) -> io::Result<BTreeMap<[u8; 6], Found>> {
+    let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
+    hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
+    let mut seen: BTreeMap<[u8; 6], Found> = BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_millis(u64::from(units) * 1280 + 3000);
+    while let Some((code, p)) = hci.event(deadline)? {
+        if code == INQUIRY_COMPLETE {
+            break;
+        }
+        for device in found(code, &p) {
+            let entry = seen.entry(device.address).or_default();
+            entry.address = device.address;
+            entry.class = device.class;
+            entry.rssi = device.rssi.or(entry.rssi);
+            entry.name = device.name.or(entry.name.take());
+        }
+    }
+    Ok(seen)
+}
+
 /// A device as `bt` prints it: `bredr <address> class <class> [rssi <n>] [<name>]`.
 pub fn line(device: &Found) -> String {
     let address: Vec<String> = device.address.iter().rev().map(|b| format!("{b:02X}")).collect();

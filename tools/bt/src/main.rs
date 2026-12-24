@@ -24,7 +24,6 @@
 //! btd works. `up` asks the adapter's transport (`bcm-hcid`) to start the
 //! chip; `diag` switches the adapter off and uses the UART itself.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -235,34 +234,10 @@ fn inquiry(seconds: u64) -> io::Result<()> {
         return ask_btd(control, &format!("inquiry {}\n", seconds.min(request::MAX_SCAN)), print_line);
     }
     let mut hci = Hci::any(say)?;
-    // The length is in units of 1.28 s.
-    let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
-    hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
-    println!("inquiry: {} s", u64::from(units) * 128 / 100);
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_millis(u64::from(units) * 1280 + 2000);
-    while let Some((code, p)) = hci.event(deadline)? {
-        match code {
-            EVENT_INQUIRY_COMPLETE => break,
-            // Arrays: n addresses, n page scan modes, n * 2 reserved,
-            // n classes of device, n clock offsets.
-            EVENT_INQUIRY_RESULT => {
-                let n = p.first().copied().unwrap_or(0) as usize;
-                if p.len() < 1 + n * 14 {
-                    continue;
-                }
-                for i in 0..n {
-                    let class = &p[1 + n * 9 + i * 3..][..3];
-                    seen.insert(address(&p[1 + i * 6..][..6]), format!("{:06x}", u32::from_le_bytes([class[0], class[1], class[2], 0])));
-                }
-            }
-            _ => {}
-        }
-    }
-    for (addr, class) in &seen {
-        println!("bredr {addr} class {class}");
-    }
-    println!("inquiry: {} devices", seen.len());
+    println!("inquiry: {seconds} s");
+    let found = bt::classic::inquiry_direct(&mut hci, seconds)?;
+    found.values().for_each(|device| println!("{}", bt::classic::line(device)));
+    println!("inquiry: {} devices", found.len());
     Ok(())
 }
 

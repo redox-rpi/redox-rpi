@@ -162,6 +162,15 @@ impl Chip {
                     let result = self.scan(seconds);
                     self.finish(result);
                 }
+                Some(Request::Inquiry(seconds)) if devices.is_empty() => {
+                    let result = self.ready().and_then(|mut hci| bt::classic::inquiry_direct(&mut hci, seconds));
+                    let result = result.map(|found| {
+                        let mut lines: Vec<String> = found.values().map(bt::classic::line).collect();
+                        lines.push(format!("inquiry: {} devices", found.len()));
+                        lines
+                    });
+                    self.finish(result);
+                }
                 _ => match self.session(devices) {
                     Ok(()) => failures = 0,
                     Err(err) => {
