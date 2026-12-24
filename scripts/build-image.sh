@@ -104,6 +104,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="$ROOT/upstream"
 REDOX="$UPSTREAM/redox"
 FDT="$UPSTREAM/fdt-crate"
+RSCHEME="$UPSTREAM/redox-scheme-crate"
 KERNEL_RECIPE="$REDOX/recipes/core/kernel"
 LOCK="$ROOT/config/upstream.lock"
 MANIFESTS="$ROOT/build/manifests"
@@ -380,6 +381,23 @@ fi
 }
 check_drift fdt "$FDT" "${fdt_patches[@]}"
 
+# The redox-scheme crate, the library most schemes are built on, with our
+# patches (patches/redox-scheme, #1457): pinned like fdt, and used by the
+# recipes in SCHEME_CRATE_USERS (below) through [patch.crates-io].
+rscheme_rev="$(pin redox-scheme)"
+mapfile -t rscheme_patches < <(patch_files redox-scheme)
+if [ ! -d "$RSCHEME" ]; then
+    git init -q "$RSCHEME"
+    git -C "$RSCHEME" fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/redox-scheme.git "$rscheme_rev"
+    git -C "$RSCHEME" checkout -q FETCH_HEAD
+    git -C "$RSCHEME" apply "${rscheme_patches[@]}"
+fi
+[ "$(git -C "$RSCHEME" rev-parse HEAD)" = "$rscheme_rev" ] || {
+    echo "$RSCHEME is not at $rscheme_rev from $LOCK: remove it to clone it again" >&2
+    exit 1
+}
+check_drift redox-scheme "$RSCHEME" "${rscheme_patches[@]}"
+
 # A recipe whose target/ is gone (removed by hand, by `repo clean-target` or
 # `make c.<name>`) has no source_info.toml: cook then resets its source with
 # `git reset --hard` and applies the patches again. That keeps untracked
@@ -505,7 +523,7 @@ asks_for_source() {
 }
 recipes=(bootloader base relibc)
 while read -r name; do
-    case " ${recipes[*]} redox kernel fdt experiments recipes u-boot " in *" $name "*) continue ;; esac
+    case " ${recipes[*]} redox kernel fdt redox-scheme experiments recipes u-boot " in *" $name "*) continue ;; esac
     case "$name" in pkgutils|netutils)
         [ -n "$(patch_files "$name")" ] && asks_for_source "$name" || continue ;;
     esac
@@ -592,6 +610,46 @@ for name in "${recipes[@]}"; do
         rm -rf "$recipe/target"
         echo "$mode" > "$recipe/.redox-rpi-link"
     fi
+done
+
+# Recipes built against our redox-scheme crate (#1457). Their script gets,
+# before cookbook_cargo, a [patch.crates-io] for redox-scheme in the source's
+# .cargo/config.toml (cargo install takes its config from the working
+# directory), and a cargo update of the lock entry: cookbook_cargo builds
+# with --locked. Cargo ignores a [patch] whose version does not match the
+# lock without an error, so the build stops on "was not used" and on a
+# redox-scheme 0.12.0 still taken from crates.io.
+SCHEME_CRATE_USERS=(redoxfs)
+for name in "${SCHEME_CRATE_USERS[@]}"; do
+    recipe_toml="$REDOX/recipes/core/$name/recipe.toml"
+    grep -qx 'cookbook_cargo' "$recipe_toml" || {
+        echo "$name: no cookbook_cargo line for the redox-scheme patch" >&2
+        exit 1
+    }
+    snippet="$(mktemp)"
+    cat > "$snippet" <<SNIPPET
+cd "\${COOKBOOK_SOURCE}"
+mkdir -p .cargo
+cat > .cargo/config.toml <<END
+[patch.crates-io]
+redox-scheme = { path = "$RSCHEME" }
+END
+log="\${COOKBOOK_BUILD}/redox-scheme-update.log"
+cargo update --offline -p redox-scheme@0.12.0 > "\$log" 2>&1 || { cat "\$log" >&2; exit 1; }
+if grep -q "was not used" "\$log"; then
+    cat "\$log" >&2
+    echo "$name: the redox-scheme patch was not used (#1457)" >&2
+    exit 1
+fi
+if grep -A2 '^name = "redox-scheme"' Cargo.lock | grep -A1 '^version = "0.12.0"' | grep -q '^source = "registry'; then
+    echo "$name: Cargo.lock still takes redox-scheme 0.12.0 from crates.io (#1457)" >&2
+    exit 1
+fi
+cookbook_cargo
+SNIPPET
+    awk -v f="$snippet" '$0 == "cookbook_cargo" { while ((getline l < f) > 0) print l; next } { print }' \
+        "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
+    rm -f "$snippet"
 done
 
 # Other recipes patched by an experiment: patches/experiments/<name>/recipes/
@@ -790,6 +848,8 @@ if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
         for src in "${dirty_names[@]}"; do
             case "$src" in
                 "$REDOX"/recipes/*) echo "  rm -rf ${src%/source}/source ${src%/source}/target" >&2 ;;
+                # Pinned crates: the next build clones and patches them again.
+                "$FDT" | "$RSCHEME") echo "  rm -rf $src" >&2 ;;
             esac
         done
         echo "  then build again." >&2
@@ -907,7 +967,7 @@ manifest_head="$(mktemp)"
     awk '!/^#/ && NF == 2 { printf "%s = \"%s\"\n", $1, $2 }' "$LOCK"
     echo
     echo "[patches]"
-    for name in fdt kernel "${recipes[@]}"; do
+    for name in fdt redox-scheme kernel "${recipes[@]}"; do
         patch_files "$name" | while read -r patch; do
             echo "\"${patch#"$ROOT/patches/"}\" = \"$(sha256sum < "$patch" | cut -c1-16)\""
         done
