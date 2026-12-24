@@ -76,6 +76,8 @@ enum Handle {
 
 struct Scheme<T: Transport> {
     name: String,
+    /// The handle the scheme was registered with; it stays.
+    root: usize,
     transport: T,
     shared: Arc<Mutex<Shared>>,
     handles: BTreeMap<usize, Handle>,
@@ -351,6 +353,11 @@ impl<T: Transport> SchemeSync for Scheme<T> {
     }
 
     fn on_close(&mut self, id: usize) {
+        // A registration that failed (the name was taken) closes its handle
+        // to the root too.
+        if id == self.root {
+            return;
+        }
         if let Some(Handle::Data { .. }) = self.handles.remove(&id) {
             let mut shared = self.shared.lock().unwrap();
             if shared.data == Some(id) {
@@ -429,8 +436,9 @@ fn receive(shared: Arc<Mutex<Shared>>, socket: Arc<Socket>) {
 pub fn serve(transport: impl Transport, start: bool) -> io::Result<()> {
     let socket = Arc::new(Socket::create()?);
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let mut scheme = Scheme { name: String::new(), transport, shared, handles: BTreeMap::new(), next_id: 1, starts: 0, error: String::new(), log: Vec::new() };
+    let mut scheme = Scheme { name: String::new(), root: 0, transport, shared, handles: BTreeMap::new(), next_id: 1, starts: 0, error: String::new(), log: Vec::new() };
     let root = scheme.insert(Handle::Dir);
+    scheme.root = root;
     scheme.name = (0..MAX_ADAPTERS)
         .map(adapter_name)
         .find(|name| register_scheme_inner(&socket, name, root).is_ok())
