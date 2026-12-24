@@ -5,13 +5,17 @@ For the Pi 400 daily card. The card boots straight into Orbital, logged in as `u
     --experiment rpi-fb --experiment orbital --experiment orbital-apps \
     --experiment cosmic-apps-source --experiment desktop --experiment desktop-autologin
 
-| Part | What it does |
+The experiment only adds the package `desktop-autologin` (`tools/desktop-autologin/`). Its files come from that package, not from `[[files]]`, so `pkg update` fixes them on a card that is already written (#1487). `pkg install desktop-autologin` on a card with the desktop does the same as the experiment, from the next boot on.
+
+| File | What it does |
 |---|---|
-| `20_orbital` | Orbital on VT 3 at boot, as in experiment `orbital`. It runs the session through `desktop-runas user` (as the `desktop` command does) in place of `orblogin` |
-| `30_console_switch` | empty: the screen stays on Orbital's VT |
+| `/usr/lib/init.d/20_orbital` | waits for `30_console.target`, so the text console gets VT 2 first, then starts `desktop-autologin` |
+| `/usr/lib/init.d/30_console_switch` | empty: the screen stays on Orbital's VT |
+| `/usr/bin/desktop-autologin` | as root: Orbital on VT 3, as in experiment `orbital`, with the session through `desktop-runas user` (as the `desktop` command does) in place of `orblogin`; after Exit it shows the text console on VT 2 |
 | `/usr/bin/desktop-autologin-session` | `desktop-session` without the welcome window: `oomnotice`, and the launcher in the foreground (the session ends when it does) |
 
-- **Exit** in the launcher's menu ends the session, and Orbital ends with it (`ORBITAL_EXIT_WITH_SESSION`). inputd then shows the text console with its normal login (on the Pi 400 with `quiet` its VT is 3, VT 2 stays empty; pi-tests Test 1258), and the `desktop` command starts the desktop again from there.
+- **Exit** in the launcher's menu ends the session, and Orbital ends with it (`ORBITAL_EXIT_WITH_SESSION`). The screen then shows the text console's login on VT 2 (also Super+F2), and the `desktop` command starts the desktop again from there.
+- The package owns `20_orbital` and `30_console_switch`, as `orbital-boot` from experiment `orbital` does; experiment `desktop` leaves `orbital-boot` out, so the two are never installed together.
 - The serial console is unchanged and still shows `redox login:`, so automated rows and `pi-test.py` work as before.
 - With `quiet` (experiment `quiet-boot`) the boot screen stays until Orbital draws.
 

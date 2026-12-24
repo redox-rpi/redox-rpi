@@ -1,0 +1,14 @@
+#!/usr/bin/ion
+# Desktop at boot (package desktop-autologin), started by init as root
+# from 20_orbital: Orbital runs the session as `user` through
+# desktop-runas, as the `desktop` command does, and ends with it
+# (ORBITAL_EXIT_WITH_SESSION). 20_orbital waits for 30_console.target, so
+# the text console has VT 2 before Orbital asks inputd for a VT (Orbital
+# first made it VT 2 and the console VT 3, pi-tests Test 1258).
+export VT=3
+export ORBITAL_EXIT_WITH_SESSION=1
+export ORBITAL_VT_FILE=/tmp/desktop.vt
+orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
+# After Exit inputd shows the VT active before Orbital, at boot VT 1 with
+# the boot log: show the text console's login instead.
+inputd -A 2
