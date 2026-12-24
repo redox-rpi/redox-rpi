@@ -94,6 +94,7 @@ patches/experiments/pi400-daily/*       graphics,pi400
 patches/experiments/orbital/*           graphics
 patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics
+tools/orbital-boot/*                    graphics
 patches/experiments/relibc-tests/*      relibc
 patches/experiments/sig*                relibc,stability
 patches/experiments/ldso-*              stability
