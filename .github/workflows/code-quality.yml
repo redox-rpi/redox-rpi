@@ -72,6 +72,8 @@ jobs:
           PY
       - name: experiments overview and needs files (#1018)
         run: scripts/check-experiments.py
+      - name: experiment needs resolve transitively, no cycles (#1476)
+        run: scripts/test-experiment-needs.sh
       - name: Pi 400 nightly tells a foreign image from a fail (#1363)
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)
