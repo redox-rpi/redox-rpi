@@ -13,22 +13,7 @@
 path = "/usr/lib/init.d/20_orbital"
 data = """
 requires_weak 10_net.target 20_audiod.service
-nowait /usr/bin/desktop-autologin
-"""
-
-# Runs as root from init: Orbital with the session as `user`, and after
-# Exit the text console on VT 2. inputd would go back to the VT that was
-# active before Orbital, at boot VT 1 with the boot log (pi-tests Test 1258).
-[[files]]
-path = "/usr/bin/desktop-autologin"
-mode = 0o755
-data = """
-#!/usr/bin/ion
-export VT=3
-export ORBITAL_EXIT_WITH_SESSION=1
-export ORBITAL_VT_FILE=/tmp/desktop.vt
-orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
-inputd -A 2
+nowait VT=3 ORBITAL_EXIT_WITH_SESSION=1 ORBITAL_VT_FILE=/tmp/desktop.vt orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
 """
 
 # Stay on Orbital's VT instead of switching to the text console on VT 2.
