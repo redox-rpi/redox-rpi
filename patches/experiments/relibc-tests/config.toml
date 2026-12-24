@@ -195,7 +195,9 @@ data = '''
 ./bins_dynamic/fnmatch
 -s./bins_dynamic/fnmatch_posix
 ./bins_dynamic/glob
+-s./bins_dynamic/header_default_ext
 -s./bins_dynamic/header_param_names
+-s./bins_dynamic/header_strict_posix
 ./bins_dynamic/iso646
 ./bins_dynamic/libgen
 ./bins_dynamic/locale/duplocale
