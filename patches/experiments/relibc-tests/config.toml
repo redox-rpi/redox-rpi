@@ -193,6 +193,7 @@ data = '''
 ./bins_dynamic/fcntl/posix_fallocate
 ./bins_dynamic/features
 ./bins_dynamic/fnmatch
+-s./bins_dynamic/fnmatch_posix
 ./bins_dynamic/glob
 -s./bins_dynamic/header_param_names
 ./bins_dynamic/iso646
