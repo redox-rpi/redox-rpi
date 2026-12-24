@@ -7,13 +7,16 @@
 //! net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
 //! net-setup off <iface>             no IPv4 on the interface
 //! net-setup wifi                    network (from the scan list or typed) and passphrase (not shown), Wi-Fi on
+//! net-setup wifi hidden             the same for scripts: asks for both without showing them
 //! net-setup wifi on|off             only switch Wi-Fi
 //! net-setup wifi scan               the networks the Wi-Fi driver sees
 //! net-setup apply                   apply the file as it is (after an edit by hand)
 //! ```
 //!
 //! The scan list comes from the Wi-Fi driver (`/scheme/wifi.wlan0`, #942)
-//! while Wi-Fi is on; with Wi-Fi off the name is typed.
+//! while Wi-Fi is on. With Wi-Fi off there is none yet: `0` at the name
+//! question switches Wi-Fi on and lists the networks (#1267), or the name is
+//! typed.
 //!
 //! Comments and the rest of the file stay; it is written readable by root
 //! only. After writing it, net-setup asks dhcpd and the Wi-Fi driver to
@@ -22,8 +25,11 @@
 //! Wi-Fi comes on) and prints the new state. The network name is shown, it is
 //! not secret (#942); the passphrase is never printed, only its length.
 //! For the network already set, Enter keeps its name and its passphrase.
-//! `wifi-set`, which scripts drive over the serial console, still asks for
-//! both without echo.
+//!
+//! `net-setup wifi hidden` is for scripts over the serial console, whose
+//! output ends up in logs (`wifi-config.py`, #1311): it lists no networks,
+//! asks for the name and the passphrase without echo, and prints the length
+//! of both but never the name.
 
 use std::fs;
 use std::net::Ipv4Addr;
@@ -41,13 +47,14 @@ const USAGE: &str = "usage: net-setup
        net-setup dhcp <iface>
        net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
        net-setup off <iface>
-       net-setup wifi [on|off|scan]
+       net-setup wifi [hidden|on|off|scan]
        net-setup apply";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e} (run as root)"), 1));
+    let mut old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e} (run as root)"), 1));
+    let hidden = args.as_slice() == ["wifi", "hidden"];
     let (iface, set, remove): (&str, Vec<(&str, String)>, Vec<&str>) = match args.as_slice() {
         [] => {
             show(&old);
@@ -99,29 +106,58 @@ fn main() {
             }
             return;
         }
+        ["wifi", "hidden"] => {
+            let Some(ssid) = ask_hidden("net-setup: network name (not shown)") else { fail("no input", 1) };
+            let Some(psk) = ask_hidden("net-setup: passphrase (not shown, empty for an open network)") else {
+                fail("no input", 1)
+            };
+            check_wifi(ssid.as_bytes(), psk.as_bytes()).unwrap_or_else(|e| fail(&e, 2));
+            println!("net-setup: network name {} bytes, passphrase {} bytes", ssid.len(), psk.len());
+            let set = vec![("wifi", quote("on")), ("ssid", quote(&ssid)), ("psk", quote(&psk))];
+            ("wlan0", with_dhcp(&old, set), vec![])
+        }
         ["wifi"] => {
             let current = current_ssid(&old);
             match &current {
                 Some(name) => println!("net-setup: network now {name:?}"),
                 None => println!("net-setup: no network set"),
             }
-            let list = match scan() {
-                Ok(list) => list,
-                Err(e) => {
-                    println!("net-setup: {e}; type the name");
-                    Vec::new()
+            let mut typed = None;
+            if wifi_state().as_deref() == Some("off") {
+                let keeps = if current.is_some() { " (Enter keeps it)" } else { "" };
+                println!("net-setup: Wi-Fi is off, so there is no list of networks yet");
+                let question = format!("net-setup: network name{keeps}, or 0 to switch Wi-Fi on and list the networks");
+                let Some(line) = ask_line(&question) else { fail("no input", 1) };
+                if line == "0" {
+                    old = switch_on(&old);
+                } else {
+                    typed = Some(line);
+                }
+            }
+            let list = if typed.is_some() {
+                Vec::new()
+            } else {
+                println!("net-setup: looking for networks, a few seconds");
+                match scan() {
+                    Ok(list) if list.is_empty() => {
+                        println!("net-setup: no networks found; type the name");
+                        list
+                    }
+                    Ok(list) => list,
+                    Err(e) => {
+                        println!("net-setup: {e}; type the name");
+                        Vec::new()
+                    }
                 }
             };
-            if !list.is_empty() {
-                print_networks(&list);
-            }
+            print_networks(&list);
             let question = match (list.is_empty(), current.is_some()) {
                 (true, false) => "net-setup: network name",
                 (true, true) => "net-setup: network name (Enter keeps it)",
                 (false, false) => "net-setup: number or network name",
                 (false, true) => "net-setup: number or network name (Enter keeps it)",
             };
-            let Some(typed) = ask_line(question) else { fail("no input", 1) };
+            let Some(typed) = typed.or_else(|| ask_line(question)) else { fail("no input", 1) };
             let (ssid, open) = match (typed.is_empty(), current) {
                 (true, Some(name)) => (name, false),
                 _ => match pick(&typed, &list) {
@@ -162,8 +198,8 @@ fn main() {
     let new = edit(&old, iface, &set, &remove);
     if new == old {
         // The file may already say what was asked while the running setup
-        // does not: wifi-set writes the file without a reload (#994,
-        // Test 878). So the driver and dhcpd read it again anyway.
+        // does not, after an edit by hand (#994, Test 878). So the driver
+        // and dhcpd read it again anyway.
         println!("net-setup: {CONFIG} unchanged; asking the running setup to follow it");
     } else {
         if let Err(e) = write_config(&new) {
@@ -172,17 +208,18 @@ fn main() {
         println!("net-setup: {CONFIG} written");
     }
     let section = sections(&new).into_iter().find(|s| s.name == iface);
-    if let Some(s) = &section {
+    if let Some(s) = section.as_ref().filter(|_| !hidden) {
         println!("  {}", describe(s));
     }
     let ipv4 = section.as_ref().and_then(|s| s.text("ipv4")).unwrap_or("off").to_string();
     let wifi = set.iter().find(|(k, _)| *k == "wifi").map(|(_, v)| *v == quote("on"));
-    apply(iface, &ipv4, wifi);
+    apply(iface, &ipv4, wifi, hidden);
 }
 
 /// Asks dhcpd and, for a Wi-Fi change, the Wi-Fi driver to read the file
-/// again, waits until the change has taken effect and prints the state.
-fn apply(iface: &str, ipv4: &str, wifi: Option<bool>) {
+/// again, waits until the change has taken effect and prints the state,
+/// with `hidden` without the network name.
+fn apply(iface: &str, ipv4: &str, wifi: Option<bool>, hidden: bool) {
     let wifi = wifi.filter(|_| reload(WIFI_RELOAD, "the Wi-Fi driver"));
     let dhcpd = reload(DHCPD_RELOAD, "dhcpd");
     if wifi.is_none() && !dhcpd {
@@ -198,7 +235,7 @@ fn apply(iface: &str, ipv4: &str, wifi: Option<bool>) {
         if done || start.elapsed() >= limit {
             println!("Now:");
             if let Some(d) = &driver {
-                println!("  {}", wifi_status(d));
+                println!("  {}", wifi_status(d, hidden));
             }
             if dhcpd {
                 match line {
@@ -264,6 +301,39 @@ fn kept_psk(text: &str, ssid: &str) -> Option<String> {
         return None;
     }
     s.text("psk").filter(|p| !p.is_empty()).map(str::to_string)
+}
+
+/// The driver's state (`off`, `waiting`, `joining`, `joined`); None when it
+/// is not running.
+fn wifi_state() -> Option<String> {
+    let status = fs::read_to_string(WIFI_STATUS).ok()?;
+    status_value(&status, "state").map(str::to_string)
+}
+
+/// Switches Wi-Fi on before a network is chosen, so that the chip has power
+/// and can scan; gives the new text of the setup file.
+fn switch_on(old: &str) -> String {
+    let new = edit(old, "wlan0", &with_dhcp(old, vec![("wifi", quote("on"))]), &[]);
+    if let Err(e) = write_config(&new) {
+        fail(&format!("{CONFIG}: {e}"), 1);
+    }
+    println!("net-setup: switching Wi-Fi on, up to 45 s");
+    if reload(WIFI_RELOAD, "the Wi-Fi driver") {
+        let start = Instant::now();
+        // `off` again with an error line: the chip did not start.
+        while start.elapsed() < Duration::from_secs(45) {
+            let status = fs::read_to_string(WIFI_STATUS).unwrap_or_default();
+            if let Some(error) = status_value(&status, "error") {
+                println!("net-setup: {error}");
+                break;
+            }
+            if matches!(status_value(&status, "state"), Some("waiting" | "joined")) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    new
 }
 
 /// The networks the Wi-Fi driver sees, strongest first.
@@ -361,18 +431,20 @@ fn show(text: &str) {
         println!("  {name:<6} {link}, {addrs}");
     }
     if let Ok(status) = fs::read_to_string(WIFI_STATUS) {
-        println!("  {}", wifi_status(&status));
+        println!("  {}", wifi_status(&status, false));
     }
 }
 
 /// The Wi-Fi driver's `status` file as one line.
-fn wifi_status(text: &str) -> String {
+/// With `hidden` the network name is left out.
+fn wifi_status(text: &str, hidden: bool) -> String {
     let get = |key: &str| status_value(text, key).unwrap_or("");
+    let network = if hidden { "the network".to_string() } else { format!("{:?}", get("network")) };
     let error = status_value(text, "error");
     match (get("state"), error) {
-        ("joined", _) => format!("Wi-Fi  joined {:?}, link {}", get("network"), get("link")),
-        ("joining", None) => format!("Wi-Fi  joining {:?}, try {}", get("network"), get("try")),
-        ("joining", Some(e)) => format!("Wi-Fi  joining {:?}, try {} (last: {e})", get("network"), get("try")),
+        ("joined", _) => format!("Wi-Fi  joined {network}, link {}", get("link")),
+        ("joining", None) => format!("Wi-Fi  joining {network}, try {}", get("try")),
+        ("joining", Some(e)) => format!("Wi-Fi  joining {network}, try {} (last: {e})", get("try")),
         ("waiting", None) => "Wi-Fi  radio on, waiting for a network name".to_string(),
         ("waiting", Some(e)) => format!("Wi-Fi  radio on, not joining: {e}"),
         ("off", None) => "Wi-Fi  off".to_string(),
@@ -409,12 +481,20 @@ mod tests {
     }
 
     #[test]
+    fn hidden_status_has_no_name() {
+        for state in ["joined\nlink=up", "joining\ntry=2", "joining\ntry=2\nerror=no link within 20 s"] {
+            let line = wifi_status(&format!("state={state}\nnetwork=Lab net\n"), true);
+            assert!(line.contains("the network") && !line.contains("Lab"), "{line}");
+        }
+    }
+
+    #[test]
     fn driver_status() {
-        assert_eq!(wifi_status("state=joined\nnetwork=Lab net\nlink=up\n"), "Wi-Fi  joined \"Lab net\", link up");
-        assert_eq!(wifi_status("state=waiting\nlink=down\n"), "Wi-Fi  radio on, waiting for a network name");
-        assert_eq!(wifi_status("state=off\nlink=down\n"), "Wi-Fi  off");
+        assert_eq!(wifi_status("state=joined\nnetwork=Lab net\nlink=up\n", false), "Wi-Fi  joined \"Lab net\", link up");
+        assert_eq!(wifi_status("state=waiting\nlink=down\n", false), "Wi-Fi  radio on, waiting for a network name");
+        assert_eq!(wifi_status("state=off\nlink=down\n", false), "Wi-Fi  off");
         assert_eq!(
-            wifi_status("state=joining\nnetwork=Lab net\ntry=2\nerror=no link within 20 s\nlink=down\n"),
+            wifi_status("state=joining\nnetwork=Lab net\ntry=2\nerror=no link within 20 s\nlink=down\n", false),
             "Wi-Fi  joining \"Lab net\", try 2 (last: no link within 20 s)"
         );
     }

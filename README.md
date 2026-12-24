@@ -35,13 +35,16 @@ card without U-Boot and played sound over HDMI;
 shows local time, starts the network from one config file, and ends a
 program that runs out of memory instead of the whole system; v0.7.1 put
 the root filesystem on the card; v0.8.0 brought Wi-Fi, one card for both
-boards and several keyboards, mice and gamepads at once. The current
-release is
-[v0.9.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.9.0):
-Wi-Fi and addresses change without a reboot, `net-setup` picks the Wi-Fi
-network from a scan, IPv6, the keyboard layout from `cmdline.txt` (US by
-default), Ethernet on the Pi 3 Model B (beta), and our own package
-repository on GitHub. See [docs/status.md](docs/status.md),
+boards and several keyboards, mice and gamepads at once; v0.9.0 brought
+Wi-Fi changes without a reboot, IPv6, the keyboard layout from
+`cmdline.txt` (US by default), Ethernet on the Pi 3 Model B (beta), and
+our own package repository on GitHub. The current release is
+[v0.10.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.10.0):
+a card of half the size, with the desktop, the games and the NetSurf web
+browser (beta) as packages, memory that is given back, sleeps that wake on
+time, and a `tz` tool for the time zone. New on `main`: USB sticks with FAT
+are mounted when plugged in ([docs/usb-sticks.md](docs/usb-sticks.md)). See
+[docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
@@ -72,9 +75,13 @@ From v0.10.0 the desktop and the games are not on the card; they come
 with `pkg`:
 
 ```
-pkg install rpi-desktop rpi-games
+pkg install rpi-desktop
 desktop
 ```
+
+Each game is a package of its own, with its entry in the launcher:
+`pkg install sopwith` (7 MB with SDL2) or `pkg install ri-li` (140 MB with
+its libraries); `rpi-games` installs both.
 
 ## Repository layout
 
