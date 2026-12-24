@@ -511,9 +511,9 @@ fi
 # then have a lock line. A new one needs no change here. The first three
 # keep their old order (it decides the order in the manifest). pkgutils
 # and netutils only when patches/<recipe>/ or an experiment has patches for
-# them and this build asks for them from source (netutils, pkg-hold,
-# pkg-repo); otherwise the image takes the upstream binary, without our
-# patches, and the manifest must not list them (#1041).
+# them and this build asks for them from source (config/raspi3bp-sdcard.toml
+# asks for both in every image, #1500); otherwise the image takes the upstream
+# binary, without our patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
 asks_for_source() {
     local exp
@@ -549,7 +549,7 @@ done < <(
 # --recipes-only and a real build keep it.
 if [ "$list_recipes" != 1 ]; then
 # A core recipe an earlier run patched (it has our stamp) but this run does
-# not, for example pkgutils after a build with pkg-hold (#789): back to
+# not, for example a recipe only an experiment patches (#789): back to
 # upstream's recipe, without our patch files, stamps, build or package, so
 # the image takes upstream's binary or builds it unpatched. Its source is
 # removed, not reset: cook fetches it again.
@@ -1489,6 +1489,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
         echo "(check their entries in $REDOX/repo/aarch64-unknown-redox/repo.toml)" >&2
         exit 1
     fi
+fi
+# pkg must be ours, built with patches/pkgutils/, not Redox's prebuilt one:
+# that one cannot read a flat repository and exits 0 when it fails. A config
+# that loses pkgutils = "source" would ship it without a word (#1500). The
+# message is from patches/pkgutils/0001.
+if grep -qx pkgutils <<< "$packages" && ! grep -qaF "comes earlier in /etc/pkg.d" "$image"; then
+    echo "$image: its pkg is not built from patches/pkgutils/ (Redox's prebuilt pkg, #1500)" >&2
+    echo "(config/raspi3bp-sdcard.toml must have pkgutils = \"source\")" >&2
+    exit 1
 fi
 
 mkdir -p "$MANIFESTS"

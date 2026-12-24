@@ -40,9 +40,12 @@ data = '''
 -s./bins_dynamic/math_fenv_ldbl
 -s./bins_dynamic/pthread/timedwait
 -s./bins_dynamic/pty/forkpty
+-s./bins_dynamic/stdio/printf_hhd
 -s./bins_dynamic/psignal
+-s./bins_dynamic/time/localtime_cache
 -s./bins_dynamic/pwd
 -s./bins_dynamic/sa_restart
+-s./bins_dynamic/signals/siglongjmp
 -s./bins_dynamic/signals/kill-self
 -s./bins_dynamic/signals/kill0-self
 -s./bins_dynamic/signals/kill-invalid
@@ -58,6 +61,7 @@ data = '''
 -s./bins_dynamic/signals/pthread_kill-self
 -s./bins_dynamic/signals/pthread_kill0-self
 -s./bins_dynamic/signals/raise-compliance
+-s./bins_dynamic/signals/pending_after_handler
 -s./bins_dynamic/signals/sigismember-invalid
 -s./bins_dynamic/signals/sigismember-valid
 -s./bins_dynamic/signals/sigaddset-add
