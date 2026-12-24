@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:36:43 +0000
+Subject: [PATCH] launcher: a translated name per language, name[de]= by LANG
+
+---
+ launcher/src/package.rs | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/launcher/src/package.rs b/launcher/src/package.rs
+index c655dee..3aae9af 100644
+--- a/launcher/src/package.rs
++++ b/launcher/src/package.rs
+@@ -140,9 +140,20 @@ impl Package {
+             let _ = file.read_to_string(&mut info);
+         }
+ 
++        // name[<language>]= (as in freedesktop entries) wins over name= when
++        // LANG starts with that language, e.g. name[de]= for LANG=de_DE.UTF-8.
++        let lang = std::env::var("LANG").unwrap_or_default();
++        let lang = lang.split(|c| c == '_' || c == '.' || c == '@').next().unwrap_or("");
++        let mut local_name = None;
+         for line in info.lines() {
+             if line.starts_with("name=") {
+                 package.name = line[5..].to_string();
++            } else if line.starts_with("name[") {
++                if let Some((key, value)) = line[5..].split_once("]=") {
++                    if !lang.is_empty() && key == lang {
++                        local_name = Some(value.to_string());
++                    }
++                }
+             } else if line.starts_with("category=") {
+                 let category = &line[9..];
+                 if !category.is_empty() {
+@@ -172,6 +183,9 @@ impl Package {
+                 log::error!("unknown package info: {}", line);
+             }
+         }
++        if let Some(name) = local_name {
++            package.name = name;
++        }
+ 
+         package
+     }
+-- 
+2.53.0
+

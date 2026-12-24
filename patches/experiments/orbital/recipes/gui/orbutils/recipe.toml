@@ -5,7 +5,7 @@
 # the menu's Logout entry can take another name from LAUNCHER_EXIT_LABEL
 # (0004, #943); the launcher picks up apps installed or removed while it
 # runs (0005, #1505); with LAUNCHER_POWER_FILE it offers Shut down and
-# Restart in place of Logout (0006, #1489). Upstream's recipe, pinned. Light desktop (#56, #1019): the
+# Restart in place of Logout (0006, #1489); an entry's name[de]= is shown when LANG is German (0007, #1344). Upstream's recipe, pinned. Light desktop (#56, #1019): the
 # launcher still starts `background`, which here only runs true and exits,
 # so no full-screen picture window is composed on every redraw; part of the
 # package, so `pkg install rpi-desktop` has no file conflict.
@@ -19,6 +19,7 @@ patches = [
     "0004-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch",
     "0005-launcher-pick-up-apps-installed-or-removed-while-it-.patch",
     "0006-launcher-Shut-down-and-Restart-with-LAUNCHER_POWER_F.patch",
+    "0007-launcher-a-translated-name-per-language-name-de-by-L.patch",
 ]
 
 [build]
