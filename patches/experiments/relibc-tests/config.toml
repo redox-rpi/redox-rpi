@@ -282,6 +282,7 @@ data = '''
 ./bins_dynamic/sys_socket/getsockopt
 ./bins_dynamic/sys_socket/recv
 ./bins_dynamic/sys_socket/recvfrom
+-s./bins_dynamic/sys_socket/unix_listen
 ./bins_dynamic/sys_socket/unixnonblock
 ./bins_dynamic/sys_socket/unixrecv
 ./bins_dynamic/sys_socket/unixrecvfrom
