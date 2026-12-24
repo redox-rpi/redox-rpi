@@ -1,0 +1,83 @@
+From f4a9d3129c07384bb5b4a7ab2fd94cca40f8af7c Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 11:42:12 +0000
+Subject: [PATCH] xhcid: a transfer that wraps around its ring takes only its
+ own events (redox-rpi#1403)
+
+The IRQ reactor matches a transfer event to the waiting transfer whose
+TRBs contain the event TRB pointer. For a transfer that wraps around
+the end of its ring (first TRB after the last) it tested
+`ptr >= first || ptr <= last`, which is true for almost every address:
+every ring at a higher address than `first` or a lower one than `last`.
+Whatever transfer waited with a wrapped range took the next event of
+any device.
+
+On a Pi 400 a 100 MB write to a USB stick hung within seconds: a hubs
+---
+ .../xhcid/src/xhci/transfer/irq_reactor.rs    | 22 +++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index da5f70b1..a14776f9 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+@@ -75,6 +75,10 @@ pub enum StateKind {
+     Transfer {
+         first_phys_ptr: u64,
+         last_phys_ptr: u64,
++        /// The first and last entry of the transfer's ring: a transfer
++        /// that wraps around matches only events inside its own ring.
++        ring_start: u64,
++        ring_end: u64,
+         ring_id: RingId,
+     },
+     Other(TrbType),
+@@ -435,6 +439,8 @@ impl<const N: usize> IrqReactor<N> {
+                 StateKind::Transfer {
+                     first_phys_ptr,
+                     last_phys_ptr,
++                    ring_start,
++                    ring_end,
+                     ring_id,
+                 } => {
+                     // Check if the TRB matches the transfer
+@@ -444,8 +450,16 @@ impl<const N: usize> IrqReactor<N> {
+                                 let matches = if first_phys_ptr <= last_phys_ptr {
+                                     phys_ptr >= first_phys_ptr && phys_ptr <= last_phys_ptr
+                                 } else {
+-                                    // Handle ring buffer wrap
+-                                    phys_ptr >= first_phys_ptr || phys_ptr <= last_phys_ptr
++                                    // Handle ring buffer wrap. Only within
++                                    // this ring: `>= first || <= last` was
++                                    // true for almost every address, so a
++                                    // wrapped hub control transfer took the
++                                    // event of another device's transfer,
++                                    // which then waited forever, and itself
++                                    // failed with EIO (redox-rpi#1403,
++                                    // pi-tests Tests 1255 and 1257).
++                                    (phys_ptr >= first_phys_ptr && phys_ptr <= ring_end)
++                                        || (phys_ptr >= ring_start && phys_ptr <= last_phys_ptr)
+                                 };
+                                 if matches {
+                                     let src_trb = self.hci.get_transfer_trb(phys_ptr, ring_id);
+@@ -681,6 +695,8 @@ impl<const N: usize> Xhci<N> {
+         let is_isoch_or_vf = last_trb.trb_type() == TrbType::Isoch as u8;
+         let first_phys_ptr = ring.trb_phys_ptr(self.cap.ac64(), first_trb);
+         let last_phys_ptr = ring.trb_phys_ptr(self.cap.ac64(), last_trb);
++        let ring_start = ring.trb_phys_ptr(self.cap.ac64(), &ring.trbs[0]);
++        let ring_end = ring.trb_phys_ptr(self.cap.ac64(), &ring.trbs[ring.trbs.len() - 1]);
+         EventTrbFuture::Pending {
+             state: FutureState {
+                 is_isoch_or_vf,
+@@ -688,6 +704,8 @@ impl<const N: usize> Xhci<N> {
+                     ring_id,
+                     first_phys_ptr,
+                     last_phys_ptr,
++                    ring_start,
++                    ring_end,
+                 },
+                 message: Arc::new(Mutex::new(None)),
+             },
+-- 
+2.53.0
+
