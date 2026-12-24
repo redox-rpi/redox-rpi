@@ -1,0 +1,157 @@
+From 12c0db55e7845f0c0b736e867cd4f05141814bc5 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:33:24 +0100
+Subject: [PATCH] df: defer the header and align the columns
+
+With a FILE that cannot be opened, df printed the Size/Used/Free header
+before the error line. And a scheme name longer than /scheme/file pushed
+the number columns out of line, because the Path column was a fixed 10.
+
+df now stats every path into a row first, so a failing FILE returns its
+error before anything is printed, and the Path column is as wide as the
+longest name (at least 10).
+---
+ src/bin/df.rs | 80 ++++++++++++++++++++++++++++++++++-----------------
+ 1 file changed, 54 insertions(+), 26 deletions(-)
+
+diff --git a/src/bin/df.rs b/src/bin/df.rs
+index 59f19ba..f99f051 100644
+--- a/src/bin/df.rs
++++ b/src/bin/df.rs
+@@ -1,15 +1,26 @@
+ use anyhow::Result;
+ 
+ #[cfg(target_os = "redox")]
+-fn df(path: &str, parser: &arg_parser::ArgParser, skip_empty: bool) -> Result<()> {
+-    use coreutils::to_human_readable_string;
++struct Row {
++    path: String,
++    size: u64,
++    used: u64,
++    free: u64,
++    percent: u64,
++}
++
++// Stat one path. Returns None when skip_empty is set and the file system is
++// empty (a scheme that answers statvfs with size 0), so the caller drops it
++// from the listing. An open or statvfs error is returned to the caller.
++#[cfg(target_os = "redox")]
++fn stat_row(path: &str, skip_empty: bool) -> Result<Option<Row>> {
+     use libredox::{Fd, flag};
+ 
+     let stat = Fd::open(path, flag::O_PATH, 0)?.statvfs()?;
+ 
+     let size = stat.f_blocks as u64 * stat.f_bsize as u64;
+     if skip_empty && size == 0 {
+-        return Ok(());
++        return Ok(None);
+     }
+     let used = (stat.f_blocks as u64 - stat.f_bfree as u64) * stat.f_bsize as u64;
+     let free = stat.f_bavail as u64 * stat.f_bsize as u64;
+@@ -19,28 +30,12 @@ fn df(path: &str, parser: &arg_parser::ArgParser, skip_empty: bool) -> Result<()
+         (100.0 * used as f64 / size as f64) as u64
+     };
+     let display_path = if path.starts_with("/scheme/") {
+-        path
++        path.to_string()
+     } else {
+-        "/"
++        "/".to_string()
+     };
+ 
+-    if parser.found("human-readable") {
+-        println!("{:<10}{:>10}{:>10}{:>10}{:>5}",
+-                 display_path,
+-                 to_human_readable_string(size),
+-                 to_human_readable_string(used),
+-                 to_human_readable_string(free),
+-                 format!("{}%", percent));
+-    } else {
+-        println!("{:<10}{:>10}{:>10}{:>10}{:>5}",
+-                 display_path,
+-                 (size + 1023)/1024,
+-                 (used + 1023)/1024,
+-                 (free + 1023)/1024,
+-                 format!("{}%", percent));
+-    }
+-
+-    Ok(())
++    Ok(Some(Row { path: display_path, size, used, free, percent }))
+ }
+ 
+ #[cfg(target_os = "redox")]
+@@ -49,6 +44,7 @@ fn main() -> Result<()> {
+     use std::io::{stdout, Write};
+     use std::process::exit;
+     use arg_parser::ArgParser;
++    use coreutils::to_human_readable_string;
+ 
+     const MAN_PAGE: &'static str = /* @MANSTART{df} */ r#"
+     NAME
+@@ -81,7 +77,10 @@ fn main() -> Result<()> {
+         exit(0);
+     }
+ 
+-    println!("{:<10}{:>10}{:>10}{:>10}{:>5}", "Path", "Size", "Used", "Free", "Use%");
++    // Gather the rows first, then print, so a failing FILE exits with its
++    // error before the header, and the Path column is wide enough for the
++    // longest name.
++    let mut rows: Vec<Row> = Vec::new();
+     if parser.args.is_empty() {
+         // Every scheme that answers statvfs with a size is a file system.
+         // The list of schemes is the directory /scheme; /scheme/sys/scheme
+@@ -95,19 +94,48 @@ fn main() -> Result<()> {
+                     .collect();
+                 names.sort();
+                 for name in names {
+-                    let _ = df(&format!("/scheme/{}", name), &parser, true);
++                    if let Ok(Some(row)) = stat_row(&format!("/scheme/{}", name), true) {
++                        rows.push(row);
++                    }
+                 }
+             }
+             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+-                df("/", &parser, false)?;
++                if let Some(row) = stat_row("/", false)? {
++                    rows.push(row);
++                }
+             }
+             Err(err) => return Err(err.into()),
+         }
+     } else {
+         for path in &parser.args {
+-            df(&path, &parser, false)?;
++            if let Some(row) = stat_row(path, false)? {
++                rows.push(row);
++            }
++        }
++    }
++
++    let path_w = rows.iter().map(|r| r.path.len()).max().unwrap_or(0).max(10);
++    let human = parser.found("human-readable");
++
++    println!("{:<path_w$}{:>10}{:>10}{:>10}{:>5}", "Path", "Size", "Used", "Free", "Use%");
++    for r in &rows {
++        if human {
++            println!("{:<path_w$}{:>10}{:>10}{:>10}{:>5}",
++                     r.path,
++                     to_human_readable_string(r.size),
++                     to_human_readable_string(r.used),
++                     to_human_readable_string(r.free),
++                     format!("{}%", r.percent));
++        } else {
++            println!("{:<path_w$}{:>10}{:>10}{:>10}{:>5}",
++                     r.path,
++                     (r.size + 1023)/1024,
++                     (r.used + 1023)/1024,
++                     (r.free + 1023)/1024,
++                     format!("{}%", r.percent));
+         }
+     }
++
+     Ok(())
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
