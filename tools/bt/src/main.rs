@@ -512,7 +512,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -531,6 +531,15 @@ fn main() {
         Some("scan") if args.get(1).map(String::as_str) == Some("--classic") => inquiry(seconds(args.get(2))),
         Some("scan") => scan(seconds(args.get(1))),
         Some("inquiry") => inquiry(seconds(args.get(1))),
+        Some("l2cap") if args.len() >= 2 => {
+            // bt l2cap <number> [psm] [times] [bytes]
+            let word = |i: usize, default: &str| args.get(i).cloned().unwrap_or_else(|| default.into());
+            let text = format!("l2cap {} {} {} {}\n", word(1, ""), word(2, "1"), word(3, "1"), word(4, "0"));
+            if request::parse_request(&text).is_none() {
+                usage();
+            }
+            need_btd().and_then(|control| ask_btd(control, &text, print_line))
+        }
         Some("cmd") if args.len() >= 2 => raw(&args[1..]),
         Some("diag") => diag(),
         _ => usage(),

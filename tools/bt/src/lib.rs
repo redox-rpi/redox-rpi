@@ -12,6 +12,7 @@
 pub mod adapter;
 pub mod chip;
 pub mod classic;
+pub mod l2cap;
 pub mod hci;
 pub mod host;
 pub mod loopback;
