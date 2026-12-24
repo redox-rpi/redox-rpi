@@ -1,4 +1,4 @@
-From 58409fe772beb47a8e1d712ee4f0d7b3be41234c Mon Sep 17 00:00:00 2001
+From 8e87a93497602ad05cf101a26a725eb591db4cbb Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 02:49:01 +0000
 Subject: [PATCH] printf: %a and %A, hexadecimal floating point
@@ -278,11 +278,11 @@ index bb509245..b87e4c90 100644
                  let ptr = match unsafe {
                      varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..ac1f7229 100644
+index e8e3e0e8..a194d172 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -299,6 +299,7 @@ VARIED_NAMES=\
- 	stdio/ctermid \
+@@ -300,6 +300,7 @@ VARIED_NAMES=\
+ 	stdio/exit_flush \
  	stdio/fmemopen \
  	stdio/open_memstream \
 +	stdio/printf_a \
