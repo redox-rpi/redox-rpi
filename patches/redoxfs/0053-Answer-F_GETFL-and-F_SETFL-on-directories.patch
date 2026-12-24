@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 19:21:17 +0000
+Subject: [PATCH] Answer F_GETFL and F_SETFL on directories
+
+fcntl(F_GETFL) on a directory gave EBADF; on Linux it returns the open
+flags. DirResource now keeps its open flags and answers F_GETFL and
+F_SETFL like FileResource; other commands give EINVAL.
+
+wasmtime calls F_GETFL in fd_fdstat_get, so 6 WASI testsuite tests failed
+on directories (redox-rpi #1379).
+---
+ src/mount/redox/resource.rs | 14 ++++++++++++--
+ src/mount/redox/scheme.rs   |  4 +++-
+ 2 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+index fa41262..afe2d9d 100644
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -192,6 +192,7 @@ pub struct DirResource {
+     parent_ptr_opt: Option<TreePtr<Node>>,
+     node_ptr: TreePtr<Node>,
+     data: Option<Vec<Entry>>,
++    flags: usize,
+     uid: u32,
+ }
+ 
+@@ -201,6 +202,7 @@ impl DirResource {
+         parent_ptr_opt: Option<TreePtr<Node>>,
+         node_ptr: TreePtr<Node>,
+         data: Option<Vec<Entry>>,
++        flags: usize,
+         uid: u32,
+     ) -> DirResource {
+         DirResource {
+@@ -208,6 +210,7 @@ impl DirResource {
+             parent_ptr_opt,
+             node_ptr,
+             data,
++            flags,
+             uid,
+         }
+     }
+@@ -274,8 +277,15 @@ impl<D: Disk> Resource<D> for DirResource {
+         Err(Error::new(EBADF))
+     }
+ 
+-    fn fcntl(&mut self, _cmd: usize, _arg: usize) -> Result<usize> {
+-        Err(Error::new(EBADF))
++    fn fcntl(&mut self, cmd: usize, arg: usize) -> Result<usize> {
++        match cmd {
++            F_GETFL => Ok(self.flags),
++            F_SETFL => {
++                self.flags = (self.flags & O_ACCMODE) | (arg & !O_ACCMODE);
++                Ok(0)
++            }
++            _ => Err(Error::new(EINVAL)),
++        }
+     }
+ 
+     fn path(&self) -> &str {
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+index 6a2f89d..7622cf3 100644
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -365,6 +365,7 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+                                 parent_ptr_opt,
+                                 node.ptr(),
+                                 Some(data),
++                                flags,
+                                 uid,
+                             ),
+                             PhantomData,
+@@ -379,6 +380,7 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+                                 parent_ptr_opt,
+                                 node.ptr(),
+                                 None,
++                                flags,
+                                 uid,
+                             ),
+                             PhantomData,
+@@ -523,7 +525,7 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+ 
+                 if dir {
+                     Handle::ResourceDir((
+-                        DirResource::new(path.to_string(), parent_ptr_opt, node_ptr, None, uid),
++                        DirResource::new(path.to_string(), parent_ptr_opt, node_ptr, None, flags, uid),
+                         PhantomData,
+                     ))
+                 } else {
+-- 
+2.53.0
+
