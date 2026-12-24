@@ -1,0 +1,232 @@
+From bffb33a1a7414c5f5d1717ffed05d88d9bcdbe56 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 14:33:27 +0000
+Subject: [PATCH] udsd: listen() with a backlog, ESPIPE for pread and pwrite
+
+bind() made a unix stream socket listen, because relibc did not call
+listen(). A bound socket therefore took connections, and listen() could
+not fail. pread() and pwrite() on a socket read and wrote as if there
+were no offset.
+
+- relibc sends listen() as setsockopt(SO_ACCEPTCONN) with the backlog.
+  Sent with -1 before bind(), it says that listen() will come, and bind()
+  no longer listens. Programs built with an older relibc still listen
+  at bind().
+- listen() on an unbound socket gives EDESTADDRREQ, and on a connected
+  one EINVAL. A listening socket refuses connect() with EOPNOTSUPP.
+- connect() to a bound socket that is not listening gives ECONNREFUSED
+  instead of waiting. A bound socket polls as POLLERR, like an unbound one.
+- The backlog limits connections waiting for accept() to backlog + 1,
+  as in Linux. Beyond that connect() blocks, or gives EAGAIN when
+  non-blocking.
+- getsockopt(SO_ACCEPTCONN) tells whether the socket listens.
+- read and write with an offset (pread, pwrite) give ESPIPE. The kernel
+  passes no offset for read and write on a socket.
+- Unbind after a failed bind also works on a socket that bind() made
+  listen.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ udsd/src/scheme.rs | 12 +++++--
+ udsd/src/stream.rs | 81 +++++++++++++++++++++++++++++++++++++---------
+ 2 files changed, 76 insertions(+), 17 deletions(-)
+
+diff --git a/udsd/src/scheme.rs b/udsd/src/scheme.rs
+index 5d6b63e5..43577ba0 100644
+--- a/udsd/src/scheme.rs
++++ b/udsd/src/scheme.rs
+@@ -400,10 +400,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+         &mut self,
+         id: usize,
+         buf: &[u8],
+-        _offset: u64,
++        offset: u64,
+         _flags: u32,
+         ctx: &CallerCtx,
+     ) -> Result<usize> {
++        if offset != u64::MAX {
++            // pwrite: a socket has no file position.
++            return Err(Error::new(ESPIPE));
++        }
+         S::write_inner(self, self.get_socket(id)?, buf, ctx)
+     }
+ 
+@@ -426,10 +430,14 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+         &mut self,
+         id: usize,
+         buf: &mut [u8],
+-        _offset: u64,
++        offset: u64,
+         flags: u32,
+         _ctx: &CallerCtx,
+     ) -> Result<usize> {
++        if offset != u64::MAX {
++            // pread: a socket has no file position.
++            return Err(Error::new(ESPIPE));
++        }
+         self.get_socket(id)?.borrow_mut().read_inner(buf, flags)
+     }
+ 
+diff --git a/udsd/src/stream.rs b/udsd/src/stream.rs
+index 728e3f11..d34506f0 100644
+--- a/udsd/src/stream.rs
++++ b/udsd/src/stream.rs
+@@ -176,6 +176,12 @@ pub struct Socket {
+     shut_wr: bool,
+     /// The peer shut down reading. Sends fail with EPIPE.
+     peer_shut_rd: bool,
++    /// bind() starts listening, for programs built with a relibc that does
++    /// not call listen(). A relibc that does says so before bind().
++    listen_on_bind: bool,
++    /// listen()'s backlog: connections waiting for accept() beyond it are
++    /// refused for now (EAGAIN, or the connect blocks).
++    backlog: usize,
+     ucred: ucred,
+ }
+ 
+@@ -200,6 +206,8 @@ impl Socket {
+             connection,
+             shut_wr: false,
+             peer_shut_rd: false,
++            listen_on_bind: true,
++            backlog: usize::MAX,
+             //TODO: when should ucred be updated? man 7 unix for SO_PEERCRED says on connect, listen, or socketpair
+             ucred: ucred {
+                 pid: ctx.pid as _,
+@@ -233,7 +241,7 @@ impl Socket {
+                 ready |= EVENT_READ;
+             }
+             // Not connected: nothing to read or write.
+-            State::Unbound if self.awaiting.is_empty() => {
++            State::Unbound | State::Bound if self.awaiting.is_empty() => {
+                 ready |= EVENT_ERR;
+             }
+             _ => {}
+@@ -292,15 +300,8 @@ impl Socket {
+ 
+     fn connect(&mut self, other: &mut Socket) -> Result<()> {
+         match self.state {
+-            State::Unbound | State::Bound => {
+-                // If the socket is unbound or bound, wait for the listener to start listening.
+-                if other.flags & O_NONBLOCK != O_NONBLOCK {
+-                    // If the connecting target is not a listening,
+-                    // the connecting socket will block until the socket
+-                    // is ready to accept.
+-                    return Err(Error::new(EWOULDBLOCK));
+-                }
+-            }
++            // Nobody listens there.
++            State::Unbound | State::Bound => return Err(Error::new(ECONNREFUSED)),
+             State::Listening => {
+                 // If the socket is already listening, it can accept connections.
+             }
+@@ -531,8 +532,9 @@ impl super::scheme::Socket for Socket {
+             socket.path = Some(path_owned.clone());
+             socket.state = State::Bound;
+ 
+-            //TODO: Hack since relibc does not listen()
+-            socket.start_listening()?;
++            if socket.listen_on_bind {
++                socket.start_listening()?;
++            }
+         }
+ 
+         Ok(0)
+@@ -656,6 +658,13 @@ impl super::scheme::Socket for Socket {
+                 // FIXME: implement
+                 Ok(0)
+             }
++            // relibc's listen(): the backlog, or -1 before bind() to say that
++            // listen() will come.
++            libc::SO_ACCEPTCONN => {
++                let backlog = read_num::<i32>(value_slice)?;
++                self.handle_listen_call(backlog)?;
++                Ok(value_slice.len())
++            }
+             _ => {
+                 eprintln!(
+                     "socket_setsockopt(id: {}): Unsupported option: {}",
+@@ -689,6 +698,10 @@ impl super::scheme::Socket for Socket {
+         };
+         match option {
+             libc::SO_DOMAIN => write_value(&AF_UNIX.to_le_bytes()),
++            libc::SO_ACCEPTCONN => {
++                let listening = libc::c_int::from(socket.borrow().is_listening());
++                write_value(&listening.to_le_bytes())
++            }
+             libc::SO_PEERCRED => {
+                 let (_, remote_rc) = Socket::get_connected_peer(scheme, socket)?;
+                 let remote = remote_rc.borrow();
+@@ -790,7 +803,11 @@ impl super::scheme::Socket for Socket {
+     }
+ 
+     fn handle_unbind(&mut self) -> Result<usize> {
+-        if self.state != State::Bound {
++        let listening_since_bind = self.state == State::Listening
++            && self.listen_on_bind
++            && self.awaiting.is_empty()
++            && self.ready.is_empty();
++        if self.state != State::Bound && !listening_since_bind {
+             return Err(Error::new(EINVAL));
+         }
+ 
+@@ -1085,6 +1102,25 @@ impl super::scheme::Socket for Socket {
+ }
+ 
+ impl Socket {
++    fn handle_listen_call(&mut self, backlog: i32) -> Result<()> {
++        if backlog < 0 {
++            // Sent before bind(): listen() will come.
++            if self.state != State::Unbound {
++                return Err(Error::new(EINVAL));
++            }
++            self.listen_on_bind = false;
++            return Ok(());
++        }
++        match self.state {
++            State::Unbound => return Err(Error::new(EDESTADDRREQ)),
++            State::Bound => self.state = State::Listening,
++            State::Listening => {}
++            _ => return Err(Error::new(EINVAL)),
++        }
++        self.backlog = backlog as usize;
++        Ok(())
++    }
++
+     /// EPIPE once this side may no longer send.
+     fn check_send(&self) -> Result<()> {
+         if self.shut_wr || self.peer_shut_rd {
+@@ -1107,13 +1143,28 @@ impl Socket {
+             // relibc's bind() also starts listening, so a bound client is
+             // "listening" until it connects.
+             State::Unbound | State::Bound => {}
+-            State::Listening if client.awaiting.is_empty() && client.ready.is_empty() => {}
+-            State::Listening => return Err(Error::new(EINVAL)),
++            // Listening only because bind() did it for an old relibc.
++            State::Listening
++                if client.listen_on_bind
++                    && client.awaiting.is_empty()
++                    && client.ready.is_empty() => {}
++            State::Listening => return Err(Error::new(EOPNOTSUPP)),
+             State::Connecting | State::Accepted | State::Established => {
+                 return Err(Error::new(EISCONN))
+             }
+             State::Closed => return Err(Error::new(EBADF)),
+         }
++        {
++            let listener = listener_rc.borrow();
++            // As Linux: the queue may hold backlog + 1 connections.
++            if listener.ready.len() > listener.backlog {
++                return Err(Error::new(if client.flags & O_NONBLOCK == O_NONBLOCK {
++                    EAGAIN
++                } else {
++                    EWOULDBLOCK
++                }));
++            }
++        }
+         let server_id = scheme.next_id;
+         let listener_id = {
+             let mut listener = listener_rc.borrow_mut();
+-- 
+2.53.0
+
