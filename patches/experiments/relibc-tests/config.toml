@@ -57,6 +57,7 @@ data = '''
 -s./bins_dynamic/signals/pthread_kill-self
 -s./bins_dynamic/signals/pthread_kill0-self
 -s./bins_dynamic/signals/raise-compliance
+-s./bins_dynamic/signals/pending_after_handler
 -s./bins_dynamic/signals/sigismember-invalid
 -s./bins_dynamic/signals/sigismember-valid
 -s./bins_dynamic/signals/sigaddset-add
