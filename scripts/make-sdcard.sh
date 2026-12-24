@@ -79,7 +79,8 @@
 #                      takes all of these from that folder. Firmware files
 #                      and config.txt stay outside the slots. Each slot's
 #                      cmdline.txt has BOOT_SLOT=<a|b>, so the system knows
-#                      which slot it started from
+#                      which slot it started from. Slot a's kernel8.img comes
+#                      from the image's rpi-boot-stub package if it has it
 #   --root-free <MiB>  with --card-root: free space in the root filesystem
 #                      (default 128); the root partition is its files plus
 #                      this. It grows later only with --data-size 0
@@ -388,6 +389,14 @@ if [ -n "$slots" ]; then
     echo "${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always --dirty)}" > "$out.version"
     mcopy -i "$fat" "$out.version" "::${slot_dir}system-version"
     rm -f "$out.version"
+fi
+if [ -n "$slots" ]; then
+    # Slot a from the image's rpi-boot-stub package when it has one (#1514):
+    # the same file the system update later copies into slot b.
+    "$ROOT/tools/redoxfs-file/target/release/redoxfs-file" "$fw/harddrive.img" \
+        get usr/lib/boot/rpi/kernel8.img "$fw/kernel8-package.img" >/dev/null 2>&1 \
+        && mv "$fw/kernel8-package.img" "$fw/kernel8.img" \
+        && echo "make-sdcard: slot a's kernel8.img from the rpi-boot-stub package" || rm -f "$fw/kernel8-package.img"
 fi
 if [ -n "$direct" ]; then
     mcopy -i "$fat" "$fw/kernel8.img" "::${slot_dir}kernel8.img"
