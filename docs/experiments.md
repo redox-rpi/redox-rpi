@@ -26,15 +26,19 @@ State: v0.10.0 (2026-12-19), 133 experiments.
 | P | packages, recipes or files only (`config.toml`, `recipes/`) | yes, once the packages are in a repository ([packages.md](packages.md)) |
 
 **Needs**: experiments that must be given before it, in this order. They
-are in the experiment's `needs` file, which holds the whole list in build
-order; the column names the direct ones. `build-image.sh` refuses a build
-where one is missing or comes later and names the fix; `check-patches.sh`
-and CI read the same file (#1018). A test experiment that a chosen one
-needs is put right before it. Text in brackets is not checked: what it is
-usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
+are in the experiment's `needs` file, one per line in build order, and the
+column names them. The file may list only the direct needs: the build and
+the recipe-list CI resolve the rest transitively with
+`scripts/experiment-needs.sh` and refuse a cycle (#1476), so a chain such
+as `desktop-autologin` needs `desktop` needs `orbital` works without
+`desktop-autologin` repeating `orbital`. `build-image.sh` still refuses a
+build where a needed experiment is missing or comes later and names the
+fix; `check-patches.sh` reads the same file (#1018). A test experiment that
+a chosen one needs is put right before it. Text in brackets is not checked:
+what it is usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
 `scripts/check-experiments.py` (CI, every pull request) fails when a
-directory under `patches/experiments/` has no row here or a row names one
-that is gone, and when a `needs` file is incomplete.
+directory under `patches/experiments/` has no row here, a row names one
+that is gone, or a `needs` file names a missing experiment or forms a cycle.
 
 **Sets that must apply together**: two experiments can each apply alone
 and still change the same lines, so their patches fail in `cook` when an
@@ -187,6 +191,7 @@ Wi-Fi or compiler.
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
 | [`ffmpeg-bench`](../patches/experiments/ffmpeg-bench/) | P | – | H.264 decoding speed with ffmpeg (#1261); needs ffmpeg with libx264 on the build host; test only |
+| [`sbc-bench`](../patches/experiments/sbc-bench/) | P | – | our SBC encoder (`tools/sbc`) and its speed benchmark `sbc-encode --bench` (#1497); test only |
 | [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |

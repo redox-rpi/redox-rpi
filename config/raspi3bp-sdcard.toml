@@ -33,11 +33,17 @@ netutils = "source"
 # (config/static-recipes.conf, #799).
 ion = "source"
 # coreutils from source with patches/coreutils: chown -R, user and group
-# names, chgrp (#827).
+# names, chgrp (#827); df lists the file systems from /scheme (#1455).
 coreutils = "source"
 # userutils (login, sudo, su, passwd) from source, linked statically
 # (config/static-recipes.conf, #799).
 userutils = "source"
+# pkgutils from source with patches/pkgutils: flat repositories (#1020),
+# the remote a package comes from (#1141), remove keeps shared dependencies
+# (#1270), exit status 1 when a command fails (#1251). Without this line
+# every image but the pkg-* experiments took Redox's prebuilt pkg (#1500);
+# scripts/build-image.sh fails then.
+pkgutils = "source"
 # uutils (cat, ls, sleep, ...: one coreutils binary) from source, linked
 # statically (config/static-recipes.conf, #815).
 uutils = "source"

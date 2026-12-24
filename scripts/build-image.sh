@@ -12,7 +12,7 @@
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--keymap <name>]
-#                          [--allow-dirty] [--recipes-only]
+#                          [--allow-dirty] [--recipes-only] [--list-recipes]
 #                          [--no-store | --store-add]
 #                          [make target]   (default: all)
 #
@@ -65,6 +65,13 @@
 #                 pin the recipes and add the patches as a build does, print
 #                 the pinned recipes and stop: no cooking, no image. CI runs
 #                 it, since the QEMU boot test builds only the kernel (#394)
+#   --list-recipes
+#                 print the same recipe list as --recipes-only but without
+#                 touching the Redox tree (no pinning, patching or core-recipe
+#                 check): a read-only overlay. CI uses it to expand every
+#                 experiment cheaply (#1421); --recipes-only stays the
+#                 reference and scripts/test-recipes-list.sh checks the two
+#                 give the same list for the default and each experiment
 #   --no-store    do not use the package store (below), as without one
 #   --store-add   also save this build's packages in the package store; the
 #                 nightly build of main does this (scripts/update-stable.sh)
@@ -115,6 +122,7 @@ log_server_set=0
 keymap=""
 test_experiments=1
 recipes_only=0
+list_recipes=0
 use_store=1
 store_add=0
 while [ $# -gt 0 ]; do
@@ -152,6 +160,7 @@ while [ $# -gt 0 ]; do
         --no-test-experiments) test_experiments=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
+        --list-recipes) recipes_only=1; list_recipes=1; shift ;;
         --no-store) use_store=0; shift ;;
         --store-add) store_add=1; shift ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
@@ -469,6 +478,9 @@ prepare_recipe() {
 
 # Kernel recipe: apply our kernel patches and build against the patched fdt.
 # Rewritten on every run so changes to the patches are picked up.
+# --list-recipes only needs the recipe list, so it skips every change to the
+# Redox tree below (#1421); --recipes-only keeps preparing the tree.
+if [ "$list_recipes" != 1 ]; then
 git -C "$REDOX" checkout -q -- recipes/core/kernel
 drop_copied_patches recipes/core/kernel
 prepare_recipe kernel
@@ -490,6 +502,7 @@ END
 make install BUILD="\${COOKBOOK_BUILD}" DESTDIR="\${COOKBOOK_STAGE}"
 """
 EOF
+fi
 
 # Other core recipes we pin: each one with a line in config/upstream.lock
 # (also without patches: an unpinned recipe builds the newest upstream
@@ -498,9 +511,9 @@ EOF
 # then have a lock line. A new one needs no change here. The first three
 # keep their old order (it decides the order in the manifest). pkgutils
 # and netutils only when patches/<recipe>/ or an experiment has patches for
-# them and this build asks for them from source (netutils, pkg-hold,
-# pkg-repo); otherwise the image takes the upstream binary, without our
-# patches, and the manifest must not list them (#1041).
+# them and this build asks for them from source (config/raspi3bp-sdcard.toml
+# asks for both in every image, #1500); otherwise the image takes the upstream
+# binary, without our patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
 asks_for_source() {
     local exp
@@ -530,8 +543,13 @@ done < <(
     done | sort -u
 )
 
+# Everything from here to check_core_recipes changes the Redox tree to make it
+# ready to build (pin, patch, static linking) and checks it (#1041).
+# --list-recipes needs only the recipe list, so it skips all of it (#1421);
+# --recipes-only and a real build keep it.
+if [ "$list_recipes" != 1 ]; then
 # A core recipe an earlier run patched (it has our stamp) but this run does
-# not, for example pkgutils after a build with pkg-hold (#789): back to
+# not, for example a recipe only an experiment patches (#789): back to
 # upstream's recipe, without our patch files, stamps, build or package, so
 # the image takes upstream's binary or builds it unpatched. Its source is
 # removed, not reset: cook fetches it again.
@@ -722,10 +740,26 @@ check_core_recipes() {
     done | python3 "$ROOT/scripts/check-core-recipes.py" "$REDOX"
 }
 check_core_recipes
+fi
 
 if [ "$recipes_only" = 1 ]; then
-    echo "recipes: kernel ${recipes[*]}"
-    [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
+    if [ "$list_recipes" = 1 ]; then
+        # The same two lines as --recipes-only, computed without changing the
+        # tree: the recipes array (above) and recipe_dirs, which --recipes-only
+        # writes to extra_list in the skipped block. The existence check that
+        # block does per recipe (#394) is kept here.
+        extra=()
+        while read -r rel; do
+            [ -n "$rel" ] || continue
+            [ -f "$REDOX/recipes/$rel/recipe.toml" ] || { echo "no recipe recipes/$rel" >&2; exit 1; }
+            extra+=("$rel")
+        done < <(recipe_dirs)
+        echo "recipes: kernel ${recipes[*]}"
+        [ ${#extra[@]} -eq 0 ] || echo "patched by experiments: ${extra[*]}"
+    else
+        echo "recipes: kernel ${recipes[*]}"
+        [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
+    fi
     exit 0
 fi
 
@@ -1455,6 +1489,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
         echo "(check their entries in $REDOX/repo/aarch64-unknown-redox/repo.toml)" >&2
         exit 1
     fi
+fi
+# pkg must be ours, built with patches/pkgutils/, not Redox's prebuilt one:
+# that one cannot read a flat repository and exits 0 when it fails. A config
+# that loses pkgutils = "source" would ship it without a word (#1500). The
+# message is from patches/pkgutils/0001.
+if grep -qx pkgutils <<< "$packages" && ! grep -qaF "comes earlier in /etc/pkg.d" "$image"; then
+    echo "$image: its pkg is not built from patches/pkgutils/ (Redox's prebuilt pkg, #1500)" >&2
+    echo "(config/raspi3bp-sdcard.toml must have pkgutils = \"source\")" >&2
+    exit 1
 fi
 
 mkdir -p "$MANIFESTS"
