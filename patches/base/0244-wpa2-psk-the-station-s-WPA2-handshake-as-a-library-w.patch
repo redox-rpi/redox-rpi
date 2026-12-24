@@ -536,17 +536,17 @@ index 038172e1..786fcefe 100644
  name = "zmij"
  version = "1.0.23"
 diff --git a/Cargo.toml b/Cargo.toml
-index 79e59b34..f2cd24da 100644
+index 79e59b34..6f870fb1 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -56,6 +56,7 @@ members = [
+@@ -54,6 +54,7 @@
+     "drivers/net/ixgbed",
+     "drivers/net/rtl8139d",
      "drivers/net/testnetd",
++    "drivers/net/wpa2-psk",
      "drivers/net/rtl8168d",
      "drivers/net/virtio-netd",
-+    "drivers/net/wpa2-psk",
  
-     "drivers/audio/bcm2835-audiohwd",
-     "drivers/bcm2835-gpiod",
 diff --git a/drivers/net/wpa2-psk/Cargo.toml b/drivers/net/wpa2-psk/Cargo.toml
 new file mode 100644
 index 00000000..2bd1207d

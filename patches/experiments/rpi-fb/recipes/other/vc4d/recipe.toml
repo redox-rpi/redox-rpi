@@ -7,7 +7,7 @@
 # with rpi-fb.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
+rev = "701ad86d5df0a03468de4b3c1f65fa9790b0c3ae"
 
 [build]
 template = "custom"

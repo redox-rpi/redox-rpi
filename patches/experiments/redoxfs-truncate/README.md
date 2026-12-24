@@ -1,4 +1,14 @@
-# Experiment: redoxfs-truncate, free all blocks of a removed file
+# Free all blocks of a removed file (redoxfs, was experiment `redoxfs-truncate`)
+
+**Default patches now** ([#1275](https://github.com/redox-rpi/redox-rpi/issues/1275)):
+0001 and 0002 are `patches/redoxfs/0049` and `0050`, in every image.
+`--experiment redoxfs-truncate` is still accepted and does nothing, so older
+commands keep working. This page stays as the patches' documentation.
+
+0001 fixes more than lost space: without it, a file overwritten in place
+with zeros at its end kept its old content there. `0051` fixes the same kind
+of fault for a write behind the end of a shortened file. The test for all
+three is [`scripts/test-redoxfs-overwrite.py`](../../../scripts/test-redoxfs-overwrite.py).
 
 RedoxFS did not free the last, partly filled record of a file when the file
 was truncated or removed ([#197](https://github.com/redox-rpi/redox-rpi/issues/197)).
@@ -28,10 +38,6 @@ block again when its link changed.
 The hang that came with 0001 (below) is a kernel futex race, not RedoxFS.
 The fix (upstream `57ccc8f`, `5805059`, once experiment `futex-wait-lock`)
 is in the kernel pin since #790.
-
-```bash
-scripts/build-image.sh --experiment timesync --experiment redoxfs-truncate
-```
 
 Space that was lost before the fix stays lost on that filesystem. On
 network and direct boot the root is new at every boot, so nothing is left

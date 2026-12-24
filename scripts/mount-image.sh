@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# Mount the RedoxFS of a card image on the build host, to add or change files
-# without building the image again (#1178). The same as `make mount` /
-# `make unmount` in the upstream Redox build, which only knows harddrive.img.
+# Mount the RedoxFS of a card image on the build host, to look inside it, or
+# with --write to add or change files without building the image again
+# (#1178). The same as `make mount` / `make unmount` in the upstream Redox
+# build, which only knows harddrive.img.
+#
+# Read-only by default (#1239): redoxfs writes to the filesystem it mounts,
+# also when nothing is changed (at the latest when it unmounts), so a plain
+# mount of the image itself changes its checksum. Without --write the
+# partition is copied to a temporary file and the copy is mounted; the image
+# stays byte for byte the same. Changes in such a mount go to the copy and
+# are dropped at --unmount.
 #
 # Mounts with the fstools redoxfs (FUSE): upstream/redox/build/fstools/bin/redoxfs
 # after a build in this clone, else $REDOXFS, else redoxfs on the PATH.
@@ -16,14 +24,16 @@
 # and upstream/redox/build/aarch64/*/harddrive.img (scripts/build-image.sh).
 #
 # Usage:
-#   scripts/mount-image.sh [<image>] [<dir>] [--part <n>] [--dir <dir>]
+#   scripts/mount-image.sh [<image>] [<dir>] [--part <n>] [--dir <dir>] [--write]
 #   scripts/mount-image.sh --unmount [<dir>]
 #
 #   <dir>          mount point (default build/mount)
 #   --part <n>     mount partition <n> instead of the first RedoxFS one
+#   --write        mount the image itself, so that changes go into it
 #   --unmount      sync, unmount, wait until redoxfs has written everything
-#                  and exited, and remove the mount point. Do this before
-#                  the image is written to a card or used again.
+#                  and exited, and remove the mount point (and the copy of
+#                  a read-only mount). After --write, do this before the
+#                  image is written to a card or used again.
 #
 # Needs: FUSE (fusermount on Linux, macFUSE on macOS) and python3.
 
@@ -35,10 +45,12 @@ image=""
 dir=""
 part=""
 unmount=no
+write=no
 positional=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --unmount) unmount=yes; shift ;;
+        --write) write=yes; shift ;;
         --part) part="$2"; shift 2 ;;
         --dir) dir="$2"; shift 2 ;;
         -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
@@ -60,6 +72,15 @@ fi
 # The mount point as an absolute path, so it matches the mount table and
 # the redoxfs command line.
 abspath() { (cd "$(dirname "$1")" && echo "$(pwd -P)/$(basename "$1")"); }
+
+# Next to the mount point: the path of the copy a read-only mount uses.
+copy_note() { echo "$(dirname "$1")/.$(basename "$1").mount-image-copy"; }
+drop_copy() {
+    local note
+    note="$(copy_note "$1")"
+    [ -f "$note" ] || return 0
+    rm -f "$(cat "$note")" "$note"
+}
 
 is_mounted() {
     if command -v mountpoint > /dev/null; then
@@ -84,6 +105,7 @@ if [ "$unmount" = yes ]; then
     if ! is_mounted "$dir"; then
         echo "$dir: not mounted"
         rmdir "$dir" 2> /dev/null || true
+        drop_copy "$dir"
         exit 0
     fi
     sync
@@ -108,7 +130,12 @@ if [ "$unmount" = yes ]; then
     done
     sync
     rmdir "$dir"
-    echo "unmounted $dir"
+    if [ -f "$(copy_note "$dir")" ]; then
+        drop_copy "$dir"
+        echo "unmounted $dir (read-only: its copy is removed, the image is unchanged)"
+    else
+        echo "unmounted $dir"
+    fi
     exit 0
 fi
 
@@ -202,23 +229,51 @@ if [ -n "$(ls -A "$dir")" ]; then
     exit 1
 fi
 
+# Read-only: copy the partition to a temporary file and mount that, whole
+# (block 0). The note next to the mount point tells --unmount to remove it.
+source="$image"
+block="$(printf '%x' $((start / 4096)))"
+if [ "$write" = no ]; then
+    source="$(mktemp "${TMPDIR:-/tmp}/mount-image.XXXXXX")"
+    python3 - "$image" "$source" "$start" "$length" <<'PY'
+import sys
+src, dst, start, length = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+with open(src, "rb") as f, open(dst, "wb") as g:
+    f.seek(start)
+    while length > 0:
+        chunk = f.read(min(length, 8 << 20))
+        if not chunk:
+            break
+        g.write(chunk)
+        length -= len(chunk)
+PY
+    echo "$source" > "$(copy_note "$dir")"
+    block=0
+fi
+
 # redoxfs starts in the background and returns once the filesystem is
 # mounted. The last argument is the block (4 KiB, hex) where it starts.
 # Its messages go to a log that is shown only if the mount fails (it
 # reports "Failed to set nice value" on every mount as a normal user).
-block="$(printf '%x' $((start / 4096)))"
 log="$(mktemp)"
-"$redoxfs" "$image" "$dir" "$block" > "$log" 2>&1 || true
+"$redoxfs" "$source" "$dir" "$block" > "$log" 2>&1 || true
 for _ in $(seq 1 50); do is_mounted "$dir" && break; sleep 0.1; done
 if ! is_mounted "$dir"; then
     cat "$log" >&2
     rm -f "$log"
     rmdir "$dir"
+    drop_copy "$dir"
     echo "redoxfs did not mount $image" >&2
     exit 1
 fi
 rm -f "$log"
 
 what="partition $num"; [ "$num" != 0 ] || what="the whole file"
-echo "mounted $what of $image ($((length / 1048576)) MiB) on $dir"
-echo "unmount before using the image: scripts/mount-image.sh --unmount${dir:+ $dir}"
+if [ "$write" = yes ]; then
+    echo "mounted $what of $image ($((length / 1048576)) MiB) on $dir, read-write"
+    echo "unmount before using the image: scripts/mount-image.sh --unmount${dir:+ $dir}"
+else
+    echo "mounted a copy of $what of $image ($((length / 1048576)) MiB) on $dir, read-only:"
+    echo "the image stays unchanged, changes are dropped at unmount (--write to keep them)"
+    echo "unmount: scripts/mount-image.sh --unmount${dir:+ $dir}"
+fi

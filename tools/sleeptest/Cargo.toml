@@ -1,0 +1,10 @@
+[package]
+name = "sleeptest"
+description = "Check that a service that sleeps while it answers a request wakes up in time"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+redox-scheme = "0.12.0"
+redox_syscall = { version = "0.9.5", features = ["std"] }

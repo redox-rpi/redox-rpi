@@ -1,0 +1,362 @@
+From 86839d97eeefc8b871c4381e13b8b26bdb41207b Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 08:52:46 +0000
+Subject: [PATCH] user scheme: a handler may write to the payload of a call
+ without READ
+
+Since "Avoid EFAULT on read-only payload in call/stdfscall" the payload of
+a call is mapped read-only for the scheme when the caller did not set
+CallFlags::READ. Scheme handlers get every payload as `&mut [u8]` and
+cannot see the flag, so a handler that answers into it died on a
+permission fault. One waitpid in the form used before the flags existed
+(a static program linked to an older libc) ended procmgr, and with it the
+system (redox-rpi #1193).
+
+Map the kernel's own copies of the head and tail of the payload writable.
+Without READ and WRITE (the old form) copy the answer back, and ignore an
+error there, so a payload in read-only memory still works. With WRITE only,
+drop the answer. Whole pages of the payload are still lent read-only:
+refuse the standard calls that answer into them without READ.
+---
+ src/scheme/user.rs | 195 +++++++++++++++++++++++++++++++--------------
+ 1 file changed, 136 insertions(+), 59 deletions(-)
+
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index b7822b7..b1ed800 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -425,7 +425,22 @@ impl UserInner {
+         buf: UserSlice<READ, WRITE>,
+         token: &mut CleanLockToken,
+     ) -> Result<CaptureGuard<READ, WRITE>> {
+-        UserInner::capture_inner(&self.context, buf, token)
++        UserInner::capture_inner(&self.context, buf, None, token)
++    }
++    /// Capture the payload of a call whose caller did not set
++    /// `CallFlags::READ`. Scheme handlers get every payload as `&mut [u8]` and
++    /// cannot see the flag, so a handler that answers into such a payload must
++    /// not fault (redox-rpi #1193): it writes into the kernel's copy.
++    ///
++    /// Only the parts of the payload that do not fill a whole page are copies.
++    /// Whole pages are lent to the scheme, read-only.
++    fn capture_call_payload(
++        &self,
++        buf: UserSlice<true, false>,
++        answer: UnreadAnswer,
++        token: &mut CleanLockToken,
++    ) -> Result<CaptureGuard<true, false>> {
++        UserInner::capture_inner(&self.context, buf, Some(answer), token)
+     }
+     fn copy_and_capture_tail(
+         &self,
+@@ -474,6 +489,7 @@ impl UserInner {
+             base,
+             len,
+             destroyed: false,
++            try_copy_back: false,
+             head: CopyInfo {
+                 src: Some(tail),
+                 dst: None,
+@@ -499,12 +515,19 @@ impl UserInner {
+     fn capture_inner<const READ: bool, const WRITE: bool>(
+         context_weak: &Weak<ContextLock>,
+         user_buf: UserSlice<READ, WRITE>,
++        unread_answer: Option<UnreadAnswer>,
+         token: &mut CleanLockToken,
+     ) -> Result<CaptureGuard<READ, WRITE>> {
+         let mut map_flags = MapFlags::empty();
+         map_flags.set(MapFlags::PROT_READ, READ);
+         map_flags.set(MapFlags::PROT_WRITE, WRITE);
+ 
++        // The head and tail pages belong to the kernel, so the scheme may
++        // always write to them.
++        let mut copy_flags = map_flags;
++        copy_flags.set(MapFlags::PROT_WRITE, WRITE || unread_answer.is_some());
++        let try_copy_back = unread_answer == Some(UnreadAnswer::TryCopyBack);
++
+         if user_buf.is_empty() {
+             // NOTE: Rather than returning NULL, we return a dummy dangling address, which
+             // happens to be non-canonical on x86. This relieves scheme handlers from having to
+@@ -515,6 +538,7 @@ impl UserInner {
+             // is thus to simply set the most-significant bit to be compatible with all alignments.
+             return Ok(CaptureGuard {
+                 destroyed: false,
++                try_copy_back: false,
+                 base: DANGLING,
+                 len: 0,
+                 head: CopyInfo {
+@@ -549,6 +573,7 @@ impl UserInner {
+             // Same address space, no need to remap anything!
+             return Ok(CaptureGuard {
+                 destroyed: false,
++                try_copy_back: false,
+                 base: user_buf.addr(),
+                 len: user_buf.len(),
+                 head: CopyInfo {
+@@ -638,7 +663,7 @@ impl UserInner {
+                 &dst_space_lock,
+                 Some(free_span.base),
+                 ONE,
+-                map_flags | MAP_FIXED_NOREPLACE,
++                copy_flags | MAP_FIXED_NOREPLACE,
+                 None,
+                 move |dst_page, page_flags, mapper, flusher| {
+                     let is_pinned = true;
+@@ -650,7 +675,7 @@ impl UserInner {
+ 
+             CopyInfo {
+                 src: Some(array),
+-                dst: WRITE.then_some(head_part_of_buf.reinterpret_unchecked()),
++                dst: (WRITE || try_copy_back).then_some(head_part_of_buf.reinterpret_unchecked()),
+             }
+         } else {
+             CopyInfo {
+@@ -710,7 +735,7 @@ impl UserInner {
+                 &dst_space_lock,
+                 Some(tail_dst_page),
+                 ONE,
+-                map_flags | MAP_FIXED_NOREPLACE,
++                copy_flags | MAP_FIXED_NOREPLACE,
+                 None,
+                 move |dst_page, page_flags, mapper, flusher| {
+                     let is_pinned = true;
+@@ -722,7 +747,7 @@ impl UserInner {
+ 
+             CopyInfo {
+                 src: Some(array),
+-                dst: WRITE.then_some(tail_part_of_buf.reinterpret_unchecked()),
++                dst: (WRITE || try_copy_back).then_some(tail_part_of_buf.reinterpret_unchecked()),
+             }
+         } else {
+             CopyInfo {
+@@ -737,6 +762,7 @@ impl UserInner {
+         let base = free_span.base.start_address().data() + offset;
+         Ok(CaptureGuard {
+             destroyed: false,
++            try_copy_back,
+             base,
+             len: user_buf.len(),
+             head,
+@@ -1293,8 +1319,23 @@ impl UserInner {
+         self.todo.condition.into_drop(token);
+     }
+ }
++/// What happens to an answer in the payload of a call whose caller did not set
++/// `CallFlags::READ`.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum UnreadAnswer {
++    /// The caller said `WRITE` only: it does not expect an answer there.
++    Drop,
++    /// The caller set neither `READ` nor `WRITE`. Programs linked to a libc
++    /// from before the flags do that for every payload, also for the status of
++    /// `waitpid`, and expect the answer there. Copy it back; a payload in
++    /// read-only memory stays as it is, without an error.
++    TryCopyBack,
++}
++
+ pub struct CaptureGuard<const READ: bool, const WRITE: bool> {
+     destroyed: bool,
++    /// Copying back may fail, see `UnreadAnswer::TryCopyBack`.
++    try_copy_back: bool,
+     base: usize,
+     len: usize,
+     span: PageSpan,
+@@ -1358,14 +1399,20 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
+             dst: Some(ref mut dst),
+         } = self.head
+         {
+-            dst.copy_from_slice(&src.buf()[self.base % PAGE_SIZE..][..dst.len()])?;
++            let res = dst.copy_from_slice(&src.buf()[self.base % PAGE_SIZE..][..dst.len()]);
++            if !self.try_copy_back {
++                res?;
++            }
+         }
+         if let CopyInfo {
+             src: Some(ref src),
+             dst: Some(ref mut dst),
+         } = self.tail
+         {
+-            dst.copy_from_slice(&src.buf()[..dst.len()])?;
++            let res = dst.copy_from_slice(&src.buf()[..dst.len()]);
++            if !self.try_copy_back {
++                res?;
++            }
+         }
+         self.release_inner_drop(token)
+     }
+@@ -1406,11 +1453,59 @@ impl UserScheme {
+         UserScheme { inner }
+     }
+ 
++    /// `Call` and `StdFsCall`: capture the payload as `flags` say, then call.
++    fn call_with_payload(
++        &self,
++        opcode: Opcode,
++        fds: &[usize],
++        payload: UserSliceRw,
++        flags: CallFlags,
++        metadata: &[u64],
++        on_response: impl FnMut(bool, &mut CleanLockToken),
++        token: &mut CleanLockToken,
++    ) -> Result<usize> {
++        let allow_direct_switch =
++            flags.contains(CallFlags::ALLOW_DIRECT_SWITCH) || DEF_ALLOW_DIRECT_SWITCH;
++
++        if flags.contains(CallFlags::READ) {
++            let address = self.inner.capture_user(payload, token)?;
++            self.call_generic(
++                opcode,
++                fds,
++                address,
++                metadata,
++                on_response,
++                allow_direct_switch,
++                token,
++            )
++        } else {
++            let answer = if flags.contains(CallFlags::WRITE) {
++                UnreadAnswer::Drop
++            } else {
++                UnreadAnswer::TryCopyBack
++            };
++            let address = self.inner.capture_call_payload(
++                payload.reinterpret_unchecked::<true, false>(),
++                answer,
++                token,
++            )?;
++            self.call_generic(
++                opcode,
++                fds,
++                address,
++                metadata,
++                on_response,
++                allow_direct_switch,
++                token,
++            )
++        }
++    }
++
+     fn call_generic<const READ: bool, const WRITE: bool>(
+         &self,
+         opcode: Opcode,
+         fds: &[usize],
+-        slice: UserSlice<READ, WRITE>,
++        mut address: CaptureGuard<READ, WRITE>,
+         metadata: &[u64],
+         mut on_response: impl FnMut(bool, &mut CleanLockToken),
+         allow_direct_switch: bool,
+@@ -1418,7 +1513,6 @@ impl UserScheme {
+     ) -> Result<usize> {
+         let inner = self.inner.clone();
+ 
+-        let mut address = inner.capture_user(slice, token)?;
+         let ctx = { context::current().read(token.token()).caller_ctx() };
+ 
+         let mut sqe_flags = SqeFlags::empty();
+@@ -1942,44 +2036,40 @@ impl KernelScheme for UserScheme {
+         metadata: &[u64],
+         token: &mut CleanLockToken,
+     ) -> Result<usize> {
+-        let allow_direct_switch =
+-            flags.contains(CallFlags::ALLOW_DIRECT_SWITCH) || DEF_ALLOW_DIRECT_SWITCH;
+-
+-        if flags.contains(CallFlags::READ) {
+-            self.call_generic(
+-                Opcode::Call,
+-                fds,
+-                payload,
+-                metadata,
+-                |_, _| {},
+-                allow_direct_switch,
+-                token,
+-            )
+-        } else {
+-            let ro_slice = payload.reinterpret_unchecked::<true, false>();
+-            self.call_generic(
+-                Opcode::Call,
+-                fds,
+-                ro_slice,
+-                metadata,
+-                |_, _| {},
+-                allow_direct_switch,
+-                token,
+-            )
+-        }
++        self.call_with_payload(
++            Opcode::Call,
++            fds,
++            payload,
++            flags,
++            metadata,
++            |_, _| {},
++            token,
++        )
+     }
+     fn kstdfscall(
+         &self,
+         fds: &[usize],
+-        _kind: StdFsCallKind,
++        kind: StdFsCallKind,
+         desc: Arc<LockedFileDescription>,
+         payload: UserSliceRw,
+         flags: CallFlags,
+         metadata: StdFsCallMeta,
+         token: &mut CleanLockToken,
+     ) -> Result<usize> {
+-        let allow_direct_switch =
+-            flags.contains(CallFlags::ALLOW_DIRECT_SWITCH) || DEF_ALLOW_DIRECT_SWITCH;
++        // These answer into the payload. Without READ its whole pages would be
++        // read-only for the scheme, and its answer would fault.
++        if matches!(
++            kind,
++            StdFsCallKind::Getdents
++                | StdFsCallKind::Fstat
++                | StdFsCallKind::Fstatvfs
++                | StdFsCallKind::Relpathat
++                | StdFsCallKind::GetLock
++        ) && !flags.contains(CallFlags::READ)
++            && payload.len() >= PAGE_SIZE
++        {
++            return Err(Error::new(EINVAL));
++        }
+ 
+         let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
+             desc.write(token.token())
+@@ -1987,28 +2077,15 @@ impl KernelScheme for UserScheme {
+                 .set(InternalFlags::NOTIFY_ON_NEXT_DETACH, notify_on_detach);
+         };
+ 
+-        if flags.contains(CallFlags::READ) {
+-            self.call_generic(
+-                Opcode::StdFsCall,
+-                fds,
+-                payload,
+-                &metadata,
+-                on_response,
+-                allow_direct_switch,
+-                token,
+-            )
+-        } else {
+-            let ro_slice = payload.reinterpret_unchecked::<true, false>();
+-            self.call_generic(
+-                Opcode::StdFsCall,
+-                fds,
+-                ro_slice,
+-                &metadata,
+-                on_response,
+-                allow_direct_switch,
+-                token,
+-            )
+-        }
++        self.call_with_payload(
++            Opcode::StdFsCall,
++            fds,
++            payload,
++            flags,
++            &metadata,
++            on_response,
++            token,
++        )
+     }
+ 
+     fn kfdwrite(

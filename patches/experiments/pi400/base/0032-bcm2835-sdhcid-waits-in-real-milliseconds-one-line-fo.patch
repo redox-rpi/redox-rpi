@@ -1,0 +1,884 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 16:00:00 +0000
+Subject: [PATCH] bcm2835-sdhcid: waits in real milliseconds, one line for a
+ missing or broken card
+
+wait_msec waited microseconds: the 2 s a card gets to power up (ACMD41)
+were only the time of 200 commands, and the 50 ms after switching the bus
+power on were 50 us. It now sleeps milliseconds, and every wait has a
+limit in milliseconds: 100 ms for a command and for the controller, 1 s
+for data, 1 s for the card's power up, three attempts for the init.
+
+A card that fails in the middle of the init gives no disk: the size was
+set early, so a disk was offered even when a later step failed. A card
+without an answer to CMD3 ended the driver with a panic. The command and
+data lines are reset between the attempts; without that the next command
+got no answer and waited out its limit.
+
+A missing or broken card now gives one line that says what failed, a
+working card one line with its size and clock. A failed transfer returns
+EIO, not EINVAL.
+
+The driver is in the initfs again, where its unit starts it: base 0156 took
+it out when only the Pi 3 was supported. (redox-rpi #307)
+---
+diff --git a/Makefile b/Makefile
+index 6bb9f63..6b964b3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -53,8 +53,9 @@ endif
+ 
+ # redox-rpi#642: on the Raspberry Pi (BOARD=raspi3bp) the initfs holds only
+ # what mounting the root filesystem needs. Left out: ACPI, PCI, NVMe, virtio,
+-# rtcd and hwd (nothing to find on the Pi), the old Arasan SD driver
+-# (bcm2835-sdhostd serves the card) and PS/2. GPIO, I2C, SPI, sound and USB
++# rtcd and hwd (nothing to find on the Pi) and PS/2. The card has two
++# drivers: bcm2835-sdhostd on the Pi 3 and bcm2835-sdhcid (EMMC2) on the
++# Pi 4 and 400; the one that does not fit the board exits. GPIO, I2C, SPI, sound and USB
+ # start from the root filesystem: their programs go to /usr/bin, their units
+ # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
+ # byte left out is free memory.
+@@ -66,10 +67,10 @@ ifeq ($(BOARD),raspi3bp)
+ 	# experiment sound (package startup-sound), from /usr/bin.
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+ 		40_ps2d.service 41_bcm2835-audiohwd.service
+-	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd bcm2835-sdhcid \
++	INITFS_BINS := $(filter-out acpid hwd pcid pcid-spawner rtcd \
+ 		$(PI_ROOT_BINS),$(INITFS_BINS))
+ 	INITFS_DRIVERS_BINS :=
+-	BASE_BINS += bcm2835-sdhcid $(PI_ROOT_BINS)
++	BASE_BINS += $(PI_ROOT_BINS)
+ # redox-rpi#866: on the Pi 4 family hwd starts pcid (USB is behind PCIe).
+ # It is not in the initfs, so it starts from the root filesystem
+ # (init.d/00_hwd.service), before pcid-spawner.
+diff --git a/drivers/storage/bcm2835-sdhcid/src/main.rs b/drivers/storage/bcm2835-sdhcid/src/main.rs
+index e38449f..c1446ef 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/main.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/main.rs
+@@ -89,13 +89,13 @@ fn main() {
+ fn daemon(daemon: daemon::Daemon) -> ! {
+     common::init();
+     let dtb_data = strip_fdt_nops(&get_dtb());
+-    println!("read from OS, len = {}", dtb_data.len());
+     if dtb_data.is_empty() {
++        println!("bcm2835-sdhcid: no devicetree; not starting");
++        daemon.ready();
+         process::exit(0);
+     }
+ 
+     let fdt = Fdt::new(&dtb_data).unwrap();
+-    println!("DTB model = {}", fdt.root().model());
+     // BCM2711 (Pi 4, Pi 400): the card slot is on EMMC2, a standard SDHCI
+     // 3.0 controller; the Arasan EMMC there serves the WLAN chip, keep off.
+     // Elsewhere (Pi 3) bcm2835-sdhostd serves the card through sdhost, and
+@@ -151,20 +151,20 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     } else {
+         sd::SdHostCtrl::new(addr)
+     };
+-    unsafe {
++    // Without a usable card there is no disk, instead of a disk 0 whose reads
++    // all fail (Test 363, 522).
++    let result = unsafe {
+         if emmc2.is_none() {
+             route_sd_pins(reg_addr);
+         }
+-        sdhci.init();
+-    }
+-
+-    // init() gives up without a card and leaves the size at 0: offer no
+-    // disk then, instead of a disk 0 whose reads all fail (Test 363, 522).
+-    let disks = if driver_block::Disk::size(&sdhci) == 0 {
+-        println!("bcm2835-sdhcid: no usable card in the slot, no disk");
+-        Vec::new()
+-    } else {
+-        vec![sdhci]
++        sdhci.init()
++    };
++    let disks = match result {
++        Ok(()) => vec![sdhci],
++        Err(reason) => {
++            println!("bcm2835-sdhcid: no usable SD card: {reason}; no disk");
++            Vec::new()
++        }
+     };
+     let mut scheme = DiskScheme::new(
+         Some(daemon),
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index 1a19c60..a84a129 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -1,10 +1,10 @@
+ use std::sync::RwLock;
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use common::io::{Io, Mmio};
+ use driver_block::Disk;
+-use syscall::{Error, Result, EINVAL};
++use syscall::{Error, Result, EINVAL, EIO};
+ 
+ #[cfg(target_arch = "aarch64")]
+ #[inline(always)]
+@@ -17,34 +17,6 @@ pub(crate) unsafe fn wait_cycles(mut n: usize) {
+     }
+ }
+ 
+-#[cfg(target_arch = "riscv64")]
+-#[inline(always)]
+-pub(crate) unsafe fn wait_msec(mut n: usize) {
+-    todo!()
+-}
+-
+-#[cfg(target_arch = "aarch64")]
+-#[inline(always)]
+-pub(crate) unsafe fn wait_msec(mut n: usize) {
+-    use core::arch::asm;
+-
+-    let mut f: usize;
+-    let mut t: usize;
+-    let mut r: usize;
+-
+-    asm!("mrs {0}, cntfrq_el0", out(reg) f);
+-    asm!("mrs {0}, cntpct_el0", out(reg) t);
+-
+-    t += ((f / 1000) * n) / 1000;
+-
+-    loop {
+-        asm!("mrs {0}, cntpct_el0", out(reg) r);
+-        if r >= t {
+-            break;
+-        }
+-    }
+-}
+-
+ #[cfg(target_arch = "aarch64")]
+ #[inline(always)]
+ pub(crate) unsafe fn wait_usec(n: usize) {
+@@ -79,10 +51,30 @@ unsafe fn settle(sd_clock: u32) {
+     unsafe { wait_usec((4_000_000 / sd_clock.max(1)) as usize + 1) };
+ }
+ 
+-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+-#[inline(always)]
+-pub(crate) unsafe fn wait_msec(n: usize) {
+-    thread::sleep(Duration::from_millis(n as u64));
++/// Milliseconds, without keeping the CPU busy.
++fn wait_msec(n: u64) {
++    thread::sleep(Duration::from_millis(n));
++}
++
++/// Wait until `done` is true, at most `limit_ms`. Looks every microsecond for
++/// the first 10 ms, where nearly every transfer ends, then every millisecond.
++fn wait_until(limit_ms: u64, mut done: impl FnMut() -> bool) -> bool {
++    let start = Instant::now();
++    loop {
++        if done() {
++            return true;
++        }
++        let elapsed = start.elapsed();
++        if elapsed >= Duration::from_millis(limit_ms) {
++            // This thread may have been off the CPU: look once more.
++            return done();
++        }
++        if elapsed < Duration::from_millis(10) {
++            unsafe { wait_usec(1) };
++        } else {
++            wait_msec(1);
++        }
++    }
+ }
+ 
+ //cmd Flags
+@@ -156,7 +148,16 @@ const ACMD41_CMD_CCS: u32 = 0x4000_0000;
+ /// a card on the Pi 400 kept its busy bit for 6 s (redox-rpi #307).
+ const ACMD41_ARG_HC: u32 = 0x40ff_8000;
+ /// ACMD41 polls, 10 ms apart: cards may take up to 1 s to power up.
+-const ACMD41_POLLS: i32 = 200;
++const ACMD41_POLLS: u32 = 100;
++/// Card init starts again from CMD0 this often.
++const INIT_ATTEMPTS: u32 = 3;
++
++/// The answer to a command comes within 64 clocks, 0.2 ms at 400 kHz.
++const CMD_LIMIT_MS: u64 = 100;
++/// A block to read, or the end of a write: an SDXC card may be busy 500 ms.
++const DATA_LIMIT_MS: u64 = 1000;
++/// The controller itself: reset and stable clock.
++const HOST_LIMIT_MS: u64 = 100;
+ 
+ const SCR_SD_BUS_WIDTH_4: u32 = 0x0000_0400;
+ const SCR_SUPP_SET_BLKCNT: u32 = 0x0200_0000;
+@@ -259,6 +260,9 @@ pub struct SdHostCtrl {
+     bus_power: bool,
+     /// Address of the register block, for registers outside the struct.
+     address: usize,
++    /// No line for each failed command: during init, whose caller prints one
++    /// line for all of them.
++    quiet: bool,
+ }
+ 
+ impl SdHostCtrl {
+@@ -275,6 +279,7 @@ impl SdHostCtrl {
+             max_clock: max_clock.max(base_clock),
+             bus_power,
+             address,
++            quiet: false,
+             regs: RwLock::new(unsafe { &mut *(address as *mut SdHostCtrlRegs) }),
+             host_spec_ver: 0,
+             cid: [0; 4],
+@@ -288,64 +293,57 @@ impl SdHostCtrl {
+         }
+     }
+ 
+-    pub unsafe fn init(&mut self) {
++    /// Set up the controller and the card. After an error there is no usable
++    /// card and the size stays 0; the error says in a few words what failed.
++    pub unsafe fn init(&mut self) -> std::result::Result<(), String> {
++        self.quiet = true;
++        let result = unsafe { self.init_card() };
++        self.quiet = false;
++        self.size = result?;
++        Ok(())
++    }
++
++    /// The size of the card in bytes.
++    unsafe fn init_card(&mut self) -> std::result::Result<u64, String> {
+         let regs = self.regs.get_mut().unwrap();
+ 
+-        let mut reg_val = regs.slotisr_ver.read();
++        let reg_val = regs.slotisr_ver.read();
+         self.host_spec_ver = (reg_val & HOST_SPEC_VERSION_MASK) >> HOST_SPEC_VERSION_OFFSET;
+ 
+         regs.control0.write(0x0);
+         settle(self.sd_clock);
+-        reg_val = regs.control1.read();
++        let reg_val = regs.control1.read();
+         regs.control1.write(reg_val | C1_SRST_HC);
+         settle(self.sd_clock);
+-        let mut cnt = 1000;
+-        while (cnt >= 0) && ((regs.control1.read() & C1_SRST_HC) == C1_SRST_HC) {
+-            cnt -= 1;
+-            wait_msec(10);
++        if !wait_until(HOST_LIMIT_MS, || regs.control1.read() & C1_SRST_HC == 0) {
++            return Err("the controller does not end its reset".into());
+         }
+-
+-        if cnt < 0 {
+-            println!("ERROR: failed to reset EMMC");
+-            return;
+-        }
+-        println!("EMMC: reset OK");
+         if self.bus_power {
+             let caps = unsafe { ((self.address + CAPS_OFFSET) as *const u32).read_volatile() };
+             println!(
+-                "EMMC: SDHCI version {}, capabilities 0x{:08x} (base clock {} MHz), dividing {} MHz",
++                "bcm2835-sdhcid: SDHCI version {}, capabilities 0x{:08x} (base clock {} MHz), dividing {} MHz",
+                 self.host_spec_ver + 1,
+                 caps,
+                 (caps >> 8) & 0xff,
+                 self.base_clock / 1_000_000
+             );
+-            // The reset switched the card off: 3.3 V, bus power on, and give
+-            // the card time to come up.
+             // The boot chain may have left 1.8 V signalling on (Host
+             // Control 2 bit 3); the slot runs at 3.3 V now (rpi-firmwared).
+             let c2 = regs.control2.read();
+             regs.control2.write(c2 & !(1 << 19));
++            // The reset switched the card off: 3.3 V, bus power on, and give
++            // the card time to come up.
+             regs.control0.write(C0_POWER_3V3_ON);
+             settle(self.sd_clock);
+             wait_msec(50);
+-            println!(
+-                "EMMC: control2 was 0x{:08x}, present state 0x{:08x}",
+-                c2,
+-                regs.status.read()
+-            );
+         }
+-        reg_val = regs.control1.read();
++        let reg_val = regs.control1.read();
+         regs.control1.write(reg_val | C1_CLK_INTLEN | C1_TOUNIT_MAX);
+         settle(self.sd_clock);
++        wait_msec(1);
+ 
+-        wait_msec(10);
+-
+-        {
+-            if self.set_clock(40_0000).is_err() {
+-                println!("ERROR: failed to set clock {}", 40_0000);
+-                return;
+-            }
+-        }
++        self.set_clock(400_000)
++            .map_err(|_| "no stable clock at 400 kHz".to_string())?;
+ 
+         let regs = self.regs.get_mut().unwrap();
+         regs.irpt_en.write(0xffff_ffff);
+@@ -354,98 +352,33 @@ impl SdHostCtrl {
+         settle(self.sd_clock);
+ 
+         // Some cards do not answer the first ACMD41 (redox-rpi #307, Pi 400
+-        // with root on the card): start again from CMD0, up to three times.
+-        let mut attempt = 0;
+-        'op_cond: loop {
+-        attempt += 1;
+-        if attempt > 1 {
+-            let status = self.regs.get_mut().unwrap().status.read();
+-            println!("EMMC: card init attempt {attempt}, present state 0x{status:08x}");
+-            wait_msec(100);
+-        }
+-        if self.sd_cmd(CMD_GO_IDLE, 0).is_err() {
+-            println!("failed to go idle");
+-            return;
+-        }
+-        wait_msec(10);
+-
+-        if self.sd_cmd(CMD_SEND_IF_COND, 0x0000_01aa).is_err() {
+-            println!("failed to send if cond");
+-            if attempt < 3 {
+-                continue 'op_cond;
++        // with root on the card): start again from CMD0.
++        let mut attempt = 1;
++        self.ocr = loop {
++            match self.power_up_card() {
++                Ok(ocr) => break ocr,
++                Err(reason) if attempt == INIT_ATTEMPTS => return Err(reason),
++                Err(_) => {}
+             }
+-            return;
+-        }
+-
+-        cnt = ACMD41_POLLS;
+-        reg_val = 0;
+-
+-        while ((reg_val & ACMD41_CMD_COMPLETE) == 0) && cnt > 0 {
++            attempt += 1;
++            self.reset_lines();
+             wait_msec(10);
+-            cnt -= 1;
+-
+-            if let Ok(val) = self.sd_cmd(CMD_SEND_OP_COND, ACMD41_ARG_HC) {
+-                reg_val = val;
+-                self.ocr = reg_val;
+-                let polls = ACMD41_POLLS - cnt;
+-                if (reg_val & ACMD41_CMD_COMPLETE) == 0 && polls != 1 && polls % 50 != 0 {
+-                    continue;
+-                }
+-                print!("EMMC: CMD_SEND_OP_COND poll {polls} returned 0x{:08x} = ", reg_val);
+-
+-                if (reg_val & ACMD41_CMD_COMPLETE) != 0 {
+-                    print!("COMPLETE ");
+-                }
+-                if (reg_val & ACMD41_VOLTAGE) != 0 {
+-                    print!("VOLTAGE ");
+-                }
+-                if (reg_val & ACMD41_CMD_CCS) != 0 {
+-                    print!("CCS ");
+-                }
+-                println!();
+-            } else {
+-                println!("ERROR: EMMC ACMD41 returned error (attempt {attempt})");
+-                if attempt < 3 {
+-                    continue 'op_cond;
+-                }
+-                return;
+-            }
+-        }
+-        if (reg_val & ACMD41_CMD_COMPLETE) == 0 {
+-            println!("ACMD41 TIMEOUT after {} ms (attempt {attempt})", ACMD41_POLLS * 10);
+-            if attempt < 3 {
+-                continue 'op_cond;
+-            }
+-            return;
+-        }
+-        break;
+-        }
+-
+-        if (reg_val & ACMD41_VOLTAGE) == 0 {
+-            println!("ACMD41 VOLTAGE NOT FOUND!");
+-            return;
+-        }
+-
+-        let ccs = if (reg_val & ACMD41_CMD_CCS) != 0 {
+-            SCR_SUPP_CCS
+-        } else {
+-            0
+         };
+-
+-        if self.sd_cmd(CMD_ALL_SEND_CID, 0).is_err() {
+-            println!("CMD_ALL_SEND_CID ERROR, IGNORE!");
++        if self.ocr & ACMD41_VOLTAGE == 0 {
++            return Err(format!("the card does not run at 3.3 V (OCR 0x{:08x})", self.ocr));
+         }
++        let high_capacity = self.ocr & ACMD41_CMD_CCS != 0;
+ 
+-        let sd_rca = self.sd_cmd(CMD_SEND_REL_ADDR, 0x0).unwrap();
+-        println!("CMD_SEND_REL_ADDR = 0x{:08x}", sd_rca);
+-        self.rca = sd_rca;
+-
+-        if self.sd_cmd(CMD_SEND_CSD, sd_rca).is_err() {
+-            println!("failed to get csd");
+-            return;
+-        }
++        // The card goes on to its identification state with this command. If
++        // it did not take it, CMD3 fails.
++        let _ = self.sd_cmd(CMD_ALL_SEND_CID, 0);
++        self.rca = self
++            .sd_cmd(CMD_SEND_REL_ADDR, 0)
++            .map_err(|_| "no answer to CMD3 (card address)".to_string())?;
++        self.sd_cmd(CMD_SEND_CSD, self.rca)
++            .map_err(|_| "no answer to CMD9 (card size)".to_string())?;
+ 
+-        let (csize, cmult) = if (self.ocr & ACMD41_CMD_CCS) != 0 {
++        let (csize, cmult) = if high_capacity {
+             let csize = (self.csd[1] & 0x3f) << 16 | (self.csd[2] & 0xffff_0000) >> 16;
+             let cmult = 8_u64;
+             (u64::from(csize), cmult)
+@@ -454,110 +387,94 @@ impl SdHostCtrl {
+             let cmult = (self.csd[2] & 0x0003_8000) >> 15;
+             (u64::from(csize), u64::from(cmult))
+         };
+-        self.size = ((csize + 1) << (cmult + 2)) * 512;
+-        println!("mmc size = 0x{:08x}", self.size);
++        let size = ((csize + 1) << (cmult + 2)) * 512;
+ 
+         // The firmware runs EMMC at 41.67 MHz, but U-Boot may raise it to
+         // its 250 MHz maximum before it starts us, and a divisor picked for
+         // 41.67 MHz then clocks the card at 62.5 MHz: data CRC errors. Pick
+         // the divisor as if it ran at 250 MHz: at most 12.5 MHz either way.
+         let freq = (25_000_000u64 * self.base_clock as u64 / self.max_clock as u64) as u32;
+-        if self.set_clock(freq).is_err() {
+-            println!("failed to set clock {freq} Hz");
+-            return;
+-        }
++        self.set_clock(freq)
++            .map_err(|_| format!("no stable clock at {freq} Hz"))?;
+ 
+-        if self.sd_cmd(CMD_CARD_SELECT, sd_rca).is_err() {
+-            println!("failed to CMD_CARD_SELECT 0x{:08x}", sd_rca);
+-            return;
+-        }
+-
+-        if self.sd_status(SR_DAT_INHIBIT).is_err() {
+-            println!("SR_DAT_INHIBIT return");
+-            return;
+-        }
++        self.sd_cmd(CMD_CARD_SELECT, self.rca)
++            .map_err(|_| "no answer to CMD7 (card select)".to_string())?;
++        self.sd_status(SR_DAT_INHIBIT)
++            .map_err(|_| "the card stays busy after CMD7".to_string())?;
+ 
+         let regs = self.regs.get_mut().unwrap();
+         regs.blksizecnt.write(1 << 16 | 8);
+         settle(self.sd_clock);
+-
+-        if self.sd_cmd(CMD_SEND_SCR, 0).is_err() {
+-            println!("failed to CMD_SEND_SCR");
+-            return;
+-        }
+-
+-        if self.sd_int(INT_READ_RDY).is_err() {
+-            println!("failed to INT_READ_RDY");
+-            return;
+-        }
+-
+-        cnt = 10000;
+-        let mut i = 0;
++        self.sd_cmd(CMD_SEND_SCR, 0)
++            .and_then(|_| self.sd_int(INT_READ_RDY))
++            .map_err(|_| "no data for ACMD51 (card features)".to_string())?;
+         let regs = self.regs.get_mut().unwrap();
+-        while i < 2 && cnt > 0 {
+-            reg_val = regs.status.read();
+-            cnt -= 1;
+-            if (reg_val & SR_READ_AVAILABLE) != 0 {
+-                self.scr[i] = regs.data.read();
+-                i += 1;
+-            } else {
+-                wait_msec(10);
+-                cnt -= 1;
++        for word in self.scr.iter_mut() {
++            if !wait_until(DATA_LIMIT_MS, || regs.status.read() & SR_READ_AVAILABLE != 0) {
++                return Err("no data for ACMD51 (card features)".into());
+             }
+-        }
+-        if i != 2 {
+-            println!("SD TIMEOUT FOR SCR[; 2]");
+-            return;
++            *word = regs.data.read();
+         }
+ 
+-        if (self.scr[0] & SCR_SD_BUS_WIDTH_4) != 0 {
+-            if self.sd_cmd(CMD_SET_BUS_WIDTH, sd_rca | 2).is_err() {
+-                println!("failed to set bus width, {}", sd_rca | 2);
+-                return;
+-            }
++        let wide = self.scr[0] & SCR_SD_BUS_WIDTH_4 != 0;
++        if wide {
++            self.sd_cmd(CMD_SET_BUS_WIDTH, self.rca | 2)
++                .map_err(|_| "no answer to ACMD6 (bus width)".to_string())?;
+             let regs = self.regs.get_mut().unwrap();
+             let power = if self.bus_power { C0_POWER_3V3_ON } else { 0 };
+             regs.control0.write(C0_HCTL_DWITDH | power);
+             settle(self.sd_clock);
+         }
+ 
+-        print!("EMMC: supports ");
+-
+-        if (self.scr[0] & SCR_SUPP_SET_BLKCNT) != 0 {
+-            print!("SET_BLKCNT ");
+-        }
++        self.scr[0] &= !SCR_SUPP_CCS;
++        if high_capacity {
++            self.scr[0] |= SCR_SUPP_CCS;
++        }
++        println!(
++            "bcm2835-sdhcid: card of {} MiB, {} bit at {} kHz, init attempt {attempt}",
++            size >> 20,
++            if wide { 4 } else { 1 },
++            self.sd_clock / 1000
++        );
++        Ok(size)
++    }
+ 
+-        if ccs != 0 {
+-            print!("CCS ");
++    /// CMD0, CMD8, then ACMD41 until the card has powered up. Returns its
++    /// operating conditions register.
++    unsafe fn power_up_card(&mut self) -> std::result::Result<u32, String> {
++        // No address before CMD3, also when the card had one already.
++        self.rca = 0;
++        self.sd_cmd(CMD_GO_IDLE, 0)
++            .map_err(|_| "the controller does not send commands".to_string())?;
++        wait_msec(1);
++        self.sd_cmd(CMD_SEND_IF_COND, 0x0000_01aa)
++            .map_err(|_| "no card answers".to_string())?;
++        for _ in 0..ACMD41_POLLS {
++            let ocr = self
++                .sd_cmd(CMD_SEND_OP_COND, ACMD41_ARG_HC)
++                .map_err(|_| "no answer to ACMD41 (power up)".to_string())?;
++            if ocr & ACMD41_CMD_COMPLETE != 0 {
++                return Ok(ocr);
++            }
++            wait_msec(10);
+         }
+-
+-        println!();
+-
+-        self.scr[0] &= !SCR_SUPP_CCS;
+-        self.scr[0] |= ccs;
++        Err("the card does not power up".into())
+     }
+ 
+     pub unsafe fn set_clock(&mut self, freq: u32) -> Result<()> {
+         let regs = self.regs.get_mut().unwrap();
+ 
+-        let mut reg_val = regs.status.read() & (SR_CMD_INHIBIT | SR_DAT_INHIBIT);
+-        let mut cnt = 10_0000;
+-        while (cnt > 0) && reg_val != 0 {
+-            wait_msec(1);
+-            cnt -= 1;
+-            reg_val = regs.status.read() & (SR_CMD_INHIBIT | SR_DAT_INHIBIT);
++        if !wait_until(DATA_LIMIT_MS, || {
++            regs.status.read() & (SR_CMD_INHIBIT | SR_DAT_INHIBIT) == 0
++        }) {
++            return Err(Error::new(EIO));
+         }
+ 
+-        if cnt <= 0 {
+-            println!("ERROR: TIMEOUT WAITING FOR INHIBIT FLAG");
+-            return Err(Error::new(EINVAL));
+-        }
+-
+-        reg_val = regs.control1.read();
++        let mut reg_val = regs.control1.read();
+         reg_val &= !C1_CLK_EN;
+         regs.control1.write(reg_val);
+         settle(self.sd_clock);
+-        wait_msec(10);
++        wait_msec(1);
+ 
+         let c = (self.base_clock / freq).max(1);
+         let mut x: u32 = c - 1;
+@@ -602,7 +519,6 @@ impl SdHostCtrl {
+             d = 2;
+             s = 0;
+         }
+-        println!("sd clk divisor: 0x{:08x}, shift: 0x{:08x}", d, s);
+         self.sd_clock = if self.host_spec_ver > HOST_SPEC_V2 {
+             self.base_clock / (2 * d)
+         } else {
+@@ -618,23 +534,14 @@ impl SdHostCtrl {
+         reg_val = regs.control1.read() & 0xffff_003f;
+         regs.control1.write(reg_val | d);
+         settle(self.sd_clock);
+-        wait_msec(10);
++        wait_msec(1);
+         reg_val = regs.control1.read();
+         regs.control1.write(reg_val | C1_CLK_EN);
+         settle(self.sd_clock);
+-        wait_msec(10);
++        wait_msec(1);
+ 
+-        reg_val = regs.control1.read() & C1_CLK_STABLE;
+-        cnt = 10000;
+-        while cnt > 0 && reg_val == 0 {
+-            wait_msec(10);
+-            cnt -= 1;
+-            reg_val = regs.control1.read() & C1_CLK_STABLE;
+-        }
+-
+-        if cnt <= 0 {
+-            println!("ERROR: failed to get stable clock");
+-            return Err(Error::new(EINVAL));
++        if !wait_until(HOST_LIMIT_MS, || regs.control1.read() & C1_CLK_STABLE != 0) {
++            return Err(Error::new(EIO));
+         }
+ 
+         Ok(())
+@@ -646,23 +553,17 @@ impl SdHostCtrl {
+             // check it, so a card that did not take CMD55 shows in the log.
+             let pre_cmd = CMD_APP_CMD | CMD_RSPNS_48;
+             match self.sd_cmd(pre_cmd, self.rca) {
+-                Err(_) => {
+-                    println!("ERROR: failed to send SD APP command");
+-                    return Err(Error::new(EINVAL));
+-                }
++                Err(err) => return Err(err),
+                 Ok(app) => {
+                     if app == 0 {
+-                        println!("EMMC: CMD55 answer without APP_CMD");
++                        println!("bcm2835-sdhcid: CMD55 answer without APP_CMD");
+                     }
+                     code &= !CMD_NEED_APP;
+                 }
+             }
+         }
+ 
+-        if self.sd_status(SR_CMD_INHIBIT).is_err() {
+-            println!("ERROR: Emmc busy");
+-            return Err(Error::new(EINVAL));
+-        }
++        self.sd_status(SR_CMD_INHIBIT)?;
+ 
+         //println!("EMMC: Sending command 0x{:08x}, arg 0x{:08x}", code, arg);
+ 
+@@ -675,15 +576,7 @@ impl SdHostCtrl {
+         regs.cmdtm.write(code);
+         settle(self.sd_clock);
+ 
+-        // sd_int below waits for the answer; ACMD41 is polled 10 ms apart.
+-        if code == CMD_SEND_IF_COND || code == CMD_APP_CMD {
+-            wait_msec(200);
+-        }
+-
+-        if self.sd_int(INT_CMD_DONE).is_err() {
+-            println!("ERROR: failed to send EMMC command");
+-            return Err(Error::new(EINVAL));
+-        }
++        self.sd_int(INT_CMD_DONE)?;
+ 
+         let regs = self.regs.get_mut().unwrap();
+         reg_val = regs.resp0.read();
+@@ -698,7 +591,7 @@ impl SdHostCtrl {
+             if reg_val == arg {
+                 Ok(0)
+             } else {
+-                Err(Error::new(EINVAL))
++                Err(Error::new(EIO))
+             }
+         } else if code == CMD_ALL_SEND_CID {
+             self.cid[0] = reg_val;
+@@ -729,7 +622,7 @@ impl SdHostCtrl {
+             err &= CMD_ERRORS_MASK;
+ 
+             if err != 0 {
+-                Err(Error::new(EINVAL))
++                Err(Error::new(EIO))
+             } else {
+                 Ok(reg_val & CMD_RCA_MASK)
+             }
+@@ -738,52 +631,46 @@ impl SdHostCtrl {
+         }
+     }
+ 
++    /// Wait until the status bits in `mask` are off.
+     pub unsafe fn sd_status(&mut self, mask: u32) -> Result<()> {
++        let quiet = self.quiet;
+         let regs = self.regs.get_mut().unwrap();
+-        let mut cnt = 500000;
+-
+-        let mut reg_val = regs.status.read() & mask;
+-        let mut reg_val1 = regs.interrupt.read() & INT_ERROR_MASK;
+-
+-        while cnt > 0 && reg_val != 0 && reg_val1 == 0 {
+-            wait_msec(1);
+-            cnt -= 1;
+-            reg_val = regs.status.read() & mask;
+-            reg_val1 = regs.interrupt.read() & INT_ERROR_MASK;
+-        }
+-        reg_val1 = regs.interrupt.read() & INT_ERROR_MASK;
+-
+-        if cnt <= 0 || reg_val1 != 0 {
+-            Err(Error::new(EINVAL))
+-        } else {
+-            Ok(())
++        wait_until(DATA_LIMIT_MS, || {
++            regs.status.read() & mask == 0 || regs.interrupt.read() & INT_ERROR_MASK != 0
++        });
++        let status = regs.status.read();
++        let flags = regs.interrupt.read();
++        if status & mask == 0 && flags & INT_ERROR_MASK == 0 {
++            return Ok(());
++        }
++        if !quiet {
++            println!(
++                "bcm2835-sdhcid: still busy, status 0x{status:08x} (waiting for 0x{mask:08x} to clear), interrupt flags 0x{flags:08x}"
++            );
+         }
++        Err(Error::new(EIO))
+     }
++
++    /// Wait until an interrupt flag in `mask` is on, and clear it.
+     pub unsafe fn sd_int(&mut self, mask: u32) -> Result<()> {
++        let quiet = self.quiet;
+         let regs = self.regs.get_mut().unwrap();
+-        let mut cnt = 100_0000;
+-        let m = mask | INT_ERROR_MASK;
+-
+-        let mut reg_val = regs.interrupt.read() & m;
+-
+-        while cnt > 0 && reg_val == 0 {
+-            wait_msec(1);
+-            cnt -= 1;
+-            reg_val = regs.interrupt.read() & m;
+-        }
+-        reg_val = regs.interrupt.read();
+-        let err = reg_val & (INT_CMD_TIMEOUT | INT_DATA_TIMEOUT | INT_ERROR_MASK);
+-
+-        if cnt <= 0 || err != 0 {
+-            println!("bcm2835-sdhcid: interrupt flags 0x{:08x} (waiting for 0x{:08x})", reg_val, mask);
+-            regs.interrupt.write(reg_val);
+-            settle(self.sd_clock);
+-            Err(Error::new(EINVAL))
+-        } else {
+-            regs.interrupt.write(mask);
++        let limit = if mask == INT_CMD_DONE { CMD_LIMIT_MS } else { DATA_LIMIT_MS };
++        wait_until(limit, || regs.interrupt.read() & (mask | INT_ERROR_MASK) != 0);
++        let flags = regs.interrupt.read();
++        if flags & INT_ERROR_MASK != 0 || flags & mask == 0 {
++            if !quiet {
++                println!(
++                    "bcm2835-sdhcid: interrupt flags 0x{flags:08x} (waiting for 0x{mask:08x})"
++                );
++            }
++            regs.interrupt.write(flags);
+             settle(self.sd_clock);
+-            Ok(())
++            return Err(Error::new(EIO));
+         }
++        regs.interrupt.write(mask);
++        settle(self.sd_clock);
++        Ok(())
+     }
+ 
+     pub unsafe fn sd_readblock(&mut self, lba: u32, buf: &mut [u32], num: u32) -> Result<usize> {
+@@ -792,8 +679,7 @@ impl SdHostCtrl {
+         //println!("sd_readblock lba 0x{:x}, num 0x{:x}", lba, num);
+ 
+         if self.sd_status(SR_DAT_INHIBIT).is_err() {
+-            println!("SR_DAT_INHIBIT TIMEOUT");
+-            return Err(Error::new(EINVAL));
++            return Err(Error::new(EIO));
+         }
+ 
+         if (self.scr[0] & SCR_SUPP_CCS) != 0 {
+@@ -801,8 +687,7 @@ impl SdHostCtrl {
+                 && ((self.scr[0] & SCR_SUPP_SET_BLKCNT) != 0)
+                 && self.sd_cmd(CMD_SET_BLOCKCNT, num).is_err()
+             {
+-                println!("CMD_SET_BLOCKCNT ERROR");
+-                return Err(Error::new(EINVAL));
++                return Err(Error::new(EIO));
+             }
+             let regs = self.regs.get_mut().unwrap();
+             regs.blksizecnt.write((num) << 16 | 512);
+@@ -825,8 +710,7 @@ impl SdHostCtrl {
+             }
+ 
+             if self.sd_int(INT_READ_RDY).is_err() {
+-                println!("ERROR: Timeout waiting for ready to read");
+-                return Err(Error::new(EINVAL));
++                return Err(Error::new(EIO));
+             }
+ 
+             let regs = self.regs.get_mut().unwrap();
+@@ -851,8 +735,7 @@ impl SdHostCtrl {
+         //println!("sd_writelock lba 0x{:x}, num 0x{:x}", lba, num);
+ 
+         if self.sd_status(SR_DAT_INHIBIT | SR_WRITE_AVAILABLE).is_err() {
+-            println!("SR_DAT_INHIBIT TIMEOUT");
+-            return Err(Error::new(EINVAL));
++            return Err(Error::new(EIO));
+         }
+ 
+         if (self.scr[0] & SCR_SUPP_CCS) != 0 {
+@@ -860,8 +743,7 @@ impl SdHostCtrl {
+                 && ((self.scr[0] & SCR_SUPP_SET_BLKCNT) != 0)
+                 && self.sd_cmd(CMD_SET_BLOCKCNT, num).is_err()
+             {
+-                println!("CMD_SET_BLOCKCNT ERROR");
+-                return Err(Error::new(EINVAL));
++                return Err(Error::new(EIO));
+             }
+             let regs = self.regs.get_mut().unwrap();
+             regs.blksizecnt.write((num) << 16 | 512);
+@@ -884,8 +766,7 @@ impl SdHostCtrl {
+             }
+ 
+             if self.sd_int(INT_WRITE_RDY).is_err() {
+-                println!("ERROR: Timeout waiting for ready to write");
+-                return Err(Error::new(EINVAL));
++                return Err(Error::new(EIO));
+             }
+ 
+             let regs = self.regs.get_mut().unwrap();
+@@ -898,8 +779,7 @@ impl SdHostCtrl {
+         }
+ 
+         if self.sd_int(INT_DATA_DONE).is_err() {
+-            println!("ERROR: Timeout waiting for data done");
+-            return Err(Error::new(EINVAL));
++            return Err(Error::new(EIO));
+         }
+ 
+         if num > 1 && (self.scr[0] & SCR_SUPP_SET_BLKCNT) == 0 && (self.scr[0] & SCR_SUPP_CCS) != 0
+@@ -917,17 +797,22 @@ impl SdHostCtrl {
+         let regs = self.regs.get_mut().unwrap();
+         regs.interrupt.write(0xffff_ffff);
+         settle(self.sd_clock);
++        self.quiet = true;
+         let _ = self.sd_cmd(CMD_STOP_TRANS, 0);
++        self.quiet = false;
++        self.reset_lines();
++    }
+ 
++    /// Reset the command and data lines, which a failed command or transfer
++    /// leaves busy, and clear all interrupt flags.
++    unsafe fn reset_lines(&mut self) {
+         let regs = self.regs.get_mut().unwrap();
+         let reg_val = regs.control1.read();
+         regs.control1.write(reg_val | C1_SRST_CMD | C1_SRST_DATA);
+         settle(self.sd_clock);
+-        let mut cnt = 100;
+-        while cnt > 0 && regs.control1.read() & (C1_SRST_CMD | C1_SRST_DATA) != 0 {
+-            wait_msec(1);
+-            cnt -= 1;
+-        }
++        wait_until(HOST_LIMIT_MS, || {
++            regs.control1.read() & (C1_SRST_CMD | C1_SRST_DATA) == 0
++        });
+         regs.interrupt.write(0xffff_ffff);
+         settle(self.sd_clock);
+     }

@@ -32,6 +32,10 @@ watchdog for 10 s around the V3D accesses (a hang resets the Pi), checks
 render control list as Linux's `vc4_create_rcl()` does for a clear without
 a bin job, starts it on the render thread and checks every pixel of the BO.
 
+The package also holds `v3d21d`, the daemon behind `/scheme/v3d` with
+the vc4 ioctls, and its test client `v3d21client` (step 3b); experiment
+`v3d21d` starts the daemon at boot.
+
 It needs no other experiment and conflicts with vc4d, rpi-fb and v3dd,
 which pin an older vc4d:
 

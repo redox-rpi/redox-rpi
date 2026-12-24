@@ -8,7 +8,6 @@ RX/TX frames and errors with the last error code, the time of the last
 frame each way, interrupts and scheme events, written every 5 s. They
 tell whether frames still come from the adapter when the network stops
 (#92).
-
 ---
  drivers/usb/dwc2d/src/ecm.rs     |  17 +++++-
  drivers/usb/dwc2d/src/lan78xx.rs |  18 +++++-
@@ -67,7 +66,7 @@ index 77cfeeed..b43413bd 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index 3968cdb8..da012526 100644
+index 35b39a6c..10cd4d02 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -565,9 +565,14 @@ impl Lan78xx {
@@ -113,18 +112,18 @@ index 3968cdb8..da012526 100644
      }
  }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index be340f57..fd61b5fb 100644
+index 2e367a31..ce19e726 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -28,6 +28,7 @@ mod mouse;
- mod regs;
+@@ -32,6 +32,7 @@ mod regs;
  mod rtl8152;
  mod smsc95xx;
+ mod storage;
 +mod stats;
  
+ use driver_block::{DiskScheme, ExecutorTrait, FuturesExecutor};
  use driver_network::{NetworkAdapter, NetworkScheme};
- use dwc2::Dwc2;
-@@ -366,6 +367,8 @@ fn probe(
+@@ -378,6 +379,8 @@ fn probe(
  const RX_CHANNEL: usize = 1;
  /// How often to look for received frames without an interrupt.
  const POLL_FALLBACK: Duration = Duration::from_millis(10);
@@ -133,15 +132,15 @@ index be340f57..fd61b5fb 100644
  
  /// Whether the board's root port is a USB socket ([`SOCKET_BOARDS`]), from
  /// the devicetree's root `compatible`.
-@@ -523,6 +526,7 @@ user_data! {
+@@ -566,6 +569,7 @@ user_data! {
      enum Source {
          Irq,
          Scheme,
 +        Stats,
          Time,
          Hotplug,
-     }
-@@ -672,6 +676,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         Disk,
+@@ -847,6 +851,15 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      events
          .subscribe(scheme.event_handle().raw(), Source::Scheme, event::EventFlags::READ)
          .expect("dwc2d: failed to subscribe to the scheme");
@@ -157,15 +156,15 @@ index be340f57..fd61b5fb 100644
  
      scheme.tick().expect("dwc2d: network scheme failed");
  
-@@ -685,6 +698,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -865,6 +878,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Irq => {
                  let file = irq_file.as_mut().unwrap();
                  let mut irq = [0; 8];
 +                stats::IRQS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                 if file.read(&mut irq).unwrap_or(0) == irq.len() {
-                     // tick() takes the received frame and clears the
-                     // channel's interrupt; only then unmask the line.
-@@ -694,10 +708,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 // One more try: a line left masked after a failed read
+                 // would stop the receive interrupts for good (#835).
+                 let read = file.read(&mut irq).or_else(|_| file.read(&mut irq));
+@@ -888,11 +902,18 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  }
              }
              Source::Scheme => {
@@ -174,6 +173,7 @@ index be340f57..fd61b5fb 100644
                  scheme.notify_readers().expect("dwc2d: network scheme failed");
                  scheme.adapter_mut().apply_multicast(&mut bus);
              }
+             Source::Disk => disks.tick(),
 +            Source::Stats => {
 +                let t = stats_timer.as_mut().unwrap();
 +                t.fired();
@@ -290,5 +290,5 @@ index 00000000..9508ff80
 +    let _ = std::fs::write("/tmp/dwc2d-netstats", s);
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
