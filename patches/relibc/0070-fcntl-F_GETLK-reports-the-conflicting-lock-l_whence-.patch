@@ -1,4 +1,4 @@
-From 868802b666ab7d0e4eb192b2db5de439dbf04b67 Mon Sep 17 00:00:00 2001
+From 185031b045fb1f270d4bfa99c1cb0b9ee3f0175b Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:21:52 +0000
 Subject: [PATCH] fcntl: F_GETLK reports the conflicting lock; l_whence
@@ -114,17 +114,17 @@ index dec3bbd0..9572a521 100644
  }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..bcbbc580 100644
+index 278d2303..99c647c7 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -232,6 +232,7 @@ EXPECT_NAMES=\
- VARIED_NAMES=\
- 	dirent/main \
- 	dirent/posix_getdents \
+@@ -245,6 +245,7 @@ VARIED_NAMES=\
+ 	pwd \
+ 	sa_restart \
+ 	signals/kill-self \
 +	fcntl/getlk \
- 	includes \
- 	kill-waitpid \
- 	link/dl-iterate-phdr \
+ 	signals/kill0-self \
+ 	signals/kill-invalid \
+ 	signals/kill-permission \
 diff --git a/tests/fcntl/getlk.c b/tests/fcntl/getlk.c
 new file mode 100644
 index 00000000..13a48391
