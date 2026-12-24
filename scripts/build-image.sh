@@ -1430,6 +1430,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
         exit 1
     fi
 fi
+# pkg must be ours, built with patches/pkgutils/, not Redox's prebuilt one:
+# that one cannot read a flat repository and exits 0 when it fails. A config
+# that loses pkgutils = "source" would ship it without a word (#1500). The
+# message is from patches/pkgutils/0001.
+if grep -qx pkgutils <<< "$packages" && ! grep -qaF "comes earlier in /etc/pkg.d" "$image"; then
+    echo "$image: its pkg is not built from patches/pkgutils/ (Redox's prebuilt pkg, #1500)" >&2
+    echo "(config/raspi3bp-sdcard.toml must have pkgutils = \"source\")" >&2
+    exit 1
+fi
 
 mkdir -p "$MANIFESTS"
 # A release or candidate name is in the file name, as it is not in the build
