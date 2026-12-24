@@ -1,0 +1,247 @@
+From 8bf89f8b8b9efee5df12ff5e5c99607c0654d119 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:07:47 +0000
+Subject: [PATCH] fcntl: F_SETLKW and F_OFD_SETLKW wait for the lock
+
+They go the F_SETLK way with a one-word payload, bit 0 set: the scheme
+holds the request until the lock is free (redox-scheme with waiting
+locks), or ends it with EINTR on a signal. A scheme that does not know
+the flag answers as for F_SETLK (EAGAIN on a conflict). Before,
+F_SETLKW only logged "not yet implemented" and did nothing.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/platform/redox/mod.rs |  29 +++++---
+ tests/Makefile.tests.mk   |   1 +
+ tests/fcntl/setlkw.c      | 138 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 158 insertions(+), 10 deletions(-)
+ create mode 100644 tests/fcntl/setlkw.c
+
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index 9572a521..f2c3a717 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -36,7 +36,7 @@ use crate::{
+         },
+         fcntl::{
+             self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
+-            F_OFD_GETLK, F_OFD_SETLK, F_RDLCK, F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, flock,
++            F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW, F_RDLCK, F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, flock,
+         },
+         limits::{self},
+         poll::pollfd,
+@@ -374,8 +374,15 @@ impl Pal for Sys {
+ 
+     fn fcntl(fd: c_int, cmd: c_int, args: c_ulonglong) -> Result<c_int> {
+         match cmd {
+-            F_SETLK | F_OFD_SETLK => {
+-                let is_ofd = cmd == F_OFD_SETLK;
++            F_SETLK | F_OFD_SETLK | F_SETLKW | F_OFD_SETLKW => {
++                let is_ofd = cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW;
++                let wait = cmd == F_SETLKW || cmd == F_OFD_SETLKW;
++                let name = match cmd {
++                    F_SETLK => "F_SETLK",
++                    F_OFD_SETLK => "F_OFD_SETLK",
++                    F_SETLKW => "F_SETLKW",
++                    _ => "F_OFD_SETLKW",
++                };
+                 let flock = unsafe { &mut *(args as *mut flock) };
+ 
+                 let (start, len) = Self::relative_to_absolute_foffset(
+@@ -393,8 +400,7 @@ impl Pal for Sys {
+                         let meta = StdFsCallMeta::new(StdFsCallKind::Unlock, start, len);
+                         let r = syscall::std_fs_call(fd as usize, &mut [], &meta);
+                         trace_log!(
+-                            "fcntl({fd}, {} | F_UNLCK, [{start:x}:{:x}]#{}) = {r:?}",
+-                            if is_ofd { "F_OFD_SETLK" } else { "F_SETLK" },
++                            "fcntl({fd}, {name} | F_UNLCK, [{start:x}:{:x}]#{}) = {r:?}",
+                             len + start,
+                             flock.l_pid
+                         );
+@@ -408,10 +414,15 @@ impl Pal for Sys {
+                             start,
+                             len | if is_wrclk { 1 << 63 } else { 0 },
+                         );
+-                        let r = syscall::std_fs_call(fd as usize, &mut [], &meta);
++                        // Payload: one word of flags, bit 0: wait until the
++                        // lock is free. Empty for F_SETLK, so schemes that do
++                        // not know the flag see the call as before; they
++                        // answer EAGAIN to F_SETLKW on a conflict (#1457).
++                        let mut flags = 1u64.to_ne_bytes();
++                        let payload: &mut [u8] = if wait { &mut flags } else { &mut [] };
++                        let r = syscall::std_fs_call(fd as usize, payload, &meta);
+                         trace_log!(
+-                            "fcntl({fd}, {} | {}, [{start:x}:{:x}]#{}) = {r:?}",
+-                            if is_ofd { "F_OFD_SETLK" } else { "F_SETLK" },
++                            "fcntl({fd}, {name} | {}, [{start:x}:{:x}]#{}) = {r:?}",
+                             if is_wrclk { "F_WRLCK" } else { "F_RDLCK" },
+                             len + start,
+                             flock.l_pid
+@@ -491,8 +502,6 @@ impl Pal for Sys {
+                 return Ok(0);
+             }
+ 
+-            F_SETLKW => log::warn!("F_SETLKW: not yet implemented"),
+-
+             _ => {}
+         }
+ 
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 99c647c7..4867b1a5 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -246,6 +246,7 @@ VARIED_NAMES=\
+ 	sa_restart \
+ 	signals/kill-self \
+ 	fcntl/getlk \
++	fcntl/setlkw \
+ 	signals/kill0-self \
+ 	signals/kill-invalid \
+ 	signals/kill-permission \
+diff --git a/tests/fcntl/setlkw.c b/tests/fcntl/setlkw.c
+new file mode 100644
+index 00000000..0d64f82e
+--- /dev/null
++++ b/tests/fcntl/setlkw.c
+@@ -0,0 +1,138 @@
++// F_SETLKW and F_OFD_SETLKW wait until the lock is free (#1457).
++#include <errno.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static int failed;
++
++static void check(int ok, const char *what) {
++    printf("%s %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) {
++        failed = 1;
++    }
++}
++
++static double now(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec + ts.tv_nsec / 1e9;
++}
++
++static int setlk(int fd, int cmd, short type, off_t start, off_t len) {
++    struct flock fl;
++    memset(&fl, 0, sizeof(fl));
++    fl.l_type = type;
++    fl.l_whence = SEEK_SET;
++    fl.l_start = start;
++    fl.l_len = len;
++    return fcntl(fd, cmd, &fl);
++}
++
++static void on_alarm(int sig) { (void)sig; }
++
++int main(void) {
++    char path[] = "/tmp/setlkw-XXXXXX";
++    int fd = mkstemp(path);
++    if (fd < 0) {
++        perror("mkstemp");
++        return 1;
++    }
++    if (ftruncate(fd, 100) != 0) {
++        perror("ftruncate");
++        return 1;
++    }
++
++    // 1. A process lock: the child waits until the parent unlocks.
++    check(setlk(fd, F_SETLK, F_WRLCK, 0, 0) == 0, "parent F_SETLK write lock");
++    int up[2], down[2]; // child to parent, parent to child
++    if (pipe(up) != 0 || pipe(down) != 0) {
++        perror("pipe");
++        return 1;
++    }
++    pid_t pid = fork();
++    if (pid == 0) {
++        int cfd = open(path, O_RDWR);
++        double t0 = now();
++        int r = setlk(cfd, F_SETLKW, F_WRLCK, 10, 10);
++        double waited = now() - t0;
++        char res = (r == 0 && waited >= 0.2) ? 'y' : 'n';
++        if (write(up[1], &res, 1) != 1) {
++            _exit(2);
++        }
++        // The child holds it now: the parent's F_SETLK on it must fail.
++        char go;
++        if (read(down[0], &go, 1) != 1) {
++            _exit(2);
++        }
++        _exit(0);
++    }
++    usleep(300 * 1000);
++    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks");
++    char res = 0;
++    check(read(up[0], &res, 1) == 1 && res == 'y', "child F_SETLKW waited and got the lock");
++    errno = 0;
++    check(setlk(fd, F_SETLK, F_WRLCK, 15, 1) == -1 && (errno == EAGAIN || errno == EACCES),
++          "the child holds it: parent F_SETLK fails");
++    if (write(down[1], "g", 1) != 1) {
++        return 1;
++    }
++    int status;
++    waitpid(pid, &status, 0);
++    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "child exited 0");
++    // The child's exit released its lock.
++    check(setlk(fd, F_SETLK, F_WRLCK, 15, 1) == 0, "child's lock gone after exit");
++    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks again");
++
++    // 2. A signal ends the wait with EINTR; no lock is left.
++    check(setlk(fd, F_SETLK, F_WRLCK, 0, 0) == 0, "parent locks for the signal case");
++    pid = fork();
++    if (pid == 0) {
++        struct sigaction sa;
++        memset(&sa, 0, sizeof(sa));
++        sa.sa_handler = on_alarm; // no SA_RESTART
++        sigaction(SIGALRM, &sa, NULL);
++        int cfd = open(path, O_RDWR);
++        alarm(1);
++        errno = 0;
++        int r = setlk(cfd, F_SETLKW, F_WRLCK, 0, 1);
++        _exit(r == -1 && errno == EINTR ? 0 : 3);
++    }
++    waitpid(pid, &status, 0);
++    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "F_SETLKW ended by a signal: EINTR");
++    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks after the signal case");
++    check(setlk(fd, F_SETLK, F_WRLCK, 0, 0) == 0, "no lock left by the interrupted wait");
++    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks");
++
++    // 3. F_OFD_SETLKW in one process: a second open waits for the first
++    // to be closed.
++    int a = open(path, O_RDWR);
++    check(setlk(a, F_OFD_SETLK, F_WRLCK, 0, 0) == 0, "OFD lock on the first open");
++    pid = fork();
++    if (pid == 0) {
++        // The child shares `a`'s file description: closing it here does
++        // not end it. Only the parent's close does.
++        close(a);
++        int b = open(path, O_RDWR);
++        double t0 = now();
++        int r = setlk(b, F_OFD_SETLKW, F_WRLCK, 0, 0);
++        _exit(r == 0 && now() - t0 >= 0.2 ? 0 : 4);
++    }
++    usleep(300 * 1000);
++    close(a);
++    waitpid(pid, &status, 0);
++    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "F_OFD_SETLKW waited for the close");
++
++    // 4. No conflict: F_SETLKW returns at once.
++    double t0 = now();
++    check(setlk(fd, F_SETLKW, F_RDLCK, 0, 0) == 0 && now() - t0 < 0.2, "F_SETLKW without conflict");
++    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "unlock");
++
++    unlink(path);
++    return failed;
++}
+-- 
+2.53.0
+
