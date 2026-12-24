@@ -1,0 +1,174 @@
+From 9f670abb2ab89aaec3ea84f215748cc2140b0213 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 00:58:14 +0000
+Subject: [PATCH] time: read /etc/localtime once, not on every localtime_r and
+ mktime
+
+localtime_r(), mktime() and timelocal() looked up the zone on every
+call, which meant a readlink of /etc/localtime each time. On a Pi 3B+
+that is about 0.8 ms per call and was most of the time of a file write
+on a FAT USB stick (redox-rpi #1434). The link is now read once and
+again only by tzset(), as glibc does. TZ is still taken from the
+environment on every call.
+
+This also stops get_system_time_zone() from returning a str that points
+into its own stack buffer.
+---
+ src/header/time/mod.rs       | 44 ++++++++++++++++++---------
+ tests/Makefile.tests.mk      |  1 +
+ tests/time/localtime_cache.c | 58 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 89 insertions(+), 14 deletions(-)
+ create mode 100644 tests/time/localtime_cache.c
+
+diff --git a/src/header/time/mod.rs b/src/header/time/mod.rs
+index f1858520..0f89edfd 100755
+--- a/src/header/time/mod.rs
++++ b/src/header/time/mod.rs
+@@ -678,6 +678,7 @@ pub unsafe extern "C" fn timespec_getres(res: *mut timespec, base: c_int) -> c_i
+ /// not accessed by user code for the duration of the call.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tzset() {
++    reload_system_time_zone();
+     let mut lock = TIMEZONE_LOCK.lock();
+     // SAFETY: the caller is required to ensure that `daylight`, `timezone`
+     // and `tzname` are not accessed by user code.
+@@ -744,31 +745,46 @@ unsafe fn clear_timezone(guard: &mut MutexGuard<'_, (Option<CString>, Option<CSt
+     }
+ }
+ 
+-#[inline(always)]
+-fn get_system_time_zone<'a>() -> Option<&'a str> {
++// The zone that /etc/localtime links to. Reading the link costs several
++// system calls, and localtime_r() and mktime() need the zone on every
++// call, so it is read once and again only by tzset(), as glibc does. TZ
++// is still checked on every call (redox-rpi #1434).
++// None: not read yet. Some(None): no usable link.
++static SYSTEM_TIME_ZONE: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
++
++fn read_system_time_zone(old: Option<&'static str>) -> Option<&'static str> {
+     // Resolve the symlink for localtime
+     const BSIZE: size_t = 100;
+-    let mut buffer: [u8; BSIZE] = [0; BSIZE];
+-
+-    #[cfg(not(target_os = "redox"))]
+-    let (localtime, prefix) = (c"/etc/localtime", "/usr/share/zoneinfo/");
++    // One byte more than readlink may fill, so the name ends with a NUL.
++    let mut buffer: [u8; BSIZE + 1] = [0; BSIZE + 1];
+ 
+-    #[cfg(target_os = "redox")]
+     let (localtime, prefix) = (c"/etc/localtime", "/usr/share/zoneinfo/");
+ 
+     if unsafe { readlink(localtime.as_ptr().cast(), buffer.as_mut_ptr().cast(), BSIZE) } == -1 {
+         return None;
+     }
+ 
+-    let path = unsafe { CStr::from_ptr(buffer.as_mut_ptr().cast()) };
+-
+-    if let Ok(tz_name) = path.to_str()
+-        && let Some(stripped) = tz_name.strip_prefix(prefix)
+-    {
+-        return Some(stripped);
++    let path = unsafe { CStr::from_ptr(buffer.as_ptr().cast()) };
++    let stripped = path.to_str().ok()?.strip_prefix(prefix)?;
++    if old == Some(stripped) {
++        return old;
+     }
++    // Kept for the life of the process; a new string only when the link
++    // changed between two tzset() calls.
++    Some(alloc::boxed::Box::leak(
++        alloc::string::String::from(stripped).into_boxed_str(),
++    ))
++}
++
++fn get_system_time_zone() -> Option<&'static str> {
++    let mut cache = SYSTEM_TIME_ZONE.lock();
++    *cache.get_or_insert_with(|| read_system_time_zone(None))
++}
+ 
+-    None
++fn reload_system_time_zone() {
++    let mut cache = SYSTEM_TIME_ZONE.lock();
++    let old = cache.flatten();
++    *cache = Some(read_system_time_zone(old));
+ }
+ 
+ fn get_current_time_zone<'a>() -> &'a str {
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 278d2303..bc243054 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -242,6 +242,7 @@ VARIED_NAMES=\
+ 	pthread/timedwait \
+ 	pty/forkpty \
+ 	psignal \
++	time/localtime_cache \
+ 	pwd \
+ 	sa_restart \
+ 	signals/kill-self \
+diff --git a/tests/time/localtime_cache.c b/tests/time/localtime_cache.c
+new file mode 100644
+index 00000000..797db020
+--- /dev/null
++++ b/tests/time/localtime_cache.c
+@@ -0,0 +1,58 @@
++// localtime_r() and mktime() do not read /etc/localtime on every call, and
++// still follow a change of TZ (redox-rpi #1434).
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++
++#define CALLS 2000
++
++static double seconds(struct timespec a, struct timespec b) {
++    return (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_nsec - a.tv_nsec) / 1e9;
++}
++
++int main(void) {
++    int bad = 0;
++    // 2026-01-15 12:00:00 UTC, winter in Europe.
++    time_t t = 1768478400;
++    struct tm tm;
++
++    unsetenv("TZ");
++    tzset();
++
++    struct timespec a, b;
++    clock_gettime(CLOCK_MONOTONIC, &a);
++    for (int i = 0; i < CALLS; i++) {
++        localtime_r(&t, &tm);
++        mktime(&tm);
++    }
++    clock_gettime(CLOCK_MONOTONIC, &b);
++    double per_call = seconds(a, b) / CALLS * 1e6;
++    // Reading /etc/localtime took about 800 us per call on a Pi 3B+.
++    int fast = per_call < 200.0;
++    printf("%d localtime_r + mktime: %s\n", CALLS, fast ? "ok" : "FAIL (slow)");
++    fprintf(stderr, "per pair: %.1f us\n", per_call);
++    bad |= !fast;
++
++    // A new TZ takes effect (POSIX asks for tzset() for localtime_r).
++    setenv("TZ", "UTC", 1);
++    tzset();
++    localtime_r(&t, &tm);
++    int utc = tm.tm_hour == 12 && tm.tm_gmtoff == 0;
++    printf("TZ=UTC: %s\n", utc ? "ok" : "FAIL");
++    bad |= !utc;
++
++    setenv("TZ", "Europe/Berlin", 1);
++    tzset();
++    localtime_r(&t, &tm);
++    int berlin = tm.tm_hour == 13 && tm.tm_gmtoff == 3600;
++    printf("TZ=Europe/Berlin: %s\n", berlin ? "ok" : "FAIL");
++    bad |= !berlin;
++
++    t = 1768478400;
++    struct tm in = { .tm_year = 126, .tm_mon = 0, .tm_mday = 15, .tm_hour = 13, .tm_isdst = -1 };
++    int mk = mktime(&in) == t;
++    printf("mktime in Europe/Berlin: %s\n", mk ? "ok" : "FAIL");
++    bad |= !mk;
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+
