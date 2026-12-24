@@ -11,6 +11,7 @@
 #[cfg(target_os = "redox")]
 pub mod adapter;
 pub mod chip;
+pub mod classic;
 pub mod hci;
 pub mod host;
 pub mod loopback;

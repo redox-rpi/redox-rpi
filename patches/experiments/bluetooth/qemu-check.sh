@@ -47,7 +47,7 @@ done
     --run "bt scan 5 > /dev/null &" \
     --run "sleep 1; cat /scheme/btuart/data" \
     --run "sleep 6" \
-    --run "bt inquiry 2" \
+    --run "bt inquiry 2; bt scan --classic 2" \
     --run "bt cmd 1009" \
     --run "bt cmd fc99" \
     --run "echo 400000000 > /scheme/btuart/clock" \
@@ -114,6 +114,9 @@ check "control characters in a name become dots" "^le 07:08:09:0A:0B:0C rssi -70
 check "reset answered on the first try" "^reset: answered on try 1$"
 check "inquiry finds the PC" "^bredr FE:CA:EF:BE:ED:FE class 0a010c$"
 check "inquiry count" "^inquiry: 1 devices$"
+check "inquiry goes through btd" "^inquiry: 2 s, through btd$"
+if [ "$(grep -cE "^inquiry: 1 devices$" <<< "$log")" -ge 2 ]; then echo "PASS: bt scan --classic finds the PC too"; else echo "FAIL: bt scan --classic finds the PC too"; failed=1; fi
+check "btd sets classic up next to TrouBLE" "classic: eir,ssp,class,page_scan; ACL buffers 1021x8, LE buffers 251x8"
 check "raw command" "^00 ac 1f 00 c0 45 43$"
 check "unknown command status" "^01$"
 check "diag: pins" "^gpio 32: mode alt5"
@@ -135,6 +138,7 @@ else
 fi
 if grep -q "^launch after 323 records$" "$hci_log"; then echo "PASS: fake saw the whole firmware"; else echo "FAIL: fake saw the whole firmware"; failed=1; fi
 if grep -q "^baud 921600$" "$hci_log" && grep -q "^baud 921600 refused$" "$hci_log"; then echo "PASS: fake got 921600, once refused"; else echo "FAIL: fake got 921600, once refused"; failed=1; fi
+if grep -q "^classic 0c24 040100$" "$hci_log" && grep -q "^classic 0c1a 02$" "$hci_log"; then echo "PASS: fake got the class of device and page scan"; else echo "FAIL: fake got the class of device and page scan"; failed=1; fi
 if grep -q "^stray byte" "$hci_log"; then echo "FAIL: stray bytes on the UART"; failed=1; else echo "PASS: no stray bytes"; fi
 
 # btd. The status lines after the marker $1, on one line, without lines that

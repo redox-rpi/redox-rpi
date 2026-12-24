@@ -8,10 +8,11 @@
 //! bt loopback [KiB]     HCI local loopback of 1024 KiB (or as given):
 //!                       lost and wrong packets, the rate
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
+//! bt scan --classic [s] the same as bt inquiry
 //! bt pair               pair a keyboard, mouse or game controller
 //! bt list               the paired devices
 //! bt forget <number>    delete a paired device and its key
-//! bt inquiry [seconds]  classic inquiry (default 5 s)
+//! bt inquiry [seconds]  classic inquiry (default 5 s), through btd if it runs
 //! bt cmd 1001 [bytes]   send an HCI command (hex), print what comes back
 //! bt diag               pins, UART lines, core clock, and HCI Reset with
 //!                       each flow control setting of the driver
@@ -34,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
+use bt::request;
 use bt::transport;
 use bt::scan::le_scan;
 
@@ -228,6 +230,10 @@ fn scan(seconds: u64) -> io::Result<()> {
 }
 
 fn inquiry(seconds: u64) -> io::Result<()> {
+    if let Some(control) = btd()? {
+        println!("inquiry: {seconds} s, through btd");
+        return ask_btd(control, &format!("inquiry {}\n", seconds.min(request::MAX_SCAN)), print_line);
+    }
     let mut hci = Hci::any(say)?;
     // The length is in units of 1.28 s.
     let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
@@ -524,7 +530,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -540,6 +546,7 @@ fn main() {
             Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),
             None => usage(),
         },
+        Some("scan") if args.get(1).map(String::as_str) == Some("--classic") => inquiry(seconds(args.get(2))),
         Some("scan") => scan(seconds(args.get(1))),
         Some("inquiry") => inquiry(seconds(args.get(1))),
         Some("cmd") if args.len() >= 2 => raw(&args[1..]),
