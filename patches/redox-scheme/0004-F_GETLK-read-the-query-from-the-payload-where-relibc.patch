@@ -1,0 +1,61 @@
+From fad17c3634c9e3f54c2cf52d89848fd403601e20 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:48:48 +0000
+Subject: [PATCH 4/5] F_GETLK: read the query from the payload, where relibc
+ sends it
+
+relibc sends F_GETLK's query in the payload: the start (bit 63: OFD)
+and the length (bit 63: write lock), with 0 in both metadata words.
+GetLock read the metadata, so every query was a read lock on the whole
+file from the calling process: a held read lock was never reported to a
+writer. A payload that is not two words is EINVAL.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/scheme.rs | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/scheme.rs b/src/scheme.rs
+index 85c1517..96bac5e 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1860,16 +1860,24 @@ impl SchemeState {
+ 
+             StdFsCallKind::GetLock => Some({
+                 let inode = inode?;
++                // relibc sends the query in the payload, as two words: the
++                // start (bit 63: OFD) and the length (bit 63: write lock);
++                // the metadata words are 0. The answer goes into the same
++                // two words.
++                if payload.len() != size_of::<u64>() * 2 {
++                    return Some(SchemeResponse::Regular(Err(Error::new(EINVAL))));
++                }
++                let query = unsafe { *(payload.as_ptr() as *const [u64; 2]) };
+                 let (owner, target, start, len, kind) = (
+-                    if metadata.arg1 & (1 << 63) == (1 << 63) {
++                    if query[0] & (1 << 63) == (1 << 63) {
+                         LockOwner::Resource { fd: id }
+                     } else {
+                         LockOwner::Process { pid: ctx.pid }
+                     },
+                     LockTarget::Inode { inode: inode },
+-                    (metadata.arg1 & !(1 << 63)),
+-                    (metadata.arg2 & !(1 << 63)),
+-                    if metadata.arg2 & (1 << 63) == (1 << 63) {
++                    (query[0] & !(1 << 63)),
++                    (query[1] & !(1 << 63)),
++                    if query[1] & (1 << 63) == (1 << 63) {
+                         LockKind::Exclusive
+                     } else {
+                         LockKind::Shared
+@@ -1877,7 +1885,6 @@ impl SchemeState {
+                 );
+                 match self.flocks.get_lock(kind, owner, target, start, len) {
+                     Some(lck) => {
+-                        assert!(payload.len() == size_of::<u64>() * 2);
+ 
+                         match lck.owner {
+                             LockOwner::Process { pid } if pid == ctx.pid => {
+-- 
+2.53.0
+
