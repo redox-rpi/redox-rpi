@@ -1,4 +1,4 @@
-From 490583f45cfdf75126bce79378333480a0a28f95 Mon Sep 17 00:00:00 2001
+From 22bf5029f61efc09c49332710496856ec111b23f Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Wed, 23 Dec 2026 23:45:00 +0000
 Subject: [PATCH] stripcore.sh: long double helpers from libgcc, which raise FP
@@ -14,9 +14,9 @@ they cannot be stripped like the libm functions; stripcore.sh now makes
 them local, and the rest of libc links to the libgcc ones
 (redox-rpi #1394).
 ---
- stripcore.sh           | 15 +++++++++++++++
+ stripcore.sh            | 15 +++++++++++++++
  tests/Makefile.tests.mk |  1 +
- tests/math_fenv_ldbl.c | 36 ++++++++++++++++++++++++++++++++++++
+ tests/math_fenv_ldbl.c  | 36 ++++++++++++++++++++++++++++++++++++
  3 files changed, 52 insertions(+)
  create mode 100644 tests/math_fenv_ldbl.c
 
@@ -44,6 +44,7 @@ index 4269101a..38a1fc84 100755
 +    "$OBJCOPY" --localize-symbol=$sym "$target"; \
 +done
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index c4f9a7d4..054fd8db 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
 @@ -239,6 +239,7 @@ VARIED_NAMES=\
@@ -52,8 +53,8 @@ diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
  	math_fma \
 +	math_fenv_ldbl \
  	poll/poll \
+ 	stdio/printf_hhd \
  	pthread/timedwait \
- 	pty/forkpty \
 diff --git a/tests/math_fenv_ldbl.c b/tests/math_fenv_ldbl.c
 new file mode 100644
 index 00000000..9eb4e242
