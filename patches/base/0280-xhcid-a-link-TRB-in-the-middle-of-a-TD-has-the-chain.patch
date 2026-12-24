@@ -1,0 +1,82 @@
+From 1515afcaa4d7eb41e7df3efd149a324619b7dd6b Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:25:34 +0000
+Subject: [PATCH] xhcid: a link TRB in the middle of a TD has the chain bit
+ (redox-rpi#1403)
+
+A TD that goes on past the end of a transfer ring needs the chain bit
+in the link TRB too (xHCI 1.2 section 4.11.5.1). xhcid wrote every link
+TRB without it. Since a 64 KiB bulk transfer takes two chained TRBs (no
+TRB crosses a 64 KiB boundary), such a TD wraps around the 16-entry ring
+every few transfers. On a Pi 400 (VL805) the first large write to a USB
+stick then never completed: the stick waited for the rest of its data
+and never sent its status (pi-tests Test 1255). QEMU ignores the chain
+bit of a link TRB.
+
+next_index writes the link TRB when the TRB after it is taken, so the
+TRB before it is already written: copy its chain bit, as Linux does.
+A link TRB written after the last TRB of a TD keeps no chain bit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/xhci/transfer/ring.rs | 11 ++++++++++-
+ drivers/usb/xhcid/src/xhci/transfer/trb.rs  | 15 ++++++++++++++-
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/ring.rs b/drivers/usb/xhcid/src/xhci/transfer/ring.rs
+index 950a8290..11b61f50 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/ring.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/ring.rs
+@@ -39,7 +39,16 @@ impl Ring {
+ 
+                 if self.link {
+                     let address = self.trbs.physical();
+-                    self.trbs[i].link(address, true, self.cycle);
++                    // A TD that goes on past the link TRB, as a chained
++                    // transfer does, needs the chain bit in the link TRB too
++                    // (xHCI 1.2 section 4.11.5.1; Linux copies it from the
++                    // TRB before). Without it the VL805 (Raspberry Pi 4 and
++                    // 400) ended a 64 KiB bulk write short, and the USB
++                    // stick never sent its status (redox-rpi#1403, pi-tests
++                    // Test 1255). The TRB before is written when the next
++                    // one is taken.
++                    let chain = i > 0 && self.trbs[i - 1].chain();
++                    self.trbs[i].link_chained(address, true, chain, self.cycle);
+                     self.cycle = !self.cycle;
+                 } else {
+                     break;
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/trb.rs b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
+index 485594c2..1ac72638 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/trb.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
+@@ -235,13 +235,26 @@ impl Trb {
+     }
+ 
+     pub fn link(&mut self, address: usize, toggle: bool, cycle: bool) {
++        self.link_chained(address, toggle, false, cycle);
++    }
++
++    /// A link TRB with the chain bit: the TD before it goes on after it.
++    pub fn link_chained(&mut self, address: usize, toggle: bool, chain: bool, cycle: bool) {
+         self.set(
+             address as u64,
+             0,
+-            ((TrbType::Link as u32) << 10) | (u32::from(toggle) << 1) | u32::from(cycle),
++            ((TrbType::Link as u32) << 10)
++                | (u32::from(chain) << 4)
++                | (u32::from(toggle) << 1)
++                | u32::from(cycle),
+         );
+     }
+ 
++    /// The chain bit (CH) of a transfer TRB.
++    pub fn chain(&self) -> bool {
++        self.control.read() & (1 << 4) != 0
++    }
++
+     pub fn no_op_cmd(&mut self, cycle: bool) {
+         self.set(0, 0, ((TrbType::NoOpCmd as u32) << 10) | u32::from(cycle));
+     }
+-- 
+2.53.0
+
