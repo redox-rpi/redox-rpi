@@ -169,7 +169,6 @@ case "$board" in
     pi3) config_txt="$ROOT/config/config.txt" ;;
     pi4)
         config_txt="$ROOT/config/config-pi4.txt"
-        [ -z "$direct" ] || { echo "--board pi4 does not go with --direct (test version, #299)" >&2; exit 1; }
         FIRMWARE_FILES=("${PI4_FIRMWARE_FILES[@]}") ;;
     *) echo "unknown board: $board" >&2; exit 1 ;;
 esac
@@ -198,7 +197,7 @@ bootscr="$tftp/$dir/boot.scr"
 if [ -n "$direct" ]; then
     [ -z "$image" ] || { echo "--local and --direct do not go together" >&2; exit 1; }
     fw="$ROOT/build/fw-direct"
-    "$ROOT/scripts/fw-direct-boot.sh" --image "$direct" --out "$fw" ${card_root:+--card-root}
+    "$ROOT/scripts/fw-direct-boot.sh" --image "$direct" --out "$fw" --board "$board" ${card_root:+--card-root}
     if [ -n "$card_root" ]; then
         # The root filesystem from fw-direct-boot.sh's copy of the image,
         # whose banner says "direct".
@@ -323,10 +322,14 @@ for file in "${FIRMWARE_FILES[@]}"; do
 done
 if [ -n "$direct" ]; then
     # The firmware starts the stub and loads the initramfs right after it.
+    # The Pi 4 firmware would load a 64-bit kernel at 0x200000; the stub is
+    # linked for 0x80000 (tools/rpi-boot-stub/link.ld, #1372).
+    load=
+    [ "$board" = pi3 ] || load='\nkernel_address=0x80000'
     sed -e 's/^# Start U-Boot on the ARM cores/# Start rpi-boot-stub (kernel8.img, issue #15) on the ARM cores/' \
-        -e 's/^kernel=u-boot.bin$/kernel=kernel8.img\ninitramfs initramfs followkernel/' \
-        "$ROOT/config/config.txt" > "$out.config"
-    grep -q '^kernel=kernel8.img$' "$out.config" || { echo "config/config.txt has no kernel=u-boot.bin line" >&2; exit 1; }
+        -e "s/^kernel=u-boot.bin\$/kernel=kernel8.img$load\\ninitramfs initramfs followkernel/" \
+        "$config_txt" > "$out.config"
+    grep -q '^kernel=kernel8.img$' "$out.config" || { echo "$config_txt has no kernel=u-boot.bin line" >&2; exit 1; }
     mcopy -i "$fat" "$out.config" ::config.txt
     rm -f "$out.config"
 else
