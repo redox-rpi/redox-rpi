@@ -1,7 +1,7 @@
 From dd66bec9f6c4dab4673d4ec6aeead827cf144a75 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:24:02 +0000
-Subject: [PATCH 2/3] F_GETLK: report a conflicting lock, and length 0 runs to
+Subject: [PATCH 2/4] F_GETLK: report a conflicting lock, and length 0 runs to
  the end
 
 LockSet::get_lock built its query with start + (len - 1), which

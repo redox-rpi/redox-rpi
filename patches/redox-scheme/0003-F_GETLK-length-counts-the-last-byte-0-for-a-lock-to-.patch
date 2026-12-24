@@ -1,7 +1,7 @@
 From 37a5a01dccd7fe7f6050245f5fdf989247f8f381 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:24:02 +0000
-Subject: [PATCH 3/3] F_GETLK: length counts the last byte; 0 for a lock to the
+Subject: [PATCH 3/4] F_GETLK: length counts the last byte; 0 for a lock to the
  end
 
 A lock's end is its last byte (span_end), but Lock::len returned
