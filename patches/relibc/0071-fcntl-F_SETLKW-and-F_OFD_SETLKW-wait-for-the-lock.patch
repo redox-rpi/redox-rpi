@@ -1,4 +1,4 @@
-From 6f94a424445f8472e362216de8f978946b8b3845 Mon Sep 17 00:00:00 2001
+From 5f7fd5077626c9f033bfa737adf0e388bf46b149 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:07:47 +0000
 Subject: [PATCH] fcntl: F_SETLKW and F_OFD_SETLKW wait for the lock
@@ -13,8 +13,8 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
 ---
  src/platform/redox/mod.rs |  31 ++++++---
  tests/Makefile.tests.mk   |   1 +
- tests/fcntl/setlkw.c      | 138 ++++++++++++++++++++++++++++++++++++++
- 3 files changed, 160 insertions(+), 10 deletions(-)
+ tests/fcntl/setlkw.c      | 143 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 165 insertions(+), 10 deletions(-)
  create mode 100644 tests/fcntl/setlkw.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
@@ -102,17 +102,19 @@ index 99c647c7..4867b1a5 100644
  	signals/kill-permission \
 diff --git a/tests/fcntl/setlkw.c b/tests/fcntl/setlkw.c
 new file mode 100644
-index 00000000..0d64f82e
+index 00000000..74ba6d40
 --- /dev/null
 +++ b/tests/fcntl/setlkw.c
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,143 @@
 +// F_SETLKW and F_OFD_SETLKW wait until the lock is free (#1457).
++// Short waits: the test suite gives a test about 2 s.
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <signal.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <sys/time.h>
 +#include <sys/wait.h>
 +#include <time.h>
 +#include <unistd.h>
@@ -169,7 +171,7 @@ index 00000000..0d64f82e
 +        double t0 = now();
 +        int r = setlk(cfd, F_SETLKW, F_WRLCK, 10, 10);
 +        double waited = now() - t0;
-+        char res = (r == 0 && waited >= 0.2) ? 'y' : 'n';
++        char res = (r == 0 && waited >= 0.1) ? 'y' : 'n';
 +        if (write(up[1], &res, 1) != 1) {
 +            _exit(2);
 +        }
@@ -180,13 +182,13 @@ index 00000000..0d64f82e
 +        }
 +        _exit(0);
 +    }
-+    usleep(300 * 1000);
++    usleep(150 * 1000);
 +    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "parent unlocks");
 +    char res = 0;
 +    check(read(up[0], &res, 1) == 1 && res == 'y', "child F_SETLKW waited and got the lock");
 +    errno = 0;
 +    check(setlk(fd, F_SETLK, F_WRLCK, 15, 1) == -1 && (errno == EAGAIN || errno == EACCES),
-+          "the child holds it: parent F_SETLK fails");
++          "the child holds it: parent F_SETLK fails with EAGAIN or EACCES");
 +    if (write(down[1], "g", 1) != 1) {
 +        return 1;
 +    }
@@ -206,7 +208,10 @@ index 00000000..0d64f82e
 +        sa.sa_handler = on_alarm; // no SA_RESTART
 +        sigaction(SIGALRM, &sa, NULL);
 +        int cfd = open(path, O_RDWR);
-+        alarm(1);
++        struct itimerval it;
++        memset(&it, 0, sizeof(it));
++        it.it_value.tv_usec = 150 * 1000;
++        setitimer(ITIMER_REAL, &it, NULL);
 +        errno = 0;
 +        int r = setlk(cfd, F_SETLKW, F_WRLCK, 0, 1);
 +        _exit(r == -1 && errno == EINTR ? 0 : 3);
@@ -229,16 +234,16 @@ index 00000000..0d64f82e
 +        int b = open(path, O_RDWR);
 +        double t0 = now();
 +        int r = setlk(b, F_OFD_SETLKW, F_WRLCK, 0, 0);
-+        _exit(r == 0 && now() - t0 >= 0.2 ? 0 : 4);
++        _exit(r == 0 && now() - t0 >= 0.1 ? 0 : 4);
 +    }
-+    usleep(300 * 1000);
++    usleep(150 * 1000);
 +    close(a);
 +    waitpid(pid, &status, 0);
 +    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "F_OFD_SETLKW waited for the close");
 +
 +    // 4. No conflict: F_SETLKW returns at once.
 +    double t0 = now();
-+    check(setlk(fd, F_SETLKW, F_RDLCK, 0, 0) == 0 && now() - t0 < 0.2, "F_SETLKW without conflict");
++    check(setlk(fd, F_SETLKW, F_RDLCK, 0, 0) == 0 && now() - t0 < 0.1, "F_SETLKW without conflict");
 +    check(setlk(fd, F_SETLK, F_UNLCK, 0, 0) == 0, "unlock");
 +
 +    unlink(path);
