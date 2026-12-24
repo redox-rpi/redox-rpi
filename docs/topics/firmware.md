@@ -84,11 +84,11 @@
 half of the Pi 3B+ Wi-Fi/Bluetooth chip (CYW43455) over the mini UART.
 
 - `rpi-firmwared` has `bt_power` (BT_ON) and `core_clock` (the measured core
-  clock, which the baud rate follows), in every image (base patch `0267`).
+  clock, which the baud rate follows), in every image (base patch `0275`).
   While `bt_power` is on, the governor `ondemand` keeps the maximum clock;
   the line `held` in `/scheme/rpi-firmware/governor` shows it.
 - Driver `bcm2835-btuartd` serves `/scheme/btuart`. Its source is in base
-  (`0268`), but base neither builds nor starts it; the package `bluetooth`
+  (`0276`), but base neither builds nor starts it; the package `bluetooth`
   does. So Bluetooth needs no image of its own.
 - Tool `bt`: firmware upload, chip info, LE scan, classic inquiry, raw HCI
   commands.

@@ -56,11 +56,11 @@ The parts in base are default patches, so an image without this experiment
 has them too and Bluetooth can come as packages
 ([#1339](https://github.com/redox-rpi/redox-rpi/issues/1339)).
 
-- **Default base patch `0267`, `rpi-firmwared`** (module `bluetooth.rs`):
+- **Default base patch `0275`, `rpi-firmwared`** (module `bluetooth.rs`):
   `/scheme/rpi-firmware/bt_power` (`1`/`0`), `bt_power_config` and
   `core_clock` (the measured core clock). Pi 3B+ only, except `core_clock`.
   `wifi_power` is base `0187`.
-- **Default base patch `0268`, `bcm2835-btuartd`:** the source of the mini UART
+- **Default base patch `0276`, `bcm2835-btuartd`:** the source of the mini UART
   driver. Base neither builds nor starts it.
 - **Package `bluetooth`** ([recipe](recipes/other/bluetooth/recipe.toml)):
   builds the driver from base's source and starts it with
