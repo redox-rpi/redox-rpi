@@ -104,11 +104,16 @@ STAMP = ".redox-rpi-origin"
 
 
 def listed_patches(recipe):
+    """The basenames of the patches the recipe lists. An entry may carry a
+    leading ./ (recipe.toml allows it, netsurf writes it); the patch files sit
+    flat in the recipe directory, so reduce each to its basename to match the
+    file on disk, as the keep check in clean() compares basenames (#1361)."""
     try:
         with open(os.path.join(recipe, "recipe.toml"), "rb") as f:
-            return set(tomllib.load(f).get("source", {}).get("patches", []))
+            listed = tomllib.load(f).get("source", {}).get("patches", [])
     except (OSError, tomllib.TOMLDecodeError):
         return set()
+    return {os.path.basename(os.path.normpath(p)) for p in listed}
 
 
 def clean(rel):

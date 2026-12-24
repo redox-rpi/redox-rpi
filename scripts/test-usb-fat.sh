@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Check USB sticks with a FAT filesystem in QEMU (experiment usb-fat): plug
+# Check USB sticks with a FAT filesystem in QEMU (config/usb-sticks.toml): plug
 # in a stick with an MBR and a FAT32 partition after boot; usbmountd mounts
 # it as /scheme/usb0. Read a file from the host, write, rename and remove
 # files, eject, unplug and check on the host that the files are there and the
 # volume is marked clean. Plug it in again, read back, restart the USB
-# controller (#835), and unplug without eject.
+# controller (#835), and unplug without eject. A session of `user` that
+# logged in on the serial console before the stick was there sees it, may
+# write, and cannot start a program from it or read the raw disk.
 #
-# Needs an image built with --experiment usb-fat and mtools on the host. The
-# host port for devshd is 12323, or FAT_PORT=<port>.
+# Needs a network-boot image (devshd) and mtools on the host. The
+# host port for devshd is 12323, or FAT_PORT=<port>; SSH_PORT as in
+# scripts/qemu-raspi3b.sh.
 #
 # Usage:
 #   scripts/test-usb-fat.sh [image]
@@ -20,6 +23,7 @@ socket="$ROOT/images/qemu-monitor-fat.sock"
 log="$ROOT/images/qemu-usb-fat.log"
 stick="$ROOT/images/usb-fat-test.img"
 work="$ROOT/images/usb-fat-test"
+serial="$ROOT/images/usb-fat-serial"
 port=${FAT_PORT:-12323}
 # The partition starts at 1 MiB.
 part=1048576
@@ -93,16 +97,29 @@ mcopy -i "$stick@@$part" "$work/hello.txt" ::hello.txt
 head -c 1048576 /dev/urandom > "$work/big.bin"
 big_sha=$(sha256sum < "$work/big.bin" | cut -c1-64)
 
-rm -f "$socket" "$log"
+rm -f "$socket" "$log" "$serial"
+mkfifo "$serial"
+# Open for reading and writing, so that neither side waits for the other.
+exec 9<>"$serial"
 DEVSH_PORT=$port timeout 900 "$ROOT/scripts/qemu-raspi3b.sh" --usb-net --monitor "$socket" \
-    --image "$image" < /dev/null > "$log" 2>&1 &
+    --image "$image" <&9 > "$log" 2>&1 &
 qemu=$!
 trap 'kill $qemu 2>/dev/null; sleep 1; pkill -P $qemu 2>/dev/null' EXIT
 
 for _ in $(seq 60); do
+    # Without its own QEMU the test would talk to another one on this port.
+    kill -0 "$qemu" 2>/dev/null || { echo "FAIL: QEMU did not start:"; tail -n 2 "$log"; exit 1; }
     devsh "echo ready" | grep -q ready && break
     sleep 3
 done
+
+# Logged in before the stick is there.
+as_user() {
+    printf '%s\r' "$1" >&9
+    sleep "${2:-3}"
+}
+wait_log "redox login:" 60
+as_user user 5
 
 monitor "drive_add 0 if=none,id=stick,file=$stick,format=raw" \
     "device_add usb-storage,drive=stick,id=stick0" > /dev/null
@@ -110,6 +127,20 @@ check "stick mounted" wait_log "usbmountd: .*\(FAT\) on /scheme/usb0" 30
 tr -d '\r' < "$log" | grep -aE "dwc2d: mass storage|usbmountd|fatfsd" | sed 's/^/      /'
 
 check "read a file from the host" bash -c "python3 '$ROOT/scripts/devsh.py' 127.0.0.1 $port 'cat /scheme/usb0/hello.txt' 2>/dev/null | grep -aq 'hello from the host'"
+
+# The session of user. The words in quotes are joined by the shell only, so
+# the echo of the typed command does not match.
+as_user 'cat /scheme/usb0/hello.txt'
+check "user logged in before reads the stick" wait_log "^hello from the host" 5
+as_user 'cp /scheme/usb0/hello.txt /scheme/usb0/user.txt; cat /scheme/usb0/user.txt'
+check "user may write" wait_log "^hello from the host" 5 2
+as_user 'cp /usr/bin/uptime /scheme/usb0/prog; chmod 777 /scheme/usb0/prog; /scheme/usb0/prog' 6
+check "a program on the stick does not start" wait_log "^ion: Operation not permitted" 10
+as_user 'ls /scheme/ | grep disk; echo "disks"=$?'
+check "user does not see the raw disk" wait_log "^disks=1" 5
+as_user 'usbmountd eject usb0'
+check "eject needs root and says so" wait_log "^usbmountd: only root may eject usb0" 5
+as_user 'exit' 1
 
 # One command per argument: devsh waits for the prompt after each.
 out=$(devsh "cd /scheme/usb0" \
