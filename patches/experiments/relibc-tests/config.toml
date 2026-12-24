@@ -102,6 +102,7 @@ data = '''
 -s./bins_dynamic/stdio/exit_flush
 -s./bins_dynamic/stdio/fmemopen
 -s./bins_dynamic/stdio/open_memstream
+-s./bins_dynamic/stdio/printf_a
 -s./bins_dynamic/stdio/tempnam
 -s./bins_dynamic/stdio/tmpnam
 -s./bins_dynamic/stdlib/bsearch
