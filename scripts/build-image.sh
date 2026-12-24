@@ -12,7 +12,7 @@
 #                          [--release <name>] [--no-test-experiments]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--keymap <name>]
-#                          [--allow-dirty] [--recipes-only]
+#                          [--allow-dirty] [--recipes-only] [--list-recipes]
 #                          [--no-store | --store-add]
 #                          [make target]   (default: all)
 #
@@ -65,6 +65,13 @@
 #                 pin the recipes and add the patches as a build does, print
 #                 the pinned recipes and stop: no cooking, no image. CI runs
 #                 it, since the QEMU boot test builds only the kernel (#394)
+#   --list-recipes
+#                 print the same recipe list as --recipes-only but without
+#                 touching the Redox tree (no pinning, patching or core-recipe
+#                 check): a read-only overlay. CI uses it to expand every
+#                 experiment cheaply (#1421); --recipes-only stays the
+#                 reference and scripts/test-recipes-list.sh checks the two
+#                 give the same list for the default and each experiment
 #   --no-store    do not use the package store (below), as without one
 #   --store-add   also save this build's packages in the package store; the
 #                 nightly build of main does this (scripts/update-stable.sh)
@@ -114,6 +121,7 @@ log_server_set=0
 keymap=""
 test_experiments=1
 recipes_only=0
+list_recipes=0
 use_store=1
 store_add=0
 while [ $# -gt 0 ]; do
@@ -151,6 +159,7 @@ while [ $# -gt 0 ]; do
         --no-test-experiments) test_experiments=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
+        --list-recipes) recipes_only=1; list_recipes=1; shift ;;
         --no-store) use_store=0; shift ;;
         --store-add) store_add=1; shift ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
@@ -451,6 +460,9 @@ prepare_recipe() {
 
 # Kernel recipe: apply our kernel patches and build against the patched fdt.
 # Rewritten on every run so changes to the patches are picked up.
+# --list-recipes only needs the recipe list, so it skips every change to the
+# Redox tree below (#1421); --recipes-only keeps preparing the tree.
+if [ "$list_recipes" != 1 ]; then
 git -C "$REDOX" checkout -q -- recipes/core/kernel
 drop_copied_patches recipes/core/kernel
 prepare_recipe kernel
@@ -472,6 +484,7 @@ END
 make install BUILD="\${COOKBOOK_BUILD}" DESTDIR="\${COOKBOOK_STAGE}"
 """
 EOF
+fi
 
 # Other core recipes we pin: each one with a line in config/upstream.lock
 # (also without patches: an unpinned recipe builds the newest upstream
@@ -512,6 +525,11 @@ done < <(
     done | sort -u
 )
 
+# Everything from here to check_core_recipes changes the Redox tree to make it
+# ready to build (pin, patch, static linking) and checks it (#1041).
+# --list-recipes needs only the recipe list, so it skips all of it (#1421);
+# --recipes-only and a real build keep it.
+if [ "$list_recipes" != 1 ]; then
 # A core recipe an earlier run patched (it has our stamp) but this run does
 # not, for example pkgutils after a build with pkg-hold (#789): back to
 # upstream's recipe, without our patch files, stamps, build or package, so
@@ -664,10 +682,26 @@ check_core_recipes() {
     done | python3 "$ROOT/scripts/check-core-recipes.py" "$REDOX"
 }
 check_core_recipes
+fi
 
 if [ "$recipes_only" = 1 ]; then
-    echo "recipes: kernel ${recipes[*]}"
-    [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
+    if [ "$list_recipes" = 1 ]; then
+        # The same two lines as --recipes-only, computed without changing the
+        # tree: the recipes array (above) and recipe_dirs, which --recipes-only
+        # writes to extra_list in the skipped block. The existence check that
+        # block does per recipe (#394) is kept here.
+        extra=()
+        while read -r rel; do
+            [ -n "$rel" ] || continue
+            [ -f "$REDOX/recipes/$rel/recipe.toml" ] || { echo "no recipe recipes/$rel" >&2; exit 1; }
+            extra+=("$rel")
+        done < <(recipe_dirs)
+        echo "recipes: kernel ${recipes[*]}"
+        [ ${#extra[@]} -eq 0 ] || echo "patched by experiments: ${extra[*]}"
+    else
+        echo "recipes: kernel ${recipes[*]}"
+        [ ! -s "$extra_list" ] || echo "patched by experiments: $(paste -sd' ' "$extra_list")"
+    fi
     exit 0
 fi
 
@@ -710,16 +744,24 @@ for exp in "${experiments[@]}"; do
     for file in "$ROOT/patches/experiments/$exp"/recipes/**/recipe.toml; do
         [ -e "$file" ] || continue
         rel="${file#"$ROOT/patches/experiments/$exp/recipes/"}"
-        mkdir -p "$(dirname "$REDOX/recipes/$rel")"
+        destdir="$(dirname "$REDOX/recipes/$rel")"
+        mkdir -p "$destdir"
         cp "$file" "$REDOX/recipes/$rel"
         # Its patches go with it under their own names: a whole recipe lists
         # them in its own [source] (recipe_dirs above leaves its folder out).
+        # The list may also name an upstream recipe's own patch (sshd's
+        # openssh lists redox.patch), which the git checkout above left in
+        # place.
         for patch in "$(dirname "$file")"/*.patch; do
-            [ -e "$patch" ] && cp "$patch" "$(dirname "$REDOX/recipes/$rel")/"
+            [ -e "$patch" ] && cp "$patch" "$destdir/"
         done
+        # Every patch the recipe names must now be next to it, or the cook
+        # would stop much later with a blake3 "No such file"; a half-built or
+        # earlier-experiment clone could otherwise drop one (#1353).
+        python3 "$ROOT/scripts/check-recipe-patches.py" "$destdir"
         if [ -x "$REDOX/target/release/repo" ]; then
             (cd "$REDOX" && ./target/release/repo clean-target "$(basename "$(dirname "$rel")")")
-            reset_source "$(dirname "$REDOX/recipes/$rel")" || true
+            reset_source "$destdir" || true
         fi
     done
 done
@@ -930,6 +972,11 @@ fs_config="$CONFIG"
 exp_configs=()
 pkg_only_configs=()
 [ "$CONFIG_NAME" = zero2w ] || exp_configs+=("$ROOT/config/raspi3bp-http-client.toml")
+# USB sticks are mounted on every board but the Pi 400 (config/usb-sticks.toml).
+case " ${experiments[*]} " in
+    *" pi400 "*) ;;
+    *) exp_configs+=("$ROOT/config/usb-sticks.toml") ;;
+esac
 for exp in "${experiments[@]}"; do
     conf="$ROOT/patches/experiments/$exp/config.toml"
     [ -f "$conf" ] || continue
@@ -1215,6 +1262,15 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
+# binary is built by the cook below (make fstools), not before the restore,
+# so on a fresh clone it does not exist yet and the first build fails in
+# pkg-store.py before anything is cooked (#1385). Build it first when missing;
+# a warm clone already has it, so the guard skips it.
+if [ -n "$pkg_store" ] && [ "${1:-all}" = all ] && [ ! -x target/release/repo ]; then
+    echo "building the cookbook tools before the package-store restore (fresh clone)" >&2
+    make fstools "${make_vars[@]}"
+fi
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
     python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
         "${store_skip[@]}"
