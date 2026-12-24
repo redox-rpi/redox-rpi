@@ -544,6 +544,20 @@ for name in "${recipes[@]}"; do
     sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" "$recipe_toml"
 done
 
+# uutils leaves sync out of its Redox feature set, as rustix has no sync()
+# there. patches/uutils/0003 calls relibc's sync(), which writes out every
+# file system (#1449): build it and link /usr/bin/sync.
+uutils_toml="$REDOX/recipes/core/uutils/recipe.toml"
+if [ -f "$uutils_toml" ]; then
+    if ! grep -q -- '--features feat_os_unix_redox,kill,nice,nproc ' "$uutils_toml" ||
+        ! grep -q '^    nproc$' "$uutils_toml"; then
+        echo "uutils: the recipe changed, cannot add sync (#1449)" >&2
+        exit 1
+    fi
+    sed -i -e 's/--features feat_os_unix_redox,kill,nice,nproc /--features feat_os_unix_redox,kill,nice,nproc,sync /' \
+        -e 's/^    nproc$/    nproc\n    sync/' "$uutils_toml"
+fi
+
 # Recipes in config/static-recipes.conf are linked statically: their build
 # runs without DYNAMIC_INIT, so Rust keeps crt-static and the program does
 # not load its own private copy of libc.so (#799: about 3 MB per running

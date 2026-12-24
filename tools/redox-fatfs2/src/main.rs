@@ -40,7 +40,7 @@ use syscall::flag::{
     O_TRUNC,
 };
 use syscall::schemev2::NewFdFlags;
-use syscall::data::{Stat, TimeSpec};
+use syscall::data::{Stat, StatVfs, TimeSpec};
 
 /// The disk device with byte access on top of whole-block reads and writes.
 /// The block size is the device's `st_blksize` (512 on SD cards and most USB
@@ -931,6 +931,20 @@ impl SchemeSync for FatScheme {
         let n = full.len().min(buf.len());
         buf[..n].copy_from_slice(&full.as_bytes()[..n]);
         Ok(n)
+    }
+
+    /// Sizes in clusters. With this, `df` and `sync()` (which looks for
+    /// schemes that answer `fstatvfs`, redox-rpi #1449) find the volume.
+    /// FAT32 keeps the free count; on FAT12/16 the crate counts it on the
+    /// first call and keeps it.
+    fn fstatvfs(&mut self, id: usize, stat: &mut StatVfs, _ctx: &CallerCtx) -> Result<()> {
+        self.path(id)?;
+        let stats = self.fs.stats().map_err(io_err)?;
+        stat.f_bsize = stats.cluster_size();
+        stat.f_blocks = u64::from(stats.total_clusters());
+        stat.f_bfree = u64::from(stats.free_clusters());
+        stat.f_bavail = stat.f_bfree;
+        Ok(())
     }
 
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
