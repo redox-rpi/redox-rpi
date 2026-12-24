@@ -1,0 +1,59 @@
+#!/usr/bin/ion
+# desktop-autostart: runs as root from init (/etc/init.d/20_orbital).
+# Orbital with the session of `user`, without a login, again and again.
+# A launcher entry that powers off or restarts leaves its wish in
+# /tmp/desktop.action (desktop-ask) and ends the session.
+#
+# The language of the texts: LANG from /etc/environment.d; without LANG,
+# German when /etc/keymap says de, else English. LANG is passed on to the
+# session, so the COSMIC apps follow it too.
+let lang = "${env::LANG}"
+if test "$lang" = ""
+    # /etc/keymap: comment lines, then the layout name.
+    if test -f /etc/keymap
+        for line in @lines($(cat /etc/keymap))
+            if test "$line" = de
+                let lang = de_DE.UTF-8
+            end
+        end
+    end
+end
+if test "$lang" != ""
+    export LANG=$lang
+end
+# desktop-ready and desktop-ask choose their texts by this; the launcher
+# entries have name[de]= (orbutils 0005).
+let texts = en
+if test $find($lang, de) -eq 0
+    let texts = de
+end
+export DESKTOP_TEXTS=$texts
+export VT=3
+export ORBITAL_EXIT_WITH_SESSION=1
+export ORBITAL_VT_FILE=/tmp/desktop.vt
+let tries = 0
+while test $tries -lt 20
+    rm -f /tmp/desktop.vt /tmp/desktop.action
+    echo "desktop-boot: starting the desktop, language $texts"
+    orbital /usr/bin/desktop-runas user /usr/bin/desktop-ready &> /tmp/desktop.log
+    echo "desktop-boot: the desktop ended"
+    tail -n 5 /tmp/desktop.log
+    cp /tmp/desktop.log /tmp/desktop.log.old
+    for prog in [oomnotice orbterm cosmic-files cosmic-edit viewer sopwith tuxtype tuxpaint Ri_li netsurf-fb gamepad-test]
+        pkill -f "^(/usr)?/bin/$prog"
+    end
+    if test -f /tmp/desktop.action
+        let action = $(cat /tmp/desktop.action)
+        if test "$action" = poweroff
+            shutdown
+            sleep 30
+        else if test "$action" = restart
+            shutdown -r
+            sleep 30
+        end
+    end
+    sleep 2
+    let tries += 1
+end
+echo "desktop-boot: the desktop ended 20 times, log in at the console and type desktop"
+inputd -A 2

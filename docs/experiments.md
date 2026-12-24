@@ -62,6 +62,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop-autostart`](../patches/experiments/desktop-autostart/) | P | `desktop` | the package `desktop-autostart`: the desktop at boot without a login, restart and power off in the launcher (#1344) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |

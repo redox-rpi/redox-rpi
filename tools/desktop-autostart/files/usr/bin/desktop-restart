@@ -1,0 +1,12 @@
+#!/usr/bin/ion
+# The dialog of the package confirm (#1405): exit status 0 is yes, 1 is no.
+# Without confirm, or when it fails (another status), the question in a
+# terminal window.
+if not test -x /usr/bin/confirm
+    orbterm /usr/bin/desktop-ask restart
+else if confirm restart
+    echo restart > /tmp/desktop.action
+    pkill -f "^/usr/bin/launcher"
+else if test $? -ne 1
+    orbterm /usr/bin/desktop-ask restart
+end

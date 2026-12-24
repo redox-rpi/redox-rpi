@@ -6,6 +6,10 @@ export LAUNCHER_EXIT_LABEL=Exit
 oomnotice &!
 launcher &
 sleep 1
-orbterm /usr/bin/desktop-welcome &!
+# The welcome window, unless a package turns it off (desktop-autostart
+# ships /etc/desktop/no-welcome, #1344).
+if not exists -f /etc/desktop/no-welcome
+    orbterm /usr/bin/desktop-welcome &!
+end
 wait
 /usr/bin/desktop-quit
