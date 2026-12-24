@@ -177,7 +177,10 @@ check_tree() {
             exp="$(basename "$(dirname "$dir")")"
             git -C "$src" read-tree --reset -u "$base_tree"
             files=()
-            for dep in $(needs "$root" "$exp"); do
+            # $exp with the experiments it needs, resolved transitively and in
+            # build order (#1476); the experiment's own patches are added after.
+            for dep in $(ROOT="$root" "$ROOT/scripts/experiment-needs.sh" "$exp"); do
+                [ "$dep" = "$exp" ] && continue
                 files+=("$root"/patches/experiments/"$dep"/"$name"/*.patch)
             done
             files+=("${patches[@]}")

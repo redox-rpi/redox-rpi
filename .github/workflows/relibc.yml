@@ -38,11 +38,11 @@ jobs:
       - id: list
         name: List relibc experiments
         run: |
-          # An experiment that applies on top of others lists them in its
-          # file "needs"; they come first.
+          # Each relibc experiment with the experiments it needs, resolved
+          # transitively and in build order, space-joined (#1476).
           list=$(for d in patches/experiments/*/relibc; do
-                   e=$(dirname "$d")
-                   echo "$(cat "$e/needs" 2>/dev/null | tr '\n' ' ')$(basename "$e")"
+                   e=$(basename "$(dirname "$d")")
+                   scripts/experiment-needs.sh "$e" | tr '\n' ' ' | sed 's/ *$//'
                  done | jq -R . | jq -sc '[""] + .')
           echo "experiments=$list" >> "$GITHUB_OUTPUT"
           echo "$list"
