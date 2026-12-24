@@ -1,4 +1,4 @@
-From ec43f5ee59e562f2a63ae5f3be1b88ae6eaec33d Mon Sep 17 00:00:00 2001
+From 56390f5410428e20f96f0b7b55ce8c126aa4dbb0 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 15:34:24 +0000
 Subject: [PATCH] headers: hide non-POSIX names when a program asks for POSIX
@@ -34,46 +34,46 @@ header_default_ext (the names are still there without feature macros).
 
 Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
 ---
- Cargo.toml                          |  2 +-
- cbindgen.globdefs.toml              |  4 ++
- include/complex.h                   |  6 +++
- include/features.h                  | 15 ++++++
- src/header/dirent/cbindgen.toml     | 12 ++++-
- src/header/dirent/mod.rs            |  6 +++
- src/header/errno/cbindgen.toml      |  3 ++
- src/header/fcntl/cbindgen.toml      |  2 +-
- src/header/fcntl/linux.rs           |  2 +
- src/header/fcntl/redox.rs           |  2 +
- src/header/glob/mod.rs              |  4 +-
- src/header/grp/cbindgen.toml        |  1 +
- src/header/grp/mod.rs               | 15 ++++--
- src/header/langinfo/cbindgen.toml   |  1 +
- src/header/langinfo/mod.rs          |  4 ++
- src/header/net_if/cbindgen.toml     |  1 +
- src/header/net_if/mod.rs            | 40 ++++++++++++++++
- src/header/pwd/cbindgen.toml        |  1 +
- src/header/pwd/mod.rs               |  6 +++
- src/header/semaphore/cbindgen.toml  |  4 ++
- src/header/spawn/cbindgen.toml      |  4 ++
- src/header/strings/mod.rs           | 18 ++++++++
- src/header/sys_mman/cbindgen.toml   |  2 +-
- src/header/sys_mman/linux.rs        |  8 ++++
- src/header/sys_mman/mod.rs          | 16 +++++++
- src/header/sys_mman/redox.rs        |  4 ++
- src/header/sys_stat/cbindgen.toml   |  1 +
- src/header/sys_stat/mod.rs          |  4 ++
- src/header/sys_syslog/cbindgen.toml | 23 +++++-----
- src/header/sys_syslog/mod.rs        |  2 +
- src/header/sys_time/cbindgen.toml   |  2 +
- src/header/sys_time/mod.rs          | 18 ++++++++
- src/header/tar/cbindgen.toml        |  1 +
- src/header/tar/mod.rs               | 40 ++++++++++++++++
- src/header/termios/cbindgen.toml    |  1 +
- src/header/termios/mod.rs           |  6 ++-
- tests/Makefile.tests.mk             |  2 +
- tests/header_default_ext.c          | 71 +++++++++++++++++++++++++++++
- tests/header_strict_posix.c         | 67 +++++++++++++++++++++++++++
- 39 files changed, 399 insertions(+), 22 deletions(-)
+ Cargo.toml                         |  2 +-
+ cbindgen.globdefs.toml             |  4 ++
+ include/complex.h                  |  6 +++
+ include/features.h                 | 15 +++++++
+ include/syslog.h                   |  1 +
+ src/header/dirent/cbindgen.toml    | 12 ++++-
+ src/header/dirent/mod.rs           |  6 +++
+ src/header/errno/cbindgen.toml     |  3 ++
+ src/header/fcntl/cbindgen.toml     |  2 +-
+ src/header/fcntl/linux.rs          |  2 +
+ src/header/fcntl/redox.rs          |  2 +
+ src/header/glob/mod.rs             |  4 +-
+ src/header/grp/cbindgen.toml       |  1 +
+ src/header/grp/mod.rs              | 15 +++++--
+ src/header/langinfo/cbindgen.toml  |  1 +
+ src/header/langinfo/mod.rs         |  4 ++
+ src/header/net_if/cbindgen.toml    |  1 +
+ src/header/net_if/mod.rs           | 40 +++++++++++++++++
+ src/header/pwd/cbindgen.toml       |  1 +
+ src/header/pwd/mod.rs              |  6 +++
+ src/header/semaphore/cbindgen.toml |  4 ++
+ src/header/spawn/cbindgen.toml     |  4 ++
+ src/header/strings/mod.rs          | 18 ++++++++
+ src/header/sys_mman/cbindgen.toml  |  2 +-
+ src/header/sys_mman/linux.rs       |  8 ++++
+ src/header/sys_mman/mod.rs         | 16 +++++++
+ src/header/sys_mman/redox.rs       |  4 ++
+ src/header/sys_stat/cbindgen.toml  |  1 +
+ src/header/sys_stat/mod.rs         |  4 ++
+ src/header/sys_syslog/mod.rs       |  2 +
+ src/header/sys_time/cbindgen.toml  |  2 +
+ src/header/sys_time/mod.rs         | 18 ++++++++
+ src/header/tar/cbindgen.toml       |  1 +
+ src/header/tar/mod.rs              | 40 +++++++++++++++++
+ src/header/termios/cbindgen.toml   |  1 +
+ src/header/termios/mod.rs          |  6 ++-
+ tests/Makefile.tests.mk            |  2 +
+ tests/header_default_ext.c         | 71 ++++++++++++++++++++++++++++++
+ tests/header_strict_posix.c        | 67 ++++++++++++++++++++++++++++
+ 39 files changed, 388 insertions(+), 11 deletions(-)
  create mode 100644 tests/header_default_ext.c
  create mode 100644 tests/header_strict_posix.c
 
@@ -143,6 +143,13 @@ index cd3aced4..2b57d10b 100644
  // TODO: Not emitted with cbindgen
  #if __STDC_VERSION__ >= 199901L
      #define __restrict restrict
+diff --git a/include/syslog.h b/include/syslog.h
+index 830b4928..4427d45d 100644
+--- a/include/syslog.h
++++ b/include/syslog.h
+@@ -1 +1,2 @@
++#include <features.h> // for __RELIBC_HIDE_EXT (vsyslog)
+ #include <sys/syslog.h>
 diff --git a/src/header/dirent/cbindgen.toml b/src/header/dirent/cbindgen.toml
 index 6e8d9fbb..5d7c28e6 100644
 --- a/src/header/dirent/cbindgen.toml
@@ -777,34 +784,6 @@ index 9f1c65e5..9a2c8278 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mknodat.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn mknodat(
-diff --git a/src/header/sys_syslog/cbindgen.toml b/src/header/sys_syslog/cbindgen.toml
-index 9f62d1a5..8970daaa 100644
---- a/src/header/sys_syslog/cbindgen.toml
-+++ b/src/header/sys_syslog/cbindgen.toml
-@@ -1,11 +1,12 @@
--# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/syslog.h.html
--#
--# There are no spec quotations relating to includes
--include_guard = "_RELIBC_SYS_SYSLOG_H"
--language = "C"
--style = "Type"
--no_includes = true
--cpp_compat = true
--
--[enum]
--prefix_with_name = true
-+# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/syslog.h.html
-+#
-+# There are no spec quotations relating to includes
-+sys_includes = ["features.h"]
-+include_guard = "_RELIBC_SYS_SYSLOG_H"
-+language = "C"
-+style = "Type"
-+no_includes = true
-+cpp_compat = true
-+
-+[enum]
-+prefix_with_name = true
 diff --git a/src/header/sys_syslog/mod.rs b/src/header/sys_syslog/mod.rs
 index daed58f2..7281d95c 100644
 --- a/src/header/sys_syslog/mod.rs
