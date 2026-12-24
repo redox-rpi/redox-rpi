@@ -60,8 +60,8 @@ Build it after the experiments it configures:
   buffered; not `vc4d`, which is still an experiment (noise bands on HDMI
   at Pi test #275);
 - `orbital`: Orbital, orbterm, the light desktop; this experiment leaves
-  out its start at boot (package `orbital-boot`, `20_orbital` and the
-  empty `30_console_switch`), so upstream's switch to the console stays;
+  out its start at boot (package `orbital-boot`, `20_orbital`) and puts
+  the switch to the console (`30_console_switch`) back;
 - `orbital-apps`: COSMIC Files with its icons, and SDL Sopwith (a
   biplane game, keyboard: arrows, space fires, b bombs; GPL-2.0, an
   upstream recipe) in place of COSMIC Text Editor (since v0.4.1);
@@ -105,9 +105,10 @@ and apps, if wanted, with for example `pkg install sopwith`.
 
 The light desktop's `orbital.toml` and the no-op `background` are part of
 orbdata and orbutils (experiment `orbital`), so no two packages own the
-same file. `config.toml` here only leaves out `orbital-boot` (no Orbital
-at boot) and keeps `/etc/motd`; no file under `/usr` comes from
-`[[files]]` (#1487).
+same file. `config.toml` here leaves out `orbital-boot` (no Orbital at
+boot) and writes two files of the image config: `/etc/motd` and the switch
+to the console (`30_console_switch`, upstream's config file, which pkg
+cannot replace, #1487).
 
 The packages are published together, from one build, so that the
 dependencies match the card's relibc:

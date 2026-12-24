@@ -22,10 +22,8 @@ desktop-runas = "source"
 # Orbital from source with the end-with-session patch
 # (recipes/gui/orbital/).
 orbital = "source"
-# Experiment orbital starts Orbital at boot and stays on its VT (package
-# orbital-boot): leave that package out. 20_orbital is then not on the
-# image, and upstream's 30_console_switch (config/minimal.toml) switches to
-# the text console on VT 2.
+# Experiment orbital starts Orbital at boot (package orbital-boot): leave
+# that package out, so 20_orbital is not on the image.
 orbital-boot = "ignore"
 
 # Shown by login after every login on the console (userutils prints
@@ -37,4 +35,14 @@ path = "/etc/motd"
 data = """
 Type `desktop` to start the graphical desktop (beta).
 
+"""
+
+# Experiment orbital stays on Orbital's VT: switch to the text console on
+# VT 2 again, as upstream's config/minimal.toml does. A file of the image
+# config (pkg does not replace a file a config wrote, #1487).
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+requires_weak 30_console.target
+inputd -A 2
 """
