@@ -41,6 +41,7 @@ data = '''
 -s./bins_dynamic/pty/forkpty
 -s./bins_dynamic/stdio/printf_hhd
 -s./bins_dynamic/psignal
+-s./bins_dynamic/time/localtime_cache
 -s./bins_dynamic/pwd
 -s./bins_dynamic/sa_restart
 -s./bins_dynamic/signals/siglongjmp
