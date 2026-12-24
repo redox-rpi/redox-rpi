@@ -10,6 +10,7 @@
 pub mod chip;
 pub mod hci;
 pub mod host;
+pub mod loopback;
 pub mod pair;
 pub mod request;
 pub mod rules;
