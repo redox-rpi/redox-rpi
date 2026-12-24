@@ -44,7 +44,7 @@
 #                          [--board pi4]
 #   scripts/make-sdcard.sh --local <harddrive.img> [--out <file>]
 #   scripts/make-sdcard.sh --direct <harddrive.img> [--out <file>] [--data-size <MiB>]
-#                          [--card-root]
+#                          [--card-root [--slots]]
 #   all three also take [--family <name>]
 #   --local also takes [--live], [--board pi4] and [--boot-version <name>]
 #
@@ -69,6 +69,17 @@
 #                      root is last and grows to the end of the card (#1252;
 #                      only for an image without 60_data.service, such as
 #                      release-netboot)
+#   --slots            with --card-root: the boot files in two boot slots
+#                      on the FAT partition, for the system update (#1512,
+#                      #1514, docs/topics/system-update.md). slots/a/ holds
+#                      kernel8.img, initramfs, cmdline.txt, the devicetrees,
+#                      overlays/ and system-version (the build ID); slots/b/
+#                      is empty until an update fills it. config.txt picks
+#                      the slot with os_prefix=slots/a/: the firmware then
+#                      takes all of these from that folder. Firmware files
+#                      and config.txt stay outside the slots. Each slot's
+#                      cmdline.txt has BOOT_SLOT=<a|b>, so the system knows
+#                      which slot it started from
 #   --root-free <MiB>  with --card-root: free space in the root filesystem
 #                      (default 128); the root partition is its files plus
 #                      this. It grows later only with --data-size 0
@@ -135,6 +146,7 @@ live=
 boot_version=
 manifest=
 card_root=
+slots=
 board=pi3
 keymap=
 serial=
@@ -153,6 +165,7 @@ while [ $# -gt 0 ]; do
         --boot-version) boot_version="$2"; shift 2 ;;
         --manifest) manifest="$2"; shift 2 ;;
         --card-root) card_root=yes; shift ;;
+        --slots) slots=yes; shift ;;
         --board) board="$2"; shift 2 ;;
         --keymap) keymap="$2"; shift 2 ;;
         --serial)
@@ -183,6 +196,8 @@ if [ -n "$live" ]; then
     [ -n "$live_efi" ] || { echo "bootloader-live.efi missing, run scripts/build-image.sh" >&2; exit 1; }
 fi
 
+[ -z "$slots" ] || [ -n "$card_root" ] || { echo "--slots needs --direct --card-root" >&2; exit 1; }
+[ -z "$slots" ] || [ "$board" = pi3 ] || { echo "--slots: only for the Pi 3 family for now (#1512)" >&2; exit 1; }
 if [ -n "$card_root" ]; then
     [ -n "$direct" ] || { echo "--card-root needs --direct" >&2; exit 1; }
     # Small: growfs extends it to the end of the card on the first boot.
@@ -261,6 +276,8 @@ PY
     fi
     # Room for the initramfs and the firmware files.
     min_mib=$((($(wc -c < "$fw/initramfs") >> 20) + 32))
+    # With --slots room for two sets: the one written now and the update's.
+    [ -z "$slots" ] || min_mib=$((((($(wc -c < "$fw/initramfs") + $(wc -c < "$fw/kernel8.img")) * 2) >> 20) + 32))
     [ "$BOOT_MIB" -ge "$min_mib" ] || BOOT_MIB=$min_mib
     [ "$out" != "$ROOT/build/sdcard-netboot.img" ] || out="$ROOT/build/sdcard-direct.img"
 elif [ ! -f "$uboot" ]; then
@@ -330,6 +347,12 @@ if [ -n "$direct" ]; then
         -e "s/^kernel=u-boot.bin\$/kernel=kernel8.img$load\\ninitramfs initramfs followkernel/" \
         "$config_txt" > "$out.config"
     grep -q '^kernel=kernel8.img$' "$out.config" || { echo "$config_txt has no kernel=u-boot.bin line" >&2; exit 1; }
+    if [ -n "$slots" ]; then
+        # The active boot slot (#1514): the firmware takes the kernel, the
+        # initramfs, cmdline.txt, the devicetree and the overlays from it.
+        sed -i '/^initramfs initramfs followkernel$/a # Boot slot (system update, #1512): slots/a/ or slots/b/\nos_prefix=slots/a/' "$out.config"
+        grep -q '^os_prefix=slots/a/$' "$out.config" || { echo "no os_prefix line in config.txt" >&2; exit 1; }
+    fi
     mcopy -i "$fat" "$out.config" ::config.txt
     rm -f "$out.config"
 else
@@ -352,9 +375,23 @@ cat > "$out.uuid" <<EOF
 EOF
 mcopy -i "$fat" "$out.uuid" ::.uuid
 rm -f "$out.uuid"
+# Where the boot files go: the root of the FAT, or boot slot a.
+slot_dir=
+if [ -n "$slots" ]; then
+    slot_dir=slots/a/
+    mmd -i "$fat" ::slots ::slots/a ::slots/b ::slots/a/overlays
+    for file in "${FIRMWARE_FILES[@]}"; do
+        case "$file" in
+            *.dtb|overlays/*) mcopy -i "$fat" "$cache/$file" "::$slot_dir$file" ;;
+        esac
+    done
+    echo "${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always --dirty)}" > "$out.version"
+    mcopy -i "$fat" "$out.version" "::${slot_dir}system-version"
+    rm -f "$out.version"
+fi
 if [ -n "$direct" ]; then
-    mcopy -i "$fat" "$fw/kernel8.img" ::kernel8.img
-    mcopy -i "$fat" "$fw/initramfs" ::initramfs
+    mcopy -i "$fat" "$fw/kernel8.img" "::${slot_dir}kernel8.img"
+    mcopy -i "$fat" "$fw/initramfs" "::${slot_dir}initramfs"
 elif [ -n "$image" ]; then
     mcopy -i "$fat" "$uboot" ::u-boot.bin
     if [ -n "$boot_version" ]; then
@@ -389,8 +426,9 @@ cmdline="${cmdline}${serial:+${cmdline:+ }SERIAL=$serial}"
 if [ -n "$direct" ] && [ -f "$fw/cmdline.txt" ]; then
     cmdline="$(cat "$fw/cmdline.txt")${cmdline:+ $cmdline}"
 fi
+[ -z "$slots" ] || cmdline="${cmdline:+$cmdline }BOOT_SLOT=a"
 echo "$cmdline" > "$out.cmdline"
-mcopy -i "$fat" "$out.cmdline" ::cmdline.txt
+mcopy -i "$fat" "$out.cmdline" "::${slot_dir}cmdline.txt"
 rm -f "$out.cmdline"
 echo "Boot partition:"
 mdir -i "$fat" -/ ::
