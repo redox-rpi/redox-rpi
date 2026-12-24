@@ -3,11 +3,12 @@
 # the experiment desktop-autologin used to write from its config.toml, so
 # `pkg update` can fix these files on a card that is already written.
 #
-# It owns 20_orbital and 30_console_switch. On an image these replace the
-# files the configs write (the installer writes [[files]] before it
-# installs packages). Do not install it next to orbital-boot (experiment
-# orbital), which owns the same two files; experiment desktop leaves
-# orbital-boot out.
+# It owns 20_orbital, as orbital-boot (experiment orbital) does; experiment
+# desktop leaves orbital-boot out. 30_console_switch stays a file of the
+# image config (upstream writes it): pkg does not replace a file the config
+# wrote. Its switch to the console runs before Orbital is up, and Orbital
+# then switches to its own VT (desktop's orbital patch 0002).
+
 [build]
 template = "custom"
 script = """
