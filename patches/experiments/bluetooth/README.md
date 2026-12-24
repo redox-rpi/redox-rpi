@@ -160,6 +160,17 @@ has them too and Bluetooth can come as packages
   `classic: …` with the ACL and LE buffer sizes (an LE size of 0 would mean
   LE shares the ACL buffers). `bt inquiry` and `bt scan --classic` go
   through `btd` when it runs.
+- **Classic pairing** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 3): `bt pair` runs an inquiry next to the LE scan and also lists
+  classic audio devices (headphones, headsets, loudspeakers). Secure Simple
+  Pairing: Just Works for a device without a display; for one with a
+  display, `bt pair` shows the number and asks `1 = yes, 0 = no`. The link
+  key goes into the key file (version 2, address kind 2, with the class of
+  device; version 1 files are still read). `btd` pages a paired device
+  that is missing with its stored key, accepts connections only from paired
+  devices, and gives no new key to a paired device that lost its own.
+  `classic-qemu-check.sh` checks pairing, connecting again (after the device
+  was away and after a restart) and `bt forget` against Bumble headphones.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`
