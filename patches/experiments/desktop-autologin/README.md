@@ -14,7 +14,7 @@ The experiment only adds the package `desktop-autologin` (`tools/desktop-autolog
 | `/usr/bin/desktop-autologin-session` | `desktop-session` without the welcome window: `oomnotice`, and the launcher in the foreground (the session ends when it does) |
 
 - **Exit** in the launcher's menu ends the session, and Orbital ends with it (`ORBITAL_EXIT_WITH_SESSION`). The screen then shows the text console's login on VT 2 (also Super+F2), and the `desktop` command starts the desktop again from there.
-- The package owns `20_orbital`, as `orbital-boot` from experiment `orbital` does; experiment `desktop` leaves `orbital-boot` out, so the two are never installed together. `30_console_switch` stays the image config's (`inputd -A 2`): it runs while Orbital starts, and Orbital then switches to its own VT.
+- The package owns `20_orbital`, as `orbital-boot` from experiment `orbital` does; experiment `desktop` leaves `orbital-boot` out, so the two are never installed together. This experiment's config writes an empty `30_console_switch`: upstream's `inputd -A 2` showed the console login on VT 2 for a moment before Orbital took VT 3 (pi-tests Test 1270). `desktop-autologin` switches to VT 2 itself when the desktop ends. The file stays a config file because pkg does not replace a file a config already wrote.
 - The serial console is unchanged and still shows `redox login:`, so automated rows and `pi-test.py` work as before.
 - With `quiet` (experiment `quiet-boot`) the boot screen stays until Orbital draws.
 
