@@ -1,0 +1,177 @@
+From f7b4933997d4368d8768480b7888a8aaade2ff1f Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:55:26 +0100
+Subject: [PATCH] bcmgenetd: bring the port and UniMAC up before the DMA
+ registers
+
+Without U-Boot (the direct boot of redox-rpi #1378) the GENET is as at
+power-up. On the Pi 400, bcmgenetd's reset read the DMA status
+registers before anything else had been set up. This ended in an
+SError, an asynchronous external abort, in bcmgenetd (ESR 0xbf000002,
+X21 = 0x5048, the transmit DMA status), right after the MAC line
+(pi-tests Test 1196). With U-Boot, which sets the port in
+bcmgenet_interface_set and resets the UniMAC, the same driver works.
+
+The new order follows Linux's bcmgenet_open:
+- select_port() powers up the port's DLL and bias (bcmgenet_power_up)
+  and sets the external GPHY port mode and RGMII with the devicetree's
+  delay setting (as U-Boot does);
+- reset() then turns receive off, flushes the receive buffer and
+  soft-resets the UniMAC;
+- only after that does it stop the DMA engines that U-Boot may have
+  left running.
+
+set_link() reuses select_port() and adds the link bit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/bcmgenetd/src/main.rs |  1 +
+ drivers/net/bcmgenetd/src/regs.rs |  5 +++
+ drivers/net/bcmgenetd/src/ring.rs | 69 +++++++++++++++++++++----------
+ 3 files changed, 53 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
+index 04b5a3b..441737f 100644
+--- a/drivers/net/bcmgenetd/src/main.rs
++++ b/drivers/net/bcmgenetd/src/main.rs
+@@ -315,6 +315,7 @@ mod redox {
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], source
+         );
+ 
++        genet.select_port(found.mode);
+         genet.reset(delay);
+         genet.set_mac(mac);
+         genet.init_rings();
+diff --git a/drivers/net/bcmgenetd/src/regs.rs b/drivers/net/bcmgenetd/src/regs.rs
+index 1f2d61b..3562fbb 100644
+--- a/drivers/net/bcmgenetd/src/regs.rs
++++ b/drivers/net/bcmgenetd/src/regs.rs
+@@ -9,6 +9,11 @@ pub const SYS_RBUF_FLUSH_CTRL: usize = 0x0008;
+ pub const SYS_TBUF_FLUSH_CTRL: usize = 0x000c;
+ pub const RBUF_FLUSH_RESET: u32 = 1 << 1;
+ 
++// Power management of the port (Linux `EXT_EXT_PWR_MGMT`)
++pub const EXT_PWR_MGMT: usize = 0x0080;
++pub const EXT_PWR_DOWN_BIAS: u32 = 1 << 0;
++pub const EXT_PWR_DOWN_DLL: u32 = 1 << 1;
++
+ // RGMII out-of-band control
+ pub const EXT_RGMII_OOB_CTRL: usize = 0x008c;
+ pub const RGMII_LINK: u32 = 1 << 4;
+diff --git a/drivers/net/bcmgenetd/src/ring.rs b/drivers/net/bcmgenetd/src/ring.rs
+index 2a3e84c..62bbc67 100644
+--- a/drivers/net/bcmgenetd/src/ring.rs
++++ b/drivers/net/bcmgenetd/src/ring.rs
+@@ -108,29 +108,17 @@ impl<M: Mmio, B: AsRef<[u8]> + AsMut<[u8]>> Genet<M, B> {
+         valid.then_some(mac)
+     }
+ 
+-    /// Stops what U-Boot left running (its rings, receive on) and resets
+-    /// the MAC and the receive buffer, as at power-up. Until the DMA engines
+-    /// have stopped, the controller may still write received frames into
+-    /// U-Boot's buffers, so this waits for them. `delay` waits about 10 µs.
++    /// Resets the MAC and the receive buffer, then stops what U-Boot left
++    /// running (its rings), as at power-up. The order is Linux's
++    /// (`bcmgenet_open`): port selected first (`select_port`), UniMAC reset,
++    /// only then the DMA engines. Without U-Boot a DMA register read before
++    /// the UniMAC reset ended in an SError on the Pi 400 (pi-tests Test
++    /// 1196). Receive goes off first, so the DMA engines get no new frame
++    /// while they stop. `delay` waits about 10 µs.
+     pub fn reset(&mut self, mut delay: impl FnMut()) {
+         self.mmio.write(INTRL2_CPU_SET_MASK, 0xffff_ffff);
+         self.mmio.write(INTRL2_CPU_CLEAR, 0xffff_ffff);
+-        // Receive off first, so no new frame starts; then both engines and
+-        // every ring.
+         self.mmio.clear(UMAC_CMD, CMD_RXEN);
+-        self.mmio.write(RX_DMA_CTRL, 0);
+-        self.mmio.write(TX_DMA_CTRL, 0);
+-        for _ in 0..1000 {
+-            let stopped = self.mmio.read(RX_DMA_STATUS) & self.mmio.read(TX_DMA_STATUS) & DMA_STATUS_DISABLED;
+-            if stopped != 0 {
+-                break;
+-            }
+-            delay();
+-        }
+-        self.mmio.clear(UMAC_CMD, CMD_TXEN);
+-        self.mmio.write(UMAC_TX_FLUSH, 1);
+-        delay();
+-        self.mmio.write(UMAC_TX_FLUSH, 0);
+ 
+         self.mmio.set(SYS_RBUF_FLUSH_CTRL, RBUF_FLUSH_RESET);
+         delay();
+@@ -144,6 +132,19 @@ impl<M: Mmio, B: AsRef<[u8]> + AsMut<[u8]>> Genet<M, B> {
+         delay();
+         self.mmio.write(UMAC_CMD, 0);
+ 
++        self.mmio.write(RX_DMA_CTRL, 0);
++        self.mmio.write(TX_DMA_CTRL, 0);
++        for _ in 0..1000 {
++            let stopped = self.mmio.read(RX_DMA_STATUS) & self.mmio.read(TX_DMA_STATUS) & DMA_STATUS_DISABLED;
++            if stopped != 0 {
++                break;
++            }
++            delay();
++        }
++        self.mmio.write(UMAC_TX_FLUSH, 1);
++        delay();
++        self.mmio.write(UMAC_TX_FLUSH, 0);
++
+         self.mmio.write(UMAC_MIB_CTRL, MIB_RESET_RUNT | MIB_RESET_RX | MIB_RESET_TX);
+         self.mmio.write(UMAC_MIB_CTRL, 0);
+         self.mmio.write(UMAC_MAX_FRAME_LEN, MAX_FRAME_LEN);
+@@ -329,18 +330,29 @@ impl<M: Mmio, B: AsRef<[u8]> + AsMut<[u8]>> Genet<M, B> {
+         link_speed(bmsr, anar, anlpar, gbcr, gbsr)
+     }
+ 
+-    /// Sets the RGMII port and the MAC speed for a link that came up.
+-    pub fn set_link(&mut self, speed: Speed, mode: PhyMode) {
++    /// Selects the external PHY over RGMII and powers the port's DLL and
++    /// bias up, as U-Boot (`bcmgenet_interface_set`) and Linux
++    /// (`bcmgenet_power_up`) do before they touch the UniMAC. Without
++    /// U-Boot (direct boot) the port is as at power-up, and a UniMAC
++    /// access hangs the Pi 400 (pi-tests Test 1196). Call it first.
++    pub fn select_port(&mut self, mode: PhyMode) {
++        self.mmio.clear(EXT_PWR_MGMT, EXT_PWR_DOWN_DLL | EXT_PWR_DOWN_BIAS);
+         self.mmio.write(SYS_PORT_CTRL, PORT_MODE_EXT_GPHY);
+         let mut oob = self.mmio.read(EXT_RGMII_OOB_CTRL);
+         oob &= !OOB_DISABLE;
+-        oob |= RGMII_LINK | RGMII_MODE_EN;
++        oob |= RGMII_MODE_EN;
+         if mode == PhyMode::Rgmii {
+             oob |= ID_MODE_DISABLE;
+         } else {
+             oob &= !ID_MODE_DISABLE;
+         }
+         self.mmio.write(EXT_RGMII_OOB_CTRL, oob);
++    }
++
++    /// Sets the RGMII port and the MAC speed for a link that came up.
++    pub fn set_link(&mut self, speed: Speed, mode: PhyMode) {
++        self.select_port(mode);
++        self.mmio.set(EXT_RGMII_OOB_CTRL, RGMII_LINK);
+         let mut cmd = self.mmio.read(UMAC_CMD);
+         cmd = (cmd & !CMD_SPEED_MASK) | speed.umac() << CMD_SPEED_SHIFT;
+         self.mmio.write(UMAC_CMD, cmd);
+@@ -385,6 +397,19 @@ mod test {
+         Genet::new(Fake::default(), vec![0; size], 0x1000_0000, vec![0; size], 0x2000_0000)
+     }
+ 
++    #[test]
++    fn select_port_before_the_unimac() {
++        let mut g = genet();
++        g.mmio.write(EXT_PWR_MGMT, EXT_PWR_DOWN_DLL | EXT_PWR_DOWN_BIAS | 1 << 8);
++        g.mmio.write(EXT_RGMII_OOB_CTRL, OOB_DISABLE);
++        g.select_port(PhyMode::RgmiiWithDelay);
++        assert_eq!(g.mmio.read(EXT_PWR_MGMT), 1 << 8);
++        assert_eq!(g.mmio.read(SYS_PORT_CTRL), PORT_MODE_EXT_GPHY);
++        assert_eq!(g.mmio.read(EXT_RGMII_OOB_CTRL), RGMII_MODE_EN);
++        g.select_port(PhyMode::Rgmii);
++        assert_eq!(g.mmio.read(EXT_RGMII_OOB_CTRL), RGMII_MODE_EN | ID_MODE_DISABLE);
++    }
++
+     #[test]
+     fn reset_stops_what_uboot_left_running() {
+         let mut g = genet();
+-- 
+2.54.0 (Apple Git-157)
+

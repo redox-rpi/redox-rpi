@@ -19,10 +19,11 @@ Ran on a real Pi 400 on 2026-11-10: network boot to the login prompt.
 - `base/0002`: `bcmgenetd`, the Ethernet port (GENET v5 with the BCM54213PE
   PHY) as `network.genet` (step e, #306), and a `mac` line (firmware
   mailbox) in rpi-firmwared's board file.
-- `base/0035`: `bcmgenetd` selects the RGMII port (external PHY, DLL and
-  bias on) before its first UniMAC access. Without U-Boot (direct boot,
-  #1378) the port is as at power-up and the Pi 400 hung right after the
-  MAC line (pi-tests Test 1196).
+- `base/0035`: `bcmgenetd` powers up the port and selects RGMII, then
+  resets the UniMAC, and only after that touches the DMA registers
+  (Linux's order). Without U-Boot (direct boot, #1378) the GENET is as
+  at power-up, and reading the DMA status first ended in an SError right
+  after the MAC line (pi-tests Test 1196).
 - `base/0021`: a control transfer in `xhcid` times out after 5 s (as in
   Linux), stops endpoint 0 and returns `ETIMEDOUT`. Before, a mouse whose
   request never completed held up every other USB device, the built-in
