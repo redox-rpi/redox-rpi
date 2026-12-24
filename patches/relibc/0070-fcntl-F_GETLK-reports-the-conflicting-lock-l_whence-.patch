@@ -1,0 +1,224 @@
+From 185031b045fb1f270d4bfa99c1cb0b9ee3f0175b Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:21:52 +0000
+Subject: [PATCH] fcntl: F_GETLK reports the conflicting lock; l_whence
+ SEEK_CUR and SEEK_END
+
+F_GETLK and F_OFD_GETLK filled l_start with the caller's own start, with
+the OFD flag in bit 63 for F_OFD_GETLK, not the start of the conflicting
+lock that the scheme returns. l_whence SEEK_CUR and SEEK_END logged a
+warning and locked the whole file; they now count from the offset and
+the end of the file. A start before 0 or another l_whence is EINVAL.
+New test fcntl/getlk.
+---
+ src/platform/redox/mod.rs | 55 ++++++++++++------------
+ tests/Makefile.tests.mk   |  1 +
+ tests/fcntl/getlk.c       | 88 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 118 insertions(+), 26 deletions(-)
+ create mode 100644 tests/fcntl/getlk.c
+
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index dec3bbd0..9572a521 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -32,7 +32,7 @@ use crate::{
+         bits_sigset_t::sigset_t,
+         errno::{
+             EBADF, EBADFD, EFAULT, EFBIG, EINTR, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT,
+-            ENOEXEC, ENOMEM, ENOSYS, EOPNOTSUPP,
++            ENOEXEC, ENOMEM, ENOSYS, EOPNOTSUPP, EOVERFLOW,
+         },
+         fcntl::{
+             self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
+@@ -53,7 +53,7 @@ use crate::{
+         sys_uio::{gather, iovec, scatter},
+         sys_utsname::{UTSLENGTH, utsname},
+         time::{CLOCK_MONOTONIC, CLOCK_REALTIME, TIMER_ABSTIME, itimerspec, timespec},
+-        unistd::{F_OK, R_OK, SEEK_CUR, SEEK_SET, W_OK, X_OK},
++        unistd::{F_OK, R_OK, SEEK_CUR, SEEK_END, SEEK_SET, W_OK, X_OK},
+     },
+     io::{self, BufReader, prelude::*},
+     iter::NulTerminated,
+@@ -467,7 +467,10 @@ impl Pal for Sys {
+                         Err(err) => return Err(Errno(err.errno)),
+                     };
+ 
+-                debug_assert_ne!(payload[0] & (1 << 63), 1 << 63);
++                // The scheme answers with the conflicting lock: its start, and
++                // its length with bit 63 set for a write lock. `start` above is
++                // the caller's range, with the OFD flag in bit 63.
++                let lock_start = payload[0] & !(1 << 63);
+ 
+                 if is_ofd {
+                     flock.l_pid = -1;
+@@ -483,7 +486,7 @@ impl Pal for Sys {
+                 }
+ 
+                 flock.l_whence = SEEK_SET as _;
+-                flock.l_start = start as i64;
++                flock.l_start = lock_start as i64;
+                 flock.l_len = len as i64;
+                 return Ok(0);
+             }
+@@ -2048,30 +2051,30 @@ impl Sys {
+         start: off_t,
+         len: off_t,
+     ) -> Result<(off_t, off_t)> {
+-        // let file_off = Self::lseek(fd, 0, SEEK_SET)?;
+-        match i32::from(whence) {
+-            SEEK_SET => {
+-                let (start, len) = if len < 0 {
+-                    (start + len, -len)
+-                } else {
+-                    (start, len)
+-                };
+-
+-                if start < 0 {
+-                    return Err(Errno(EINVAL));
+-                }
+-
+-                assert!(len >= 0);
+-                Ok((start, len))
+-            }
+-            // FIXME: andypython: SEEK_CUR, SEEK_END
+-            _ => {
+-                log::warn!(
+-                    "Sys::relative_to_absolute_foffset: whence={whence} not yet implemented"
+-                );
+-                Ok((0, 0))
++        // POSIX: `l_start` counts from the start of the file, the current
++        // offset, or the end of the file; a negative `l_len` covers the bytes
++        // before `l_start`.
++        let base = match i32::from(whence) {
++            SEEK_SET => 0,
++            SEEK_CUR => Self::lseek(fd as c_int, 0, SEEK_CUR)?,
++            SEEK_END => {
++                let mut stat: stat = stat::default();
++                libredox::fstat(fd, Some(Out::from_mut(&mut stat)))?;
++                stat.st_size
+             }
++            _ => return Err(Errno(EINVAL)),
++        };
++        let start = base.checked_add(start).ok_or(Errno(EOVERFLOW))?;
++        let (start, len) = if len < 0 {
++            (start.checked_add(len).ok_or(Errno(EINVAL))?, -len)
++        } else {
++            (start, len)
++        };
++
++        if start < 0 {
++            return Err(Errno(EINVAL));
+         }
++        Ok((start, len))
+     }
+ }
+ 
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 278d2303..99c647c7 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -245,6 +245,7 @@ VARIED_NAMES=\
+ 	pwd \
+ 	sa_restart \
+ 	signals/kill-self \
++	fcntl/getlk \
+ 	signals/kill0-self \
+ 	signals/kill-invalid \
+ 	signals/kill-permission \
+diff --git a/tests/fcntl/getlk.c b/tests/fcntl/getlk.c
+new file mode 100644
+index 00000000..13a48391
+--- /dev/null
++++ b/tests/fcntl/getlk.c
+@@ -0,0 +1,88 @@
++// F_OFD_GETLK reports the conflicting lock, and l_whence SEEK_CUR and
++// SEEK_END count from the offset and the end of the file (redox-rpi #1457).
++// Two opens of one file are two file descriptions, so their OFD locks
++// conflict inside one process.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static int failed;
++
++static void check(int cond, const char *what) {
++    printf("%s %s\n", cond ? "ok" : "FAIL", what);
++    if (!cond) failed = 1;
++}
++
++static int set(int fd, short type, short whence, off_t start, off_t len) {
++    struct flock l = { .l_type = type, .l_whence = whence, .l_start = start, .l_len = len };
++    return fcntl(fd, F_OFD_SETLK, &l);
++}
++
++// Asks for a write lock on the whole file through `fd`.
++static struct flock get(int fd) {
++    struct flock q = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0 };
++    if (fcntl(fd, F_OFD_GETLK, &q) != 0) {
++        printf("F_OFD_GETLK: %s\n", strerror(errno));
++        q.l_type = -1;
++    }
++    return q;
++}
++
++static void unlock_all(int fd) {
++    set(fd, F_UNLCK, SEEK_SET, 0, 0);
++}
++
++int main(void) {
++    char path[] = "/tmp/getlk.XXXXXX";
++    int fd = mkstemp(path);
++    if (fd < 0) { perror("mkstemp"); return 1; }
++    int other = open(path, O_RDWR);
++    if (other < 0) { perror("open"); unlink(path); return 1; }
++    char data[100];
++    memset(data, 'x', sizeof data);
++    check(write(fd, data, sizeof data) == (ssize_t) sizeof data, "write 100 bytes");
++
++    struct flock q = get(other);
++    check(q.l_type == F_UNLCK, "no lock: F_UNLCK");
++
++    check(set(fd, F_WRLCK, SEEK_SET, 10, 10) == 0, "lock 10..19");
++    q = get(other);
++    check(q.l_type == F_WRLCK, "conflict is a write lock");
++    check(q.l_whence == SEEK_SET && q.l_start == 10, "conflict starts at 10");
++    check(q.l_pid == -1, "OFD lock: l_pid -1");
++    printf("conflict length %lld\n", (long long) q.l_len);
++    unlock_all(fd);
++
++    check(set(fd, F_RDLCK, SEEK_END, -10, 10) == 0, "read lock SEEK_END -10, 10 bytes");
++    q = get(other);
++    check(q.l_type == F_RDLCK && q.l_start == 90, "SEEK_END: read lock at 90");
++    unlock_all(fd);
++
++    check(lseek(fd, 50, SEEK_SET) == 50, "offset 50");
++    check(set(fd, F_WRLCK, SEEK_CUR, 5, 5) == 0, "lock SEEK_CUR +5, 5 bytes");
++    q = get(other);
++    check(q.l_type == F_WRLCK && q.l_start == 55, "SEEK_CUR: lock at 55");
++    unlock_all(fd);
++
++    check(set(fd, F_WRLCK, SEEK_SET, 30, -10) == 0, "lock 30 with length -10");
++    q = get(other);
++    check(q.l_type == F_WRLCK && q.l_start == 20, "negative length: lock at 20");
++    unlock_all(fd);
++
++    errno = 0;
++    check(set(fd, F_WRLCK, SEEK_SET, 5, -10) == -1 && errno == EINVAL, "start before 0: EINVAL");
++    errno = 0;
++    check(set(fd, F_WRLCK, 42, 0, 1) == -1 && errno == EINVAL, "bad l_whence: EINVAL");
++
++    q = get(other);
++    check(q.l_type == F_UNLCK, "all unlocked: F_UNLCK");
++
++    close(other);
++    close(fd);
++    unlink(path);
++    return failed;
++}
+-- 
+2.53.0
+
