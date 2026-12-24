@@ -85,6 +85,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        # Full history so the recipe-list gate below can diff against the
+        # pull request base / the previous push (#1421).
+        with:
+          fetch-depth: 0
 
       # Pull requests: the kernel, U-Boot and QEMU boot steps run only when
       # the change touches what they build or boot (#1476). The boot test
@@ -124,12 +128,61 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: scripts/check-patches.sh ${BASE_SHA:+--base "$BASE_SHA"}
 
+      # The per-experiment recipe-list check below (139 invocations) is the
+      # slowest part of this job (#1421). Its result can only change when the
+      # change touches a recipe list: any recipe or experiment (patches/), the
+      # build config (config/), our own packages (tools/), the recipe-list
+      # logic (scripts/build-image.sh) or its checker (check-core-recipes.py).
+      # A change that touches only the kernel/U-Boot/boot scripts, kconfig or
+      # this workflow cannot, so the loop is skipped for those. On anything we
+      # cannot decide (first push, a manual run, a fork without the base) the
+      # loop runs. The default --recipes-only always runs and catches a broken
+      # base recipe list (#394).
+      - name: Recipe list — does this change affect it?
+        id: reclist
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          files=""
+          decided=0
+          case "$EVENT" in
+            pull_request)
+              if git rev-parse -q --verify "$PR_BASE^{commit}" > /dev/null 2>&1; then
+                files="$(git diff --name-only "$PR_BASE" "$PR_HEAD")"; decided=1
+              fi
+              ;;
+            push)
+              if [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] \
+                 && git rev-parse -q --verify "$PUSH_BEFORE^{commit}" > /dev/null 2>&1; then
+                files="$(git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER")"; decided=1
+              fi
+              ;;
+          esac
+          # Default: run. Skip only when we have a real file list and none of
+          # it can change a recipe list.
+          run=1
+          if [ "$decided" = 1 ] && [ -n "$files" ]; then
+            if ! printf '%s\n' "$files" | grep -qE \
+              '^(patches/|config/|tools/|scripts/build-image\.sh$|scripts/check-core-recipes\.py$)'; then
+              run=0
+            fi
+          fi
+          echo "run_experiments=$run" >> "$GITHUB_OUTPUT"
+          echo "recipe-list experiment loop: run=$run (event=$EVENT, decided=$decided)"
+
       # The QEMU boot test builds only the kernel: this catches a recipe list
       # that a full image build would stop at (#394: patches/u-boot taken for
       # a Redox recipe). Seconds, no cooking.
-      - name: Recipe list of build-image.sh (default and each experiment)
+      - name: Recipe list of build-image.sh (default)
+        run: scripts/build-image.sh --recipes-only
+
+      - name: Recipe list of build-image.sh (each experiment)
+        if: steps.reclist.outputs.run_experiments == '1'
         run: |
-          scripts/build-image.sh --recipes-only
           for exp in patches/experiments/*/; do
             # With the experiments it needs first (its needs file), as an
             # image would be built (#841).
