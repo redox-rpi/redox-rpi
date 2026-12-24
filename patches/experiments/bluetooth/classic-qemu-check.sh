@@ -56,7 +56,7 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failed=1; }
 part() { sed -n "/^$1\( [0-9]*\)\?\$/,/^$2\( [0-9]*\)\?\$/p" <<< "$log"; }
 check() { if grep -qE "$4" <<< "$(part "$2" "$3")"; then pass "$1"; else fail "$1"; part "$2" "$3" | tail -6 | sed 's/^/    /'; fi; }
-count() { if [ "$(grep -cE "$3" <<< "$4")" "$2" ]; then pass "$1"; else fail "$1 ($(grep -cE "$3" <<< "$4"))"; fi; }
+count() { if [ "$(grep -cE "$3" <<< "$4")" $2 ]; then pass "$1"; else fail "$1 ($(grep -cE "$3" <<< "$4"))"; fi; }
 [ $status -eq 0 ] || fail "QEMU run ($status)"
 [ $second -eq 0 ] || fail "second QEMU run ($second)"
 partner_log="$(cat "$it")"
