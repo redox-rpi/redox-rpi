@@ -21,7 +21,7 @@ use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
 use crate::classic::{self, Classic};
-use crate::l2cap;
+use crate::{l2cap, sdp};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Chosen, Seen};
@@ -450,6 +450,7 @@ impl<'a, 'r> Session<'a, 'r> {
                 }
                 Request::Pair => self.pair().await,
                 Request::L2cap { number, psm, times, bytes } => self.l2cap_test(number, psm, times, bytes).await,
+                Request::Records(number) => self.records(number).await,
                 Request::Choose(_) => Err("nothing to choose".into()),
             }
         };
@@ -491,6 +492,23 @@ impl<'a, 'r> Session<'a, 'r> {
         self.save(devices)?;
         self.log(id(&device), "paired");
         self.link(&device, conn);
+        Ok(())
+    }
+
+    /// The services a paired classic device offers, from its SDP records
+    /// (#1497 step 5). SDP needs no encryption.
+    async fn records(&self, number: usize) -> Result<(), String> {
+        self.load()?;
+        let device = self.devices.borrow().get(number.wrapping_sub(1)).cloned().ok_or("there is no paired device with this number")?;
+        if !device.classic() {
+            return Err("this is not a classic device".into());
+        }
+        classic::connect(self.classic, device.address, 1).await?;
+        let records = sdp::read(self.classic, device.address).await?;
+        for (i, record) in records.iter().enumerate() {
+            self.owner.say(format!("service {}: {}", i + 1, sdp::describe(record)));
+        }
+        self.owner.say(format!("services: {}", records.len()));
         Ok(())
     }
 

@@ -512,7 +512,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info [number] | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -521,6 +521,11 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("up") => up_command(args.get(1)),
         Some("loopback") => loopback(args.get(1)),
+        // A paired device's services (SDP), or the chip's.
+        Some("info") if args.len() == 2 => match args[1].parse::<usize>() {
+            Ok(number) => need_btd().and_then(|control| ask_btd(control, &format!("records {number}\n"), print_line)),
+            Err(_) => usage(),
+        },
         Some("info") => info(),
         Some("pair") => pair(),
         Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),

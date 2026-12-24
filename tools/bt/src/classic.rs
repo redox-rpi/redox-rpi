@@ -324,7 +324,7 @@ impl Classic {
             failed: BTreeMap::new(),
             pairing: None,
             ignored: BTreeMap::new(),
-            l2cap: crate::l2cap::L2cap::default(),
+            l2cap: crate::l2cap::L2cap::serving_sdp(),
             credits: None,
             inflight: BTreeMap::new(),
         }

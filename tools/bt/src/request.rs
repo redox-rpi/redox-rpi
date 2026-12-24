@@ -20,6 +20,8 @@ pub enum Request {
     /// on a paired classic device, `times` times, and send `bytes` each
     /// time to be echoed back (only a test partner echoes).
     L2cap { number: usize, psm: u16, times: u32, bytes: usize },
+    /// The SDP records of a paired classic device (#1497 step 5).
+    Records(usize),
 }
 
 /// Most rounds and bytes of one L2CAP test.
@@ -43,6 +45,7 @@ pub fn parse_request(text: &str) -> Option<Request> {
         ("list", None) => Request::List,
         ("choose", Some(number)) => Request::Choose(number.parse().ok()?),
         ("forget", Some(number)) => Request::Forget(number.parse().ok()?),
+        ("records", Some(number)) => Request::Records(number.parse().ok()?),
         ("l2cap", Some(device)) => {
             let (psm, times, bytes) = (words.next()?, words.next()?, words.next()?);
             Request::L2cap {
@@ -71,6 +74,7 @@ mod tests {
         assert_eq!(parse_request("choose 2"), Some(Request::Choose(2)));
         assert_eq!(parse_request("list"), Some(Request::List));
         assert_eq!(parse_request("forget 1\n"), Some(Request::Forget(1)));
+        assert_eq!(parse_request("records 2\n"), Some(Request::Records(2)));
         assert_eq!(parse_request("l2cap 1 0x19 50 0\n"), Some(Request::L2cap { number: 1, psm: 0x19, times: 50, bytes: 0 }));
         assert_eq!(parse_request("l2cap 2 1 1 3000"), Some(Request::L2cap { number: 2, psm: 1, times: 1, bytes: 3000 }));
         for wrong in ["choose", "choose -1", "forget", "forget x", "list 1", "", "scan", "scan 0", "scan 61", "scan x", "scan 5 6", "pair 1", "inquiry", "inquiry 0", "l2cap 1 0x19 50", "l2cap 1 0x18 1 0", "l2cap 1 0x119 1 0", "l2cap 1 1 0 0", "l2cap 1 1 1001 0", "l2cap 1 1 1 65537"] {
