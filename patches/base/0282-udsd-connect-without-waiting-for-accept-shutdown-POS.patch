@@ -1,0 +1,503 @@
+From 00f698a402c6237d25fe3376def9964c183fe7f2 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 13:57:56 +0000
+Subject: [PATCH] udsd: connect without waiting for accept, shutdown(), POSIX
+ errors
+
+connect() on a unix stream socket blocked until the server called
+accept(), so a program that connects and then accepts in one thread
+hung. shutdown() failed with EOPNOTSUPP. Calls on an unconnected socket
+failed with EPROTO, and poll() never reported a hang-up.
+
+- connect() to a listening socket completes at once. The server end of
+  the connection is made then and waits in the listener queue until
+  accept() takes it. If the listener closes first, the client sees
+  the peer gone. Socketpairs keep the old path.
+- shutdown(SHUT_RD, SHUT_WR, SHUT_RDWR) works as in Linux. After SHUT_WR,
+  sends fail with EPIPE (relibc raises SIGPIPE) and the peer reads
+  end-of-file once it has read what is queued. After SHUT_RD, reads give
+  end-of-file and the peer gets EPIPE (but no hang-up). A listening or unconnected socket
+  gives ENOTCONN, an unknown how gives EINVAL.
+- A socket shut down both ways, or whose peer has closed, polls as
+  POLLHUP instead of POLLOUT, and getpeername() gives EINVAL. fevent no
+  longer masks out hang-up and error, which poll() always reports.
+- Calls that need a connection give ENOTCONN on an unconnected or
+  listening socket; accept() on a socket that is not listening gives
+  EINVAL instead of waiting. An unconnected socket polls as POLLERR.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ udsd/src/dgram.rs  |  11 ++-
+ udsd/src/scheme.rs |  43 ++++++++--
+ udsd/src/stream.rs | 191 ++++++++++++++++++++++++++++++++++++++++-----
+ 3 files changed, 219 insertions(+), 26 deletions(-)
+
+diff --git a/udsd/src/dgram.rs b/udsd/src/dgram.rs
+index 6b231590..695470f8 100644
+--- a/udsd/src/dgram.rs
++++ b/udsd/src/dgram.rs
+@@ -248,15 +248,24 @@ impl super::scheme::Socket for Socket {
+     }
+ 
+     fn handle_connect(
+-        _scheme: &UdsScheme<Self>,
++        _scheme: &mut UdsScheme<Self>,
+         socket_rc: &RefCell<Self>,
+         target_rc: &RefCell<Self>,
++        _ctx: &CallerCtx,
+     ) -> Result<usize> {
+         let target_id = target_rc.borrow().primary_id;
+         socket_rc.borrow_mut().peer = Some(target_id);
+         Ok(0)
+     }
+ 
++    fn handle_shutdown(
++        _scheme: &UdsScheme<Self>,
++        _socket: &RefCell<Self>,
++        _how: usize,
++    ) -> Result<usize> {
++        Err(Error::new(EOPNOTSUPP))
++    }
++
+     fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize> {
+         match option {
+             SO_PASSCRED => {
+diff --git a/udsd/src/scheme.rs b/udsd/src/scheme.rs
+index 08c272ab..5d6b63e5 100644
+--- a/udsd/src/scheme.rs
++++ b/udsd/src/scheme.rs
+@@ -15,6 +15,11 @@ use syscall::flag::*;
+ use syscall::schemev2::NewFdFlags;
+ use syscall::{Error, Stat};
+ 
++/// Hang-up and error events. The kernel knows them (bits 4 and 8), the
++/// redox_syscall version base uses does not name them yet.
++pub(super) const EVENT_HUP: EventFlags = EventFlags::from_bits_retain(4);
++pub(super) const EVENT_ERR: EventFlags = EventFlags::from_bits_retain(8);
++
+ #[derive(Clone, Copy, Default)]
+ pub struct MsgFlags(libc::c_int);
+ 
+@@ -49,9 +54,17 @@ pub trait Socket: Sized {
+     ///
+     /// After these three phases, the socket connection is considered established.
+     fn handle_connect(
+-        scheme: &UdsScheme<Self>,
++        scheme: &mut UdsScheme<Self>,
+         socket: &RefCell<Self>,
+         target_socket: &RefCell<Self>,
++        ctx: &CallerCtx,
++    ) -> Result<usize>;
++
++    /// `shutdown(2)`: `how` is `SHUT_RD`, `SHUT_WR` or `SHUT_RDWR`.
++    fn handle_shutdown(
++        scheme: &UdsScheme<Self>,
++        socket: &RefCell<Self>,
++        how: usize,
+     ) -> Result<usize>;
+ 
+     fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize>;
+@@ -197,6 +210,18 @@ impl<'sock, S: Socket> UdsScheme<'sock, S> {
+         self.handles.insert(id, Handle::Socket(socket));
+     }
+ 
++    /// Removes a socket that no file descriptor refers to yet, such as a
++    /// connection that was never accepted.
++    pub(super) fn remove_socket(&mut self, id: usize) -> Option<Rc<RefCell<S>>> {
++        match self.handles.remove(&id)? {
++            Handle::Socket(socket) => Some(socket),
++            other => {
++                self.handles.insert(id, other);
++                None
++            }
++        }
++    }
++
+     pub(super) fn fpath_inner(&self, path: &str, buf: &mut [u8]) -> Result<usize> {
+         FpathWriter::with(buf, &self.scheme_name, |w| {
+             w.push_str(path);
+@@ -306,6 +331,11 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+             ),
+             SocketCall::Unbind => socket.borrow_mut().handle_unbind(),
+             SocketCall::GetPeerName => S::handle_get_peer_name(self, socket, payload),
++            SocketCall::Shutdown => S::handle_shutdown(
++                self,
++                socket,
++                *metadata.get(1).ok_or(Error::new(EINVAL))? as usize,
++            ),
+             _ => Err(Error::new(EOPNOTSUPP)),
+         }
+     }
+@@ -315,7 +345,7 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+         ids: &[usize],
+         _payload: &mut [u8],
+         metadata: &[u64],
+-        _ctx: &CallerCtx,
++        ctx: &CallerCtx,
+     ) -> Result<usize> {
+         if ids.len() != 2 {
+             return Err(syscall::Error::new(syscall::EINVAL));
+@@ -331,14 +361,15 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+             return Err(Error::new(EINVAL));
+         };
+ 
+-        let socket = self.get_socket(ids[0])?;
++        let socket = self.get_socket(ids[0])?.clone();
+         match verb {
+             SocketCall::Connect => {
+                 let target_handle = self.handles.get(&ids[1]).ok_or(Error::new(EBADF))?;
+                 let Handle::Entrypoint(target_socket) = target_handle else {
+                     return Err(Error::new(EINVAL));
+                 };
+-                S::handle_connect(self, socket, target_socket)
++                let target_socket = target_socket.clone();
++                S::handle_connect(self, &socket, &target_socket, ctx)
+             }
+             _ => Err(Error::new(EINVAL)),
+         }
+@@ -464,7 +495,9 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+     fn fevent(&mut self, id: usize, flags: EventFlags, _ctx: &CallerCtx) -> Result<EventFlags> {
+         let socket_rc = self.get_socket(id)?;
+         let socket = socket_rc.borrow();
+-        Ok(socket.events() & flags)
++        // Hang-up and error are reported whether asked for or not, as poll(2)
++        // does.
++        Ok(socket.events() & (flags | EVENT_HUP | EVENT_ERR))
+     }
+ 
+     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
+diff --git a/udsd/src/stream.rs b/udsd/src/stream.rs
+index 8e0bc8dd..728e3f11 100644
+--- a/udsd/src/stream.rs
++++ b/udsd/src/stream.rs
+@@ -16,7 +16,7 @@ use crate::common::{
+     get_uid_gid_from_pid, path_buf_to_str, read_msghdr_info, read_num, AncillaryData, Credential,
+     DataPacket, MsgWriter, MIN_RECV_MSG_LEN,
+ };
+-use crate::scheme::{MsgFlags, UdsScheme};
++use crate::scheme::{MsgFlags, UdsScheme, EVENT_ERR, EVENT_HUP};
+ 
+ pub type UdsStreamScheme<'sock> = UdsScheme<'sock, Socket>;
+ 
+@@ -166,8 +166,16 @@ pub struct Socket {
+     options: BTreeSet<i32>,
+     flags: usize,
+     state: State,
++    /// Socketpair ends waiting for the other end to be made.
+     awaiting: VecDeque<usize>,
++    /// Server ends of connections made by connect(), waiting for accept().
++    ready: VecDeque<usize>,
+     connection: Option<Connection>,
++    /// No more sending: shutdown(SHUT_WR) here, or the peer closed. Sends
++    /// fail with EPIPE.
++    shut_wr: bool,
++    /// The peer shut down reading. Sends fail with EPIPE.
++    peer_shut_rd: bool,
+     ucred: ucred,
+ }
+ 
+@@ -188,7 +196,10 @@ impl Socket {
+             options,
+             flags,
+             awaiting: VecDeque::new(),
++            ready: VecDeque::new(),
+             connection,
++            shut_wr: false,
++            peer_shut_rd: false,
+             //TODO: when should ucred be updated? man 7 unix for SO_PEERCRED says on connect, listen, or socketpair
+             ucred: ucred {
+                 pid: ctx.pid as _,
+@@ -204,18 +215,27 @@ impl Socket {
+             if connection.can_read() {
+                 ready |= EVENT_READ;
+             }
+-            //TODO: block on write buffer
+-            ready |= EVENT_WRITE;
++            if self.shut_wr && connection.is_peer_shutdown {
++                // Shut down both ways: hang-up, and no longer writable.
++                ready |= EVENT_HUP;
++            } else {
++                //TODO: block on write buffer
++                ready |= EVENT_WRITE;
++            }
+         }
+         match self.state {
+             State::Listening => {
+-                if !self.awaiting.is_empty() {
++                if !self.awaiting.is_empty() || !self.ready.is_empty() {
+                     ready |= EVENT_READ;
+                 }
+             }
+             State::Closed => {
+                 ready |= EVENT_READ;
+             }
++            // Not connected: nothing to read or write.
++            State::Unbound if self.awaiting.is_empty() => {
++                ready |= EVENT_ERR;
++            }
+             _ => {}
+         }
+         ready
+@@ -301,15 +321,7 @@ impl Socket {
+     }
+ 
+     fn require_connection(&mut self) -> Result<&mut Connection> {
+-        if let Some(connection) = &mut self.connection {
+-            Ok(connection)
+-        } else {
+-            eprintln!(
+-                "Socket (id: {}): connection is None in require_connection",
+-                self.primary_id
+-            );
+-            Err(Error::new(EPROTO))
+-        }
++        self.connection.as_mut().ok_or(Error::new(ENOTCONN))
+     }
+ 
+     fn require_connected_connection(&mut self, msg_flags: MsgFlags) -> Result<&mut Connection> {
+@@ -422,6 +434,14 @@ impl Socket {
+             );
+             return Err(Error::new(EINVAL));
+         }
++        while let Some(server_id) = socket.ready.pop_front() {
++            if scheme.get_socket(server_id).is_ok() {
++                return Ok(Some(OpenResult::ThisScheme {
++                    number: server_id,
++                    flags: NewFdFlags::empty(),
++                }));
++            }
++        }
+         loop {
+             // Try to accept a waiting connection
+             let Some(client_id) = socket.awaiting.pop_front() else {
+@@ -519,10 +539,17 @@ impl super::scheme::Socket for Socket {
+     }
+ 
+     fn handle_connect(
+-        scheme: &UdsScheme<Self>,
++        scheme: &mut UdsScheme<Self>,
+         client_rc: &RefCell<Self>,
+         listener_rc: &RefCell<Self>,
++        ctx: &CallerCtx,
+     ) -> Result<usize> {
++        if std::ptr::eq(client_rc, listener_rc) {
++            return Err(Error::new(EINVAL));
++        }
++        if listener_rc.borrow().is_listening() {
++            return Self::connect_to_listener(scheme, client_rc, listener_rc, ctx);
++        }
+         let (listener_id, connecting_res) = {
+             let mut client = client_rc.borrow_mut();
+ 
+@@ -570,6 +597,50 @@ impl super::scheme::Socket for Socket {
+         connecting_res
+     }
+ 
++    fn handle_shutdown(
++        scheme: &UdsScheme<Self>,
++        socket_rc: &RefCell<Self>,
++        how: usize,
++    ) -> Result<usize> {
++        let (read, write) = match how as libc::c_int {
++            libc::SHUT_RD => (true, false),
++            libc::SHUT_WR => (false, true),
++            libc::SHUT_RDWR => (true, true),
++            _ => return Err(Error::new(EINVAL)),
++        };
++        let (id, peer_id) = {
++            let mut socket = socket_rc.borrow_mut();
++            if !matches!(socket.state, State::Established | State::Accepted) {
++                return Err(Error::new(ENOTCONN));
++            }
++            if write {
++                socket.shut_wr = true;
++            }
++            let id = socket.primary_id;
++            let connection = socket.require_connection()?;
++            if read {
++                // Reads give what is queued, then end-of-file.
++                connection.is_peer_shutdown = true;
++            }
++            (id, connection.peer)
++        };
++        // The peer sees the same shutdown from its side.
++        if let Ok(peer_rc) = scheme.get_socket(peer_id) {
++            let mut peer = peer_rc.borrow_mut();
++            if read {
++                peer.peer_shut_rd = true;
++            }
++            if write {
++                if let Some(connection) = &mut peer.connection {
++                    connection.is_peer_shutdown = true;
++                }
++            }
++        }
++        let _ = scheme.post_fevent(peer_id, EVENT_READ | EVENT_WRITE | EVENT_HUP);
++        let _ = scheme.post_fevent(id, EVENT_READ | EVENT_WRITE | EVENT_HUP);
++        Ok(0)
++    }
++
+     fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize> {
+         match option {
+             libc::SO_PASSCRED => {
+@@ -655,6 +726,7 @@ impl super::scheme::Socket for Socket {
+             eprintln!("msg_stream is empty, returning EINVAL.");
+             return Err(Error::new(EINVAL));
+         }
++        socket.borrow().check_send()?;
+ 
+         let (bytes_written, remote_id) = {
+             let name = socket.borrow().path.clone();
+@@ -700,10 +772,7 @@ impl super::scheme::Socket for Socket {
+                 // Remote dropped, send EOF
+                 return Self::write_eof(msg_stream);
+             }
+-            State::Listening => {
+-                eprintln!("socket_recvmsg: Called on a listening socket, returning EOPNOTSUPP.");
+-                return Err(Error::new(EOPNOTSUPP));
+-            }
++            State::Listening => return Err(Error::new(ENOTCONN)),
+             _ => return Err(Error::new(ENOTCONN)),
+         };
+ 
+@@ -736,6 +805,18 @@ impl super::scheme::Socket for Socket {
+         socket: &RefCell<Self>,
+         payload: &mut [u8],
+     ) -> Result<usize> {
++        {
++            let socket = socket.borrow();
++            if socket.shut_wr
++                && socket
++                    .connection
++                    .as_ref()
++                    .is_some_and(|c| c.is_peer_shutdown)
++            {
++                // Disconnected both ways: there is no peer any more.
++                return Err(Error::new(EINVAL));
++            }
++        }
+         let (_, socket_rc) = Socket::get_connected_peer(scheme, socket)?;
+         let socket_borrow = socket_rc.borrow();
+         match socket_borrow.path.as_ref() {
+@@ -762,6 +843,9 @@ impl super::scheme::Socket for Socket {
+                     Some(result) => return Ok(result),
+                     None => continue,
+                 }
++            } else if socket_rc.borrow().awaiting.is_empty() {
++                // accept() on a socket that is not listening.
++                return Err(Error::new(EINVAL));
+             } else {
+                 Self::handle_start_listening(&socket_rc)?;
+                 continue;
+@@ -833,6 +917,7 @@ impl super::scheme::Socket for Socket {
+         buf: &[u8],
+         ctx: &CallerCtx,
+     ) -> Result<usize> {
++        sender.borrow().check_send()?;
+         let (receiver_id, receiver_rc) = Self::get_connected_peer(scheme, sender)?;
+         {
+             let mut receiver = receiver_rc.borrow_mut();
+@@ -867,6 +952,7 @@ impl super::scheme::Socket for Socket {
+         socket: &RefCell<Self>,
+         new_fds: &[usize],
+     ) -> Result<()> {
++        socket.borrow().check_send()?;
+         let (receiver_id, receiver_rc) = Self::get_connected_peer(scheme, socket)?;
+ 
+         {
+@@ -920,7 +1006,7 @@ impl super::scheme::Socket for Socket {
+                 self.require_connected_connection(MsgFlags::default())?
+             }
+             State::Closed => return Ok(0),
+-            State::Listening => return Err(Error::new(EOPNOTSUPP)),
++            State::Listening => return Err(Error::new(ENOTCONN)),
+             _ => return Err(Error::new(ENOTCONN)),
+         };
+ 
+@@ -999,7 +1085,71 @@ impl super::scheme::Socket for Socket {
+ }
+ 
+ impl Socket {
++    /// EPIPE once this side may no longer send.
++    fn check_send(&self) -> Result<()> {
++        if self.shut_wr || self.peer_shut_rd {
++            Err(Error::new(EPIPE))
++        } else {
++            Ok(())
++        }
++    }
++
++    /// connect() to a listening socket completes at once: the server's end
++    /// is made now and waits in the listener's queue until accept() takes it.
++    fn connect_to_listener(
++        scheme: &mut UdsScheme<Self>,
++        client_rc: &RefCell<Self>,
++        listener_rc: &RefCell<Self>,
++        ctx: &CallerCtx,
++    ) -> Result<usize> {
++        let mut client = client_rc.borrow_mut();
++        match client.state {
++            // relibc's bind() also starts listening, so a bound client is
++            // "listening" until it connects.
++            State::Unbound | State::Bound => {}
++            State::Listening if client.awaiting.is_empty() && client.ready.is_empty() => {}
++            State::Listening => return Err(Error::new(EINVAL)),
++            State::Connecting | State::Accepted | State::Established => {
++                return Err(Error::new(EISCONN))
++            }
++            State::Closed => return Err(Error::new(EBADF)),
++        }
++        let server_id = scheme.next_id;
++        let listener_id = {
++            let mut listener = listener_rc.borrow_mut();
++            let mut server = Socket::new(
++                server_id,
++                listener.path.clone(),
++                State::Established,
++                listener.options.clone(),
++                listener.flags,
++                Some(Connection::new(client.primary_id)),
++                ctx,
++            );
++            // SO_PEERCRED on the client gives the listener's credentials.
++            server.ucred = listener.ucred;
++            scheme.next_id += 1;
++            scheme.insert_socket(server_id, Rc::new(RefCell::new(server)));
++            listener.ready.push_back(server_id);
++            listener.primary_id
++        };
++        client.state = State::Established;
++        client.connection = Some(Connection::new(server_id));
++        drop(client);
++        scheme.post_fevent(listener_id, EVENT_READ | EVENT_WRITE)?;
++        Ok(0)
++    }
++
+     fn handle_listening_closure(scheme: &mut UdsScheme<Self>, socket_rc: Rc<RefCell<Socket>>) {
++        // Connections that were never accepted close; their clients see the
++        // peer gone.
++        let ready: Vec<usize> = socket_rc.borrow_mut().ready.drain(..).collect();
++        for server_id in ready {
++            if let Some(server_rc) = scheme.remove_socket(server_id) {
++                Self::handle_other_closure(scheme, server_rc);
++            }
++        }
++
+         let socket = socket_rc.borrow();
+ 
+         // Notify all waiting clients about listener closure
+@@ -1030,9 +1180,10 @@ impl Socket {
+                     return;
+                 };
+                 connection.is_peer_shutdown = true;
++                remote.shut_wr = true;
+                 remote.primary_id
+             };
+-            let _ = scheme.post_fevent(remote_id, EVENT_READ);
++            let _ = scheme.post_fevent(remote_id, EVENT_READ | EVENT_HUP);
+         }
+ 
+         socket.path = None;
+-- 
+2.53.0
+
