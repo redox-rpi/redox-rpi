@@ -32,6 +32,7 @@ data = '''
 -s./bins_dynamic/tls_probe
 -s./bins_dynamic/dirent/main
 -s./bins_dynamic/dirent/posix_getdents
+-s./bins_dynamic/fcntl/getlk
 -s./bins_dynamic/includes
 -s./bins_dynamic/kill-waitpid
 -s./bins_dynamic/limits
@@ -103,6 +104,7 @@ data = '''
 -s./bins_dynamic/stdio/exit_flush
 -s./bins_dynamic/stdio/fmemopen
 -s./bins_dynamic/stdio/open_memstream
+-s./bins_dynamic/stdio/printf_a
 -s./bins_dynamic/stdio/tempnam
 -s./bins_dynamic/stdio/tmpnam
 -s./bins_dynamic/stdlib/bsearch
@@ -127,10 +129,12 @@ data = '''
 -s./bins_dynamic/unistd/gethostname
 -s./bins_dynamic/unistd/getid
 -s./bins_dynamic/unistd/getpagesize
+-s./bins_dynamic/unistd/sync
 -s./bins_dynamic/unistd/pathconf
 -s./bins_dynamic/unistd/setid
 -s./bins_dynamic/unistd/setuid-drop
 -s./bins_dynamic/unistd/sysconf
+-s./bins_dynamic/unistd/sysconf_legacy
 -s./bins_dynamic/pthread/main
 -s./bins_dynamic/pthread/cleanup
 -s./bins_dynamic/pthread/exit
@@ -190,8 +194,11 @@ data = '''
 ./bins_dynamic/fcntl/posix_fallocate
 ./bins_dynamic/features
 ./bins_dynamic/fnmatch
+-s./bins_dynamic/fnmatch_posix
 ./bins_dynamic/glob
+-s./bins_dynamic/header_default_ext
 -s./bins_dynamic/header_param_names
+-s./bins_dynamic/header_strict_posix
 ./bins_dynamic/iso646
 ./bins_dynamic/libgen
 ./bins_dynamic/locale/duplocale
@@ -276,6 +283,7 @@ data = '''
 ./bins_dynamic/sys_socket/getsockopt
 ./bins_dynamic/sys_socket/recv
 ./bins_dynamic/sys_socket/recvfrom
+-s./bins_dynamic/sys_socket/unix_listen
 ./bins_dynamic/sys_socket/unixnonblock
 ./bins_dynamic/sys_socket/unixrecv
 ./bins_dynamic/sys_socket/unixrecvfrom
