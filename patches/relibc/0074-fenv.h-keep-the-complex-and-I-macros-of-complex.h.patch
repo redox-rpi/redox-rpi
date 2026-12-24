@@ -1,4 +1,4 @@
-From 8788fe22a4eeb0b2bba9aea0fa50d1ff5c28ea6a Mon Sep 17 00:00:00 2001
+From 4b5cfe8d0d21deea36615f41e31db4680997c29c Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 11:20:48 +0000
 Subject: [PATCH] fenv.h: keep the complex and I macros of complex.h
@@ -29,7 +29,7 @@ index e2437bd8..b762729a 100644
 -#undef complex
 -#undef I
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..23b89ce2 100644
+index f2d7eea9..4e6903ef 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
 @@ -237,6 +237,7 @@ VARIED_NAMES=\
@@ -38,8 +38,8 @@ index 278d2303..23b89ce2 100644
  	limits_cpp \
 +	fenv/complex \
  	locale/setlocale-env \
+ 	math_fma \
  	poll/poll \
- 	pthread/timedwait \
 diff --git a/tests/fenv/complex.c b/tests/fenv/complex.c
 new file mode 100644
 index 00000000..3037dcbc
