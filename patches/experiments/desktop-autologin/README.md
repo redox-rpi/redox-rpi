@@ -10,12 +10,11 @@ The experiment only adds the package `desktop-autologin` (`tools/desktop-autolog
 | File | What it does |
 |---|---|
 | `/usr/lib/init.d/20_orbital` | waits for `30_console.target`, so the text console gets VT 2 first, then starts `desktop-autologin` |
-| `/usr/lib/init.d/30_console_switch` | empty: the screen stays on Orbital's VT |
 | `/usr/bin/desktop-autologin` | as root: Orbital on VT 3, as in experiment `orbital`, with the session through `desktop-runas user` (as the `desktop` command does) in place of `orblogin`; afterwards `poweroff` or `reboot` when the launcher asked for it, else the text console on VT 2 |
 | `/usr/bin/desktop-autologin-session` | `desktop-session` without the welcome window: `oomnotice`, and the launcher in the foreground (the session ends when it does) with `LAUNCHER_POWER_FILE=/tmp/desktop.power` |
 
 - **Shut down** and **Restart** in the launcher's menu take the place of Exit (#1489, orbutils patch 0005): the launcher writes `poweroff` or `reboot` to `/tmp/desktop.power` and ends; the session runs as `user`, so `desktop-autologin`, as root, carries it out once Orbital has ended. If Orbital ends some other way, the screen shows the text console's login on VT 2 (also Super+F2), and the `desktop` command starts the desktop again from there. On the Pi, Shut down halts the system; the power stays on.
-- The package owns `20_orbital` and `30_console_switch`, as `orbital-boot` from experiment `orbital` does; experiment `desktop` leaves `orbital-boot` out, so the two are never installed together.
+- The package owns `20_orbital`, as `orbital-boot` from experiment `orbital` does; experiment `desktop` leaves `orbital-boot` out, so the two are never installed together. `30_console_switch` stays the image config's (`inputd -A 2`): it runs while Orbital starts, and Orbital then switches to its own VT.
 - The serial console is unchanged and still shows `redox login:`, so automated rows and `pi-test.py` work as before.
 - With `quiet` (experiment `quiet-boot`) the boot screen stays until Orbital draws.
 
