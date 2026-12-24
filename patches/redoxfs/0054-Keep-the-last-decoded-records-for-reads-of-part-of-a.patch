@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:02:20 +0000
+Subject: [PATCH] Keep the last decoded records for reads of part of a record
+
+A record is up to 128 KiB. A read of 8 KiB fetched the whole record from
+the block cache, checked its hash, decompressed it if needed and copied
+out 8 KiB, so a sequential read with small requests did this work 16
+times per record. Keep the last four decoded records, keyed by the
+record pointer (address and hash), and copy from them when a read uses
+only part of a record. Records are copy-on-write, so a changed record
+has a new pointer (redox-rpi #1431).
+---
+ src/filesystem.rs   |  3 +++
+ src/lib.rs          |  1 +
+ src/record_cache.rs | 58 +++++++++++++++++++++++++++++++++++++++++++++
+ src/tests.rs        | 54 +++++++++++++++++++++++++++++++++++++++++
+ src/transaction.rs  | 18 ++++++++++++++
+ 5 files changed, 134 insertions(+)
+ create mode 100644 src/record_cache.rs
+
+diff --git a/src/filesystem.rs b/src/filesystem.rs
+index e8c16e4..75e2962 100644
+--- a/src/filesystem.rs
++++ b/src/filesystem.rs
+@@ -28,6 +28,7 @@ pub struct FileSystem<D: Disk> {
+     pub(crate) allocator: Allocator,
+     pub(crate) cipher_opt: Option<Xts128<Aes128>>,
+     pub(crate) compress_cache: Vec<u8>,
++    pub(crate) record_cache: crate::record_cache::RecordCache,
+     pub node_usages: BTreeMap<u32, u64>,
+ }
+ 
+@@ -96,6 +97,7 @@ impl<D: Disk> FileSystem<D> {
+                 allocator: Allocator::default(),
+                 cipher_opt,
+                 compress_cache: compress_cache(),
++            record_cache: Default::default(),
+                 node_usages: BTreeMap::new(),
+             };
+ 
+@@ -179,6 +181,7 @@ impl<D: Disk> FileSystem<D> {
+             allocator: Allocator::default(),
+             cipher_opt,
+             compress_cache: compress_cache(),
++            record_cache: Default::default(),
+             node_usages: BTreeMap::new(),
+         };
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index cc5522c..9076ab6 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -61,6 +61,7 @@ mod mount;
+ pub mod mount;
+ mod node;
+ mod record;
++mod record_cache;
+ mod transaction;
+ mod tree;
+ #[cfg(feature = "std")]
+diff --git a/src/record_cache.rs b/src/record_cache.rs
+new file mode 100644
+index 0000000..3ca714a
+--- /dev/null
++++ b/src/record_cache.rs
+@@ -0,0 +1,58 @@
++//! The last few records that a read decoded (redox-rpi #1431).
++//!
++//! A record is up to 128 KiB. A read of 8 KiB used to fetch the whole record
++//! from the block cache, check its hash and, if compressed, decompress it,
++//! then copy out 8 KiB: a sequential read with small requests did that work
++//! 16 times per record. This cache keeps the decoded record after a read
++//! that used only part of it, so the next read of the same record copies
++//! from it directly.
++//!
++//! The key is the record pointer's address and hash. RedoxFS writes records
++//! copy-on-write: a changed record gets a new pointer, and content at an
++//! address only changes together with its hash. An entry can therefore never
++//! answer for other data, except on a 64-bit hash collision, which the hash
++//! check in `read_block` would not catch either.
++
++use alloc::{boxed::Box, collections::VecDeque};
++
++use crate::BlockAddr;
++
++/// Four records of at most 128 KiB: 512 KiB at most. More than one, so that
++/// a few files read at the same time (a copy and its source, `cmp`) do not
++/// push each other out.
++const ENTRIES: usize = 4;
++
++#[derive(Default)]
++pub(crate) struct RecordCache {
++    entries: VecDeque<(BlockAddr, u64, Box<[u8]>)>,
++}
++
++impl RecordCache {
++    pub(crate) fn get(&self, addr: BlockAddr, hash: u64) -> Option<&[u8]> {
++        self.entries
++            .iter()
++            .rev()
++            .find(|(a, h, _)| *a == addr && *h == hash)
++            .map(|(_, _, data)| &data[..])
++    }
++
++    pub(crate) fn insert(&mut self, addr: BlockAddr, hash: u64, data: &[u8]) {
++        if self.get(addr, hash).is_some() {
++            return;
++        }
++        // Reuse the oldest buffer when it has the right size: no allocation
++        // in the steady state of a sequential read.
++        let buf = if self.entries.len() >= ENTRIES {
++            let (_, _, mut old) = self.entries.pop_front().unwrap();
++            if old.len() == data.len() {
++                old.copy_from_slice(data);
++                old
++            } else {
++                Box::from(data)
++            }
++        } else {
++            Box::from(data)
++        };
++        self.entries.push_back((addr, hash, buf));
++    }
++}
+diff --git a/src/tests.rs b/src/tests.rs
+index ad25007..7b98fee 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -1121,3 +1121,57 @@ async fn split_htree_with_multiple_levels_using_duplicates() {
+     })
+     .await;
+ }
++
++/// Reads of part of a record go through the record cache (#1431). A write
++/// between two reads must be seen by the second read, in the same record
++/// and in the next one.
++#[pollster::test]
++async fn partial_reads_see_writes() {
++    with_redoxfs(async |mut fs| {
++        let tree_ptr = TreePtr::<Node>::root();
++        let len = 300 * 1024;
++        let first: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
++        let node_ptr = fs
++            .tx(async |tx| {
++                let node = tx
++                    .create_node(tree_ptr, "file", Node::MODE_FILE | 0o644, 1, 0)
++                    .await?;
++                let ptr = node.ptr();
++                tx.write_node(ptr, 0, &first, 1, 0).await?;
++                Ok(ptr)
++            })
++            .await
++            .unwrap();
++
++        let read_all = async |fs: &mut FileSystem<DiskSparse>, bs: usize| {
++            let mut out = vec![0u8; len];
++            let mut off = 0;
++            while off < len {
++                let end = (off + bs).min(len);
++                let n = fs
++                    .tx(async |tx| tx.read_node(node_ptr, off as u64, &mut out[off..end], 1, 0).await)
++                    .await
++                    .unwrap();
++                assert!(n > 0);
++                off += n;
++            }
++            out
++        };
++
++        assert_eq!(read_all(&mut fs, 8192).await, first);
++
++        // Change bytes in the middle of the first record and across the
++        // boundary to the second, then read again in small pieces.
++        let mut second = first.clone();
++        for b in &mut second[4096..140 * 1024] {
++            *b = b.wrapping_add(7);
++        }
++        fs.tx(async |tx| tx.write_node(node_ptr, 4096, &second[4096..140 * 1024], 2, 0).await)
++            .await
++            .unwrap();
++        assert_eq!(read_all(&mut fs, 8192).await, second);
++        assert_eq!(read_all(&mut fs, 1000).await, second);
++        assert_eq!(read_all(&mut fs, 1 << 20).await, second);
++    })
++    .await;
++}
+diff --git a/src/transaction.rs b/src/transaction.rs
+index a9bfe96..0d0d312 100644
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -1830,8 +1830,26 @@ impl<'a, D: Disk> Transaction<'a, D> {
+             // This is at most `record_level` due to the way `len` is computed.
+             let level = BlockLevel::for_bytes((j + len) as u64);
+ 
++            // A read of part of a record: the record may still be decoded
++            // from the last read (#1431).
++            if !record_ptr.is_null() {
++                if let Some(data) = self.fs.record_cache.get(record_ptr.addr(), record_ptr.hash()) {
++                    if j + len <= data.len() {
++                        buf[bytes_read..bytes_read + len].copy_from_slice(&data[j..j + len]);
++                        bytes_read += len;
++                        offset += len as u64;
++                        continue;
++                    }
++                }
++            }
++
+             let record = unsafe { self.read_record(record_ptr, level).await? };
+             buf[bytes_read..bytes_read + len].copy_from_slice(&record.data()[j..j + len]);
++            if !record_ptr.is_null() && j + len < record.data().len() {
++                self.fs
++                    .record_cache
++                    .insert(record_ptr.addr(), record_ptr.hash(), record.data());
++            }
+ 
+             bytes_read += len;
+             offset += len as u64;
+-- 
+2.53.0
+
