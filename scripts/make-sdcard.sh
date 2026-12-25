@@ -354,14 +354,14 @@ if [ -n "$direct" ]; then
         # initramfs, cmdline.txt, the devicetree and the overlays from it.
         sed -i '/^initramfs initramfs followkernel$/a # Boot slot (system update, #1512): slots/a/ or slots/b/\nos_prefix=slots/a/' "$out.config"
         grep -q '^os_prefix=slots/a/$' "$out.config" || { echo "no os_prefix line in config.txt" >&2; exit 1; }
-        # Exactly 512 bytes, as sysupdate writes it (tools/sysupdate
-        # pad_config, #1517): its commit of a new slot is then one sector
-        # written in place.
-        note='# padded to 512 bytes: sysupdate switches the slot in place '
-        room=$((512 - $(wc -c < "$out.config") - ${#note} - 1))
-        [ "$room" -ge 0 ] || { echo "config.txt is too long for 512 bytes" >&2; exit 1; }
+        # Whole sectors of 512 bytes, as sysupdate writes it (tools/sysupdate
+        # pad_config, #1517): its switch of the slot then rewrites the file
+        # in place, and only the sector with the os_prefix line changes.
+        note='# padded to whole sectors: sysupdate switches the slot in place '
+        min=$(($(wc -c < "$out.config") + ${#note} + 1))
+        room=$(((min + 511) / 512 * 512 - min))
         { printf '%s' "$note"; printf '%*s' "$room" '' | tr ' ' '.'; echo; } >> "$out.config"
-        [ "$(wc -c < "$out.config")" -eq 512 ] || { echo "config.txt is not 512 bytes" >&2; exit 1; }
+        [ $(($(wc -c < "$out.config") % 512)) -eq 0 ] || { echo "config.txt is not whole sectors" >&2; exit 1; }
     fi
     mcopy -i "$fat" "$out.config" ::config.txt
     rm -f "$out.config"

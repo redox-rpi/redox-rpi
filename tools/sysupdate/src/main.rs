@@ -498,13 +498,14 @@ fn restart(o: &Opts, args: &[&str]) -> Res<()> {
     }
 }
 
-/// Writes config.txt padded to 512 bytes. When it already has that size,
-/// in place: one sector, the only write that changes the default slot.
+/// Writes config.txt padded to whole sectors. When it already has that
+/// size, in place: the switch changes one byte, so one sector, the only
+/// write that changes the default slot.
 fn write_config(boot: &Path, text: &str) -> Res<()> {
-    let text = pad_config(text)?;
+    let text = pad_config(text);
     let path = boot.join("config.txt");
     let size = ctx(fs::metadata(&path), path.display())?.len();
-    if size == CONFIG_SIZE as u64 {
+    if size == text.len() as u64 {
         let mut f = ctx(OpenOptions::new().write(true).open(&path), path.display())?;
         ctx(f.write_all(text.as_bytes()), path.display())?;
         ctx(f.sync_all(), path.display())?;

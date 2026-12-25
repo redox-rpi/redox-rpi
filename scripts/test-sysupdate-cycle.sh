@@ -19,7 +19,8 @@
 #
 # 1. Stage and try on slot a: slot b and tryboot.txt are written.
 # 2. Good try: slot b boots, the root moves to v2 (sysswap), confirm
-#    makes slot b the default in a 512-byte config.txt and drops
+#    makes slot b the default (config.txt rewritten in place, one byte
+#    changed) and drops
 #    tryboot.txt. The next normal boot stays on slot b.
 # 3. rollback by hand: config.txt names slot a; slot a boots and the root
 #    moves back.
@@ -64,7 +65,8 @@ fat() { echo "$1@@1M"; }
 fat_text() { mtype -i "$(fat "$1")" "::$2" 2>/dev/null | tr -d '\r' || true; }
 fat_has() { mdir -b -i "$(fat "$1")" "::$2" > /dev/null 2>&1 && echo yes || echo no; }
 config_slot() { fat_text "$1" "$2" | sed -n 's#^os_prefix=slots/\(.\)/$#\1#p'; }
-config_size() { mcopy -n -i "$(fat "$1")" ::config.txt "$work/config.tmp" && wc -c < "$work/config.tmp" | tr -d ' '; }
+config_sectors() { mcopy -n -i "$(fat "$1")" ::config.txt "$work/config.tmp" && echo $(( $(wc -c < "$work/config.tmp") % 512 == 0 ? 1 : 0 )); }
+config_bytes() { mcopy -n -i "$(fat "$1")" ::config.txt "$work/config.tmp" && wc -c < "$work/config.tmp" | tr -d ' '; }
 
 # The root (RedoxFS partition with cmdline.txt's UUID), cut out for
 # redoxfs-file, which does not read MBR cards.
@@ -132,7 +134,8 @@ check "stage: staged $v2" "$(said stage "staged $v2: start it once")" yes
 check "stage: slot b holds $v2" "$(fat_text "$work/stage.img" slots/b/system-version | head -n 1)" "$v2"
 check "stage: tryboot.txt names slot b" "$(config_slot "$work/stage.img" tryboot.txt)" b
 check "stage: config.txt still slot a" "$(config_slot "$work/stage.img" config.txt)" a
-check "stage: config.txt is 512 bytes" "$(config_size "$work/stage.img")" 512
+check "stage: config.txt is whole sectors" "$(config_sectors "$work/stage.img")" 1
+size_a="$(config_bytes "$work/stage.img")"
 check "stage: trying $v2" "$(root_file "$work/stage.img" var/lib/sysupdate/trying)" "$v2"
 cp "$work/stage.img" "$work/staged.img"
 mcopy -n -i "$(fat "$work/staged.img")" ::config.txt "$work/config-a.txt"
@@ -142,7 +145,8 @@ boot good "$work/staged.img" try --timeout 600 --run "$SHOW"
 check "good: sysswap moved the root to $v2" "$(said good "root moved from system version $v1 to $v2")" yes
 check "good: root at $v2" "$(root_file "$work/good.img" usr/lib/redox-rpi/system-version)" "$v2"
 check "good: config.txt names slot b" "$(config_slot "$work/good.img" config.txt)" b
-check "good: config.txt is 512 bytes" "$(config_size "$work/good.img")" 512
+check "good: config.txt keeps its size" "$(config_bytes "$work/good.img")" "$size_a"
+check "good: config.txt differs in one byte" "$(mcopy -n -i "$(fat "$work/good.img")" ::config.txt "$work/c.txt"; cmp -l "$work/c.txt" "$work/config-a.txt" | wc -l | tr -d ' ')" 1
 check "good: tryboot.txt gone" "$(fat_has "$work/good.img" tryboot.txt)" no
 check "good: status confirmed" "$(status_of "$work/good.img" | cut -c1-20)" "confirmed $v2 on slo"
 boot after-good "$work/good.img" normal --timeout 600 --run "$SHOW"
@@ -152,7 +156,7 @@ check "after good: no swap" "$(said after-good 'root moved')" no
 # --- 3. rollback by hand -----------------------------------------------------
 boot rollback "$work/after-good.img" normal --timeout 600 --run "sleep 5; sysupdate rollback --no-reboot"
 check "rollback: config.txt names slot a" "$(config_slot "$work/rollback.img" config.txt)" a
-check "rollback: config.txt is 512 bytes" "$(config_size "$work/rollback.img")" 512
+check "rollback: config.txt is as before the update" "$(mcopy -n -i "$(fat "$work/rollback.img")" ::config.txt "$work/c.txt"; cmp -s "$work/c.txt" "$work/config-a.txt" && echo same)" same
 boot after-rollback "$work/rollback.img" normal --timeout 600 --run "$SHOW"
 check "after rollback: root moved back" "$(said after-rollback "root moved from system version $v2 to $v1")" yes
 check "after rollback: root at $v1" "$(root_file "$work/after-rollback.img" usr/lib/redox-rpi/system-version)" "$v1"

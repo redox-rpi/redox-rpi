@@ -327,14 +327,17 @@ pub fn swap_lists(new: &SetPaths, old: &SetPaths) -> SwapLists {
 /// active slot (devicetrees, overlays/) is copied as it is.
 pub const SLOT_OWN_FILES: &[&str] = &["kernel8.img", "initramfs", "cmdline.txt", "system-version"];
 
-/// `config.txt` has this size on a card with boot slots, so switching the
-/// default slot is one sector written in place (#1517): same size, same
-/// cluster, no change to the directory entry.
-pub const CONFIG_SIZE: usize = 512;
+/// `config.txt` on a card with boot slots has a size that is a multiple of
+/// this, so switching the default slot rewrites the file in place: same
+/// size, same clusters, no change to the directory entry. The switch
+/// changes one byte (`slots/a/` to `slots/b/`), so only one sector's
+/// content changes (#1517).
+pub const SECTOR: usize = 512;
 
-/// `config.txt` padded with a comment line to exactly [`CONFIG_SIZE`] bytes.
-pub fn pad_config(config_txt: &str) -> Result<String, String> {
-    const NOTE: &str = "# padded to 512 bytes: sysupdate switches the slot in place ";
+/// `config.txt` padded with a comment line to the next multiple of
+/// [`SECTOR`] bytes. A switched slot pads to the same size.
+pub fn pad_config(config_txt: &str) -> String {
+    const NOTE: &str = "# padded to whole sectors: sysupdate switches the slot in place ";
     let mut text: String = config_txt
         .split_inclusive('\n')
         .filter(|l| !l.starts_with(NOTE.trim_end()))
@@ -342,13 +345,12 @@ pub fn pad_config(config_txt: &str) -> Result<String, String> {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    let room = CONFIG_SIZE
-        .checked_sub(text.len() + NOTE.len() + 1)
-        .ok_or_else(|| format!("config.txt has {} bytes, more than fit in {CONFIG_SIZE}", text.len()))?;
+    let min = text.len() + NOTE.len() + 1;
+    let size = min.div_ceil(SECTOR) * SECTOR;
     text.push_str(NOTE);
-    text.push_str(&".".repeat(room));
+    text.push_str(&".".repeat(size - min));
     text.push('\n');
-    Ok(text)
+    text
 }
 
 /// What `sysupdate confirm` does on this boot.
@@ -552,18 +554,22 @@ mod tests {
     }
 
     #[test]
-    fn config_padded_to_512() {
+    fn config_padded_to_sectors() {
         let c = "arm_64bit=1\nos_prefix=slots/a/\n";
-        let p = pad_config(c).unwrap();
-        assert_eq!(p.len(), CONFIG_SIZE);
+        let p = pad_config(c);
+        assert_eq!(p.len(), SECTOR);
         assert!(p.starts_with(c));
         assert_eq!(active_slot(&p).unwrap(), 'a');
-        // Switching and padding again keeps the size and one note.
-        let q = pad_config(&switch_config(&p, 'b')).unwrap();
-        assert_eq!(q.len(), CONFIG_SIZE);
+        // Switching and padding again keeps the size and one note, and
+        // changes one byte.
+        let q = pad_config(&switch_config(&p, 'b'));
+        assert_eq!(q.len(), SECTOR);
         assert_eq!(active_slot(&q).unwrap(), 'b');
         assert_eq!(q.matches("# padded").count(), 1);
-        assert!(pad_config(&"x".repeat(500)).is_err());
+        assert_eq!(p.bytes().zip(q.bytes()).filter(|(x, y)| x != y).count(), 1);
+        // A longer one takes whole sectors.
+        let long = format!("{}\nos_prefix=slots/a/\n", "# x".repeat(300));
+        assert_eq!(pad_config(&long).len(), 2 * SECTOR);
     }
 
     #[test]

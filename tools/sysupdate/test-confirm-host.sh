@@ -61,7 +61,7 @@ check "try: trying = v2" "$(cat "$t/root/var/lib/sysupdate/trying")" v2
 swap_in
 su --slot b confirm > "$t/out"
 check "confirm: config.txt names slot b" "$(slot_of)" b
-check "confirm: config.txt is 512 bytes" "$(size_of "$t/boot/config.txt")" 512
+check "confirm: config.txt is 512 bytes (one sector)" "$(size_of "$t/boot/config.txt")" 512
 check "confirm: tryboot.txt gone" "$([ -e "$t/boot/tryboot.txt" ] && echo there || echo gone)" gone
 check "confirm: no try pending" "$([ -e "$t/root/var/lib/sysupdate/trying" ] && echo there || echo gone)" gone
 check "confirm: status" "$(grep -c '^confirmed v2 on slot b; v1 stays in slot a' "$t/root/var/lib/sysupdate/status")" 1
