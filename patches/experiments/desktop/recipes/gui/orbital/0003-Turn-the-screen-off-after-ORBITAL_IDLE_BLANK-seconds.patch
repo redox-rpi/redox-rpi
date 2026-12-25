@@ -116,7 +116,7 @@ index adae979..142a71a 100644
 +            Some(secs) => {
 +                let timer = File::open(format!("/scheme/time/{}", libredox::flag::CLOCK_MONOTONIC))?;
 +                event_queue.subscribe(timer.as_raw_fd() as usize, Source::Timer, event::EventFlags::READ)?;
-+                log::info!("orbital: the screen turns off after {} s without input", secs);
++                log::warn!("orbital: the screen turns off after {} s without input", secs);
 +                Some(timer)
 +            }
 +            None => None,
@@ -146,7 +146,7 @@ index adae979..142a71a 100644
 +                                last_input = monotonic_secs();
 +                                if blanked {
 +                                    blanked = false;
-+                                    log::info!("orbital: input, the screen is on again");
++                                    log::warn!("orbital: input, the screen is on again");
 +                                    self.handler.set_blank(false);
 +                                    if let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) {
 +                                        arm(timer, last_input + secs)?;
@@ -172,7 +172,7 @@ index adae979..142a71a 100644
 +                    let now = monotonic_secs();
 +                    if now - last_input >= secs {
 +                        blanked = true;
-+                        log::info!("orbital: no input for {} s, the screen is off", now - last_input);
++                        log::warn!("orbital: no input for {} s, the screen is off", now - last_input);
 +                        self.handler.set_blank(true);
 +                    } else {
 +                        arm(timer, last_input + secs)?;

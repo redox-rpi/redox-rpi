@@ -34,6 +34,10 @@ Orbital on a new VT for that user, with no second login
   mode, which vc4d shows as an empty, black picture. The next key press or
   mouse move turns it on again and is not passed on to the window.
   `/etc/desktop-idle-blank` holds another time in seconds, `0` for never.
+  Orbital logs each step (`orbital: the screen turns off after …`,
+  `… the screen is off`, `… on again`) as a warning, as its log shows
+  nothing below that: in `/tmp/desktop.log`, or on serial when
+  `desktop-autologin` starts it at boot (Test 1287).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
