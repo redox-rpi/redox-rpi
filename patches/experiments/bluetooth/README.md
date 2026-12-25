@@ -87,7 +87,8 @@ has them too and Bluetooth can come as packages
   | `status` | CTS, RTS, FIFO levels, registers, `lost` bytes, read `events`, `empty_reads` | – |
   | `lpo` | the 32 kHz sleep clock on GPIO 43 | – |
 
-  The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud. The
+  The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud, in
+  87 µs at 921600 (flow control stops the chip before it overflows). The
   receive thread therefore only yields while the port is in use (half a
   second after a write or a waiting read, 10 ms after a received byte) and
   sleeps otherwise.
@@ -103,7 +104,7 @@ has them too and Bluetooth can come as packages
 
   | Path | Use |
   |---|---|
-  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, `connected` devices, chip `starts` |
+  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, UART `baud` rate, `connected` devices, chip `starts` |
   | `control` | one session at a time, others get `EBUSY`: write a request, read the answer lines up to `done` or `error <text>` |
 
   | Request | Answer lines |
@@ -128,8 +129,10 @@ has them too and Bluetooth can come as packages
   bt list               the paired devices
   bt forget <number>    delete a paired device and its key
   bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
-  bt up                 power cycle, reset, load the firmware, reset
-  bt info               version, firmware build, address, name
+  bt up [baud]          power cycle, reset, load the firmware, reset, then
+                        the fastest UART rate that works (or the one given)
+  bt info               version, firmware build, address, name, UART rate
+  bt loopback [KiB]     HCI local loopback, 1024 KiB by default
   bt inquiry [seconds]  classic inquiry (default 5 s)
   bt cmd 1001 [bytes]   any HCI command (hex), prints the answer
   bt diag               pins, lines, clocks, Reset with each flow setting
@@ -138,6 +141,21 @@ has them too and Bluetooth can come as packages
   `bt up` loads the firmware as Linux's btbcm does: Download Minidriver
   (fc2e), the file's Write RAM records (fc4c), Launch RAM (fc4e), a pause,
   Reset. The firmware build goes from 0 (ROM) to the file's build.
+
+  Then it raises the UART rate ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 1): Update UART Baud Rate (fc18) with 921600, then the mini UART,
+  then three Read Local Version at the new rate. If the chip refuses the
+  command, it stays at 115200. If it does not answer at the new rate, the
+  chip is started again and 460800 is tried, then 115200. A power cycle sets
+  the mini UART back to 115200, the chip's rate after power-on. `btd`
+  starts the chip the same way. `bt up 115200` keeps the start rate.
+
+  `bt loopback` checks the UART in both directions at its rate: in the
+  chip's local loopback mode (1802) every ACL packet comes back. It sends
+  the packets (1021 bytes, up to 8 ahead), compares what comes back, and
+  prints lost and wrong packets, the rate, and the driver's `lost` count.
+  Run it after `bt up` while `btd` holds no device; it resets the chip
+  at the end.
 - **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
   `BCM4345C5.hcd` (Pi 400) and their licence, downloaded at build time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)

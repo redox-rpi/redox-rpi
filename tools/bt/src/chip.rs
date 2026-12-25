@@ -38,6 +38,51 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
     }
 }
 
+/// The rates [`up`] tries after the firmware has started, fastest first
+/// (redox-rpi #1497 step 1). The mini UART divides the core clock by
+/// 8 × (divider + 1), so these come within 0.3 % at 250 and 500 MHz.
+pub const FAST_BAUDS: &[u32] = &[921_600, 460_800];
+
+/// The mini UART's baud rate now, as the driver set it.
+pub fn baud() -> Option<u32> {
+    fs::read_to_string(BAUD).ok()?.trim().parse().ok()
+}
+
+/// What [`set_speed`] did.
+#[derive(Debug, PartialEq)]
+pub enum Speed {
+    /// Both sides run at this rate (the one the divider gives).
+    Changed(u32),
+    /// The chip answered the command with this status and kept its rate.
+    Refused(u8),
+}
+
+/// The parameters of Update UART Baud Rate for `baud`.
+pub fn baud_params(baud: u32) -> [u8; 6] {
+    let b = baud.to_le_bytes();
+    [0, 0, b[0], b[1], b[2], b[3]]
+}
+
+/// Switches the chip, then the mini UART, to `baud`, and checks that the
+/// chip answers at the new rate. An error means the two sides may be at
+/// different rates now: only a new start of the chip helps then.
+pub fn set_speed(hci: &mut Hci, rate: u32) -> io::Result<Speed> {
+    let ret = hci.command_timeout(UPDATE_UART_BAUD, &baud_params(rate), COMMAND_TIMEOUT)?;
+    if let Some(&status) = ret.first().filter(|&&s| s != 0) {
+        return Ok(Speed::Refused(status));
+    }
+    // The chip changes its rate after it has answered (Linux waits for the
+    // answer, then sets the host side).
+    sleep(Duration::from_millis(10));
+    fs::write(BAUD, rate.to_string())?;
+    sleep(Duration::from_millis(10));
+    hci.drain();
+    for _ in 0..3 {
+        local_version(hci)?;
+    }
+    Ok(Speed::Changed(baud().unwrap_or(rate)))
+}
+
 /// Firmware build, subversion and the line of [`version`].
 fn local_version(hci: &mut Hci) -> io::Result<(u16, u16, String)> {
     let v = hci.command(READ_LOCAL_VERSION, &[])?;
@@ -86,6 +131,8 @@ pub fn power_cycle(say: Say) {
         // chip as it starts and put it out of step (Pi test 1121).
         let flow = fs::read_to_string(FLOW).unwrap_or_default();
         fs::write(FLOW, flow.trim())?;
+        // After power-on the chip talks at its start rate again.
+        fs::write(BAUD, START_BAUD.to_string())?;
         fs::write(POWER, "1")
     });
     match result {
@@ -195,9 +242,50 @@ pub fn board_chip_of(revision: u32) -> Option<&'static str> {
     }
 }
 
-/// Power cycle, reset, load the firmware, reset. Returns the chip, ready
-/// for use, and its firmware build.
+/// Power cycle, reset, load the firmware, reset, then the fastest of
+/// [`FAST_BAUDS`] that works. Returns the chip, ready for use, and its
+/// firmware build.
 pub fn up(say: Say) -> io::Result<(Hci, u16)> {
+    up_at(say, FAST_BAUDS)
+}
+
+/// [`up`] with the rates to try, fastest first; none keeps the start rate.
+/// A rate that fails starts the chip again and tries the next one; a rate
+/// the chip refuses keeps the start rate (the command is not there).
+pub fn up_at(say: Say, bauds: &[u32]) -> io::Result<(Hci, u16)> {
+    let (mut hci, build) = up_slow(say)?;
+    for (i, &want) in bauds.iter().enumerate() {
+        match set_speed(&mut hci, want) {
+            Ok(Speed::Changed(got)) => {
+                say(&format!("uart: {got} baud (asked for {want})"));
+                return Ok((hci, build));
+            }
+            Ok(Speed::Refused(status)) => {
+                say(&format!("uart: the chip refused {want} baud (status {status:02x}), staying at {START_BAUD}"));
+                return Ok((hci, build));
+            }
+            Err(err) => {
+                say(&format!("uart: {want} baud failed ({err}), starting the chip again"));
+                drop(hci);
+                return up_at(say, &bauds[i + 1..]);
+            }
+        }
+    }
+    // Without a power cycle (no bt_power) the chip may still run at a rate
+    // of an earlier start: back to the start rate then.
+    if baud().is_some_and(|b| b.abs_diff(START_BAUD) > START_BAUD / 50) {
+        match set_speed(&mut hci, START_BAUD) {
+            Ok(Speed::Changed(_)) => {}
+            Ok(Speed::Refused(status)) => say(&format!("uart: the chip refused {START_BAUD} baud (status {status:02x})")),
+            Err(err) => return Err(err),
+        }
+    }
+    say(&format!("uart: {} baud", baud().unwrap_or(START_BAUD)));
+    Ok((hci, build))
+}
+
+/// Power cycle, reset, load the firmware, reset, all at the start rate.
+fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
     let (before, subversion, line) = match local_version(&mut hci) {
         Ok(version) => version,
@@ -267,6 +355,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn update_baud_parameters() {
+        assert_eq!(baud_params(921_600), [0, 0, 0x00, 0x10, 0x0e, 0x00]);
+        assert_eq!(baud_params(115_200), [0, 0, 0x00, 0xc2, 0x01, 0x00]);
+    }
 
     #[test]
     fn chip_names() {
