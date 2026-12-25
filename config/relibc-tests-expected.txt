@@ -22,5 +22,10 @@
 ./bins_dynamic/stdio/mutex flaky              # ftrylockfile succeeds in another thread; passed in builds 906 and 916 (2026-11-01)
 ./bins_dynamic/pthread/rwlock_randtest fail   # hangs
 
+# Headers
+./bins_dynamic/header_param_names fail       # #1478: in EXPECT_NAMES without expected output; relibc 0077 moves it to the status-only list
+./bins_dynamic/header_strict_posix fail      # #1478: in EXPECT_NAMES without expected output; relibc 0080 moves it to the status-only list
+./bins_dynamic/header_default_ext fail       # #1478: in EXPECT_NAMES without expected output; relibc 0080 moves it to the status-only list
+
 # No network in QEMU
 ./bins_dynamic/netdb/getaddrinfo fail

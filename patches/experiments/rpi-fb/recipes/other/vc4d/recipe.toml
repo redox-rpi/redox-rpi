@@ -1,16 +1,34 @@
 # vc4d next to rpi-fbd (#967): only the vc4d binary and vc4shot (its
-# screenshot tool, for checks), from the same pinned
-# commit of redox-rpi/vc4d (GPL-2.0-only) as package ddc; no vc4d source
-# in redox-rpi. Its start file (config.toml) sets VC4D_OPT_IN=1, so it
-# runs only when DISPLAY_DRIVER=vc4d is set at boot. Experiment vc4d has
-# its own recipe at the same path (all binaries) and does not go together
-# with rpi-fb.
+# screenshot tool, for checks), from the same pinned commit of
+# redox-rpi/vc4d (GPL-2.0-only) as package ddc; no vc4d source in
+# redox-rpi. Its start file (15_vc4d.service, part of the package) sets
+# VC4D_OPT_IN=1, so it runs only when DISPLAY_DRIVER=vc4d is set at boot.
+# Experiment vc4d has its own recipe at the same path (all binaries) and
+# does not go together with rpi-fb.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
+rev = "701ad86d5df0a03468de4b3c1f65fa9790b0c3ae"
 
 [build]
 template = "custom"
 script = """
 cookbook_cargo --bin vc4d --bin vc4shot
+# The display driver is chosen at boot (#967): rpi-fbd (initfs) unless
+# DISPLAY_DRIVER=vc4d is in cmdline.txt; then rpi-fbd stays off (base
+# 0076), vesad keeps the boot framebuffer, and vc4d takes the display here,
+# before Orbital (20_orbital). With VC4D_OPT_IN=1 vc4d ends at once when
+# it is not chosen. ddcd (16_ddcd) ends when vc4d is chosen. Part of the
+# package, so pkg update can fix it (#1487).
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/15_vc4d.service" <<'SERVICE'
+[unit]
+description = "VideoCore display driver vc4d, when DISPLAY_DRIVER=vc4d is set at boot"
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "vc4d"
+envs = { VC4D_OPT_IN = "1" }
+inherit_envs = ["DISPLAY_DRIVER", "VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
+type = "notify"
+SERVICE
 """

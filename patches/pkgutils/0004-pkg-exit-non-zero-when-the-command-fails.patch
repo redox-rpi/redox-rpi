@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sat, 20 Dec 2026 15:00:00 +0000
+Subject: [PATCH] pkg: exit non-zero when the command fails (#1251)
+
+pkg printed the error but exited with 0, so scripts and callers could not
+tell a command had failed: a missing package, a failed download, and a
+transaction aborted by ENOSPC all returned 0 (redox-rpi #1251). Upstream
+leaves process::exit(1) commented out (a TODO, fearing it hung the
+terminal), but the progress bars are finished by the time report_error
+runs. The pkg-persist experiment carried this as its own patch 0004;
+promoted here to a default pkgutils patch and dropped there.
+---
+ pkg-cli/src/main.rs | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
+index c5fd2da..a4c9966 100644
+--- a/pkg-cli/src/main.rs
++++ b/pkg-cli/src/main.rs
+@@ -165,7 +165,8 @@ fn main() {
+             // TODO: ask to rerun as sudo
+             eprintln!("Hint: You may need root privileges. Try running with 'sudo'.");
+         }
+-        // TODO: this hanging the terminal
+-        // process::exit(1);
++        // Scripts and callers must see the failure (#1251); the progress
++        // bars are finished by now.
++        process::exit(1);
+     }
+ }
+--
+2.53.0

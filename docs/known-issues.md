@@ -1,8 +1,8 @@
 # Known issues
 
 Known issues live in one place per release: the **Known issues** section
-of its release notes. For the current release, v0.9.0:
-[releases/v0.9.0.md](releases/v0.9.0.md#known-issues). Open bugs are
+of its release notes. For the current release, v0.10.0:
+[releases/v0.10.0.md](releases/v0.10.0.md#known-issues). Open bugs are
 [GitHub issues](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aissue+is%3Aopen+type%3ABug).
 
 What holds for every release, because of the hardware:

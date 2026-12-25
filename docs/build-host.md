@@ -40,7 +40,7 @@ most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
 It mounts the first RedoxFS partition: the root filesystem of a
 `--card-root` or `--local` card and of `harddrive.img`, the data partition
 of a network-boot or `--direct` card. `--part 3` mounts the data partition
-of a `--card-root` card.
+of a `--card-root` card that has one.
 
 - After `--write`, unmount before the image is written to a card or used
   again: `--unmount` waits until `redoxfs` has written everything.
@@ -50,6 +50,10 @@ of a `--card-root` card.
 - For a single file without FUSE, `tools/redoxfs-file` reads or replaces
   files in a GPT image.
 - `scripts/test-mount-image.sh` is the round trip that CI runs.
+- `scripts/test-redoxfs-overwrite.py` writes, shortens and overwrites files
+  on a RedoxFS through FUSE and compares them with what they must hold
+  (#1275, #197). CI runs it with our patches; run it after a change in
+  `patches/redoxfs/`.
 
 ## What the project needs from a build server
 

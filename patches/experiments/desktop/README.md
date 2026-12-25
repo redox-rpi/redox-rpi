@@ -59,9 +59,9 @@ Build it after the experiments it configures:
 - `rpi-fb`: the display through the firmware (`rpi-fbd`), double
   buffered; not `vc4d`, which is still an experiment (noise bands on HDMI
   at Pi test #275);
-- `orbital`: Orbital, orbterm, the light desktop; this experiment turns
-  off its start at boot (`20_orbital`) and puts the switch to the console
-  (`30_console_switch`) back;
+- `orbital`: Orbital, orbterm, the light desktop; this experiment leaves
+  out its start at boot (package `orbital-boot`, `20_orbital`) and puts
+  the switch to the console (`30_console_switch`) back;
 - `orbital-apps`: COSMIC Files with its icons, and SDL Sopwith (a
   biplane game, keyboard: arrows, space fires, b bombs; GPL-2.0, an
   upstream recipe) in place of COSMIC Text Editor (since v0.4.1);
@@ -89,8 +89,9 @@ and the `cosmic-term` link to orbterm. `/etc/motd` stays with the experiment: us
 file, and a second package owning it would be a pkg file conflict. It depends on Orbital, orbdata, orbterm,
 orbutils and desktop-runas: a minimal desktop. Apps are optional
 packages that each user adds:
-- `rpi-games` (`tools/rpi-games/`): Sopwith, Ri-li, their SDL libraries and
-  their launcher entries. Ri-li alone is about 135 MB.
+- `sopwith` and `ri-li`: one game each, with its launcher entry (#1265).
+  Ri-li alone is about 135 MB. `rpi-games` (`tools/rpi-games/`) has no files
+  and depends on both.
 - COSMIC Files: `cosmic-files cosmic-icons hicolor-icon-theme`.
 
 Experiment `orbital-apps` still puts these apps into the image. This experiment puts the package into the image. On
@@ -100,13 +101,14 @@ experiments, the same comes later with
     pkg install rpi-desktop
     desktop
 
-and apps, if wanted, with for example `pkg install rpi-games`.
+and apps, if wanted, with for example `pkg install sopwith`.
 
 The light desktop's `orbital.toml` and the no-op `background` are part of
 orbdata and orbutils (experiment `orbital`), so no two packages own the
-same file. Only the image files stay in `config.toml` here: no Orbital at
-boot (`20_orbital` empty) and the switch to the console
-(`30_console_switch`).
+same file. `config.toml` here leaves out `orbital-boot` (no Orbital at
+boot) and writes two files of the image config: `/etc/motd` and the switch
+to the console (`30_console_switch`, upstream's config file, which pkg
+cannot replace, #1487).
 
 The packages are published together, from one build, so that the
 dependencies match the card's relibc:

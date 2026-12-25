@@ -1,0 +1,18 @@
+[package]
+name = "wgpu-probe"
+description = "Prints the GPU adapter wgpu finds and its limits, and draws a triangle off-screen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# The wgpu of tools/iced-demo (pop-os/iced uses 28.0), only with OpenGL ES.
+wgpu = { version = "=28.0.0", default-features = false, features = ["std", "parking_lot", "gles", "wgsl"] }
+pollster = "0.4"
+log = { version = "0.4", features = ["std"] }
+
+# wgpu with Redox in its platform lists: fetch-wgpu.sh puts it there.
+[patch.crates-io]
+wgpu = { path = "crates/wgpu" }
+wgpu-core = { path = "crates/wgpu-core" }
+wgpu-core-deps-windows-linux-android = { path = "crates/wgpu-core-deps-windows-linux-android" }

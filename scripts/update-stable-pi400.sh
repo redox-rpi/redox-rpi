@@ -41,10 +41,45 @@
 #   5. Fail: stage the previous stable-pi400 image (or the files that were
 #      staged before) again, reboot, and open or update the issue
 #      "Nightly: main fails on the Pi 400".
+#      Exception (#1363): when the only failing check is the banner and the
+#      Pi booted a *different* redox-rpi build (a card in its slot netboots
+#      its own path, e.g. a pending daily-use card), the staged image was
+#      never tested here. That is treated as a skip, not a fail: restore the
+#      previous image in the slot without rebooting and open no issue.
 #
 # Never fails the caller: exit 0 on skip and pass, 1 on fail.
 
 set -euo pipefail
+
+# True when the serial text on stdin shows a redox-rpi banner whose build is
+# not <want>: the Pi 400 booted a different image than the one just staged,
+# because a card in its slot netboots its own path (e.g. the pending
+# daily-use card for a person test, #1363). That is not a failure of the
+# staged build. A boot that never reached a banner (a real boot failure) is
+# not "another image" and returns false.
+booted_other_image() {
+    local want=$1 text
+    text="$(cat)"
+    grep -aq 'redox-rpi v[0-9]' <<< "$text" || return 1
+    ! grep -a 'redox-rpi v[0-9]' <<< "$text" | grep -qF "$want"
+}
+
+# Pure-logic self-test for booted_other_image (scripts/test-pi400-foreign-image.sh);
+# runs before any setup so it needs no serial console, TFTP or network.
+if [ "${1:-}" = "--selftest" ]; then
+    set +e
+    f=0
+    assert_rc() { if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (rc $1, want $2)"; f=1; fi; }
+    ours="v0.11.0-dev-145-gbb010034+x576a+o6da5"
+    printf 'redox-rpi v0.11.0-dev-152-gb99ffe84+x8eba+o1751 (pi400-sdcard, 2026-12-20T20:14:29Z)\n' |
+        booted_other_image "$ours"; assert_rc "$?" 0 "a different redox-rpi banner is another image"
+    printf 'redox-rpi %s (pi400, 2026-12-23T03:00:00Z)\n' "$ours" |
+        booted_other_image "$ours"; assert_rc "$?" 1 "our own banner is not another image"
+    printf 'U-Boot> \nboot noise, no banner reached\n' |
+        booted_other_image "$ours"; assert_rc "$?" 1 "no banner (real boot failure) is not another image"
+    [ "$f" = 0 ] && echo "ALL PASS" || echo "SOME FAIL"
+    exit "$f"
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -367,6 +402,7 @@ trap 'rm -f "$output"' EXIT
 stage "$backup"
 log "staged $build_id in $STAGE"
 passed=0
+run_start="$(size)"
 if reboot_pi400; then
     check_boot 1 >> "$output" || true
     if reboot_pi400; then
@@ -380,6 +416,26 @@ else
     echo "FAIL boot 1: no login prompt" >> "$output"
 fi
 sed 's/^/  /' "$output"
+
+# The Pi 400 may boot a different image than the one just staged: a card in
+# its slot netboots its own path (e.g. the pending daily-use card for a
+# person test, #1363), so U-Boot loads pi400-home/<ver>/ instead of
+# /srv/tftp/pi400, and only the banner check fails while login, faults and
+# usbhidd pass on that other image. The staged build was never tested here,
+# so this is not a failure of main: skip it, like the main nightly skips a
+# busy Pi. Restore the slot to the previous stable image but do not reboot
+# (the Pi is set up for another test; its card is not ours to touch) and do
+# not open the fail issue. Only when every failing check is the banner and a
+# different redox-rpi build actually booted.
+if [ "$passed" = 0 ] &&
+    grep -q '^FAIL ' "$output" &&
+    ! grep -qE '^FAIL boot [0-9]+ (login|faults|usbhidd)|^FAIL boot [0-9]+:' "$output" &&
+    since "$run_start" | booted_other_image "$build_id"; then
+    other="$(since "$run_start" | grep -ao 'redox-rpi v[^ )]*' | tail -1)"
+    log "the Pi 400 booted ${other:-another redox-rpi image}, not the staged $build_id: a card or another netboot path is in its slot (a pending person test, #1363). Skipping, not failing; restoring $previous_id in $STAGE, not rebooting."
+    stage "$previous"
+    exit 0
+fi
 
 # 4. Pass.
 if [ "$passed" = 1 ]; then
