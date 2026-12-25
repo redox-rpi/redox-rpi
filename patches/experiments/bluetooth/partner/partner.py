@@ -143,7 +143,7 @@ class Chip(Controller):
             eir = (bytes([len(name) + 1, 0x09]) + name).ljust(240, b"\0")
             loop.call_later(0.2 * (i + 1), self.send_hci_packet, HCI_Extended_Inquiry_Result_Event(
                 num_responses=1, bd_addr=headset.chip.public_address, page_scan_repetition_mode=1, reserved=0,
-                class_of_device=HEADSET_CLASS, clock_offset=0, rssi=-60, extended_inquiry_response=eir))
+                class_of_device=headset.class_of_device, clock_offset=0, rssi=-60, extended_inquiry_response=eir))
         loop.call_later(1.0, self.send_hci_packet, HCI_Inquiry_Complete_Event(status=0))
         say(f"inquiry: {len(found)} found")
 
@@ -330,8 +330,12 @@ async def wake(chip, devices):
         await asyncio.sleep(2)
         try:
             connection = await device.connect(chip.public_address, transport=PhysicalTransport.BR_EDR)
-            await connection.authenticate()
-            await connection.encrypt()
+            # The host knows it and encrypts the link with the stored key.
+            for _ in range(150):
+                if connection.is_encrypted:
+                    break
+                await asyncio.sleep(0.1)
+            say(f"classicpad: link encrypted {connection.is_encrypted}")
             await pad.connect(connection)
             say("classicpad: woke and opened hid")
         except Exception as err:  # noqa: BLE001
