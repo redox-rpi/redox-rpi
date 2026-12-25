@@ -185,6 +185,13 @@ has them too and Bluetooth can come as packages
   open without encryption, and a client: `bt info <number>` lists a paired
   classic device's services (classes, profiles, protocols, features; no
   names the device chose).
+- **AVDTP** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 7, `tools/bt/src/avdtp.rs`): `bt audio <number>` sets an SBC stream
+  to paired headphones up (the best settings they take at 44.1 kHz, bitpool
+  up to 53) and hands it to btaudio
+  ([`patches/experiments/btaudio`](../btaudio/)); `audio-output bt` then
+  plays there, `bt audio off` ends it. The QEMU check plays a tone to
+  Bumble's A2DP sink and decodes what it heard with libsbc.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`

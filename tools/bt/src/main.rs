@@ -512,7 +512,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info [number] | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info [number] | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | audio <number>|off | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -528,6 +528,11 @@ fn main() {
         },
         Some("info") => info(),
         Some("pair") => pair(),
+        // Play to paired headphones, for `audio-output bt`; or stop.
+        Some("audio") if args.len() == 2 => match request::parse_request(&format!("audio {}\n", args[1])) {
+            Some(_) => need_btd().and_then(|control| ask_btd(control, &format!("audio {}\n", args[1]), print_line)),
+            None => usage(),
+        },
         Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),
         Some("forget") => match args.get(1).and_then(|number| number.parse::<usize>().ok()) {
             Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),

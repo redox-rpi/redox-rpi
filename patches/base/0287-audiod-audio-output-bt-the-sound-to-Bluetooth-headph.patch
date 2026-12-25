@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:11:55 +0000
+Subject: [PATCH] audiod: audio-output bt, the sound to Bluetooth headphones
+
+A new file /scheme/audio/output reads `hw` (the sound card,
+/scheme/audiohw) or `bt` (Bluetooth headphones, /scheme/btaudio, served
+by btd). Writing `bt` (root) opens /scheme/btaudio; that fails with
+ENODEV while no headphones stream. Writing `hw` goes back.
+
+The mixing thread writes each chunk to the headphones while they are the
+output. When a write fails (EPIPE: the stream ended; or btd went), it
+logs one line, drops them and writes to the sound card again, so the
+sound goes back to the wired output (HDMI on the Pi 400).
+
+audiod's namespace gets the pattern `btaudio*`, so it can open the
+scheme btd registers after audiod started (redox-rpi #1497 step 8).
+---
+ audiod/src/main.rs   | 39 +++++++++++++++++++++++++++++++++++++--
+ audiod/src/scheme.rs | 44 ++++++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 77 insertions(+), 6 deletions(-)
+
+diff --git a/audiod/src/main.rs b/audiod/src/main.rs
+index cd5dfdd..1176ab3 100644
+--- a/audiod/src/main.rs
++++ b/audiod/src/main.rs
+@@ -2,6 +2,7 @@
+ use std::mem::MaybeUninit;
+ use std::ptr::addr_of_mut;
+ use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
+ use std::{process, thread};
+ 
+ use anyhow::Context;
+@@ -66,12 +67,29 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+     }
+ }
+ 
++/// Write one chunk to btaudio, waiting up to a second for room.
++///
++/// The file is non-blocking: btd answers at once, with EWOULDBLOCK while its
++/// ring is full. A blocking write would sit in btd, and when btd is killed in
++/// that moment the write never comes back, so audiod would hang for good.
++fn write_bt(bt: &Fd, chunk: &[u8]) -> Result<usize> {
++    let deadline = Instant::now() + Duration::from_secs(1);
++    loop {
++        match bt.write(chunk) {
++            Err(err) if err.is_wouldblock() && Instant::now() < deadline => {
++                thread::sleep(Duration::from_millis(5));
++            }
++            other => return other,
++        }
++    }
++}
++
+ fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file: Fd) -> Result<()> {
+     block_sigusr1_in_this_thread();
+     loop {
+-        let buffer = {
++        let (buffer, bt) = {
+             let mut inner = inner_mutex.lock().unwrap();
+-            inner.buffer()
++            (inner.buffer(), inner.bt.clone())
+         };
+         // Wake up the scheme thread
+         libredox::call::kill(pid, libredox::flag::SIGUSR1 as u32)?;
+@@ -80,6 +98,21 @@ fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file:
+             core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size_of_val(&buffer))
+         };
+ 
++        // Bluetooth headphones when chosen (`audio-output bt`). When their
++        // stream ends (EPIPE) or btd goes, back to the wired output.
++        if let Some(bt) = bt {
++            match write_bt(&bt, buffer_u8) {
++                Ok(_) => continue,
++                Err(err) => {
++                    eprintln!("audiod: btaudio: {err}, back to the wired output");
++                    let mut inner = inner_mutex.lock().unwrap();
++                    if inner.bt.as_ref().is_some_and(|now| Arc::ptr_eq(now, &bt)) {
++                        inner.bt = None;
++                    }
++                }
++            }
++        }
++
+         hw_file.write(buffer_u8)?;
+     }
+ }
+@@ -111,6 +144,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
+     let ns = libredox::call::mkns(&[
+         IoSlice::new(b"memory"),
+         IoSlice::new(b"rand"), // for HashMap
++        // Bluetooth headphones (btd); a pattern, as btd may start later.
++        IoSlice::new(b"btaudio*"),
+     ])
+     .context("failed to make namespace")?;
+     libredox::call::setns(ns).context("failed to set namespace")?;
+diff --git a/audiod/src/scheme.rs b/audiod/src/scheme.rs
+index a358032..b84c162 100644
+--- a/audiod/src/scheme.rs
++++ b/audiod/src/scheme.rs
+@@ -3,10 +3,11 @@ use std::str;
+ use std::sync::{Arc, Mutex};
+ 
+ use audiod::{AudioChunk, HANDLE_BUFFER_SIZE, HW_BUFFER_SIZE};
++use libredox::{flag, Fd};
+ use redox_scheme::scheme::SchemeSync;
+ use redox_scheme::{CallerCtx, OpenResult};
+ use scheme_utils::HandleMap;
+-use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, ENOENT, EWOULDBLOCK};
++use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, ENOENT, EPERM, EWOULDBLOCK};
+ use syscall::schemev2::NewFdFlags;
+ 
+ enum Handle {
+@@ -14,12 +15,18 @@ enum Handle {
+     // TODO: move volume to audiohw:?
+     // TODO: Use SYS_CALL to handle this better?
+     Volume,
++    /// `hw` (the sound card, /scheme/audiohw) or `bt` (Bluetooth
++    /// headphones, /scheme/btaudio, served by btd).
++    Output,
+     SchemeRoot,
+ }
+ 
+ pub struct AudioSchemeInner {
+     handles: HandleMap<Handle>,
+     volume: i32,
++    /// The headphones while they are the output; the mixing thread drops
++    /// them when a write fails.
++    pub bt: Option<Arc<Fd>>,
+ }
+ 
+ impl AudioSchemeInner {
+@@ -27,6 +34,7 @@ impl AudioSchemeInner {
+         Self {
+             handles: HandleMap::new(),
+             volume: 50,
++            bt: None,
+         }
+     }
+ 
+@@ -96,6 +104,7 @@ impl SchemeSync for AudioScheme {
+                 NewFdFlags::empty(),
+             ),
+             "volume" => (Handle::Volume, NewFdFlags::POSITIONED),
++            "output" => (Handle::Output, NewFdFlags::POSITIONED),
+             _ => return Err(Error::new(ENOENT)),
+         };
+ 
+@@ -113,6 +122,13 @@ impl SchemeSync for AudioScheme {
+         _ctx: &CallerCtx,
+     ) -> Result<usize> {
+         let mut inner = self.inner.lock().unwrap();
++        if matches!(inner.handles.get(id)?, Handle::Output) {
++            let text: &[u8] = if inner.bt.is_some() { b"bt\n" } else { b"hw\n" };
++            let src = usize::try_from(off).ok().and_then(|off| text.get(off..)).unwrap_or(&[]);
++            let len = src.len().min(buf.len());
++            buf[..len].copy_from_slice(&src[..len]);
++            return Ok(len);
++        }
+ 
+         //TODO: check flags for readable
+         match inner.handles.get_mut(id)? {
+@@ -132,7 +148,7 @@ impl SchemeSync for AudioScheme {
+ 
+                 Ok(len)
+             }
+-            Handle::SchemeRoot => Err(Error::new(EBADF)),
++            Handle::Output | Handle::SchemeRoot => Err(Error::new(EBADF)),
+         }
+     }
+ 
+@@ -142,9 +158,29 @@ impl SchemeSync for AudioScheme {
+         buf: &[u8],
+         offset: u64,
+         _flags: u32,
+-        _ctx: &CallerCtx,
++        ctx: &CallerCtx,
+     ) -> Result<usize> {
+         let mut inner = self.inner.lock().unwrap();
++        if matches!(inner.handles.get(id)?, Handle::Output) {
++            if ctx.uid != 0 {
++                return Err(Error::new(EPERM));
++            }
++            if offset != 0 {
++                return Ok(0);
++            }
++            match str::from_utf8(buf).map_err(|_| Error::new(EINVAL))?.trim() {
++                "hw" => inner.bt = None,
++                "bt" if inner.bt.is_some() => {}
++                // ENODEV while no headphones stream.
++                "bt" => {
++                    let fd = Fd::open("/scheme/btaudio", flag::O_WRONLY | flag::O_NONBLOCK | flag::O_CLOEXEC, 0)
++                        .map_err(|err| Error::new(err.errno()))?;
++                    inner.bt = Some(Arc::new(fd));
++                }
++                _ => return Err(Error::new(EINVAL)),
++            }
++            return Ok(buf.len());
++        }
+ 
+         //TODO: check flags for writable
+         match inner.handles.get_mut(id)? {
+@@ -184,7 +220,7 @@ impl SchemeSync for AudioScheme {
+                     Ok(0)
+                 }
+             }
+-            Handle::SchemeRoot => Err(Error::new(EBADF)),
++            Handle::Output | Handle::SchemeRoot => Err(Error::new(EBADF)),
+         }
+     }
+ }
+-- 
+2.53.0
+
