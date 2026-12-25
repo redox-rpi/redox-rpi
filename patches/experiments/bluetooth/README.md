@@ -328,6 +328,24 @@ Both also let a paired device sleep and reset the chip. The QEMU check boots
 the same card a second time. The played devices can ask for the encryption
 early or at the worst moment (`--ask`).
 
+## Game controllers (#1551)
+
+```bash
+BUMBLE=<bumble source> patches/experiments/bluetooth/hid-qemu-check.sh [image]
+```
+
+The image needs `--experiment gamepad-test` too. [`partner.py`](partner/partner.py)
+plays a classic controller (`classicpad`: an Xbox One S's class of device,
+HID record with its real report descriptor, PnP record). The check pairs
+it, reads what `gamepad-test --console` prints for its reports, lets it
+wake up and connect by itself, and ends with `bt disconnect`.
+
+btd uses dwc2d's HID report parser (`tools/bt/src/hidreport.rs`, a copy with
+the Bluetooth layouts), so a controller maps as it would over USB. Each
+controller writes to inputd through its own producer and gets its own
+controller id. btd logs each controller's report descriptor; a controller
+that maps wrongly gets a quirk from that line.
+
 ## QEMU
 
 ```bash
