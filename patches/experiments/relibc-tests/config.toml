@@ -210,6 +210,7 @@ data = '''
 ./bins_dynamic/malloc/usable_size
 ./bins_dynamic/math
 ./bins_dynamic/regex
+-s./bins_dynamic/regex_posix
 ./bins_dynamic/semaphore/lock
 ./bins_dynamic/setjmp
 ./bins_dynamic/sigaction
