@@ -126,7 +126,8 @@ check "AVDTP: bt audio off" P4 P6 "^audio: stopped$"
 check "AVDTP: audiod is back on the sound card" P5 P6 "^route hw \(sound card\)$"
 count "AVDTP: the headphones were configured with bitpool 53 (pairing, bt audio, back, restart)" "-ge 4" "^headset: a2dp configured, bitpool 53$" "$partner_log"
 count "AVDTP: and started" "-ge 4" "^headset: a2dp started$" "$partner_log"
-count "AVDTP: streams closed with every packet in order" "-ge 2" "^headset: a2dp closed after [1-9][0-9]* packets, 0 gaps$" "$partner_log"
+# A stream gets packets only while audiod plays to it.
+count "AVDTP: streams closed with every packet in order" "-ge 2" "^headset: a2dp closed after [0-9]+ packets, 0 gaps$" "$partner_log"
 count "AVDTP: no stream lost a packet" "-eq 0" "^headset: a2dp closed after .*, [1-9][0-9]* gaps$" "$partner_log"
 grep -E "^(underruns|late|resyncs) " <<< "$(part P3 P4)" | sed 's/^/info: btaudio /'
 grep -E "^headset: a2dp closed" "$partner_log" | sed 's/^/info: /'

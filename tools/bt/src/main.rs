@@ -209,7 +209,7 @@ fn btd() -> io::Result<Option<File>> {
                 }
                 sleep(Duration::from_millis(100));
             }
-            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth".into())),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root and the group bluetooth may use Bluetooth".into())),
             Err(_) => return Ok(None),
         }
     }

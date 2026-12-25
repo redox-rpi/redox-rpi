@@ -60,7 +60,7 @@ part() { sed -n "/^$1\( [0-9]*\)\?\$/,/^$2\( [0-9]*\)\?\$/p" <<< "$log"; }
 check() { if grep -qE "$4" <<< "$(part "$2" "$3")"; then pass "$1"; else fail "$1"; part "$2" "$3" | tail -6 | sed 's/^/    /'; fi; }
 count() { if [ "$(grep -cE "$3" <<< "$4")" $2 ]; then pass "$1"; else fail "$1 ($(grep -cE "$3" <<< "$4"))"; fi; }
 [ $status -eq 0 ] || fail "QEMU run ($status)"
-check "the script runs as the normal user" X1 X1e "uid=1000"
+check "the script runs as the normal user" X1 X1e "^uid=[1-9][0-9]*\(user\)"
 check "the user reads status" X1 X1e "^chip "
 check "status has the audio field" X1 X1e "^audio none$"
 check "scan <s> classic finds the headphones" X2 X3 "^inquiry: 1 devices$"
