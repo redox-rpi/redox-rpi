@@ -1,0 +1,5 @@
+# relibc tests that the suite does not run on Redox. The recipe writes
+# the test list from relibc's tests/Makefile.tests.mk and leaves these
+# out. One test per line, exactly as in the list (-s./bins_dynamic/...
+# for status-only tests), each below a line "# #<issue> <reason>".
+# Remove the entry when the issue is fixed.
