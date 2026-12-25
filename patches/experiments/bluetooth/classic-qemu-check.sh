@@ -117,7 +117,7 @@ check "AVDTP: audiod is back on the sound card" P5 P6 "^route hw \(sound card\)$
 count "AVDTP: the headphones were configured with bitpool 53" "-eq 1" "^headset: a2dp configured, bitpool 53$" "$partner_log"
 count "AVDTP: and started" "-eq 1" "^headset: a2dp started$" "$partner_log"
 count "AVDTP: and closed, every packet in order" "-eq 1" "^headset: a2dp closed after [1-9][0-9]+ packets, 0 gaps$" "$partner_log"
-grep -E "^(underruns|late|resyncs) " <<< "$(sed -n '/^P3$/,/^P4$/p' <<< "$log")" | sed 's/^/info: /'
+grep -E "^(underruns|late|resyncs) " <<< "$(part P3 P4)" | sed 's/^/info: btaudio /'
 grep -E "^headset: a2dp closed" "$partner_log" | sed 's/^/info: /'
 # What the headphones heard, decoded by Google's libsbc (the test oracle, as
 # in patches/experiments/btaudio/qemu-check.sh).
