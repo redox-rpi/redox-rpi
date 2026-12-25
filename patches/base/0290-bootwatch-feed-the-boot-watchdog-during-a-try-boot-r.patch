@@ -1,4 +1,4 @@
-From 38a9656eb8805a193587fdfa9d2acba8a0204d08 Mon Sep 17 00:00:00 2001
+From a32147f897fe7647416909057b71f2b768c6cce1 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 25 Dec 2026 03:22:57 +0000
 Subject: [PATCH] bootwatch: feed the boot watchdog during a try boot
@@ -15,10 +15,10 @@ the watchdog is not running and bootwatch exits.
  Cargo.toml                         |   1 +
  Makefile                           |   2 +-
  drivers/bootwatch/Cargo.toml       |  12 ++
- drivers/bootwatch/src/main.rs      | 222 +++++++++++++++++++++++++++++
+ drivers/bootwatch/src/main.rs      | 223 +++++++++++++++++++++++++++++
  init.initfs.d/02_bootwatch.service |  10 ++
  init.initfs.d/90_initfs.target     |   2 +-
- 7 files changed, 255 insertions(+), 2 deletions(-)
+ 7 files changed, 256 insertions(+), 2 deletions(-)
  create mode 100644 drivers/bootwatch/Cargo.toml
  create mode 100644 drivers/bootwatch/src/main.rs
  create mode 100644 init.initfs.d/02_bootwatch.service
@@ -87,10 +87,10 @@ index 0000000..bd587b7
 +fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
 diff --git a/drivers/bootwatch/src/main.rs b/drivers/bootwatch/src/main.rs
 new file mode 100644
-index 0000000..9455ee8
+index 0000000..0e73fd3
 --- /dev/null
 +++ b/drivers/bootwatch/src/main.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,223 @@
 +//! bootwatch: the boot watchdog during a try boot (redox-rpi #1513).
 +//!
 +//! For a try boot of a new system version, `tryboot.txt` has
@@ -256,7 +256,8 @@ index 0000000..9455ee8
 +
 +        /// The firmware started it: a full reset when the counter ends.
 +        pub fn running(&self) -> bool {
-+            unsafe { read_volatile(self.reg(PM_RSTC)) } & RSTC_WRCFG == RSTC_WRCFG_FULL_RESET
++            let rstc = unsafe { read_volatile(self.reg(PM_RSTC)) };
++            rstc & RSTC_WRCFG == RSTC_WRCFG_FULL_RESET
 +        }
 +
 +        /// Loads the counter again. RSTC stays as the firmware set it.
