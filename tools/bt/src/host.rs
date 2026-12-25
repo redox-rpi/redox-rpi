@@ -19,10 +19,13 @@ use bt_hci::{data, ControllerToHostPacket, FixedSizeValue, FromHciBytes};
 use bt_hci_serial::SerialTransport;
 use embassy_crypto_rand as _;
 use embassy_crypto_rustcrypto as _;
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use trouble_host::prelude::*;
 
 use crate::hci::error;
+use crate::pair::Seen;
+use crate::smp::Side;
 use crate::store::Device;
 
 pub type Pool = DefaultPacketPool;
@@ -40,6 +43,8 @@ pub struct Chip<'a> {
     port: Port,
     /// The command the chip did not know, for the error message.
     unknown: &'a Cell<Option<Opcode>>,
+    /// Takes what TrouBLE does not tell.
+    seen: &'a Seen,
 }
 
 impl embedded_io::ErrorType for Chip<'_> {
@@ -53,6 +58,7 @@ impl Controller for Chip<'_> {
         self.port.alloc_buf()
     }
     async fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Self::Error> {
+        self.seen.pairing_packet(Side::Us, packet.data());
         self.port.write_acl_data(packet).await
     }
     async fn write_sync_data(&self, packet: &data::SyncPacket<'_>) -> Result<(), Self::Error> {
@@ -62,7 +68,18 @@ impl Controller for Chip<'_> {
         self.port.write_iso_data(packet).await
     }
     async fn read<'b>(&self, buf: &'b mut Self::Buffer<'_>) -> Result<ControllerToHostPacket<'b>, Self::Error> {
-        self.port.read(buf).await
+        // TrouBLE takes packets for as long as there are any, and throws away
+        // what its queues have no room for: after a busy moment that would be
+        // keys. So everybody else gets a turn before each packet; the others
+        // wait in the UART driver.
+        yield_now().await;
+        let packet = self.port.read(buf).await?;
+        match &packet {
+            ControllerToHostPacket::Acl(acl) => self.seen.pairing_packet(Side::Device, acl.data()),
+            ControllerToHostPacket::Event(event) => self.seen.event(event),
+            _ => {}
+        }
+        Ok(packet)
     }
 }
 
@@ -93,9 +110,9 @@ impl<C: AsyncCmd> ControllerCmdAsync<C> for Chip<'_> {
 }
 
 /// The chip behind its port, which does not wait in a read or write.
-pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>) -> io::Result<Chip<'a>> {
+pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>, seen: &'a Seen) -> io::Result<Chip<'a>> {
     let reader = Reader(port.try_clone()?);
-    Ok(Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown })
+    Ok(Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown, seen })
 }
 
 /// Why TrouBLE ended.
@@ -113,7 +130,11 @@ fn level(passkey: bool) -> SecurityLevel {
 pub fn bond(device: &Device) -> BondInformation {
     let addr = Address::new(AddrKind::new(device.kind), BdAddr::new(device.address));
     let identity = Identity { addr, irk: device.irk.and_then(IdentityResolvingKey::from_le_bytes) };
-    BondInformation::new(identity, LongTermKey::from_le_bytes(device.ltk), level(device.passkey), true)
+    let mut bond = BondInformation::new(identity, LongTermKey::from_le_bytes(device.ltk), level(device.passkey), true);
+    if let Some((ediv, rand)) = device.older {
+        (bond.ediv, bond.rand) = (ediv, rand);
+    }
+    bond
 }
 
 /// Wakes [`block_on`] from any thread.

@@ -28,13 +28,17 @@ bt-hci-serial = "0.1"
 
 # The main branch after 0.8.0: it has the fix for panics on short ATT packets
 # (TrouBLE pull request 698). Without its feature "log" it prints nothing.
+# Its queue for reports has room for one; a second that comes at once would
+# push out the first, and with it a key. Nor is there room for what a device
+# asks while it is being paired.
 [dependencies.trouble-host]
 git = "https://github.com/embassy-rs/trouble.git"
 rev = "a146dcfcf4bc89d8e61f1720cebb9ff77ec016f3"
-features = ["scan", "security"]
+features = ["scan", "security", "legacy-pairing", "gatt-client-notification-queue-size-32", "connection-event-queue-size-8"]
 
 # Only btd needs these; the build host goes without.
 [target.'cfg(target_os = "redox")'.dependencies]
+orbclient = { version = "0.4.6", default-features = false }
 redox-scheme = "0.12.0"
 redox_syscall = { version = "0.9.5", features = ["std"] }
 

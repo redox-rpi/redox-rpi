@@ -1,8 +1,9 @@
 //! Who may be paired, and what a paired device may send (redox-rpi #54).
 //!
 //! Anyone nearby can answer a pairing without a passkey, or pass it on. So a
-//! keyboard is paired only with a passkey, and a device paired without one
-//! is used only as a game controller or a mouse: it cannot type.
+//! device paired without one is used only as a game controller or a mouse: it
+//! cannot type, whatever it says it is. One that is only a keyboard is
+//! refused without a passkey.
 
 /// What the applications in a report map are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -69,7 +70,7 @@ pub fn kinds(map: &[u8]) -> Kinds {
 }
 
 /// What a device may send. `passkey`: it was paired with one.
-pub fn allowed(passkey: bool, appearance: u16, map: &[u8]) -> Result<Kinds, &'static str> {
+pub fn allowed(passkey: bool, map: &[u8]) -> Result<Kinds, &'static str> {
     let kinds = kinds(map);
     if kinds == Kinds::default() {
         return Err("it is neither a keyboard, a mouse nor a game controller");
@@ -78,7 +79,7 @@ pub fn allowed(passkey: bool, appearance: u16, map: &[u8]) -> Result<Kinds, &'st
         return Ok(kinds);
     }
     let kinds = Kinds { keyboard: false, ..kinds };
-    if appearance == APPEARANCE_KEYBOARD || kinds == Kinds::default() {
+    if kinds == Kinds::default() {
         return Err("a keyboard has to ask for a passkey, and this one does not");
     }
     Ok(kinds)
@@ -114,19 +115,17 @@ mod tests {
 
     #[test]
     fn no_keyboard_without_a_passkey() {
-        assert_eq!(allowed(true, 0x3c1, KEYBOARD), Ok(only(true, false, false)));
-        assert!(allowed(false, 0x3c1, KEYBOARD).is_err());
-        // Whatever it calls itself.
-        assert!(allowed(false, 0x3c4, KEYBOARD).is_err());
-        assert!(allowed(false, 0x3c1, GAMEPAD).is_err());
+        assert_eq!(allowed(true, KEYBOARD), Ok(only(true, false, false)));
+        assert!(allowed(false, KEYBOARD).is_err());
     }
 
     #[test]
     fn without_a_passkey_no_keys() {
-        assert_eq!(allowed(false, 0x3c4, GAMEPAD), Ok(only(false, false, true)));
-        assert_eq!(allowed(false, 0x3c2, MOUSE), Ok(only(false, true, false)));
-        assert_eq!(allowed(false, 0x3c4, &[GAMEPAD, KEYBOARD].concat()), Ok(only(false, false, true)));
-        assert_eq!(allowed(true, 0x3c4, &[GAMEPAD, KEYBOARD].concat()), Ok(only(true, false, true)));
-        assert!(allowed(true, 0, &[]).is_err());
+        assert_eq!(allowed(false, GAMEPAD), Ok(only(false, false, true)));
+        assert_eq!(allowed(false, MOUSE), Ok(only(false, true, false)));
+        assert_eq!(allowed(false, &[GAMEPAD, KEYBOARD].concat()), Ok(only(false, false, true)));
+        assert_eq!(allowed(false, &[KEYBOARD, MOUSE].concat()), Ok(only(false, true, false)));
+        assert_eq!(allowed(true, &[GAMEPAD, KEYBOARD].concat()), Ok(only(true, false, true)));
+        assert!(allowed(true, &[]).is_err());
     }
 }

@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `scan <seconds>` | what `bt scan` prints |
 //! | `pair` | `device <number> <kind> <name>` per device, `choose`; after `choose <number>`: `passkey <six digits>` if it asks for one |
-//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
+//! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey, cannot type)` per paired device, with `, connected` in the brackets if it is |
 //! | `forget <number>` | none |
 //!
 //! Then `done`, or `error <text>`. A device is paired only while a `pair`
@@ -18,14 +18,15 @@
 //!
 //! While devices are paired, the chip is on and btd connects them whenever
 //! they show up ([`session`]): after a reboot, after they slept, and after
-//! the chip was reset (switching Wi-Fi off or on does that).
+//! the chip was reset (switching Wi-Fi off or on does that). The keys of a
+//! keyboard go to `inputd`.
 //!
 //! Without a paired device the chip is off until a request needs it and goes
 //! off again after [`KEEP_ON`], because the ARM clock stays at its maximum
 //! while it is on. Between requests btd does not hold the UART then, so
 //! `bt`'s debug commands work.
 //!
-//! It logs no names, addresses, keys or passkeys.
+//! It logs no names, addresses, stored keys or passkeys, and nothing typed.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -40,6 +41,8 @@ use std::time::{Duration, Instant};
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
 use bt::host::Bell;
+use bt::inputd::Input;
+use bt::keys::{Change, Pointer};
 use bt::request::{parse_request, Request};
 use bt::scan::le_scan;
 use bt::session::{self, Owner};
@@ -91,6 +94,7 @@ struct Chip {
     cancel: Arc<AtomicBool>,
     socket: Arc<Socket>,
     bell: Arc<Bell>,
+    input: Input,
     queue: Receiver<Request>,
     /// A request that came and was not worked on yet.
     next: RefCell<Option<Request>>,
@@ -340,6 +344,12 @@ impl Owner for Chip {
     fn connected(&self, count: usize) {
         self.shared.lock().unwrap().connected = count;
     }
+    fn key(&self, change: Change) {
+        self.input.key(change);
+    }
+    fn pointer(&self, change: Pointer) {
+        self.input.pointer(change);
+    }
 }
 
 fn forget(number: usize) -> io::Result<Vec<String>> {
@@ -551,6 +561,7 @@ fn serve() -> io::Result<()> {
         cancel: cancel.clone(),
         socket: socket.clone(),
         bell: bell.clone(),
+        input: Input::new()?,
         queue,
         next: RefCell::default(),
         working: RefCell::default(),

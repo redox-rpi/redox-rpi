@@ -7,7 +7,8 @@ pairing code and shares none with TrouBLE. BUMBLE names its source folder.
 The chip listens on TCP, as H4 (the UART framing).
 
   partner.py [--port 12500] [--kinds keyboard,...] [--passkey FILE]
-             [--keys FOLDER] [--private] [--running] [--ask MS] [--do FILE]
+             [--keys FOLDER] [--private] [--running] [--ask MS] [--wish MS]
+             [--do FILE] [--changed]
 
 --kinds, one device each, named "Test <kind>":
   keyboard   asks for a passkey
@@ -15,16 +16,29 @@ The chip listens on TCP, as H4 (the UART framing).
   nopasskey  a keyboard that claims it cannot
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
+  old        a keyboard that knows only the pairing of Bluetooth 4.0 and 4.1
+  remote     a remote control that says it is a keyboard: keys, volume keys and
+             a mouse, no passkey
+  oldmouse   a mouse of that kind, no passkey
+  oldnokey   a keyboard of that kind that claims it cannot
+  refuses    a keyboard that refuses to pair
+  classic    no LE device: a keyboard that only classic Bluetooth finds
+  nobody     no device
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
 that changes at every start. --running: the chip has its firmware already.
 --ask: a device that is paired asks for the encryption itself, this long after
 it was connected, or at the very moment the other side starts it, if that is
-earlier. --do: a command is read from FILE once it exists, and FILE is
-deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
+earlier. --wish: each device asks for other connection timing this long after it
+was connected. --changed: `remote`
+says now that it is only a keyboard. --do: commands, one per line, are read from FILE once it exists,
+and FILE is deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
-connections, as when Wi-Fi is switched). Prints one line per event, no keys.
+connections, as when Wi-Fi is switched), `type keyboard Hello\n` (the device
+of this kind types, `\n` is Enter), `hold keyboard x 2` (a key is down for 2 s),
+`down keyboard X` (and is not let go), `move oldmouse 5 -2 1 1` (X, Y, wheel,
+buttons), `volume remote` (the volume key), `wait 1`. Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -38,19 +52,34 @@ from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
 from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
-from bumble.hci import Address, HCI_Command_Complete_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
+from bumble.hci import Address, HCI_Command_Complete_Event, HCI_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
 from bumble.keys import JsonKeyStore  # noqa: E402
 from bumble.link import LocalLink  # noqa: E402
 from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
 from bumble.transport import open_transport  # noqa: E402
 
 HID = 0x1812
+# The keys of a US keyboard from number 4 on, without and with shift.
+PLAIN = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\\0;'`,./"
+SHIFT = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0\0_+{}|\0:\"~<>?"
 KEYBOARD_MAP = bytes.fromhex(
     "05010906a101850105071 9e029e71500250175019508810295017508810195067508150025650507190029658100c0".replace(" ", "")
 )
+# Buttons, X and Y of 12 bits, a wheel: as many small mice.
+MOUSE_MAP = bytes.fromhex(
+    "05010902a1018503 0901a100 05091901290515002501750195058102 750395018101"
+    "05010930093116 01f826ff07 750c95028106 09381581257f750895018106 c0c0".replace(" ", "")
+)
+VOLUME_MAP = bytes.fromhex("050c0901a1018504150026ff0319002aff03751095018100c0")
 GAMEPAD_MAP = bytes.fromhex(
     "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
 )
+
+
+def key_report(char):
+    """The report of a keyboard with this key down."""
+    shift = char not in PLAIN
+    return bytes([2 if shift else 0, 0, (SHIFT if shift else PLAIN).index(char) + 4, 0, 0, 0, 0, 0])
 
 
 def say(text):
@@ -66,16 +95,26 @@ class Chip(Controller):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.le_features = LeFeatureMask.LE_ENCRYPTION
+        self.classic = False
 
     def on_hci_command_packet(self, command):
         if command.op_code >> 10 == 8 and command.op_code & 0x3FF > 0x21:
             return self.answer(command, 1)
+        if command.op_code == 0x0401:
+            return self.inquiry()
         if command.op_code >> 10 != 0x3F:
             return super().on_hci_command_packet(command)
         if command.op_code == 0xFC4E:
             self.hci_revision = 0x1158
             say("firmware started")
         self.answer(command, 0)
+
+    def inquiry(self):
+        self.send_hci_packet(HCI_Event(b"\x00\x01" + (0x0401).to_bytes(2, "little"), event_code=0x0F))
+        if self.classic:
+            # One keyboard: address, page scan mode, reserved, class, clock.
+            self.send_hci_packet(HCI_Event(b"\x01" + bytes(9) + b"\x40\x25\x00" + bytes(2), event_code=0x02))
+        self.send_hci_packet(HCI_Event(b"\x00", event_code=0x01))
 
     def on_hci_reset_command(self, command):
         """Bumble's chip goes on scanning and keeps its connections."""
@@ -102,7 +141,7 @@ class Person(PairingDelegate):
 
     async def accept(self):
         say(f"{self.kind}: pairing asked for")
-        return True
+        return self.kind != "refuses"
 
     async def get_number(self):
         for _ in range(300):
@@ -129,31 +168,44 @@ async def start_device(link, index, kind, args):
     device = Device.from_config_with_hci(config, chip, chip)
     if args.keys:
         device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
-    types = kind in ("keyboard", "quiet")
+    types = kind in ("keyboard", "quiet", "old", "refuses")
     io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if types else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
     device.pairing_config_factory = lambda connection: PairingConfig(
-        sc=True,
+        sc=not kind.startswith("old"),
         mitm=kind == "keyboard",
         bonding=True,
         delegate=Person(kind, args.passkey, io),
         identity_address_type=PairingConfig.AddressType.RANDOM,
     )
 
-    looks_like, report_id, report_map = {
-        "keyboard": (0x03C1, 1, KEYBOARD_MAP),
-        "quiet": (0x03C1, 1, KEYBOARD_MAP),
-        "nopasskey": (0x03C1, 1, KEYBOARD_MAP),
-        "gamepad": (0x03C4, 2, GAMEPAD_MAP),
-        "both": (0x03C4, 2, GAMEPAD_MAP + KEYBOARD_MAP),
+    looks_like, report_ids, report_map = {
+        "keyboard": (0x03C1, [1], KEYBOARD_MAP),
+        "quiet": (0x03C1, [1], KEYBOARD_MAP),
+        "nopasskey": (0x03C1, [1], KEYBOARD_MAP),
+        "old": (0x03C1, [1], KEYBOARD_MAP),
+        "oldmouse": (0x03C2, [3], MOUSE_MAP),
+        "oldnokey": (0x03C1, [1], KEYBOARD_MAP),
+        "refuses": (0x03C1, [1], KEYBOARD_MAP),
+        "remote": (0x03C1, [1], KEYBOARD_MAP) if args.changed else (0x03C1, [1, 3, 4], KEYBOARD_MAP + MOUSE_MAP + VOLUME_MAP),
+        "gamepad": (0x03C4, [2], GAMEPAD_MAP),
+        "both": (0x03C4, [2, 1], GAMEPAD_MAP + KEYBOARD_MAP),
     }[kind]
     read = Characteristic.Properties.READ
     secret = Characteristic.READABLE | Characteristic.READ_REQUIRES_ENCRYPTION
     uuid = UUID.from_16_bits
-    reference = Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([report_id, 1]))
+    reports = {
+        number: Characteristic(
+            uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8),
+            [Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([number, 1]))],
+        )
+        for number in report_ids
+    }
+    device.reports = reports
+    device.kind, device.key_reports = kind, reports.get(1) or reports.get(3)
     device.add_services([Service(uuid(HID), [
         Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
         Characteristic(uuid(0x2A4B), read, secret, report_map),
-        Characteristic(uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8), [reference]),
+        *reports.values(),
     ])])
     device.advertising_data = bytes(AdvertisingData([
         (AdvertisingData.FLAGS, bytes([0x05])),
@@ -168,9 +220,22 @@ async def start_device(link, index, kind, args):
         connection.on("pairing", lambda keys: say(f"{kind}: paired, authenticated {connection.authenticated}"))
         connection.on("pairing_failure", lambda reason: say(f"{kind}: pairing failed {reason}"))
         connection.on("connection_encryption_change", lambda: say(f"{kind}: encrypted {bool(connection.encryption)}"))
+        if args.wish is not None:
+            asyncio.get_running_loop().create_task(wish(connection))
         if args.ask is not None:
             connection.on("disconnection", lambda _: asked.clear())
             asyncio.get_running_loop().call_later(args.ask / 1000, ask, connection)
+
+    async def wish(connection):
+        # 15 ms between two reports, 20 of which may be left out: what many
+        # keyboards ask for. Over the radio this takes a moment; TrouBLE does not
+        # hear a request that comes together with the connection itself.
+        await asyncio.sleep(args.wish / 1000)
+        try:
+            await connection.update_parameters(15, 15, 20, 3000, use_l2cap=True)
+            say(f"{kind}: timing agreed")
+        except Exception as err:
+            say(f"{kind}: timing refused {type(err).__name__}")
 
     asked = set()
 
@@ -179,6 +244,30 @@ async def start_device(link, index, kind, args):
             asked.add(connection.handle)
             say(f"{kind}: asks for encryption")
             device.request_pairing(connection)
+
+    any_key = device.get_long_term_key
+
+    async def right_key(handle, rand, ediv):
+        """The older pairing as in the specification (Vol 3, Part H, 2.4.4): the
+        other side finds the key this device made by its EDIV and Rand. Bumble
+        makes both zero, does not check them, and as a peripheral looks for the
+        key of the other side."""
+        connection = device.connections[handle]
+        session = device.smp_manager.sessions.get(handle)
+        if session and not session.sc and not session.completed:
+            key = session.get_long_term_key(rand, ediv)
+            # From here on they belong to the key that is made next.
+            session.ltk_ediv, session.ltk_rand = 0x1234, os.urandom(8)
+            return key
+        keys = await device.keystore.get(str(connection.peer_address)) if device.keystore else None
+        if keys and keys.ltk_central:
+            if (keys.ltk_central.rand, keys.ltk_central.ediv) == (rand, ediv):
+                return keys.ltk_central.value
+            say(f"{kind}: no key for these EDIV and Rand")
+            return None
+        return await any_key(handle, rand, ediv)
+
+    device.get_long_term_key = device.host.long_term_key_provider = right_key
 
     if args.ask is not None:
         stored_key = device.get_long_term_key
@@ -201,16 +290,57 @@ async def advertise(device):
     await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
 
 
-async def obey(path, chip, devices):
-    while True:
+async def use_keys(device, word, text):
+    # Until the other side wants the reports.
+    for _ in range(200):
+        if any(values.get(device.key_reports.handle) for values in device.gatt_server.subscribers.values()):
+            break
         await asyncio.sleep(0.1)
-        if not os.path.exists(path):
+    else:
+        say(f"{device.kind}: nobody wants the keys")
+
+    async def send(report):
+        number = {"move": 3, "volume": 4}.get(word, 1)
+        await device.notify_subscribers(device.reports[number], report, force=True)
+
+    if word == "move":
+        x, y, wheel, buttons = map(int, text.split())
+        both = (x & 0xFFF) | (y & 0xFFF) << 12
+        await send(bytes([buttons]) + both.to_bytes(3, "little") + bytes([wheel & 0xFF]))
+    elif word == "volume":
+        await send(b"\xe9\x00")
+        await send(bytes(2))
+    elif word == "type":
+        for char in text.replace("\\n", "\n"):
+            for report in key_report(char), bytes(8):
+                await send(report)
+                await asyncio.sleep(0.02)
+    else:
+        char, *seconds = text.split()
+        await send(key_report(char))
+        if word == "hold":
+            await asyncio.sleep(float(seconds[0]))
+            await send(bytes(8))
+
+
+async def obey(path, chip, devices):
+    lines = []
+    while True:
+        if not lines:
+            await asyncio.sleep(0.1)
+            if os.path.exists(path):
+                lines = open(path).read().splitlines()
+                os.remove(path)
             continue
-        word, *rest = open(path).read().split() or [""]
-        if not word:
-            continue
-        os.remove(path)
+        word, _, rest = lines.pop(0).partition(" ")
         say(f"now: {word}")
+        if word == "wait":
+            await asyncio.sleep(float(rest))
+            continue
+        if word in ("type", "hold", "down", "move", "volume"):
+            kind, _, text = rest.partition(" ")
+            await use_keys(next(device for device in devices if device.kind == kind), word, text)
+            continue
         if word == "reset":
             chip.hci_revision = 0
         for device in devices:
@@ -221,7 +351,7 @@ async def obey(path, chip, devices):
         for device in devices:
             await device.stop_advertising()
         if word == "sleep":
-            await asyncio.sleep(float(rest[0]))
+            await asyncio.sleep(float(rest))
         for device in devices:
             await advertise(device)
 
@@ -235,6 +365,8 @@ async def main():
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--running", action="store_true")
     parser.add_argument("--ask", type=int)
+    parser.add_argument("--changed", action="store_true")
+    parser.add_argument("--wish", type=int)
     parser.add_argument("--do")
     args = parser.parse_args()
     if args.keys:
@@ -242,11 +374,13 @@ async def main():
 
     link = LocalLink()
     # Kept here, or Python would drop them.
-    devices = [await start_device(link, i, kind, args) for i, kind in enumerate(args.kinds.split(","))]
+    kinds = [kind for kind in args.kinds.split(",") if kind not in ("classic", "nobody")]
+    devices = [await start_device(link, i, kind, args) for i, kind in enumerate(kinds)]
 
     # A program that connects again finds the same chip.
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
         chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        chip.classic = "classic" in args.kinds
         if args.running:
             chip.hci_revision = 0x1158
         say(f"ready, {len(devices)} devices")

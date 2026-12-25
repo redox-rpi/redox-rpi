@@ -9,9 +9,13 @@
 pub mod chip;
 pub mod hci;
 pub mod host;
+#[cfg(target_os = "redox")]
+pub mod inputd;
+pub mod keys;
 pub mod pair;
 pub mod request;
 pub mod rules;
 pub mod scan;
 pub mod session;
+pub mod smp;
 pub mod store;
