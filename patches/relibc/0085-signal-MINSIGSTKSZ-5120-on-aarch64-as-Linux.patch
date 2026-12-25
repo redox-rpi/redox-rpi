@@ -1,24 +1,28 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
-Date: Fri, 25 Dec 2026 23:25:33 +0100
+Date: Fri, 25 Dec 2026 23:42:21 +0100
 Subject: [PATCH] signal: MINSIGSTKSZ 5120 on aarch64, as Linux
 
 The aarch64 signal entry saves the FP/SIMD registers as well as the
-general ones, so a handler on an alternate stack of MINSIGSTKSZ (2048)
-bytes that calls printf runs past its end. tests/signals/stackoverflow
-does exactly that: on the upstream heads of 2026-12-25 the block below
-its malloc'd stack was a guard page, and the handler faulted a second
-time (SP on the guard page, about 2100 bytes below the top). Before, it
-wrote over the heap below the block without notice.
+general ones, so a handler that calls printf on an alternate stack of
+MINSIGSTKSZ (2048) bytes runs past its end. Where a guard page lies
+below the stack, the handler faults a second time and the process
+dies; otherwise it writes over memory below the stack without notice.
 
 MINSIGSTKSZ and redox-rt's MIN_SIGALTSTACK_SIZE are now 5120 on
 aarch64, the value Linux uses there. Other targets keep 2048.
 
+The new test signals/sigaltstack_min puts a MINSIGSTKSZ stack right
+above a PROT_NONE page and calls printf in the handler.
+
 Not reported upstream yet; found in redox-rpi/redox-rpi#1367.
 ---
- redox-rt/src/signal.rs         | 6 ++++++
- src/header/signal/constants.rs | 7 ++++++-
- 2 files changed, 12 insertions(+), 1 deletion(-)
+ redox-rt/src/signal.rs          |  6 ++++
+ src/header/signal/constants.rs  |  7 +++-
+ tests/Makefile.tests.mk         |  1 +
+ tests/signals/sigaltstack_min.c | 60 +++++++++++++++++++++++++++++++++
+ 4 files changed, 73 insertions(+), 1 deletion(-)
+ create mode 100644 tests/signals/sigaltstack_min.c
 
 diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
 index 5d504ab3..4e489f4c 100644
@@ -56,6 +60,84 @@ index b5702ab9..9c603f70 100644
  pub const MINSIGSTKSZ: usize = 2048;
  /// Default size in bytes for the alternate signal stack.
  pub const SIGSTKSZ: usize = 8096;
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 9829fad8..e1df0622 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -315,6 +315,7 @@ VARIED_NAMES=\
+ 	signals/sigset-5 \
+ 	signals/sigset-9 \
+ 	signals/stackoverflow \
++	signals/sigaltstack_min \
+ 	stdio/ctermid \
+ 	stdio/exit_flush \
+ 	stdio/fmemopen \
+diff --git a/tests/signals/sigaltstack_min.c b/tests/signals/sigaltstack_min.c
+new file mode 100644
+index 00000000..04a7f1a0
+--- /dev/null
++++ b/tests/signals/sigaltstack_min.c
+@@ -0,0 +1,60 @@
++/* A handler on an alternate stack of MINSIGSTKSZ bytes may call printf
++ * (redox-rpi #1367). The stack sits right above a page that cannot be
++ * touched, so a handler that needs more than MINSIGSTKSZ faults instead
++ * of writing over memory below the stack. */
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++static volatile sig_atomic_t on_altstack = 0;
++
++static void handler(int sig) {
++    stack_t now;
++    if (sigaltstack(NULL, &now) == 0 && (now.ss_flags & SS_ONSTACK)) {
++        on_altstack = 1;
++    }
++    printf("handler: signal %d, %f, %s\n", sig, 1.5, "on the alternate stack");
++    fflush(stdout);
++}
++
++int main(void) {
++    long page = sysconf(_SC_PAGESIZE);
++    size_t pages = (MINSIGSTKSZ + page - 1) / page;
++    char *map = mmap(NULL, (pages + 1) * page, PROT_READ | PROT_WRITE,
++                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    ERROR_IF(mmap, map, == MAP_FAILED);
++    int status = mprotect(map, page, PROT_NONE);
++    ERROR_IF(mprotect, status, == -1);
++
++    /* The stack starts right at the end of the guard page: the handler
++     * runs down from map + page + MINSIGSTKSZ. */
++    stack_t ss = {
++        .ss_sp = map + page,
++        .ss_size = MINSIGSTKSZ,
++        .ss_flags = 0,
++    };
++    status = sigaltstack(&ss, NULL);
++    ERROR_IF(sigaltstack, status, == -1);
++
++    struct sigaction sa;
++    memset(&sa, 0, sizeof(sa));
++    sa.sa_handler = handler;
++    sa.sa_flags = SA_ONSTACK;
++    sigemptyset(&sa.sa_mask);
++    status = sigaction(SIGUSR1, &sa, NULL);
++    ERROR_IF(sigaction, status, == -1);
++
++    status = raise(SIGUSR1);
++    ERROR_IF(raise, status, != 0);
++    if (!on_altstack) {
++        puts("the handler did not run on the alternate stack");
++        return EXIT_FAILURE;
++    }
++    puts("sigaltstack_min: ok");
++    return EXIT_SUCCESS;
++}
 -- 
 2.53.0
 
