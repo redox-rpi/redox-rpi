@@ -35,6 +35,7 @@ data = '''
 -s./bins_dynamic/fcntl/getlk
 -s./bins_dynamic/includes
 -s./bins_dynamic/kill-waitpid
+-s./bins_dynamic/math_ldbl
 -s./bins_dynamic/limits
 -s./bins_dynamic/limits_cpp
 -s./bins_dynamic/math_fma
