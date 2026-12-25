@@ -35,6 +35,9 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
         0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
         0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
         0x410c => Some("BCM43430B0"), // Pi Zero 2 W (CYW43436, #1329)
+        // CYW43439. Zero 2 W boards whose Wi-Fi takes the 43436s files (the
+        // lab Zero: chip 0xa9a6 rev 1) may answer with this one (#1329).
+        0x2310 => Some("BCM4343A2"),
         _ => None,
     }
 }
@@ -488,6 +491,7 @@ mod tests {
         assert_eq!(chip_name(0x6119), Some("BCM4345C0"));
         assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
         assert_eq!(chip_name(0x410c), Some("BCM43430B0"));
+        assert_eq!(chip_name(0x2310), Some("BCM4343A2"));
         assert_eq!(chip_name(0x2209), None); // BCM43430A1, Pi 3B and Zero W: no file
     }
 }
