@@ -1,4 +1,4 @@
-From 22bf5029f61efc09c49332710496856ec111b23f Mon Sep 17 00:00:00 2001
+From 1483f38faca151c921a7827ff833572942ba060f Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Wed, 23 Dec 2026 23:45:00 +0000
 Subject: [PATCH] stripcore.sh: long double helpers from libgcc, which raise FP
