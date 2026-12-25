@@ -57,6 +57,29 @@ fn peripheral(offset: usize) -> usize {
     PERIPHERALS.load(core::sync::atomic::Ordering::Relaxed) + offset
 }
 
+/// The power management block's watchdog (as in bootwatch, redox-rpi #1513).
+const PM: usize = 0x10_0000;
+const PM_RSTC: usize = PM + 0x1c;
+const PM_WDOG: usize = PM + 0x24;
+const PM_PASSWORD: u32 = 0x5a00_0000;
+/// The most the 20-bit counter of 16 µs ticks holds: about 16.8 s.
+const PM_WDOG_MAX: u32 = 0x000f_ffff;
+
+/// For a try boot the firmware starts the watchdog (`kernel_watchdog_timeout`
+/// in `tryboot.txt`) before it starts the stub, and its counter holds at most
+/// about 16.8 s (Test 1285). Fed here, the kernel has the whole time again to
+/// get to bootwatch in the initfs. Nothing happens when it is not running.
+fn feed_boot_watchdog() -> bool {
+    unsafe {
+        let rstc = core::ptr::read_volatile(peripheral(PM_RSTC) as *const u32);
+        if rstc & 0x30 != 0x20 {
+            return false;
+        }
+        core::ptr::write_volatile(peripheral(PM_WDOG) as *mut u32, PM_PASSWORD | PM_WDOG_MAX);
+    }
+    true
+}
+
 /// The ARM address of bus address 0x7E00_0000, from the `ranges` of `/soc`
 /// (child address, parent address, size; cell counts from `/soc` and `/`).
 fn peripherals_from(fdt: &fdt::Fdt) -> Option<usize> {
@@ -437,7 +460,11 @@ unsafe fn boot(dtb_addr: u64) -> ! {
         VERBOSE.store(false, core::sync::atomic::Ordering::Relaxed);
     }
     let milestone = serial == Some("quiet");
+    let watchdog = feed_boot_watchdog();
     println!("rpi-boot-stub: devicetree at {:#x}", dtb_addr);
+    if watchdog {
+        println!("rpi-boot-stub: the boot watchdog runs (try boot): fed");
+    }
     match peripherals {
         Some(base) => println!("rpi-boot-stub: peripherals at {:#x} (devicetree /soc)", base),
         None => println!("rpi-boot-stub: no /soc ranges, peripherals at {:#x}", peripheral(0)),
@@ -678,6 +705,9 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     // had nothing new for up to 3.5 s on the Zero 2 W.
     if quiet && fb::boot_step(5, "kernel") {
         println!("rpi-boot-stub: boot step \"kernel\" on the firmware's boot screen");
+    }
+    if watchdog && feed_boot_watchdog() {
+        println!("rpi-boot-stub: boot watchdog fed again: about 16 s until bootwatch must feed it");
     }
     println!("rpi-boot-stub: starting the kernel at {:#x}", entry);
     if milestone {
