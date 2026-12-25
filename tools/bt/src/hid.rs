@@ -114,12 +114,70 @@ impl Controller {
     pub fn frame(&mut self, frame: &[u8]) -> Vec<PadEvent> {
         input_report(frame).map(|r| self.pad.update(r)).unwrap_or_default()
     }
+
+    /// The events that let go of everything held.
+    pub fn release(&mut self) -> Vec<PadEvent> {
+        self.pad.release()
+    }
+}
+
+/// Where a controller's events go: inputd's producer, one per controller,
+/// so each gets its own controller id.
+pub trait Sink {
+    fn send(&mut self, events: &[PadEvent]);
+}
+
+/// inputd's `/scheme/input/producer`.
+pub struct Producer(std::fs::File);
+
+impl Producer {
+    pub fn open() -> std::io::Result<Self> {
+        std::fs::File::options().write(true).open("/scheme/input/producer").map(Producer)
+    }
+}
+
+impl Sink for Producer {
+    fn send(&mut self, events: &[PadEvent]) {
+        use std::io::Write;
+        // One write per event, as inputd takes them.
+        for event in events {
+            let _ = self.0.write(&event_bytes(*event));
+        }
+    }
+}
+
+/// A connected controller: its two channels (local CIDs), its state and
+/// where its events go.
+pub struct Link {
+    pub number: usize,
+    pub control: u16,
+    pub interrupt: u16,
+    pub controller: Controller,
+    pub sink: Box<dyn Sink>,
+}
+
+impl Link {
+    /// Turns the frames that came on the interrupt channel into events.
+    pub fn frames(&mut self, frames: impl IntoIterator<Item = Vec<u8>>) {
+        let events: Vec<PadEvent> = frames.into_iter().flat_map(|f| self.controller.frame(&f)).collect();
+        if !events.is_empty() {
+            self.sink.send(&events);
+        }
+    }
+
+    /// The controller went away.
+    pub fn end(&mut self) {
+        let events = self.controller.release();
+        if !events.is_empty() {
+            self.sink.send(&events);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hidreport::{DPAD_DOWN, DPAD_UP};
+    use crate::hidreport::{DPAD_DOWN, DPAD_LEFT, DPAD_UP};
     use crate::sdp::Element::*;
 
     /// A HID record as a controller gives it: class, descriptor list.
@@ -156,6 +214,30 @@ mod tests {
             })
             .collect();
         assert_eq!(report_descriptor(&[record]), Some(vec![0x05, 0x01]));
+    }
+
+    struct Kept(std::rc::Rc<std::cell::RefCell<Vec<PadEvent>>>);
+    impl Sink for Kept {
+        fn send(&mut self, events: &[PadEvent]) {
+            self.0.borrow_mut().extend_from_slice(events);
+        }
+    }
+
+    /// Frames become events in the sink; when the controller goes, what
+    /// was held is let go.
+    #[test]
+    fn link_lets_go_at_the_end() {
+        let kept = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let controller = pad(XBOX_ONE_S, 0x045e, 0x02fd);
+        let mut link = Link { number: 1, control: 0x40, interrupt: 0x41, controller, sink: Box::new(Kept(kept.clone())) };
+        link.frames([xbox(MID, [0, 0], 0, 0, 0), xbox([0, 0x8000, 0x8000, 0x8000], [0, 0], 0, 1, 0), vec![0xa3, 0x01]]);
+        let got = kept.borrow_mut().split_off(6);
+        kept.borrow_mut().clear();
+        assert_eq!(got, [PadEvent::Axis(0x30, -32767), PadEvent::Button(1, true), PadEvent::Button(DPAD_LEFT, true)]);
+        link.end();
+        assert_eq!(*kept.borrow(), [PadEvent::Axis(0x30, 0), PadEvent::Button(1, false), PadEvent::Button(DPAD_LEFT, false)]);
+        link.end();
+        assert_eq!(kept.borrow().len(), 3);
     }
 
     #[test]

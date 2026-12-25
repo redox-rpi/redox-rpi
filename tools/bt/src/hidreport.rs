@@ -466,6 +466,31 @@ impl Pad {
         self.buttons != 0 || self.dpad.contains(&true)
     }
 
+    /// The events that let go of everything held: for a controller that
+    /// went away, so no button stays pressed and no stick stays pushed.
+    pub fn release(&mut self) -> Vec<PadEvent> {
+        let mut events = Vec::new();
+        for (n, (axis, _)) in self.layout.axes.iter().enumerate() {
+            if self.axes[n].is_some_and(|v| v != 0) {
+                events.push(PadEvent::Axis(*axis, 0));
+            }
+            self.axes[n] = None;
+        }
+        for button in 1..=LAST_BUTTON {
+            if self.buttons & 1 << button != 0 {
+                events.push(PadEvent::Button(button, false));
+            }
+        }
+        self.buttons = 0;
+        for (n, button) in [DPAD_UP, DPAD_DOWN, DPAD_RIGHT, DPAD_LEFT].iter().copied().enumerate() {
+            if self.dpad[n] {
+                events.push(PadEvent::Button(button, false));
+            }
+        }
+        self.dpad = [false; 4];
+        events
+    }
+
     /// The events for one report (with its report ID byte, if any).
     pub fn update(&mut self, report: &[u8]) -> Vec<PadEvent> {
         let mut events = Vec::new();

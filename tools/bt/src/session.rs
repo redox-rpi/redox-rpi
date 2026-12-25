@@ -16,14 +16,14 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use bt_hci::cmd::info::ReadLocalVersionInformation;
-use embassy_futures::select::{select, select3, select4, Either, Either4};
+use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
 use crate::classic::{self, Classic};
 use crate::avdtp::{self, Change};
 use crate::btaudio::{self, BtAudio};
-use crate::{l2cap, sdp};
+use crate::{hid, l2cap, sdp};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Chosen, Seen};
@@ -75,6 +75,9 @@ const THEIR_TURN: [Duration; 2] = [Duration::from_millis(300), Duration::from_se
 const MAX_PAUSE: u64 = 60;
 /// Time to send what ends a connection.
 const GOODBYE: Duration = Duration::from_millis(300);
+/// How long a controller that connected by itself gets to open its HID
+/// channels before btd opens them (#1551).
+const HID_THEIRS: Duration = Duration::from_secs(2);
 
 type Id = (u8, [u8; 6]);
 
@@ -117,6 +120,11 @@ struct Session<'a, 'r> {
     /// Headphones that get no stream by themselves until they connect again:
     /// `bt audio off`, a failed start, or they ended the stream.
     quiet: RefCell<BTreeSet<[u8; 6]>>,
+    /// Connected game controllers and their HID channels (#1551).
+    hid: RefCell<BTreeMap<[u8; 6], hid::Link>>,
+    /// Controllers whose HID failed or ended while they stayed connected:
+    /// not again until they connect again.
+    hid_quiet: RefCell<BTreeSet<[u8; 6]>>,
 }
 
 /// Runs until no device is paired and nobody asks for anything. An error is
@@ -144,6 +152,8 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         bell,
         playing: RefCell::default(),
         quiet: RefCell::default(),
+        hid: RefCell::default(),
+        hid_quiet: RefCell::default(),
     };
     session.tidy();
     let mut runner = stack.runner();
@@ -248,7 +258,7 @@ impl<'a, 'r> Session<'a, 'r> {
         }
         let quiet = self.quiet.borrow();
         let devices = self.devices.borrow();
-        let due = |d: &Device| d.classic() && rules::classic_offered(d.class) && !quiet.contains(&d.address) && self.linked(d);
+        let due = |d: &Device| d.classic() && rules::classic_audio(d.class) && !quiet.contains(&d.address) && self.linked(d);
         devices.iter().position(due).map(|i| i + 1)
     }
 
@@ -269,8 +279,8 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn work(&self) {
-        // classic::serve and the stream's watch never end.
-        select3(self.requests_and_devices(), classic::serve(self.classic), self.stream_watch()).await;
+        // classic::serve and the watches never end.
+        select4(self.requests_and_devices(), classic::serve(self.classic), self.stream_watch(), self.hid_watch()).await;
     }
 
     /// Plays to paired headphones (#1497 step 7): sets an AVDTP stream up
@@ -319,7 +329,7 @@ impl<'a, 'r> Session<'a, 'r> {
         }
         self.report();
         self.owner.say(format!("connect: device {number} connected"));
-        if device.classic() && rules::classic_offered(device.class) && self.playing.borrow().is_none() {
+        if device.classic() && rules::classic_audio(device.class) && self.playing.borrow().is_none() {
             self.audio_on(number).await?;
         }
         Ok(())
@@ -334,6 +344,7 @@ impl<'a, 'r> Session<'a, 'r> {
         if self.playing.borrow().as_ref().is_some_and(|(n, _)| *n == number) {
             self.audio_off().await;
         }
+        self.hid_end(&device.address);
         if device.classic() {
             self.classic.borrow_mut().held.insert(device.address);
             classic::disconnect(self.classic, &device.address);
@@ -418,6 +429,107 @@ impl<'a, 'r> Session<'a, 'r> {
         .await
     }
 
+    /// A paired game controller that is connected and encrypted but has no
+    /// HID channels yet (#1551).
+    fn hid_due(&self) -> Option<usize> {
+        let (Ok(hid), Ok(mut quiet), Ok(devices)) = (self.hid.try_borrow(), self.hid_quiet.try_borrow_mut(), self.devices.try_borrow()) else {
+            return None;
+        };
+        // Gone since: they may try again when they are back.
+        quiet.retain(|address| devices.iter().any(|d| d.address == *address && self.linked(d)));
+        let due = |d: &Device| {
+            d.classic() && rules::classic_controller(d.class) && !hid.contains_key(&d.address) && !quiet.contains(&d.address) && self.linked(d)
+        };
+        devices.iter().position(due).map(|i| i + 1)
+    }
+
+    /// Reads the controller's report descriptor, opens its HID channels (or
+    /// takes the ones it opened) and sends its reports to inputd.
+    async fn hid_on(&self, number: usize) -> Result<(), String> {
+        let device = self.numbered(number)?;
+        let records = sdp::read(self.classic, device.address).await?;
+        let descriptor = hid::report_descriptor(&records).ok_or("it offers no HID report descriptor")?;
+        // For a controller that maps wrongly: what it says it is.
+        let hex: Vec<String> = descriptor.iter().map(|b| format!("{b:02x}")).collect();
+        self.owner.log(format!("hid: device {number} report descriptor: {}", hex.join(" ")));
+        let controller = hid::Controller::from_records(&records).ok_or("its HID descriptor has no game controller report")?;
+        let (control, interrupt) = self.hid_channels(device.address).await?;
+        let sink = match hid::Producer::open() {
+            Ok(producer) => producer,
+            Err(err) => {
+                let _ = l2cap::close(self.classic, interrupt).await;
+                let _ = l2cap::close(self.classic, control).await;
+                return Err(format!("inputd: {err}"));
+            }
+        };
+        self.owner.log(format!("hid: device {number}: {}", controller.describe()));
+        self.hid.borrow_mut().insert(device.address, hid::Link { number, control, interrupt, controller, sink: Box::new(sink) });
+        Ok(())
+    }
+
+    /// The control and interrupt channel: the controller's own if it opens
+    /// them (it woke up and connected), else ours, control first.
+    async fn hid_channels(&self, address: [u8; 6]) -> Result<(u16, u16), String> {
+        let theirs = || {
+            let c = self.classic.borrow();
+            let handle = c.links.get(&address)?.handle;
+            let open = |psm| {
+                let found = c.l2cap.channels.values().find(|ch| ch.handle == handle && ch.incoming && ch.psm == psm && ch.phase == l2cap::Phase::Open);
+                found.map(|ch| ch.local)
+            };
+            Some((open(hid::PSM_CONTROL)?, open(hid::PSM_INTERRUPT)?))
+        };
+        self.until(HID_THEIRS, || theirs().is_some()).await;
+        if let Some(both) = theirs() {
+            return Ok(both);
+        }
+        let control = l2cap::open(self.classic, address, hid::PSM_CONTROL).await?;
+        match l2cap::open(self.classic, address, hid::PSM_INTERRUPT).await {
+            Ok(interrupt) => Ok((control, interrupt)),
+            Err(err) => {
+                let _ = l2cap::close(self.classic, control).await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Ends a controller's HID: what it held is let go.
+    fn hid_end(&self, address: &[u8; 6]) {
+        let link = self.hid.borrow_mut().remove(address);
+        if let Some(mut link) = link {
+            link.end();
+            self.owner.log(format!("hid: device {} ended", link.number));
+        }
+    }
+
+    /// Sends the controllers' reports to inputd as they come; ends a
+    /// controller whose interrupt channel or connection went.
+    async fn hid_watch(&self) {
+        poll_fn(|_| {
+            let mut ended = Vec::new();
+            if let (Ok(mut hid), Ok(mut c)) = (self.hid.try_borrow_mut(), self.classic.try_borrow_mut()) {
+                for (address, link) in hid.iter_mut() {
+                    // The control channel carries answers we do not ask for.
+                    if let Some(ch) = c.l2cap.channels.get_mut(&link.control) {
+                        ch.received.clear();
+                    }
+                    match c.l2cap.channels.get_mut(&link.interrupt) {
+                        Some(ch) if ch.failed.is_none() => link.frames(ch.received.drain(..)),
+                        _ => ended.push(*address),
+                    }
+                }
+            }
+            for address in ended {
+                self.hid_end(&address);
+                if self.devices.borrow().iter().any(|d| d.address == address && self.linked(d)) {
+                    self.hid_quiet.borrow_mut().insert(address);
+                }
+            }
+            Poll::Pending::<()>
+        })
+        .await
+    }
+
     async fn requests_and_devices(&self) {
         let setup = classic::setup(self.classic).await;
         let (le, acl) = {
@@ -452,9 +564,21 @@ impl<'a, 'r> Session<'a, 'r> {
                 }
                 continue;
             }
+            if let Some(number) = self.hid_due() {
+                if let Err(err) = self.hid_on(number).await {
+                    self.owner.log(format!("hid: device {number}: {err}"));
+                    if let Ok(device) = self.numbered(number) {
+                        self.hid_quiet.borrow_mut().insert(device.address);
+                    }
+                }
+                continue;
+            }
             let missing = self.missing();
             if missing.is_empty() {
-                self.until(self.pause(), || self.asked() || !self.missing().is_empty() || self.audio_due().is_some()).await;
+                self.until(self.pause(), || {
+                    self.asked() || !self.missing().is_empty() || self.audio_due().is_some() || self.hid_due().is_some()
+                })
+                .await;
                 continue;
             }
             if let Some(device) = missing.iter().find(|d| d.classic()) {
