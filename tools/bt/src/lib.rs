@@ -1,14 +1,16 @@
-//! The Bluetooth half of the Pi 3B+ Wi-Fi/Bluetooth chip (BCM43455,
-//! CYW43455) over `/scheme/btuart` (driver `bcm2835-btuartd`), in the UART
+//! The Bluetooth half of the Wi-Fi/Bluetooth chip of the Pi 3B+ (CYW43455,
+//! BCM4345C0) and the Pi 400 (CYW43456, BCM4345C5) over `/scheme/btuart` (driver `bcm2835-btuartd`), in the UART
 //! framing of the Bluetooth spec (H4): a packet type byte, then the packet.
 //!
 //! Used by the daemon `btd` and by the tool `bt`. The chip starts in ROM
-//! without the firmware (build 0); [`chip::up`] loads `BCM4345C0.hcd`, as
-//! Linux's btbcm does.
+//! without the firmware (build 0); [`chip::up`] loads the firmware file the
+//! chip's subversion names (`BCM4345C0.hcd`, `BCM4345C5.hcd`), as Linux's
+//! btbcm does.
 
 pub mod chip;
 pub mod hci;
 pub mod host;
+pub mod loopback;
 pub mod pair;
 pub mod request;
 pub mod rules;
