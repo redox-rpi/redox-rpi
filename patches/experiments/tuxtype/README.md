@@ -25,7 +25,8 @@ de map, AltGr and dead keys. `pkg` needs the network and experiment
 
 **On a release card** (#1265) it installs alone, like the other games:
 `pkg install rpi-desktop tuxtype`. The release build adds
-`--pkg-only tuxtype` after `orbital-apps` and `--closure tuxtype`
+`--pkg-only sdl1-orbital --pkg-only tuxtype` after `orbital-apps` and
+`--closure tuxtype`
 ([docs/packages.md](../../../docs/packages.md), "The release's package
 set"). Both experiments have a recipe for `sdl1-mixer`; the one listed last
 counts, and this one plays Ri-li's music as well. `rpi-games` does not
@@ -40,7 +41,7 @@ libraries. Then publish them:
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rpi-fb --experiment orbital \
     --experiment desktop --experiment sound --experiment keyboard-de \
-    --experiment tuxtype
+    --experiment sdl1-orbital --experiment tuxtype
 scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype2 \
     gettext libiconv libjpeg libogg libpng libvorbis libxml2 xz zlib
 ```
@@ -51,20 +52,13 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   starts in German. Tux Typing saves its settings, the language too, in
   that file. By hand: `tuxtype --theme deutsch`, or with `--window` for a
   window instead of full screen.
-- SDL 1.2 comes from this experiment's `recipes/libs/sdl1`, with
-  patches to its Orbital video driver: it reports the display size, so
-  Tux Typing's full screen opens at the screen size (a window without
-  border at 0,0, as Orbital has no full screen mode;
-  [#920](https://github.com/redox-rpi/redox-rpi/issues/920)), and it
-  passes on the typed character, which Orbital sends as a separate
-  TextInput event. Without it every key in a lesson counted as a mistake.
-  A third patch keeps programs from writing past a window that Orbital
-  made smaller than asked for: Orbital fits resizable windows into the
-  screen, and NetSurf's 800x600 window crashed on a 640x480 display
-  ([#1230](https://github.com/redox-rpi/redox-rpi/issues/1230)). The
-  program then draws into a buffer of its own, and SDL copies the
-  visible part into the window.
-  A fourth gives `ORBITAL_ShowWMCursor` its missing return value.
+- SDL 1.2 comes from experiment
+  [`sdl1-orbital`](../sdl1-orbital/README.md), which this experiment
+  needs. Its patches to the Orbital video driver open Tux Typing's full
+  screen at the screen size
+  ([#920](https://github.com/redox-rpi/redox-rpi/issues/920)) and pass on
+  the typed character, which Orbital sends as a separate TextInput event.
+  Without them every key in a lesson counted as a mistake.
 - `free-bkgd-once.patch`: leaving the lesson menu freed the background
   image twice when it already had the screen size
   ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).
