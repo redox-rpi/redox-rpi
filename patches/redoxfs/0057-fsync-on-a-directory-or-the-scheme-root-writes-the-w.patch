@@ -1,0 +1,56 @@
+From e1aae4e11bac7e4a489b38e7e191fd70633b7bf1 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:32:20 +0000
+Subject: [PATCH] fsync on a directory or the scheme root writes the whole file
+ system
+
+sync() needs a way to ask a file system to write everything. The kernel
+refuses fsync on an O_PATH handle, and fsync on a directory returned
+EBADF here. Now fsync on a directory handle or on the scheme root writes
+the mapped data of every open file; the collected small writes are
+already written before any request that is not a write. fsync on a file
+is unchanged (redox-rpi #1449).
+---
+ src/mount/redox/scheme.rs | 25 ++++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+index 6a2f89d..6069664 100644
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -1249,10 +1249,29 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
+         // println!("Fsync {}", id);
+         self.take_pending_error(id)?;
+-        let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        let fmaps = &mut self.fmap;
++        match self.handles.get(&id) {
++            // fsync on a directory or on the scheme root writes the whole
++            // file system, which is what sync() asks for (redox-rpi #1449).
++            // The collected writes are already out: the request loop writes
++            // them before any request that is not a write. What is left is
++            // the mapped data of every open file.
++            Some(Handle::ResourceDir(_) | Handle::SchemeRoot) => {
++                let fmaps = &mut self.fmap;
++                let fs = &mut self.fs;
++                for handle in self.handles.values_mut() {
++                    if let Handle::ResourceFile((file, _)) = handle {
++                        block_on(fs.tx(async |tx| file.sync(fmaps, tx)))?;
++                    }
++                }
++                Ok(())
++            }
++            _ => {
++                let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
++                let fmaps = &mut self.fmap;
+ 
+-        block_on(self.fs.tx(async |tx| file.sync(fmaps, tx)))
++                block_on(self.fs.tx(async |tx| file.sync(fmaps, tx)))
++            }
++        }
+     }
+ 
+     fn ftruncate(&mut self, id: usize, len: u64, _ctx: &CallerCtx) -> Result<()> {
+-- 
+2.53.0
+
