@@ -17,6 +17,8 @@ pub mod classic;
 pub mod l2cap;
 pub mod sdp;
 pub mod hci;
+pub mod hid;
+pub mod hidreport;
 pub mod host;
 pub mod loopback;
 pub mod pair;

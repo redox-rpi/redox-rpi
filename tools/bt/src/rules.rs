@@ -33,6 +33,7 @@ pub fn class_name(class: u32) -> &'static str {
         (0x04, 0x05) => "loudspeaker",
         (0x04, 0x06) => "headphones",
         (0x04, _) => "audio device",
+        (0x05, m) if matches!(m & 0x0f, 0x01 | 0x02) => "gamepad",
         (0x05, _) => "input device",
         (0x02, _) => "phone",
         (0x01, _) => "computer",
@@ -40,10 +41,22 @@ pub fn class_name(class: u32) -> &'static str {
     }
 }
 
-/// Classic devices that `bt pair` offers: audio only, until classic input
-/// devices have their own rules.
+/// Classic devices that `bt pair` offers: audio, and game controllers
+/// (#1551). Other classic input devices wait for their own rules.
 pub fn classic_offered(class: u32) -> bool {
+    classic_audio(class) || classic_controller(class)
+}
+
+/// Headphones, loudspeakers and other audio devices: they get the sound.
+pub fn classic_audio(class: u32) -> bool {
     (class >> 8) & 0x1f == 0x04
+}
+
+/// A peripheral whose minor class says joystick (1) or gamepad (2). Its
+/// reports become controller events only, never keys, so a controller
+/// paired without a passkey cannot type.
+pub fn classic_controller(class: u32) -> bool {
+    (class >> 8) & 0x1f == 0x05 && matches!((class >> 2) & 0x0f, 0x01 | 0x02)
 }
 
 /// The application collections of a HID report map. Nothing for a map that
@@ -150,5 +163,18 @@ mod tests {
         assert_eq!(allowed(false, 0x3c4, &[GAMEPAD, KEYBOARD].concat()), Ok(only(false, false, true)));
         assert_eq!(allowed(true, 0x3c4, &[GAMEPAD, KEYBOARD].concat()), Ok(only(true, false, true)));
         assert!(allowed(true, 0, &[]).is_err());
+    }
+
+    #[test]
+    fn classic_controllers() {
+        // 0x002508: peripheral, gamepad (an Xbox controller, 8BitDo pads).
+        assert!(classic_controller(0x002508) && classic_offered(0x002508) && !classic_audio(0x002508));
+        assert_eq!(class_name(0x002508), "gamepad");
+        // Joystick; a keyboard (0x002540) and a mouse (0x002580) are not offered.
+        assert!(classic_controller(0x002504));
+        assert!(!classic_offered(0x002540) && !classic_offered(0x002580));
+        assert_eq!(class_name(0x002540), "input device");
+        // Headphones stay audio.
+        assert!(classic_audio(0x240418) && classic_offered(0x240418) && !classic_controller(0x240418));
     }
 }

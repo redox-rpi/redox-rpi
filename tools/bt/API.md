@@ -94,6 +94,7 @@ A device is paired only during `pair`: btd never advertises, so nothing can conn
 - It connects paired devices whenever they show up: after a reboot, after they slept, and after the chip was reset.
 - When paired headphones are connected and nothing plays, it starts the stream to them. Then `/scheme/btaudio` opens, and `audio-output bt` (audiod) plays there. So after a reboot, sound plays in the headphones with no command typed.
 - After `audio off`, or after the headphones ended the stream themselves, the stream does not start by itself again until the headphones connect again.
+- A paired game controller connects by itself when it wakes. btd reads its HID report descriptor and sends its buttons and sticks to inputd as controller events, as for a USB gamepad, so games need nothing else. A controller never sends keys ([#1551](https://github.com/redox-rpi/redox-rpi/issues/1551)).
 
 ## Access
 
