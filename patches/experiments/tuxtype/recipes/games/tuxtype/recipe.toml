@@ -6,7 +6,11 @@
 git = "https://github.com/tux4kids/tuxtype"
 rev = "fa9fc6ce86e7de0cb7eb43bd87201b5d130dd9ec"
 shallow_clone = true
-patches = ["tuxtype-de-menu-desc.patch"]
+# free-bkgd-once.patch (#921): when the background image already has the
+# window and the full screen size, both point to it, and leaving the
+# lesson menu freed it twice: a crash in QEMU, with the same call chain
+# as the crash in Pi test 829.
+patches = ["free-bkgd-once.patch", "tuxtype-de-menu-desc.patch"]
 script = """
 DYNAMIC_INIT
 # $(LTLIBINTL) is libtool syntax (-R for the run path), but tuxtype links
