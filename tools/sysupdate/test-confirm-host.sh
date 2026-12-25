@@ -65,7 +65,8 @@ check "confirm: config.txt is 512 bytes (one sector)" "$(size_of "$t/boot/config
 check "confirm: tryboot.txt gone" "$([ -e "$t/boot/tryboot.txt" ] && echo there || echo gone)" gone
 check "confirm: no try pending" "$([ -e "$t/root/var/lib/sysupdate/trying" ] && echo there || echo gone)" gone
 check "confirm: status" "$(grep -c '^confirmed v2 on slot b; v1 stays in slot a' "$t/root/var/lib/sysupdate/status")" 1
-check "confirm: pkg update of the user's packages only" "$(cat "$t/pkg-update.log")" "update nano"
+check "confirm: no pkg update at boot" "$([ -e "$t/pkg-update.log" ] && echo ran || echo no)" no
+check "confirm: status asks for pkg update" "$(grep -c 'run `pkg update`' "$t/root/var/lib/sysupdate/status")" 1
 inode=$(ls -i "$t/boot/config.txt" | awk '{print $1}')
 
 # 3. A second confirm on the same slot changes nothing.
