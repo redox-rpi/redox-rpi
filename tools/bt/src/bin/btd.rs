@@ -26,6 +26,11 @@
 //! `bt`'s debug commands work.
 //!
 //! It logs no names, addresses, keys or passkeys.
+//!
+//! btd also serves `/scheme/btaudio`, the Bluetooth sound output for
+//! `audiod` (#1497 step 8, [`bt::btaudio`]). `btd --audio-only --fake-sink
+//! <file>` serves only that, with no chip: a stream that writes the SBC
+//! frames to the file, for tests.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -37,6 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bt::btaudio::{BtAudio, FileSink, Stream, FAKE_PAYLOAD_MAX};
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
 use bt::host::Bell;
@@ -51,6 +57,9 @@ use syscall::error::*;
 use syscall::flag::{MODE_DIR, MODE_FILE, O_ACCMODE, O_RDONLY, O_STAT};
 use syscall::schemev2::NewFdFlags;
 use syscall::{EventFlags, Stat};
+
+#[path = "../btaudio_scheme.rs"]
+mod btaudio_scheme;
 
 /// How long the chip stays on after the last request.
 const KEEP_ON: Duration = Duration::from_secs(60);
@@ -581,6 +590,40 @@ fn serve() -> io::Result<()> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let audio_only = args.iter().any(|a| a == "--audio-only");
+    let fake = args.iter().position(|a| a == "--fake-sink").map(|i| args.get(i + 1).cloned());
+    let audio = BtAudio::new();
+    if let Some(path) = fake {
+        let Some(path) = path else {
+            eprintln!("usage: btd [--audio-only] [--fake-sink file]");
+            process::exit(2);
+        };
+        let started = FileSink::create(std::path::Path::new(&path)).map_err(|err| err.to_string()).and_then(|sink| {
+            let config = sbc::Config::a2dp(sbc::SampleRate::Hz44100);
+            let stream = Stream { config, payload_max: FAKE_PAYLOAD_MAX, sink: Box::new(sink) };
+            audio.start(stream).map_err(|err| format!("{err:?}"))
+        });
+        match started {
+            Ok(()) => println!("btd: btaudio: fake sink {path}"),
+            Err(err) => {
+                eprintln!("btd: btaudio: fake sink {path}: {err}");
+                process::exit(1);
+            }
+        }
+    }
+    if audio_only {
+        if let Err(err) = btaudio_scheme::serve(audio) {
+            eprintln!("btd: btaudio: {err}");
+            process::exit(1);
+        }
+        return;
+    }
+    thread::spawn(move || {
+        if let Err(err) = btaudio_scheme::serve(audio) {
+            eprintln!("btd: btaudio: {err}");
+        }
+    });
     if let Err(err) = serve() {
         eprintln!("btd: {err}");
         process::exit(1);

@@ -143,6 +143,7 @@ Wi-Fi or compiler.
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
 | [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timerd` | backs up the home directory over SSH, optional daily push |
 | [`bluetooth`](../patches/experiments/bluetooth/) | B P | – | first step to Bluetooth on the Pi 3B+: firmware upload, chip info and scans with the tool `bt`, no pairing yet (#54) |
+| [`btaudio`](../patches/experiments/btaudio/) | P | `sound` | Bluetooth headphones as a sound output: `/scheme/btaudio` in `btd`, `audio-output bt` (base 0287); until AVDTP only the test stream `btd --audio-only --fake-sink` (#1497) |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |

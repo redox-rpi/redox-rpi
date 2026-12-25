@@ -6,6 +6,7 @@
 //! without the firmware (build 0); [`chip::up`] loads `BCM4345C0.hcd`, as
 //! Linux's btbcm does.
 
+pub mod btaudio;
 pub mod chip;
 pub mod hci;
 pub mod host;
