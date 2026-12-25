@@ -15,7 +15,8 @@
 # screendumps too: the https page has to show its text and pictures.
 #
 # QEMU's display is 640x480 and NetSurf's window 800x600: the launcher
-# start needs SDL 1.2's fix for a window larger than the display (#1245).
+# start needs SDL 1.2's fix for a window larger than the display (#1245),
+# a patch of experiment tuxtype, which netsurf therefore needs.
 # The card has the US layout of a release card; the address is typed with
 # QEMU's sendkey.
 #

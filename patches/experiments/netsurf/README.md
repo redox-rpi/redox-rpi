@@ -61,8 +61,11 @@ panic or a crash.
 bar, an address typed into the address bar, a click on a link, Page Down
 and the mouse wheel, and an https address. The script's web server log shows
 which pages NetSurf fetched; screendumps (`images/netsurf-pkg-*.ppm`) show
-the rest. The launcher start needs PR #1245 (the window is 800x600 on
-QEMU's 640x480), so build with `--pkg-only tuxtype` after `orbital-apps`.
+the rest. The launcher start needs SDL 1.2's fix for a window larger than
+the display (#1245; the window is 800x600 on QEMU's 640x480). That fix is a
+patch of experiment `tuxtype` (`orbital-small-window.patch`), so `netsurf`
+needs `tuxtype`: give `--pkg-only tuxtype` (or `--experiment tuxtype`)
+before `netsurf`.
 
 Limits:
 
