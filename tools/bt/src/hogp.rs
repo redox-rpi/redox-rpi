@@ -54,7 +54,7 @@ pub fn frame(id: u8, value: &[u8]) -> Vec<u8> {
 }
 
 /// The controller for an LE device's report map, or None if the map has no
-/// gamepad: keyboards and mice stay with the LE input path they have.
+/// gamepad: btd does not read keyboards and mice over LE.
 pub fn controller(map: &[u8], pnp: Option<&[u8]>) -> Option<Controller> {
     if map.len() > MAX_REPORT_MAP {
         return None;
@@ -112,12 +112,12 @@ pub async fn run<'r>(
                 client.read_characteristic(&id, &mut pnp).await.ok()
             }
             .await;
-            // For a controller that maps wrongly: what it says it is.
-            let hex: Vec<String> = map.iter().map(|b| format!("{b:02x}")).collect();
-            say(format!(" report descriptor: {}", hex.join(" ")));
             let Some(controller) = controller(&map, pnp_len.map(|n| &pnp[..n.min(7)])) else {
                 return Ok(None);
             };
+            // For a controller that maps wrongly: what it says it is.
+            let hex: Vec<String> = map.iter().map(|b| format!("{b:02x}")).collect();
+            say(format!(" report descriptor: {}", hex.join(" ")));
             // Every input report that can notify: its value handle and ID.
             let chars = client.characteristics::<MAX_CHARACTERISTICS>(&service).await.map_err(|err| format!("cannot list the reports: {err:?}"))?;
             let mut inputs = std::collections::BTreeMap::new();

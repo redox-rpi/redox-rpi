@@ -7,6 +7,7 @@
 //! or keys; a device is named by its number in the list.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::future::{poll_fn, Future};
@@ -127,7 +128,8 @@ struct Session<'a, 'r> {
     hid_quiet: RefCell<BTreeSet<[u8; 6]>>,
     /// LE game controllers (HID over GATT, #1551 step 5): one GATT client
     /// per connected LE device; it ends by itself for one without a gamepad.
-    le_hid: RefCell<Vec<(Id, usize, LeHid<'a>)>>,
+    /// The number is shared with the client's log lines and follows a forget.
+    le_hid: RefCell<Vec<(Id, Rc<Cell<usize>>, LeHid<'a>)>>,
     /// Wakes [`le_hid_watch`](Self::le_hid_watch) for a new one.
     le_hid_waker: RefCell<Option<Waker>>,
 }
@@ -700,8 +702,10 @@ impl<'a, 'r> Session<'a, 'r> {
     fn le_hid_on(&self, device: &Device, conn: Connection<'a, Pool>) {
         let Some(number) = self.devices.borrow().iter().position(|d| id(d) == id(device)).map(|i| i + 1) else { return };
         let (stack, owner) = (self.stack, self.owner);
+        let number = Rc::new(Cell::new(number));
+        let shown = number.clone();
         let client = Box::pin(async move {
-            let say = |line: String| owner.log(format!("hid: device {number}{line}"));
+            let say = |line: String| owner.log(format!("hid: device {}{line}", shown.get()));
             let open = || hid::Producer::open().map(|p| Box::new(p) as Box<dyn hid::Sink>);
             hogp::run(stack, &conn, open, &say).await
         });
@@ -723,7 +727,24 @@ impl<'a, 'r> Session<'a, 'r> {
         // Dropped outside the borrow: the drop sends the releases.
         for (_, number, client) in ended {
             drop(client);
-            self.owner.log(format!("hid: device {number} ended"));
+            self.owner.log(format!("hid: device {} ended", number.get()));
+        }
+    }
+
+    /// After a forget the devices behind it move up one number: the
+    /// controllers' log lines follow.
+    fn renumber(&self) {
+        let devices = self.devices.borrow();
+        let number = |device: &Id| devices.iter().position(|d| id(d) == *device).map(|i| i + 1);
+        for (device, shown, _) in self.le_hid.borrow().iter() {
+            if let Some(n) = number(device) {
+                shown.set(n);
+            }
+        }
+        for (address, link) in self.hid.borrow_mut().iter_mut() {
+            if let Some(n) = number(&(store::BREDR, *address)) {
+                link.number = n;
+            }
         }
     }
 
@@ -736,7 +757,7 @@ impl<'a, 'r> Session<'a, 'r> {
                 running.retain_mut(|(_, number, client)| match client.as_mut().poll(cx) {
                     Poll::Pending => true,
                     Poll::Ready(ended) => {
-                        done.push((*number, ended));
+                        done.push((number.get(), ended));
                         false
                     }
                 });
@@ -857,7 +878,9 @@ impl<'a, 'r> Session<'a, 'r> {
                         self.le_hid_end(id(&device));
                     }
                     let devices = store::without(&self.devices.borrow(), number)?;
-                    self.save(devices)
+                    self.save(devices)?;
+                    self.renumber();
+                    Ok(())
                 }
                 Request::Scan(seconds) => {
                     self.seen.clear();
