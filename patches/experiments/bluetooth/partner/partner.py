@@ -38,7 +38,8 @@ keyboard that saves power), `reset` (the chip loses its firmware and its
 connections, as when Wi-Fi is switched), `sdp` (the headphones read the
 other side's Audio Source records and stay connected), `press` (the
 controllers send a few reports: A, then the right stick left and LT, then
-nothing held), `wake` (the controller drops its link, then connects to the
+nothing held; `burst`: the LE controller notifies A pressed and let go
+four times, eight reports back to back), `wake` (the controller drops its link, then connects to the
 host by itself and opens its HID channels, as one that wakes up). Prints one line per event, no keys.
 """
 import argparse
@@ -307,6 +308,17 @@ async def start_classic_pad(link, index, args):
     return device
 
 
+async def burst(devices):
+    """Eight reports with no pause: all must reach the program."""
+    for device in devices:
+        report = getattr(device, "report", None)
+        if report is None or not device.connections:
+            continue
+        for i in range(8):
+            await device.notify_subscribers(report, xbox_report(buttons=0x0001 if i % 2 == 0 else 0)[1:])
+        say("xboxpad: burst")
+
+
 async def press(devices):
     for device in devices:
         report = getattr(device, "report", None)
@@ -551,6 +563,9 @@ async def obey(path, chip, devices):
             continue
         if word == "press":
             await press(devices)
+            continue
+        if word == "burst":
+            await burst(devices)
             continue
         if word == "wake":
             await wake(chip, devices)

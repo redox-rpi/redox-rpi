@@ -8,7 +8,8 @@
 # 3 s) and btd connects it again with the stored key and turns the reports on
 # again; after `bt disconnect` what it held is let go. The controller is
 # partner/partner.py's `xboxpad`, an Xbox Series controller's report map
-# and PnP ID (Bumble).
+# and PnP ID (Bumble). Eight reports back to back must all arrive: btd's
+# TrouBLE takes eight notifications at a time (its queue, set in Cargo.toml).
 #
 # The image needs --experiment bluetooth --experiment gamepad-test.
 #
@@ -30,7 +31,7 @@ python3 "$(dirname "$0")/partner/partner.py" --port "$port" --kinds xboxpad --do
 partner=$!
 # What the controller does when the image says so.
 (
-    for step in "P1 press" "S1 sleep 3" "P2 press"; do
+    for step in "P1 press" "B1 burst" "S1 sleep 3" "P2 press"; do
         until tr -d '\r' 2> /dev/null < "$qemu_log" | grep -q "^${step%% *}\$"; do sleep 0.1; done
         echo "${step#* }" > "$work/do.new" && mv "$work/do.new" "$work/do"
     done
@@ -45,6 +46,7 @@ for _ in $(seq 100); do grep -q "^ready" "$it" && break; sleep 0.1; done
     --run "echo H1; echo 1 | bt pair; echo H1 \$?" \
     --run "sleep 8; echo H2; cat /scheme/bt/devices; bt list; echo H3" \
     --run "echo P1; sleep 5; echo H4; cat /tmp/pad.txt; echo H5" \
+    --run "echo B1; sleep 5; echo B2; cat /tmp/pad.txt; echo B3" \
     --run "echo S1; sleep 20; echo S2; cat /scheme/bt/devices; echo S3" \
     --run "echo P2; sleep 5; echo H6; cat /tmp/pad.txt; echo H7" \
     --run "echo D1; bt disconnect 1; echo D1 \$?; sleep 2; echo D2; cat /tmp/pad.txt; echo D3" > /dev/null 2>&1
@@ -76,12 +78,16 @@ count "and was let go" "-eq 1" "^button A released$" "$first"
 count "the right stick as RX" "-ge 1" "^axis RX = -32767$" "$first"
 count "LT as the Z trigger" "-ge 1" "^axis Z = 255$" "$first"
 count "nothing else: no key, no unknown button" "-eq 0" "." "$(grep -vE "^(button A (pressed|released)|axis (X|Y|RX|RY|Z|RZ) = -?[0-9]+)$" <<< "$first")"
+count "the controller sent eight reports back to back" "-eq 1" "^xboxpad: burst$" "$partner_log"
+burst="$(pad B2 B3 | tail -n +"$(($(wc -l <<< "$first") + 1))")"
+count "all eight arrived: A pressed four times" "-eq 4" "^button A pressed$" "$burst"
+count "and let go four times" "-eq 4" "^button A released$" "$burst"
 # The sleep: the controller goes, btd connects it again by itself.
 count "the controller slept" "-ge 1" "^xboxpad: disconnected" "$partner_log"
 check "it is connected again" S2 S3 "^1 le connected - gamepad Test xboxpad$"
 count "with the stored key: encrypted twice, paired once" "-ge 2" "^xboxpad: encrypted True$" "$partner_log"
 count "btd turned its reports on a second time" "-ge 2" "^btd: hid: device 1: gamepad" "$log"
-second="$(pad H6 H7 | tail -n +"$(($(wc -l <<< "$first") + 1))")"
+second="$(pad H6 H7 | tail -n +"$(($(pad B2 B3 | wc -l) + 1))")"
 count "after the sleep, A came again" "-eq 1" "^button A pressed$" "$second"
 count "and the right stick" "-ge 1" "^axis RX = -32767$" "$second"
 check "bt disconnect" D1 D2 "^D1 0$"

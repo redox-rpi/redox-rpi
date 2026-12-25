@@ -851,6 +851,11 @@ impl<'a, 'r> Session<'a, 'r> {
                 }
                 Request::Forget(number) => {
                     self.load()?;
+                    // A forgotten controller lets go of what it held.
+                    if let Ok(device) = self.numbered(number) {
+                        self.hid_end(&device.address);
+                        self.le_hid_end(id(&device));
+                    }
                     let devices = store::without(&self.devices.borrow(), number)?;
                     self.save(devices)
                 }
