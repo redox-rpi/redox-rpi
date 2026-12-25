@@ -6,6 +6,7 @@
 git = "https://github.com/tux4kids/tuxtype"
 rev = "fa9fc6ce86e7de0cb7eb43bd87201b5d130dd9ec"
 shallow_clone = true
+patches = ["tuxtype-de-menu-desc.patch"]
 script = """
 DYNAMIC_INIT
 # $(LTLIBINTL) is libtool syntax (-R for the run path), but tuxtype links
@@ -93,7 +94,13 @@ else
     mkdir -p $dir
     echo lang=deutsch > $dir/settings.txt
 end
-tuxtype @args[1..]
+# @args[1..] is an Ion expansion error when there are no arguments (the
+# launcher passes none, Pi test 829).
+if test $len(@args) -gt 1
+    tuxtype @args[1..]
+else
+    tuxtype
+end
 WRAP
 chmod 755 "${COOKBOOK_STAGE}/usr/bin/tuxtype-de"
 """

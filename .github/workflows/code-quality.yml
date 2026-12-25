@@ -72,16 +72,28 @@ jobs:
           PY
       - name: experiments overview and needs files (#1018)
         run: scripts/check-experiments.py
+      - name: experiment needs resolve transitively, no cycles (#1476)
+        run: scripts/test-experiment-needs.sh
+      - name: Pi 400 nightly tells a foreign image from a fail (#1363)
+        run: scripts/test-pi400-foreign-image.sh
+      - name: package-origins keeps a ./-listed patch (#1361)
+        run: scripts/test-package-origins.py
+      - name: pi400-min package repository is whole (#1418)
+        run: scripts/test-check-pkg-repo.py
+      - name: Experiment whole-recipe patches are all present (#1353)
+        run: scripts/test-recipe-patches.sh
 
       - name: cargo test (tool crates with host tests)
         run: |
-          for crate in assistant console-color-test cputop diagread socdump timerd timesync welcome; do
+          for crate in assistant console-color-test cputop diagread sbc sbc-check socdump timerd timesync welcome; do
               echo "::group::$crate"
               (cd "tools/$crate" && cargo test --quiet)
               echo "::endgroup::"
           done
           # btd itself builds only for Redox.
           (cd tools/bt && cargo test --quiet --lib)
+      - name: SBC encoder against libsbc, all 256 settings (#1497)
+        run: tools/sbc-check/libsbc-check.sh | tail -n 1
 
   report:
     if: github.event_name != 'schedule'
@@ -145,7 +157,7 @@ jobs:
           echo "" >> "$sum"
           echo "| Crate (host tests) | Line coverage |" >> "$sum"
           echo "|---|---|" >> "$sum"
-          for crate in assistant console-color-test cputop diagread socdump timerd timesync welcome; do
+          for crate in assistant console-color-test cputop diagread sbc socdump timerd timesync welcome; do
               cov="$(cd "tools/$crate" && cargo llvm-cov --quiet --summary-only 2>/dev/null | awk '/^TOTAL/ {print $10}')"
               echo "| $crate | ${cov:-n/a} |" >> "$sum"
           done
