@@ -1,0 +1,13 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8f2c6ab..c8c1361 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -2,7 +2,7 @@
+ resolver = "3"
+ 
+ [package]
+-name = "kernel"
++name = "kernel-zdemo-b"
+ version = "0.5.12"
+ build = "build.rs"
+ edition = "2024"
