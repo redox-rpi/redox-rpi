@@ -4,6 +4,7 @@
 //! what happens until it is killed, `list` on its input is a request.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::net::TcpStream;
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::{Duration, Instant};
 
+use bt::btaudio::BtAudio;
 use bt::host::Bell;
 use bt::request::Request;
 use bt::session::{self, Owner};
@@ -66,6 +68,11 @@ impl Owner for Host {
     fn connected(&self, count: usize) {
         println!("connected {count}");
     }
+    fn devices(&self, _lines: Vec<String>, _audio: Option<usize>) {}
+    fn held(&self) -> BTreeSet<[u8; 6]> {
+        BTreeSet::new()
+    }
+    fn hold(&self, _address: [u8; 6], _held: bool) {}
 }
 
 fn main() {
@@ -82,7 +89,7 @@ fn main() {
         cancel_at: Cell::new(None),
     };
     let bell = Bell::new().unwrap();
-    match session::run(port, &bell, host.load().unwrap(), &host) {
+    match session::run(port, &bell, host.load().unwrap(), &host, &BtAudio::new()) {
         Ok(()) => println!("nothing to do"),
         Err(err) => println!("error {err}"),
     }
