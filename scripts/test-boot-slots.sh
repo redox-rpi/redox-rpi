@@ -49,7 +49,7 @@ for file in kernel8.img initramfs cmdline.txt system-version bcm2710-rpi-3-b-plu
     check "slots/a/$file" "$(mdir -b -i "$fat" "::slots/a/$file" 2>/dev/null | wc -l)" 1
 done
 check "slots/b/ empty" "$(mdir -b -i "$fat" ::slots/b 2>/dev/null | wc -l)" 0
-check "slot a's cmdline.txt has BOOT_SLOT=a" "$(mtype -i "$fat" ::slots/a/cmdline.txt | grep -c 'BOOT_SLOT=a$')" 1
+check "slot a's cmdline.txt has BOOT_SLOT=a" "$(mtype -i "$fat" ::slots/a/cmdline.txt | grep -c 'BOOT_SLOT=a\( \|$\)')" 1
 # mdir prints sizes with spaces between the thousands ("14 047 110 bytes").
 slot_bytes=$(mdir -i "$fat" -/ ::slots/a | awk '/^Total files listed/ {getline; sub(/.*files/, ""); sub(/ *bytes.*/, ""); gsub(/[^0-9]/, ""); print}')
 free_bytes=$(mdir -i "$fat" :: | awk '/bytes free/ {sub(/ *bytes free.*/, ""); gsub(/[^0-9]/, ""); print}')
@@ -88,7 +88,7 @@ fatb="$copy@@1M"
 rm -rf "$work/slot-a-files"
 mkdir -p "$work/slot-a-files"
 mcopy -s -n -i "$fatb" "::slots/a/*" "$work/slot-a-files/"
-sed -i 's/BOOT_SLOT=a$/BOOT_SLOT=b/' "$work/slot-a-files/cmdline.txt"
+sed -i 's/BOOT_SLOT=a\( \|$\)/BOOT_SLOT=b\1/' "$work/slot-a-files/cmdline.txt"
 mcopy -s -o -i "$fatb" "$work/slot-a-files/"* ::slots/b/
 mtype -i "$fatb" ::config.txt | sed 's#^os_prefix=slots/a/$#os_prefix=slots/b/#' > "$work/config-b.txt"
 mcopy -o -i "$fatb" "$work/config-b.txt" ::config.txt

@@ -78,8 +78,9 @@
 #                      the slot with os_prefix=slots/a/: the firmware then
 #                      takes all of these from that folder. Firmware files
 #                      and config.txt stay outside the slots. Each slot's
-#                      cmdline.txt has BOOT_SLOT=<a|b>, so the system knows
-#                      which slot it started from. Slot a's kernel8.img comes
+#                      cmdline.txt has BOOT_SLOT=<a|b> and SYSTEM_VERSION=,
+#                      so the system knows which slot and version it started
+#                      from. Slot a's kernel8.img comes
 #                      from the image's rpi-boot-stub package if it has it
 #   --root-free <MiB>  with --card-root: free space in the root filesystem
 #                      (default 128); the root partition is its files plus
@@ -394,7 +395,8 @@ if [ -n "$slots" ]; then
             *.dtb|overlays/*) mcopy -i "$fat" "$cache/$file" "::$slot_dir$file" ;;
         esac
     done
-    echo "${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always --dirty)}" > "$out.version"
+    slot_version="${VERSION:-$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always --dirty)}"
+    echo "$slot_version" > "$out.version"
     mcopy -i "$fat" "$out.version" "::${slot_dir}system-version"
     rm -f "$out.version"
 fi
@@ -443,7 +445,10 @@ cmdline="${cmdline}${serial:+${cmdline:+ }SERIAL=$serial}"
 if [ -n "$direct" ] && [ -f "$fw/cmdline.txt" ]; then
     cmdline="$(cat "$fw/cmdline.txt")${cmdline:+ $cmdline}"
 fi
-[ -z "$slots" ] || cmdline="${cmdline:+$cmdline }BOOT_SLOT=a"
+# The slot and its system version: sysswap in the initfs, which cannot read
+# the FAT, learns the version from here (#1516); a fallback to slot a then
+# moves the root back to it.
+[ -z "$slots" ] || cmdline="${cmdline:+$cmdline }BOOT_SLOT=a SYSTEM_VERSION=$slot_version"
 echo "$cmdline" > "$out.cmdline"
 mcopy -i "$fat" "$out.cmdline" "::${slot_dir}cmdline.txt"
 rm -f "$out.cmdline"
