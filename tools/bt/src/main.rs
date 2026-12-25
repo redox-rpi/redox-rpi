@@ -1,8 +1,12 @@
 //! Bluetooth on the Pi 3B+ from the command line.
 //!
 //! ```text
-//! bt up                 power cycle, reset, load the firmware, reset
-//! bt info               version, firmware build, address, name
+//! bt up [baud]          power cycle, reset, load the firmware, reset, then
+//!                       the fastest UART rate that works (921600, else
+//!                       460800), or the rate given (115200 keeps it)
+//! bt info               version, firmware build, address, name, UART rate
+//! bt loopback [KiB]     HCI local loopback of 1024 KiB (or as given):
+//!                       lost and wrong packets, the rate
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
 //! bt pair               pair a keyboard, mouse or game controller
 //! bt list               the paired devices
@@ -26,7 +30,7 @@ use std::process;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use bt::chip::{measured_core, power_cycle, reported_core, up, update_clock, version};
+use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
 use bt::scan::le_scan;
 
@@ -48,7 +52,53 @@ fn info() -> io::Result<()> {
     let name = hci.command(READ_LOCAL_NAME, &[])?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     println!("name: {}", printable(&name[..end]));
+    println!("uart: {} baud, flow {}", baud().map_or("?".into(), |b| b.to_string()), fs::read_to_string(FLOW).unwrap_or_default().trim());
     Ok(())
+}
+
+/// `bt up [baud]`.
+fn up_command(arg: Option<&String>) -> io::Result<()> {
+    let result = match arg.map(|a| a.parse::<u32>()) {
+        None => up(say),
+        Some(Ok(START_BAUD)) => up_at(say, &[]),
+        Some(Ok(rate)) if (9600..=4_000_000).contains(&rate) => up_at(say, &[rate]),
+        Some(_) => return Err(error(format!("not a baud rate: {}", arg.unwrap()))),
+    };
+    result.map(|_| println!("up"))
+}
+
+/// `bt loopback [KiB]`: the chip as it is (after `bt up`).
+fn loopback(arg: Option<&String>) -> io::Result<()> {
+    let kib = match arg {
+        None => 1024,
+        Some(a) => a.parse::<usize>().ok().filter(|k| (1..=65536).contains(k)).ok_or_else(|| error(format!("not a size in KiB: {a}")))?,
+    };
+    let lost_before = uart_lost();
+    let mut hci = Hci::open(say)?;
+    let r = bt::loopback::run(&mut hci, kib * 1024)?;
+    let lost = uart_lost().zip(lost_before).map_or("?".into(), |(after, before)| after.saturating_sub(before).to_string());
+    println!(
+        "loopback: {} of {} packets of {} bytes back, {} wrong, {} lost, {} bytes good in {} ms, {} kbit/s each way, {} baud, uart lost {lost}",
+        r.back,
+        r.packets,
+        r.size,
+        r.wrong,
+        r.packets - r.back,
+        r.good_bytes(),
+        r.millis,
+        r.kbits(),
+        baud().map_or("?".into(), |b| b.to_string())
+    );
+    if r.back == r.packets && r.wrong == 0 {
+        Ok(())
+    } else {
+        Err(error("loopback: packets lost or wrong".into()))
+    }
+}
+
+/// The driver's count of received bytes lost so far.
+fn uart_lost() -> Option<u64> {
+    fs::read_to_string(STATUS).ok()?.lines().find_map(|l| l.strip_prefix("lost ")?.trim().parse().ok())
 }
 
 /// Sends btd a request and hands the lines of its answer to `show`, up to
@@ -448,14 +498,15 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up | info | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("up") => up(say).map(|_| println!("up")),
+        Some("up") => up_command(args.get(1)),
+        Some("loopback") => loopback(args.get(1)),
         Some("info") => info(),
         Some("pair") => pair(),
         Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),
