@@ -23,6 +23,16 @@ experiment [`keyboard-de`](../keyboard-de/README.md) (PR #581): the full
 de map, AltGr and dead keys. `pkg` needs the network and experiment
 `pkg-repo`.
 
+**On a release card** (#1265) it installs alone, like the other games:
+`pkg install rpi-desktop tuxtype`. The release build adds
+`--pkg-only tuxtype` after `orbital-apps` and `--closure tuxtype`
+([docs/packages.md](../../../docs/packages.md), "The release's package
+set"). Both experiments have a recipe for `sdl1-mixer`; the one listed last
+counts, and this one plays Ri-li's music as well. `rpi-games` does not
+contain Tux Typing.
+[`qemu-pkg-games-check.sh`](../desktop-via-pkg/qemu-pkg-games-check.sh)
+`alone` and `size` check the package on such a card.
+
 **Building the packages:** this experiment adds the recipes and installs
 Tux Typing into the build's image, so that the cookbook builds it and its
 libraries. Then publish them:
@@ -54,6 +64,7 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   ([#1230](https://github.com/redox-rpi/redox-rpi/issues/1230)). The
   program then draws into a buffer of its own, and SDL copies the
   visible part into the window.
+  A fourth gives `ORBITAL_ShowWMCursor` its missing return value.
 - `free-bkgd-once.patch`: leaving the lesson menu freed the background
   image twice when it already had the screen size
   ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).
@@ -80,12 +91,3 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
 test at the console. Then it starts the desktop and Tux Typing (from an
 image built with this experiment) and walks to
 lesson 1 with the keyboard, taking screenshots.
-
-Limits:
-
-- The menu help lines stay English. relibc's `setlocale(LC_ALL,
-  "de_DE.UTF-8")` returns NULL, so gettext does not use the German
-  translation (`/usr/share/locale/de/LC_MESSAGES/tuxtype.mo`). The theme's
-  own words (menu entries, lessons) are German.
-- No music: SDL_mixer here has no Ogg support for `Mix_Init`
-  (`Failed to init required ogg and mod support`).
