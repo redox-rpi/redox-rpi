@@ -18,10 +18,10 @@ Test: tests/netdb/getnameinfo.
  create mode 100644 tests/netdb/getnameinfo.c
 
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index 6d8deff0..8d819502 100644
+index 110ad642..bea27183 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -717,7 +717,23 @@ pub unsafe extern "C" fn getaddrinfo(
+@@ -716,7 +716,23 @@ pub unsafe extern "C" fn getaddrinfo(
      }
  }
  
@@ -45,7 +45,7 @@ index 6d8deff0..8d819502 100644
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn getnameinfo(
      addr: *const sockaddr,
-@@ -728,27 +744,35 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -727,27 +743,35 @@ pub unsafe extern "C" fn getnameinfo(
      servlen: socklen_t,
      flags: c_int,
  ) -> c_int {
@@ -96,7 +96,7 @@ index 6d8deff0..8d819502 100644
          } else {
              // TODO: Implement service name lookup (e.g., from /etc/services)
              unsafe { *serv = 0 };
-@@ -756,57 +780,20 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -755,57 +779,20 @@ pub unsafe extern "C" fn getnameinfo(
      }
  
      if !host.is_null() && hostlen > 0 {

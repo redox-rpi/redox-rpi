@@ -1,8 +1,8 @@
-From f6c3b25c105d1e834986842428ca58f9b2cc76b4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 15:04:31 +0000
-Subject: [PATCH 2/2] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth
- chip (redox-rpi #54)
+Subject: [PATCH] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth chip
+ (redox-rpi #54)
 
 Serves the mini UART on GPIO 30 to 33 as /scheme/btuart. Base neither
 builds nor starts it; the package bluetooth of the experiment does.
@@ -18,7 +18,7 @@ builds nor starts it; the package bluetooth of the experiment does.
  create mode 100644 drivers/bcm2835-btuartd/src/uart.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 8490f72d..e6aad281 100644
+index 0383a349..8044b786 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -284,6 +284,19 @@ dependencies = [
@@ -42,10 +42,10 @@ index 8490f72d..e6aad281 100644
  name = "bcm2835-gpiod"
  version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 79e59b34..18b1907e 100644
+index 5235f66e..7429fe0c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -58,6 +58,7 @@ members = [
+@@ -59,6 +59,7 @@ members = [
      "drivers/net/virtio-netd",
  
      "drivers/audio/bcm2835-audiohwd",

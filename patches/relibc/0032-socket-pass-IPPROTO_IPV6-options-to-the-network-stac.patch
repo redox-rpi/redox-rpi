@@ -10,11 +10,11 @@ IPPROTO_IP options already do for IPv4.
  1 file changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index f59689b8..40acbbb1 100644
+index c66bdbf9..42f59165 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -22,7 +22,10 @@ use crate::{
-             EPIPE, EPROTONOSUPPORT,
+@@ -23,7 +23,10 @@ use crate::{
+             EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
 -        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, in6_addr, sockaddr_in, sockaddr_in6},
@@ -25,7 +25,7 @@ index f59689b8..40acbbb1 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1140,9 +1143,13 @@ impl PalSocket for Sys {
+@@ -1154,9 +1157,13 @@ impl PalSocket for Sys {
                  }
              }
          }

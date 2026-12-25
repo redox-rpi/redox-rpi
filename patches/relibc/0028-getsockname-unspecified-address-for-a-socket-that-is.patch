@@ -14,31 +14,40 @@ it connects, so every ssh connection died (redox-rpi #712). Return
 Test sys_socket/getsockname_unbound: TCP and UDP, the output is the one
 Linux gives.
 ---
- src/platform/redox/socket.rs                  |  6 +++-
+ src/platform/redox/socket.rs                  | 14 ++++++--
  tests/Makefile.tests.mk                       |  1 +
  .../sys_socket/getsockname_unbound.stdout     |  2 ++
  tests/sys_socket/getsockname_unbound.c        | 35 +++++++++++++++++++
- 4 files changed, 43 insertions(+), 1 deletion(-)
+ 4 files changed, 49 insertions(+), 3 deletions(-)
  create mode 100644 tests/expected/sys_socket/getsockname_unbound.stdout
  create mode 100644 tests/sys_socket/getsockname_unbound.c
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index a2ef12ef..ecdf30b5 100644
+index e4038489..9eefae68 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -135,7 +135,11 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
+@@ -140,10 +140,18 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
          // Skip the remote part
          parts.next();
      }
--    let mut unparsed_addr = Vec::from(parts.next().expect("missing address"));
+-    let Some(mut unparsed_addr) = parts.next().filter(|p| !p.is_empty()).map(Vec::from) else {
+-        log::warn!("inner_af_inet: missing address (local={local}, buf={buf:?})");
+-        return Err(Errno(if local { EIO } else { ENOTCONN }));
 +    // A socket that is not bound or connected yet has only the scheme's
-+    // base path (netstack's Handle::Null, e.g. "/scheme/tcp/"): its name is
-+    // the unspecified address, as on other systems.
-+    let part = parts.next().filter(|p| p.contains(&b':')).unwrap_or(&b"0.0.0.0:0"[..]);
++    // base path (netstack's Handle::Null, e.g. "/scheme/tcp/"): its own name
++    // is the unspecified address, as on other systems; it has no peer.
++    let part = match parts.next().filter(|p| p.contains(&b':')) {
++        Some(part) => part,
++        None if local => &b"0.0.0.0:0"[..],
++        None => {
++            log::warn!("inner_af_inet: missing address (local={local}, buf={buf:?})");
++            return Err(Errno(ENOTCONN));
++        }
+     };
 +    let mut unparsed_addr = Vec::from(part);
  
-     let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
-     let (raw_addr, rest) = unparsed_addr.split_at_mut(sep);
+     let Some(sep) = memchr::memchr(b':', &unparsed_addr) else {
+         log::warn!("inner_af_inet: missing port (local={local}, buf={buf:?})");
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
 index d5bf48ec..02b321ed 100644
 --- a/tests/Makefile.tests.mk

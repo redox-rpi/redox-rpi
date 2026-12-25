@@ -1,4 +1,4 @@
-From 6ca2f4a0c9852bebc7eb95fcb42840410fcef249 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:42:47 +0000
 Subject: [PATCH] tests: a process lock ends with its process after a fork
@@ -14,10 +14,10 @@ cleared the description's detach notice on the child's plain response
  create mode 100644 tests/fcntl/lock-fork.c
 
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..6c5c7b7d 100644
+index 2499c115..fe989985 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -351,6 +351,7 @@ VARIED_NAMES=\
+@@ -368,6 +368,7 @@ VARIED_NAMES=\
  	netdb/netdb \
  	waitpid \
  	waitpid_multiple \

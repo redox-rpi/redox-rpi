@@ -1,4 +1,4 @@
-From 00f698a402c6237d25fe3376def9964c183fe7f2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 13:57:56 +0000
 Subject: [PATCH] udsd: connect without waiting for accept, shutdown(), POSIX
@@ -28,15 +28,15 @@ failed with EPROTO, and poll() never reported a hang-up.
 Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
 ---
  udsd/src/dgram.rs  |  11 ++-
- udsd/src/scheme.rs |  43 ++++++++--
- udsd/src/stream.rs | 191 ++++++++++++++++++++++++++++++++++++++++-----
- 3 files changed, 219 insertions(+), 26 deletions(-)
+ udsd/src/scheme.rs |  43 +++++++++--
+ udsd/src/stream.rs | 188 ++++++++++++++++++++++++++++++++++++++++-----
+ 3 files changed, 216 insertions(+), 26 deletions(-)
 
 diff --git a/udsd/src/dgram.rs b/udsd/src/dgram.rs
-index 6b231590..695470f8 100644
+index 22930206..5d56a099 100644
 --- a/udsd/src/dgram.rs
 +++ b/udsd/src/dgram.rs
-@@ -248,15 +248,24 @@ impl super::scheme::Socket for Socket {
+@@ -253,15 +253,24 @@ impl super::scheme::Socket for Socket {
      }
  
      fn handle_connect(
@@ -63,7 +63,7 @@ index 6b231590..695470f8 100644
          match option {
              SO_PASSCRED => {
 diff --git a/udsd/src/scheme.rs b/udsd/src/scheme.rs
-index 08c272ab..5d6b63e5 100644
+index 7d520419..514ffe93 100644
 --- a/udsd/src/scheme.rs
 +++ b/udsd/src/scheme.rs
 @@ -15,6 +15,11 @@ use syscall::flag::*;
@@ -97,7 +97,7 @@ index 08c272ab..5d6b63e5 100644
      ) -> Result<usize>;
  
      fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize>;
-@@ -197,6 +210,18 @@ impl<'sock, S: Socket> UdsScheme<'sock, S> {
+@@ -204,6 +217,18 @@ impl<'sock, S: Socket> UdsScheme<'sock, S> {
          self.handles.insert(id, Handle::Socket(socket));
      }
  
@@ -116,7 +116,7 @@ index 08c272ab..5d6b63e5 100644
      pub(super) fn fpath_inner(&self, path: &str, buf: &mut [u8]) -> Result<usize> {
          FpathWriter::with(buf, &self.scheme_name, |w| {
              w.push_str(path);
-@@ -306,6 +331,11 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -318,6 +343,11 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
              ),
              SocketCall::Unbind => socket.borrow_mut().handle_unbind(),
              SocketCall::GetPeerName => S::handle_get_peer_name(self, socket, payload),
@@ -128,7 +128,7 @@ index 08c272ab..5d6b63e5 100644
              _ => Err(Error::new(EOPNOTSUPP)),
          }
      }
-@@ -315,7 +345,7 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -327,7 +357,7 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
          ids: &[usize],
          _payload: &mut [u8],
          metadata: &[u64],
@@ -137,7 +137,7 @@ index 08c272ab..5d6b63e5 100644
      ) -> Result<usize> {
          if ids.len() != 2 {
              return Err(syscall::Error::new(syscall::EINVAL));
-@@ -331,14 +361,15 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -343,14 +373,15 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
              return Err(Error::new(EINVAL));
          };
  
@@ -155,7 +155,7 @@ index 08c272ab..5d6b63e5 100644
              }
              _ => Err(Error::new(EINVAL)),
          }
-@@ -464,7 +495,9 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
+@@ -482,7 +513,9 @@ impl<'sock, S: Socket> SchemeSync for UdsScheme<'sock, S> {
      fn fevent(&mut self, id: usize, flags: EventFlags, _ctx: &CallerCtx) -> Result<EventFlags> {
          let socket_rc = self.get_socket(id)?;
          let socket = socket_rc.borrow();
@@ -167,7 +167,7 @@ index 08c272ab..5d6b63e5 100644
  
      fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
 diff --git a/udsd/src/stream.rs b/udsd/src/stream.rs
-index 8e0bc8dd..728e3f11 100644
+index 1b5cfa20..717037b9 100644
 --- a/udsd/src/stream.rs
 +++ b/udsd/src/stream.rs
 @@ -16,7 +16,7 @@ use crate::common::{
@@ -270,7 +270,7 @@ index 8e0bc8dd..728e3f11 100644
          loop {
              // Try to accept a waiting connection
              let Some(client_id) = socket.awaiting.pop_front() else {
-@@ -519,10 +539,17 @@ impl super::scheme::Socket for Socket {
+@@ -516,10 +536,17 @@ impl super::scheme::Socket for Socket {
      }
  
      fn handle_connect(
@@ -289,7 +289,7 @@ index 8e0bc8dd..728e3f11 100644
          let (listener_id, connecting_res) = {
              let mut client = client_rc.borrow_mut();
  
-@@ -570,6 +597,50 @@ impl super::scheme::Socket for Socket {
+@@ -567,6 +594,50 @@ impl super::scheme::Socket for Socket {
          connecting_res
      }
  
@@ -340,7 +340,7 @@ index 8e0bc8dd..728e3f11 100644
      fn handle_setsockopt(&mut self, option: i32, value_slice: &[u8]) -> Result<usize> {
          match option {
              libc::SO_PASSCRED => {
-@@ -655,6 +726,7 @@ impl super::scheme::Socket for Socket {
+@@ -652,6 +723,7 @@ impl super::scheme::Socket for Socket {
              eprintln!("msg_stream is empty, returning EINVAL.");
              return Err(Error::new(EINVAL));
          }
@@ -348,7 +348,7 @@ index 8e0bc8dd..728e3f11 100644
  
          let (bytes_written, remote_id) = {
              let name = socket.borrow().path.clone();
-@@ -700,10 +772,7 @@ impl super::scheme::Socket for Socket {
+@@ -697,10 +769,7 @@ impl super::scheme::Socket for Socket {
                  // Remote dropped, send EOF
                  return Self::write_eof(msg_stream);
              }
@@ -360,7 +360,7 @@ index 8e0bc8dd..728e3f11 100644
              _ => return Err(Error::new(ENOTCONN)),
          };
  
-@@ -736,6 +805,18 @@ impl super::scheme::Socket for Socket {
+@@ -733,6 +802,18 @@ impl super::scheme::Socket for Socket {
          socket: &RefCell<Self>,
          payload: &mut [u8],
      ) -> Result<usize> {
@@ -379,17 +379,7 @@ index 8e0bc8dd..728e3f11 100644
          let (_, socket_rc) = Socket::get_connected_peer(scheme, socket)?;
          let socket_borrow = socket_rc.borrow();
          match socket_borrow.path.as_ref() {
-@@ -762,6 +843,9 @@ impl super::scheme::Socket for Socket {
-                     Some(result) => return Ok(result),
-                     None => continue,
-                 }
-+            } else if socket_rc.borrow().awaiting.is_empty() {
-+                // accept() on a socket that is not listening.
-+                return Err(Error::new(EINVAL));
-             } else {
-                 Self::handle_start_listening(&socket_rc)?;
-                 continue;
-@@ -833,6 +917,7 @@ impl super::scheme::Socket for Socket {
+@@ -823,6 +904,7 @@ impl super::scheme::Socket for Socket {
          buf: &[u8],
          ctx: &CallerCtx,
      ) -> Result<usize> {
@@ -397,7 +387,7 @@ index 8e0bc8dd..728e3f11 100644
          let (receiver_id, receiver_rc) = Self::get_connected_peer(scheme, sender)?;
          {
              let mut receiver = receiver_rc.borrow_mut();
-@@ -867,6 +952,7 @@ impl super::scheme::Socket for Socket {
+@@ -857,6 +939,7 @@ impl super::scheme::Socket for Socket {
          socket: &RefCell<Self>,
          new_fds: &[usize],
      ) -> Result<()> {
@@ -405,7 +395,7 @@ index 8e0bc8dd..728e3f11 100644
          let (receiver_id, receiver_rc) = Self::get_connected_peer(scheme, socket)?;
  
          {
-@@ -920,7 +1006,7 @@ impl super::scheme::Socket for Socket {
+@@ -910,7 +993,7 @@ impl super::scheme::Socket for Socket {
                  self.require_connected_connection(MsgFlags::default())?
              }
              State::Closed => return Ok(0),
@@ -414,7 +404,7 @@ index 8e0bc8dd..728e3f11 100644
              _ => return Err(Error::new(ENOTCONN)),
          };
  
-@@ -999,7 +1085,71 @@ impl super::scheme::Socket for Socket {
+@@ -989,7 +1072,71 @@ impl super::scheme::Socket for Socket {
  }
  
  impl Socket {
@@ -486,7 +476,7 @@ index 8e0bc8dd..728e3f11 100644
          let socket = socket_rc.borrow();
  
          // Notify all waiting clients about listener closure
-@@ -1030,9 +1180,10 @@ impl Socket {
+@@ -1020,9 +1167,10 @@ impl Socket {
                      return;
                  };
                  connection.is_peer_shutdown = true;

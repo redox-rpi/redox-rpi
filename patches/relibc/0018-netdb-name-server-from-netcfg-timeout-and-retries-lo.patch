@@ -20,9 +20,9 @@ that never answered blocked the caller for good (redox-rpi #290).
   "www.example.co.uk" was taken for 0.0.0.0.
 ---
  src/header/netdb/linux.rs  |  15 +++
- src/header/netdb/lookup.rs | 253 +++++++++++++++++--------------------
- src/header/netdb/redox.rs  |  21 ++-
- 3 files changed, 152 insertions(+), 137 deletions(-)
+ src/header/netdb/lookup.rs | 252 ++++++++++++++++++-------------------
+ src/header/netdb/redox.rs  |  21 +++-
+ 3 files changed, 152 insertions(+), 136 deletions(-)
 
 diff --git a/src/header/netdb/linux.rs b/src/header/netdb/linux.rs
 index 26010511..1a4ad1d1 100644
@@ -48,10 +48,10 @@ index 26010511..1a4ad1d1 100644
 +    Err(Errno(errno::EIO).sync())
 +}
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index ab8e365e..cdf9e664 100644
+index 5953b859..474ae26d 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
-@@ -7,22 +7,22 @@ use core::cell::{Cell, RefCell};
+@@ -8,22 +8,22 @@ use zerocopy::IntoBytes;
  
  use crate::{
      error::Errno,
@@ -78,7 +78,7 @@ index ab8e365e..cdf9e664 100644
  };
  
  pub type LookupHost = Vec<in_addr>;
-@@ -114,19 +114,86 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
+@@ -115,19 +115,86 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
      if host.is_empty() {
          return Ok((vec![], 0));
      }
@@ -167,7 +167,7 @@ index ab8e365e..cdf9e664 100644
 -
      let packet_data = packet.compile();
  
-     let mut dest = [0_u8; size_of::<sockaddr_in>()];
+     let dest = sockaddr_in {
 @@ -138,55 +205,32 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
      };
  
@@ -178,7 +178,7 @@ index ab8e365e..cdf9e664 100644
 -        tv_usec: 0,
 -    };
 -
--    let _ = Sys::connect(sock, &dest)?;
+-    let _ = Sys::connect(sock, dest.as_bytes())?;
 -    let _ = Sys::setsockopt(
 -        sock,
 -        sys_socket::constants::SOL_SOCKET,
@@ -217,7 +217,7 @@ index ab8e365e..cdf9e664 100644
 -            } else {
 -                None
 +    let result = (|| {
-+        Sys::connect(sock, &dest)?;
++        Sys::connect(sock, dest.as_bytes())?;
 +        let mut buf = vec![0u8; 65536];
 +        for timeout_ms in QUERY_TIMEOUTS_MS {
 +            let timeout = timeval {
@@ -257,7 +257,7 @@ index ab8e365e..cdf9e664 100644
      let addr: [u8; 4] = addr.s_addr.to_ne_bytes();
      // Address intentionally backwards for reverse lookup
      let name = format!(
-@@ -234,84 +277,26 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
+@@ -234,83 +277,26 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
          addr[3], addr[2], addr[1], addr[0]
      );
  
@@ -281,8 +281,7 @@ index ab8e365e..cdf9e664 100644
 -
 -    let packet_data = packet.compile();
 -
--    let mut dest_addr = [0_u8; size_of::<sockaddr_in>()];
--    *plain::from_mut_bytes(&mut dest_addr).unwrap() = sockaddr_in {
+-    let dest_addr = sockaddr_in {
 -        sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
 -        sin_port: htons(53),
 -        sin_addr: in_addr { s_addr: dns_addr },
@@ -296,7 +295,7 @@ index ab8e365e..cdf9e664 100644
 -        tv_usec: 0,
 -    };
 -
--    let _ = Sys::connect(sock, &dest_addr)?;
+-    let _ = Sys::connect(sock, dest_addr.as_bytes())?;
 -    let _ = Sys::setsockopt(
 -        sock,
 -        sys_socket::constants::SOL_SOCKET,
