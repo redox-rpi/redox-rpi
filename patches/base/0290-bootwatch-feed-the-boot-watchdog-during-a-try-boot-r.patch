@@ -1,4 +1,4 @@
-From a32147f897fe7647416909057b71f2b768c6cce1 Mon Sep 17 00:00:00 2001
+From 5a26dbde0fd018eec6af57fe699936b6d1e7dc06 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 25 Dec 2026 03:22:57 +0000
 Subject: [PATCH] bootwatch: feed the boot watchdog during a try boot
@@ -11,14 +11,14 @@ it. It stops feeding after a limit, so a system that hangs before its
 confirm is reset, and the firmware boots the old slot. On a normal boot
 the watchdog is not running and bootwatch exits.
 ---
- Cargo.lock                         |   8 ++
+ Cargo.lock                         |   8 +
  Cargo.toml                         |   1 +
  Makefile                           |   2 +-
  drivers/bootwatch/Cargo.toml       |  12 ++
- drivers/bootwatch/src/main.rs      | 223 +++++++++++++++++++++++++++++
+ drivers/bootwatch/src/main.rs      | 229 +++++++++++++++++++++++++++++
  init.initfs.d/02_bootwatch.service |  10 ++
  init.initfs.d/90_initfs.target     |   2 +-
- 7 files changed, 256 insertions(+), 2 deletions(-)
+ 7 files changed, 262 insertions(+), 2 deletions(-)
  create mode 100644 drivers/bootwatch/Cargo.toml
  create mode 100644 drivers/bootwatch/src/main.rs
  create mode 100644 init.initfs.d/02_bootwatch.service
@@ -87,10 +87,10 @@ index 0000000..bd587b7
 +fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
 diff --git a/drivers/bootwatch/src/main.rs b/drivers/bootwatch/src/main.rs
 new file mode 100644
-index 0000000..0e73fd3
+index 0000000..9527a55
 --- /dev/null
 +++ b/drivers/bootwatch/src/main.rs
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,229 @@
 +//! bootwatch: the boot watchdog during a try boot (redox-rpi #1513).
 +//!
 +//! For a try boot of a new system version, `tryboot.txt` has
@@ -265,8 +265,14 @@ index 0000000..0e73fd3
 +            unsafe { write_volatile(self.reg(PM_WDOG), PM_PASSWORD | ticks) }
 +        }
 +
++        /// No reset any more, then the counter cleared. The second write
++        /// changes nothing on the Pi; it is the stop that a test sees in
++        /// QEMU, whose RSTC already reads as stopped from its reset.
 +        pub fn stop(&self) {
-+            unsafe { write_volatile(self.reg(PM_RSTC), PM_PASSWORD | RSTC_RESET) }
++            unsafe {
++                write_volatile(self.reg(PM_RSTC), PM_PASSWORD | RSTC_RESET);
++                write_volatile(self.reg(PM_WDOG), PM_PASSWORD);
++            }
 +        }
 +    }
 +}

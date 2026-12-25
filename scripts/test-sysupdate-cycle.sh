@@ -23,7 +23,8 @@
 # script then adds BOOTWATCH_TEST_ARMED=1 to the command line (the running
 # watchdog that bootwatch looks for in RSTC), sees each feed in QEMU's log
 # (-d unimp: a write to PM_WDOG), reads PM_WDOG and PM_RSTC over the
-# monitor, and resets (quits QEMU) when the counter runs out: the fed
+# monitor, takes a cleared counter as bootwatch's stop, and resets (quits
+# QEMU) when the counter runs out: the fed
 # seconds after the last feed, or WATCHDOG_FIRST seconds (default 60;
 # QEMU starts slower than a Pi) before the first one.
 #
@@ -93,7 +94,11 @@ if sys.argv[2] != "quit":
 EOF
 monitor() { python3 "$work/monitor.py" "$1" "$2" 2>/dev/null || true; }
 # A register of the power management block (PM at 0x3f100000), as a number.
-pm_reg() { printf '%d' "0x$(monitor "$1" "xp /1wx $2" | sed -n 's/.*: 0x\([0-9a-f]*\).*/\1/p' | tail -n 1)" 2>/dev/null || echo 0; }
+pm_reg() {
+    local v
+    v="$(monitor "$1" "xp /1wx $2" | tr -d '\033' | sed -n 's/^[0-9a-f]*: 0x\([0-9a-f]*\).*/\1/p' | tail -n 1)"
+    echo $((16#${v:-0}))
+}
 PM_RSTC=0x3f10001c PM_WDOG=0x3f100024
 
 fat() { echo "$1@@1M"; }
@@ -164,7 +169,7 @@ boot() {
         rm -f "$mon" "$qlog"
         "$ROOT/scripts/qemu-raspi3b.sh" --direct "$dir" --image "$image" --test --usb-net \
             --monitor "$mon" --qemu-log "$qlog" "$@" > "$work/$name.out" 2>&1 &
-        local qpid=$! start=$SECONDS feeds=0 last="" left=${WATCHDOG_FIRST:-60} n rstc wdog
+        local qpid=$! start=$SECONDS feeds=0 last="" left=${WATCHDOG_FIRST:-60} n rstc wdog=1
         while kill -0 $qpid 2>/dev/null; do
             sleep 1
             n="$(grep -a -c 'bcm2835_powermgt_write: WDOG' "$qlog" 2>/dev/null || true)"
@@ -175,9 +180,12 @@ boot() {
                 # 16 µs ticks, 65536 a second.
                 left=$(((wdog & 0xfffff) / 65536))
             fi
+            # Stopped: RSTC without a reset configured, then the counter
+            # cleared (QEMU's RSTC reads 0x102 from its own reset, so the
+            # cleared counter is what shows the stop).
             rstc="$(pm_reg "$mon" $PM_RSTC)"
-            if [ $((rstc & 0x102)) -eq $((0x102)) ]; then
-                echo "stopped after $((SECONDS - start)) s, $feeds feeds" > "$work/$name.watchdog"
+            if [ "$feeds" -gt 0 ] && [ $((wdog & 0xfffff)) -eq 0 ] && [ $((rstc & 0x30)) -ne $((0x20)) ]; then
+                echo "stopped after $((SECONDS - start)) s, $((feeds - 1)) feeds" > "$work/$name.watchdog"
                 wait $qpid || echo "     ($name: qemu-raspi3b.sh: $(tail -n 1 "$work/$name.out"))"
                 break
             fi
