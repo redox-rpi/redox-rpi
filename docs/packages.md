@@ -151,13 +151,14 @@ The package release holds every package of the release card, and the
 packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
-(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`): their
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
+`tuxpaint`): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
 
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
-scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype \
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
     --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
 ```
 
@@ -180,6 +181,7 @@ Each game is one package that brings its launcher entry
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
 | `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
 | `ri-li` | Ri-li | 140 MB |
+| `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
 | `rpi-games` | no files, depends on both games | 144 MB |
 
 A new game follows the same pattern: its recipe writes the launcher entry,

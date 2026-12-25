@@ -64,6 +64,7 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   ([#1230](https://github.com/redox-rpi/redox-rpi/issues/1230)). The
   program then draws into a buffer of its own, and SDL copies the
   visible part into the window.
+  A fourth gives `ORBITAL_ShowWMCursor` its missing return value.
 - `free-bkgd-once.patch`: leaving the lesson menu freed the background
   image twice when it already had the screen size
   ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).

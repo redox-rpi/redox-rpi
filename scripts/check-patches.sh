@@ -70,7 +70,12 @@ redoxfs    https://gitlab.redox-os.org/redox-os/redoxfs.git
 pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
 redox-scheme https://gitlab.redox-os.org/redox-os/redox-scheme.git
-netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
+netutils   https://gitlab.redox-os.org/redox-os/netutils.git
+ion        https://gitlab.redox-os.org/redox-os/ion.git
+coreutils  https://gitlab.redox-os.org/redox-os/coreutils.git
+uutils     https://github.com/uutils/coreutils
+userutils  https://gitlab.redox-os.org/redox-os/userutils.git
+extrautils https://gitlab.redox-os.org/redox-os/extrautils.git"
 
 # Experiments that apply only after others: the experiment's file "needs"
 # (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.

@@ -1,0 +1,65 @@
+name: Patches apply
+
+# Strict, no-fuzz check that every recipe's patches apply to the pinned
+# upstream commits (scripts/check-patches.sh, git apply). The cookbook
+# applies patches with patch(1), which takes a patch with fuzz; the image
+# build's drift check uses git apply and refuses it, so a patch that needs
+# fuzz builds nowhere while patch(1) hid it. This job catches that in CI.
+#
+# It lived as a step in qemu-boot.yml, but that job's concurrency cancels an
+# in-progress run on every new push to main. On a release day with many
+# commits a few seconds apart, each push cancelled the one before, so the
+# whole-series check never finished and a broken combination reached main
+# unseen (two pull requests that each applied on their own base added patches
+# that together no longer apply: relibc 0063 after 0060/0062, #1510). This
+# workflow runs the check on its own: git only, no kernel build, and a
+# per-commit concurrency group on push, so every commit on main is checked to
+# completion and none cancels another. Pull-request runs still cancel an
+# earlier run of the same pull request.
+#
+# Documentation-only changes touch none of the paths below and start no run.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+      - "config/upstream.lock"
+      - "config/experiment-combos.conf"
+      - "scripts/check-patches.sh"
+      - "scripts/experiment-needs.sh"
+      - ".github/workflows/patches.yml"
+  pull_request:
+    paths:
+      - "patches/**"
+      - "config/upstream.lock"
+      - "config/experiment-combos.conf"
+      - "scripts/check-patches.sh"
+      - "scripts/experiment-needs.sh"
+      - ".github/workflows/patches.yml"
+  workflow_dispatch:
+
+# Pull requests: a newer push cancels the earlier run of the same pull
+# request. Pushes to main: one group per commit (github.sha), so no push
+# cancels another and every commit's check finishes (the reason #1510 slipped
+# through). workflow_dispatch gets its own group per run.
+concurrency:
+  group: patches-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        # Full history so --base can read the pull request's base commit.
+        with:
+          fetch-depth: 0
+
+      # Pull requests: also against the base, so a change that breaks an
+      # experiment which applies on the base fails here (#672). Parked
+      # experiments (patches/experiments/parked.txt) never fail.
+      - name: Check patches on the pinned commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/check-patches.sh ${BASE_SHA:+--base "$BASE_SHA"}
