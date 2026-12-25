@@ -162,7 +162,8 @@ check "after a restart they connect without pairing" C7 C8 "^1 headphones Test h
 count "with the stored key each time" "-ge 2" "^chip: stored key given$" "$partner_log"
 count "the links are encrypted" "-ge 3" "^chip: classic link encrypted$" "$partner_log"
 check "bt forget" C8 C9 "^F 0$"
-if part C8 C9 | grep -q "headphones"; then fail "the list is empty after bt forget"; else pass "the list is empty after bt forget"; fi
+# bt list's lines only: audiod's log names the headphones too.
+if part C8 C9 | grep -qE "^[0-9]+ headphones"; then fail "the list is empty after bt forget"; else pass "the list is empty after bt forget"; fi
 if [ "$(sed -n '/^C7$/,$p' <<< "$log" | grep -c "^btd: device 1 paired$")" -eq 0 ]; then pass "no new pairing after the restart"; else fail "no new pairing after the restart"; fi
 count "forget ends the link" "-ge 2" "^headset: disconnected" "$partner_log"
 # No keys in the logs: the key file is never printed.
