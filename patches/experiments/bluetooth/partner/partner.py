@@ -330,13 +330,16 @@ async def wake(chip, devices):
         await asyncio.sleep(2)
         try:
             connection = await device.connect(chip.public_address, transport=PhysicalTransport.BR_EDR)
-            # The host knows it and encrypts the link with the stored key.
-            for _ in range(150):
-                if connection.is_encrypted:
+            # It opens HID at once; the host refuses until it has encrypted
+            # the link with the stored key, so it tries again.
+            for _ in range(30):
+                try:
+                    await pad.connect(connection)
                     break
-                await asyncio.sleep(0.1)
-            say(f"classicpad: link encrypted {connection.is_encrypted}")
-            await pad.connect(connection)
+                except Exception:  # noqa: BLE001
+                    await asyncio.sleep(0.5)
+            else:
+                raise RuntimeError("HID did not open")
             say("classicpad: woke and opened hid")
         except Exception as err:  # noqa: BLE001
             say(f"classicpad: wake failed {type(err).__name__} {err}")

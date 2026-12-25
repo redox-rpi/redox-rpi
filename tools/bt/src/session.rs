@@ -513,9 +513,26 @@ impl<'a, 'r> Session<'a, 'r> {
                     if let Some(ch) = c.l2cap.channels.get_mut(&link.control) {
                         ch.received.clear();
                     }
-                    match c.l2cap.channels.get_mut(&link.interrupt) {
-                        Some(ch) if ch.failed.is_none() => link.frames(ch.received.drain(..)),
-                        _ => ended.push(*address),
+                    // Every open interrupt channel of the link: a controller
+                    // may open its own pair while btd opens one (#1551).
+                    let Some(handle) = c.links.get(address).map(|l| l.handle) else {
+                        ended.push(*address);
+                        continue;
+                    };
+                    let mut frames = Vec::new();
+                    let mut newest = None;
+                    for ch in c.l2cap.channels.values_mut() {
+                        if ch.handle == handle && ch.psm == hid::PSM_INTERRUPT && ch.phase == l2cap::Phase::Open && ch.failed.is_none() {
+                            frames.extend(ch.received.drain(..));
+                            newest = Some(ch.local);
+                        }
+                    }
+                    match newest {
+                        Some(local) => {
+                            link.interrupt = local;
+                            link.frames(frames);
+                        }
+                        None => ended.push(*address),
                     }
                 }
             }
