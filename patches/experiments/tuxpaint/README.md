@@ -11,20 +11,20 @@ pkg-persist install tuxpaint    # network or direct boot (experiment pkg-persist
 ```
 
 **Why 0.9.24:** it is the last version on SDL 1.2. It uses the SDL 1.2 of
-experiment [`tuxtype`](../tuxtype/README.md), whose Orbital driver opens the
-full screen and passes typed characters, and needs only libraries that have
+experiment [`sdl1-orbital`](../sdl1-orbital/README.md), whose Orbital driver
+opens the full screen and passes typed characters, and needs only libraries that have
 recipes: SDL_image, SDL_ttf, SDL_mixer, libpng, zlib, fribidi and gettext.
 Version 0.9.25 and later need SDL 2 with SDL2_Pango, Pango, cairo, librsvg
 and libimagequant, which have no recipes here (SDL2_Pango, librsvg,
 libimagequant) or need X11 libraries (cairo, Pango).
 
 **Building the packages:** this experiment needs `tuxtype` (for its SDL
-1.2). With `--pkg-only` the packages are built but not put into the image.
+1.2 libraries; `tuxtype` in turn needs `sdl1-orbital`). With `--pkg-only` the packages are built but not put into the image.
 `--closure` publishes Tux Paint with every library it needs:
 
 ```bash
 scripts/build-image.sh --release-netboot --no-test-experiments --experiment rpi-fb \
-    --pkg-only orbital --pkg-only desktop --pkg-only tuxtype --pkg-only tuxpaint \
+    --pkg-only orbital --pkg-only desktop --pkg-only sdl1-orbital --pkg-only tuxtype --pkg-only tuxpaint \
     --experiment sound --experiment pkg-hold --experiment pkg-repo
 scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure tuxpaint
 ```
@@ -38,7 +38,7 @@ scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure t
   Paint's own colour cursors (`nofancycursors`: SDL 1.2 on Orbital draws
   them in software, and they leave copies on the screen).
 - Pictures go to `~/.tuxpaint/saved`.
-- The SDL 1.2 recipe of experiment `tuxtype` keeps SDL's `loadso`
+- The SDL 1.2 recipe of experiment `sdl1-orbital` keeps SDL's `loadso`
   (upstream builds with `--disable-loadso`): Tux Paint loads its Magic
   tools (`/usr/lib/tuxpaint/plugins`, 46 of them) with `SDL_LoadObject`.
 
