@@ -72,10 +72,10 @@ index 43926ba5..65dc0962 100644
 +    result
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 42f59165..92a55805 100644
+index d27e8819..0b91e821 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -1092,12 +1092,12 @@ impl PalSocket for Sys {
+@@ -1091,12 +1091,12 @@ impl PalSocket for Sys {
              match bind_or_connect(SocketCall::Connect, socket, dest) {
                  Ok(fd) => {
                      let fd = FdGuard::new(fd);

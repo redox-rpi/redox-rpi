@@ -10,7 +10,7 @@ IPPROTO_IP options already do for IPv4.
  1 file changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index c66bdbf9..42f59165 100644
+index c5bce439..d27e8819 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -23,7 +23,10 @@ use crate::{
@@ -25,7 +25,7 @@ index c66bdbf9..42f59165 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1154,9 +1157,13 @@ impl PalSocket for Sys {
+@@ -1153,9 +1156,13 @@ impl PalSocket for Sys {
                  }
              }
          }

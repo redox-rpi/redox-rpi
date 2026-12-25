@@ -28,7 +28,7 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
  create mode 100644 tests/sys_socket/unix_listen.c
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 92a55805..920c407e 100644
+index 0b91e821..03adae00 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -19,8 +19,8 @@ use crate::{
@@ -42,7 +42,7 @@ index 92a55805..920c407e 100644
          },
          fcntl,
          netinet_in::{
-@@ -240,10 +240,19 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
+@@ -239,10 +239,19 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
      Ok(address_dst.copy_common_length_from_slice(address_src))
  }
  
@@ -63,7 +63,7 @@ index 92a55805..920c407e 100644
          inner_af_inet(local, &buf[4..], address_dst)?
      } else if buf.starts_with(b"/scheme/tcp/") || buf.starts_with(b"/scheme/udp/") {
          inner_af_inet(local, &buf[12..], address_dst)?
-@@ -710,6 +719,10 @@ impl PalSocket for Sys {
+@@ -709,6 +718,10 @@ impl PalSocket for Sys {
                      );
                  }
  
@@ -74,7 +74,7 @@ index 92a55805..920c407e 100644
                  return Err(original_error);
              }
  
-@@ -849,10 +862,18 @@ impl PalSocket for Sys {
+@@ -848,10 +861,18 @@ impl PalSocket for Sys {
      }
  
      fn listen(socket: c_int, backlog: c_int) -> Result<()> {

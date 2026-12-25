@@ -13,8 +13,8 @@ with a 5 s timeout each, and closes its socket.
  src/header/netdb/lookup.rs   | 314 +++++++++++++++++++++--------------
  src/header/netdb/mod.rs      |  50 ++++--
  src/header/netdb/redox.rs    |  21 ++-
- src/platform/redox/socket.rs |  60 ++++++-
- 4 files changed, 304 insertions(+), 141 deletions(-)
+ src/platform/redox/socket.rs |  59 ++++++-
+ 4 files changed, 303 insertions(+), 141 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 index 474ae26d..8276376a 100644
@@ -571,7 +571,7 @@ index e213c627..f5fc5702 100644
 +        .collect()
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 66dcb410..c66bdbf9 100644
+index 66dcb410..c5bce439 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -23,7 +23,7 @@ use crate::{
@@ -583,15 +583,14 @@ index 66dcb410..c66bdbf9 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -70,6 +70,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
+@@ -70,6 +70,25 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
                  _ => unreachable!(),
              }
          }
 +        AF_INET6 => {
-+            let data: &sockaddr_in6 = address_raw
-+                .get(..mem::size_of::<sockaddr_in6>())
-+                .and_then(|raw| plain::from_bytes(raw).ok())
-+                .ok_or(Errno(EINVAL))?;
++            let Ok((data, _)) = sockaddr_in6::read_from_prefix(address_raw) else {
++                return Err(Errno(EINVAL));
++            };
 +            let addr = core::net::Ipv6Addr::from(data.sin6_addr.s6_addr);
 +            let port = in_port_t::from_be(data.sin6_port);
 +
@@ -610,7 +609,7 @@ index 66dcb410..c66bdbf9 100644
          AF_UNIX => {
              log::warn!("bind/connect with AF_UNIX were replaced with SYS_CALL.");
              return Err(Errno(EAFNOSUPPORT));
-@@ -151,6 +171,34 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
+@@ -151,6 +170,34 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
              return Err(Errno(ENOTCONN));
          }
      };
@@ -645,7 +644,7 @@ index 66dcb410..c66bdbf9 100644
      let mut unparsed_addr = Vec::from(part);
  
      let Some(sep) = memchr::memchr(b':', &unparsed_addr) else {
-@@ -1142,7 +1190,7 @@ impl PalSocket for Sys {
+@@ -1142,7 +1189,7 @@ impl PalSocket for Sys {
  
      // FIXME use protocol variable
      fn socket(domain: c_int, kind: c_int, _protocol: c_int) -> Result<c_int> {
@@ -654,7 +653,7 @@ index 66dcb410..c66bdbf9 100644
              return Err(Errno(EAFNOSUPPORT));
          }
          // if protocol != 0 {
-@@ -1155,8 +1203,12 @@ impl PalSocket for Sys {
+@@ -1155,8 +1202,12 @@ impl PalSocket for Sys {
          // The tcp: and udp: schemes allow using no path,
          // and later specifying one using `dup`.
          Ok(match (domain, kind) {
