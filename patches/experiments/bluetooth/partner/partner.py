@@ -258,6 +258,8 @@ async def start_headset(link, index, args):
         sink = server.add_sink(sink_capabilities())
 
         def configured():
+            # Counted per stream: each starts its sequence numbers anew.
+            heard.update(packets=0, gaps=0, last=None)
             for capability in sink.configuration:
                 info = getattr(capability, "media_codec_information", None)
                 if info is not None:

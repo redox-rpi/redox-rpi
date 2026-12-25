@@ -313,6 +313,9 @@ pub struct Classic {
     /// The media channel of a stream to headphones and btaudio's packets
     /// for it (step 7).
     pub media: Option<(u16, std::sync::Arc<crate::avdtp::Media>)>,
+    /// Paired devices disconnected on request: their connections are
+    /// refused until `connect` (#1497 step 9).
+    pub held: std::collections::BTreeSet<[u8; 6]>,
 }
 
 impl Classic {
@@ -331,6 +334,7 @@ impl Classic {
             credits: None,
             inflight: BTreeMap::new(),
             media: None,
+            held: Default::default(),
         }
     }
 
@@ -600,7 +604,7 @@ fn handle(classic: &RefCell<Classic>, p: &[u8]) {
         }
         CONNECTION_REQUEST => {
             let (Some(address), Some(&kind)) = (address_at(e, 0), e.get(9)) else { return };
-            let known = c.keys.contains_key(&address) || c.pairing_with(&address).is_some();
+            let known = (c.keys.contains_key(&address) && !c.held.contains(&address)) || c.pairing_with(&address).is_some();
             drop(c);
             match (kind, known) {
                 // Stay peripheral: headphones that come back expect it.

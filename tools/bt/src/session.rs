@@ -28,6 +28,7 @@ use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Chosen, Seen};
 use crate::request::Request;
+use crate::rules;
 use crate::store::{self, Device};
 
 /// What the session needs from btd. All of them return at once; what
@@ -48,6 +49,13 @@ pub trait Owner {
     fn log(&self, line: String);
     /// How many devices are connected now.
     fn connected(&self, count: usize);
+    /// The lines of `/scheme/bt/devices` and the number of the device the
+    /// sound plays to, whenever they may have changed.
+    fn devices(&self, lines: Vec<String>, audio: Option<usize>);
+    /// The devices that were disconnected on request (#1497 step 9): btd
+    /// leaves them alone until `connect`. By address; never shown.
+    fn held(&self) -> BTreeSet<[u8; 6]>;
+    fn hold(&self, address: [u8; 6], held: bool);
 }
 
 /// How often the chip is asked whether it still runs its firmware: switching
@@ -106,6 +114,9 @@ struct Session<'a, 'r> {
     bell: &'a Arc<Bell>,
     /// The stream to headphones, and their number (#1497 step 7).
     playing: RefCell<Option<(usize, avdtp::Stream)>>,
+    /// Headphones that get no stream by themselves until they connect again:
+    /// `bt audio off`, a failed start, or they ended the stream.
+    quiet: RefCell<BTreeSet<[u8; 6]>>,
 }
 
 /// Runs until no device is paired and nobody asks for anything. An error is
@@ -132,6 +143,7 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         audio,
         bell,
         playing: RefCell::default(),
+        quiet: RefCell::default(),
     };
     session.tidy();
     let mut runner = stack.runner();
@@ -178,8 +190,10 @@ impl<'a, 'r> Session<'a, 'r> {
                 let classic = self.classic.borrow();
                 classic.links.keys().filter(|a| classic.keys.contains_key(*a) && classic.encrypted(a)).copied().collect()
             };
+            self.classic.borrow_mut().held = self.owner.held();
             let old = self.classic_up.replace(up.clone());
             for address in old.difference(&up) {
+                self.quiet.borrow_mut().remove(address);
                 self.log((store::BREDR, *address), "disconnected");
             }
             for address in up.difference(&old) {
@@ -211,6 +225,31 @@ impl<'a, 'r> Session<'a, 'r> {
         if self.count.replace(count) != count {
             self.owner.connected(count);
         }
+        let held = self.owner.held();
+        let playing = self.playing.try_borrow().ok().and_then(|p| p.as_ref().map(|(n, _)| *n));
+        let lines: Vec<String> = self.devices.borrow().iter().enumerate().map(|(i, d)| {
+            let state = if self.linked(d) { "connected" } else if held.contains(&d.address) { "held" } else { "disconnected" };
+            store::api_line(i + 1, d, state, playing == Some(i + 1))
+        }).collect();
+        self.owner.devices(lines, playing);
+    }
+
+    /// The paired device with this number.
+    fn numbered(&self, number: usize) -> Result<Device, String> {
+        self.devices.borrow().get(number.wrapping_sub(1)).cloned().ok_or_else(|| "there is no paired device with this number".into())
+    }
+
+    /// Paired headphones that are connected while nothing plays: the stream
+    /// starts by itself (#1497 step 9), so sound plays in them after a
+    /// reboot with no command typed.
+    fn audio_due(&self) -> Option<usize> {
+        if self.playing.try_borrow().map_or(true, |p| p.is_some()) {
+            return None;
+        }
+        let quiet = self.quiet.borrow();
+        let devices = self.devices.borrow();
+        let due = |d: &Device| d.classic() && rules::classic_offered(d.class) && !quiet.contains(&d.address) && self.linked(d);
+        devices.iter().position(due).map(|i| i + 1)
     }
 
     /// Somebody wants something.
@@ -253,6 +292,60 @@ impl<'a, 'r> Session<'a, 'r> {
         self.owner.say(format!("audio: {}, up to {} bytes of frames per packet", avdtp::describe(&stream.config), stream.payload_max));
         self.owner.log(format!("audio: device {number} playing"));
         *self.playing.borrow_mut() = Some((number, stream));
+        Ok(())
+    }
+
+    /// `connect <number>`: btd connects the device again from now on, now
+    /// first; headphones also get the sound.
+    async fn connect_request(&self, number: usize) -> Result<(), String> {
+        self.load()?;
+        let device = self.numbered(number)?;
+        self.owner.hold(device.address, false);
+        self.quiet.borrow_mut().remove(&device.address);
+        self.failed.borrow_mut().remove(&id(&device));
+        if device.classic() {
+            self.classic.borrow_mut().held.remove(&device.address);
+            classic::connect(self.classic, device.address, 1).await?;
+            classic::secure(self.classic, device.address, std::time::Duration::from_secs(10)).await?;
+        } else if !self.linked(&device) {
+            let found = with_timeout(Duration::from_secs(30), self.look_for(std::slice::from_ref(&device))).await;
+            let Ok(Some((device, address))) = found else {
+                return Err("the device did not show up; btd keeps looking for it".into());
+            };
+            self.connect(&device, address).await;
+            if !self.linked(&device) {
+                return Err("the device did not connect; btd tries again".into());
+            }
+        }
+        self.report();
+        self.owner.say(format!("connect: device {number} connected"));
+        if device.classic() && rules::classic_offered(device.class) && self.playing.borrow().is_none() {
+            self.audio_on(number).await?;
+        }
+        Ok(())
+    }
+
+    /// `disconnect <number>`: ends the connection and holds the device
+    /// until `connect` or a restart of btd.
+    async fn disconnect_request(&self, number: usize) -> Result<(), String> {
+        self.load()?;
+        let device = self.numbered(number)?;
+        self.owner.hold(device.address, true);
+        if self.playing.borrow().as_ref().is_some_and(|(n, _)| *n == number) {
+            self.audio_off().await;
+        }
+        if device.classic() {
+            self.classic.borrow_mut().held.insert(device.address);
+            classic::disconnect(self.classic, &device.address);
+        } else {
+            self.links.borrow().iter().filter(|(link, _)| *link == id(&device)).for_each(|(_, conn)| conn.disconnect());
+        }
+        self.until(Duration::from_secs(5), || !self.linked(&device)).await;
+        if self.linked(&device) {
+            return Err("the device is still connected".into());
+        }
+        self.report();
+        self.owner.say(format!("disconnect: device {number} held"));
         Ok(())
     }
 
@@ -310,6 +403,12 @@ impl<'a, 'r> Session<'a, 'r> {
                         *playing = None;
                         drop(playing);
                         self.silence();
+                        // Not again by itself while they stay connected.
+                        if let Ok(device) = self.numbered(number) {
+                            if self.linked(&device) {
+                                self.quiet.borrow_mut().insert(device.address);
+                            }
+                        }
                         self.owner.log(format!("audio: device {number}: {why}"));
                     }
                 }
@@ -344,9 +443,18 @@ impl<'a, 'r> Session<'a, 'r> {
                 Timer::after(GOODBYE).await;
                 return;
             }
+            if let Some(number) = self.audio_due() {
+                if let Err(err) = self.audio_on(number).await {
+                    self.owner.log(format!("audio: device {number}: {err}"));
+                    if let Ok(device) = self.numbered(number) {
+                        self.quiet.borrow_mut().insert(device.address);
+                    }
+                }
+                continue;
+            }
             let missing = self.missing();
             if missing.is_empty() {
-                self.until(self.pause(), || self.asked() || !self.missing().is_empty()).await;
+                self.until(self.pause(), || self.asked() || !self.missing().is_empty() || self.audio_due().is_some()).await;
                 continue;
             }
             if let Some(device) = missing.iter().find(|d| d.classic()) {
@@ -363,7 +471,8 @@ impl<'a, 'r> Session<'a, 'r> {
     fn missing(&self) -> Vec<Device> {
         let failed = self.failed.borrow();
         let now = Instant::now();
-        let due = |d: &&Device| !self.linked(d) && failed.get(&id(d)).is_none_or(|f| f.until <= now);
+        let held = self.owner.held();
+        let due = |d: &&Device| !self.linked(d) && !held.contains(&d.address) && failed.get(&id(d)).is_none_or(|f| f.until <= now);
         self.devices.borrow().iter().filter(due).cloned().collect()
     }
 
@@ -548,8 +657,19 @@ impl<'a, 'r> Session<'a, 'r> {
                 Request::Pair => self.pair().await,
                 Request::L2cap { number, psm, times, bytes } => self.l2cap_test(number, psm, times, bytes).await,
                 Request::Records(number) => self.records(number).await,
-                Request::Audio(Some(number)) => self.audio_on(number).await,
+                Request::Audio(Some(number)) => {
+                    if let Ok(device) = self.numbered(number) {
+                        self.quiet.borrow_mut().remove(&device.address);
+                    }
+                    self.audio_on(number).await
+                }
+                Request::Connect(number) => self.connect_request(number).await,
+                Request::Disconnect(number) => self.disconnect_request(number).await,
                 Request::Audio(None) => {
+                    let number = self.playing.borrow().as_ref().map(|(n, _)| *n);
+                    if let Some(device) = number.and_then(|n| self.numbered(n).ok()) {
+                        self.quiet.borrow_mut().insert(device.address);
+                    }
                     let line = if self.audio_off().await { "audio: stopped" } else { "audio: nothing plays" };
                     self.owner.say(line.into());
                     Ok(())

@@ -160,6 +160,35 @@ fn ask_btd(mut control: File, request: &str, mut show: impl FnMut(&str) -> io::R
     }
 }
 
+/// Prints the change counter of `/scheme/bt/events`: the one it has now,
+/// then after each of `count` changes; waits with the event queue (poll),
+/// as the desktop app does. Fails if no change comes in `seconds`.
+fn events(count: usize, seconds: u64) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/scheme/bt/events")?;
+    let mut buf = [0; 32];
+    let mut seen = 0;
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while seen <= count {
+        match file.read(&mut buf) {
+            Ok(len) => {
+                print!("event {}", String::from_utf8_lossy(&buf[..len]));
+                seen += 1;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(error(format!("{} of {count} changes in {seconds} s", seen.saturating_sub(1))));
+                }
+                let mut fd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                // SAFETY: `fd` is one pollfd that lives through the call.
+                unsafe { libc::poll(&mut fd, 1, left.as_millis().min(1000) as i32) };
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 fn print_line(line: &str) -> io::Result<Option<String>> {
     println!("{line}");
     Ok(None)
@@ -512,7 +541,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info [number] | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | audio <number>|off | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info [number] | loopback [KiB] | inquiry [seconds] | l2cap <number> [psm] [times] [bytes] | audio <number>|off | connect <number> | disconnect <number> | devices | events [count] [seconds] | request <line> | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -528,6 +557,15 @@ fn main() {
         },
         Some("info") => info(),
         Some("pair") => pair(),
+        // The API of #1497 decision 4, as the desktop app uses it.
+        Some(word @ ("connect" | "disconnect")) if args.len() == 2 => match args[1].parse::<usize>() {
+            Ok(number) => need_btd().and_then(|control| ask_btd(control, &format!("{word} {number}\n"), print_line)),
+            Err(_) => usage(),
+        },
+        // One request line as the app writes it; prints the answer lines.
+        Some("request") if args.len() >= 2 => need_btd().and_then(|control| ask_btd(control, &format!("{}\n", args[1..].join(" ")), print_line)),
+        Some("devices") => std::fs::read_to_string("/scheme/bt/devices").map(|text| print!("{text}")),
+        Some("events") => events(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60)),
         // Play to paired headphones, for `audio-output bt`; or stop.
         Some("audio") if args.len() == 2 => match request::parse_request(&format!("audio {}\n", args[1])) {
             Some(_) => need_btd().and_then(|control| ask_btd(control, &format!("audio {}\n", args[1]), print_line)),
