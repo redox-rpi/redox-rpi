@@ -16,10 +16,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 46 insertions(+), 2 deletions(-)
 
 diff --git a/redox-ioctl/src/drm.rs b/redox-ioctl/src/drm.rs
-index a5360102..3c62eace 100644
+index 9a66c1ac..69e0002e 100644
 --- a/redox-ioctl/src/drm.rs
 +++ b/redox-ioctl/src/drm.rs
-@@ -13,8 +13,8 @@ pub use drm_sys::{
+@@ -8,8 +8,8 @@ pub use drm_sys::{
      drm_mode_fb_dirty_cmd, drm_mode_get_blob, drm_mode_get_connector, drm_mode_get_encoder,
      drm_mode_get_plane, drm_mode_get_plane_res, drm_mode_get_property, drm_mode_map_dumb,
      drm_mode_modeinfo, drm_mode_obj_get_properties, drm_mode_property_enum, drm_mode_set_plane,
@@ -30,7 +30,7 @@ index a5360102..3c62eace 100644
  };
  
  pub const VERSION: u64 = 0;
-@@ -354,6 +354,45 @@ define_ioctl_data! {
+@@ -362,6 +362,45 @@ define_ioctl_data! {
      }
  }
  
@@ -73,25 +73,25 @@ index a5360102..3c62eace 100644
 +    }
 +}
 +
- pub const MODE_GET_FB2: u64 = 0xCE;
- define_ioctl_data! {
-     struct drm_mode_fb_cmd2, DrmModeFbCmd2 {
+ pub const MODE_GETFB2: u64 = 0xCE;
+ 
+ pub const MODE_CLOSE_FB: u64 = 0xD0;
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 4c76a47f..aa351b16 100644
+index b5b6dee2..54ac59d6 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
-@@ -171,6 +171,11 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
-             dev.read_write_ioctl::<drm_mode_obj_get_properties>(buf, MODE_OBJ_GET_PROPERTIES)
-         },
-         0xBB => unsafe { dev.write_ioctl::<drm_mode_cursor2>(buf, MODE_CURSOR2) },
-+        0xBF => unsafe { dev.read_write_ioctl::<drm_syncobj_create>(buf, SYNCOBJ_CREATE) },
-+        0xC0 => unsafe { dev.read_write_ioctl::<drm_syncobj_destroy>(buf, SYNCOBJ_DESTROY) },
-+        0xC3 => unsafe { dev.read_write_ioctl::<drm_syncobj_wait>(buf, SYNCOBJ_WAIT) },
-+        0xC4 => unsafe { dev.read_write_ioctl::<drm_syncobj_array>(buf, SYNCOBJ_RESET) },
-+        0xC5 => unsafe { dev.read_write_ioctl::<drm_syncobj_array>(buf, SYNCOBJ_SIGNAL) },
-         0xCE => unsafe { dev.read_write_ioctl::<drm_mode_fb_cmd2>(buf, MODE_GET_FB2) },
-         0xD0 => unsafe { dev.read_write_ioctl::<drm_mode_closefb>(buf, MODE_CLOSE_FB) },
-         0xD1 => unsafe { dev.write_ioctl::<drm_set_client_name>(buf, SET_CLIENT_NAME) },
+@@ -168,6 +168,11 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+                 dev.ioctl_rw::<drm_mode_obj_get_properties>(buf, MODE_OBJ_GETPROPERTIES)
+             }
+             MODE_CURSOR2 => dev.ioctl_rw::<drm_mode_cursor2>(buf, MODE_CURSOR2),
++            SYNCOBJ_CREATE => dev.ioctl_rw::<drm_syncobj_create>(buf, SYNCOBJ_CREATE),
++            SYNCOBJ_DESTROY => dev.ioctl_rw::<drm_syncobj_destroy>(buf, SYNCOBJ_DESTROY),
++            SYNCOBJ_WAIT => dev.ioctl_rw::<drm_syncobj_wait>(buf, SYNCOBJ_WAIT),
++            SYNCOBJ_RESET => dev.ioctl_rw::<drm_syncobj_array>(buf, SYNCOBJ_RESET),
++            SYNCOBJ_SIGNAL => dev.ioctl_rw::<drm_syncobj_array>(buf, SYNCOBJ_SIGNAL),
+             MODE_GETFB2 => dev.ioctl_rw::<drm_mode_fb_cmd2>(buf, MODE_GETFB2),
+             MODE_CLOSE_FB => dev.ioctl_rw::<drm_mode_closefb>(buf, MODE_CLOSE_FB),
+             SET_CLIENT_NAME => dev.ioctl_rw::<drm_set_client_name>(buf, SET_CLIENT_NAME),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
