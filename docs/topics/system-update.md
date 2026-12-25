@@ -64,10 +64,14 @@ itself if the new one does not boot. Issue
 the boot watchdog. The root follows the slot.**
 
 1. **One system version** is one release's `system.toml`: the exact hashes
-   of the system set (the protected packages plus `rpi-boot`). The kernel,
+   of the system set: `kernel`, `base` (with the initfs), `relibc`, `ion`,
+   `pkgutils`, `libgcc`, `libstdcxx` and `rpi-boot-stub`. These are
+   pkgutils' protected packages as our builds name them (upstream's
+   `base-initfs` and `pkg` are no packages here), plus the boot files. The
+   set is closed: none of them needs a package outside it. The kernel,
    relibc and base always move together.
-2. **Boot files:** a new package, `rpi-boot`, holds `kernel8.img`, the
-   `initramfs` and the `cmdline.txt` template under `/usr/lib/boot/rpi/`.
+2. **Boot files:** the package `rpi-boot-stub` holds `kernel8.img` under
+   `/usr/lib/boot/rpi/`; the initramfs is `base`'s `/usr/lib/boot/initfs`.
    The FAT has `slots/a/` and `slots/b/` with these files and a
    `system-version`. `config.txt` names the active slot.
 3. **Stage:** `sysupdate stage` installs the new system set with
@@ -118,11 +122,11 @@ documented there.
 |---|---|---|---|
 | 1 | [#1519](https://github.com/redox-rpi/redox-rpi/issues/1519) | tryboot on the Pi 3 family, `reboot --try` | — |
 | 2 | [#1513](https://github.com/redox-rpi/redox-rpi/issues/1513) | `bootwatch`: the watchdog during a try boot | 1 |
-| 3 | [#1514](https://github.com/redox-rpi/redox-rpi/issues/1514) | two slots on the FAT, the `rpi-boot` package | — |
+| 3 | [#1514](https://github.com/redox-rpi/redox-rpi/issues/1514) | two slots on the FAT, the `rpi-boot-stub` package | — |
 | 4 | [#1515](https://github.com/redox-rpi/redox-rpi/issues/1515) | `sysupdate stage` | 1, 3, [#1501](https://github.com/redox-rpi/redox-rpi/pull/1501) |
 | 5 | [#1516](https://github.com/redox-rpi/redox-rpi/issues/1516) | `sysswap`: the root follows the slot | 3, 4 |
 | 6 | [#1517](https://github.com/redox-rpi/redox-rpi/issues/1517) | confirm, commit, rollback, user packages | 2, 5 |
-| 7 | [#1518](https://github.com/redox-rpi/redox-rpi/issues/1518) | the release publishes `system.toml` and `rpi-boot` | 4 |
+| 7 | [#1518](https://github.com/redox-rpi/redox-rpi/issues/1518) | the release publishes `system.toml` and `rpi-boot-stub` | 4 |
 
 Steps 1 and 3 can start at once. Step 1 decides between tryboot and the
 counter before step 4 is written.
