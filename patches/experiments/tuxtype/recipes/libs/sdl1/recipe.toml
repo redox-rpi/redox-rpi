@@ -15,10 +15,13 @@
 # UpdateRects copies the visible part.
 # orbital-cursor.patch: ORBITAL_ShowWMCursor had no return value, so SDL
 # could draw a software cursor next to Orbital's pointer (#1228).
+# timer-thread-sleep.patch: a program that starts SDL's timer subsystem gets
+# a thread that checked the list of timers every 1 ms for the program's
+# whole life. It sleeps until the next timer is due now, at most 10 ms.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
 rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
-patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch"]
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch", "timer-thread-sleep.patch"]
 
 [build]
 template = "configure"
