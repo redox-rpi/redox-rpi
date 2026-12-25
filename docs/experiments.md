@@ -26,15 +26,19 @@ State: v0.10.0 (2026-12-19), 133 experiments.
 | P | packages, recipes or files only (`config.toml`, `recipes/`) | yes, once the packages are in a repository ([packages.md](packages.md)) |
 
 **Needs**: experiments that must be given before it, in this order. They
-are in the experiment's `needs` file, which holds the whole list in build
-order; the column names the direct ones. `build-image.sh` refuses a build
-where one is missing or comes later and names the fix; `check-patches.sh`
-and CI read the same file (#1018). A test experiment that a chosen one
-needs is put right before it. Text in brackets is not checked: what it is
-usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
+are in the experiment's `needs` file, one per line in build order, and the
+column names them. The file may list only the direct needs: the build and
+the recipe-list CI resolve the rest transitively with
+`scripts/experiment-needs.sh` and refuse a cycle (#1476), so a chain such
+as `desktop-autologin` needs `desktop` needs `orbital` works without
+`desktop-autologin` repeating `orbital`. `build-image.sh` still refuses a
+build where a needed experiment is missing or comes later and names the
+fix; `check-patches.sh` reads the same file (#1018). A test experiment that
+a chosen one needs is put right before it. Text in brackets is not checked:
+what it is usually built with, or a choice (a display: `rpi-fb` or `vc4d`).
 `scripts/check-experiments.py` (CI, every pull request) fails when a
-directory under `patches/experiments/` has no row here or a row names one
-that is gone, and when a `needs` file is incomplete.
+directory under `patches/experiments/` has no row here, a row names one
+that is gone, or a `needs` file names a missing experiment or forms a cycle.
 
 **Sets that must apply together**: two experiments can each apply alone
 and still change the same lines, so their patches fail in `cook` when an
@@ -62,6 +66,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`orbital-apps`](../patches/experiments/orbital-apps/) | P | `orbital` | COSMIC Files, Sopwith, Ri-li, SDL |
 | [`cosmic-apps-source`](../patches/experiments/cosmic-apps-source/) | P | `orbital-apps` | COSMIC apps from source with faster icon lookups |
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
+| [`desktop-autologin`](../patches/experiments/desktop-autologin/) | P | `desktop` | the desktop at boot, logged in as `user` without a login window (Pi 400 daily card) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
@@ -84,8 +89,10 @@ Wi-Fi or compiler.
 | [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
-| [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` (sound with `sound`) | Tux Typing with German lessons |
-| [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` | the NetSurf web browser as a package (#1230) |
+| [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer), for the SDL 1.2 programs below |
+| [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` `sdl1-orbital` (sound with `sound`) | Tux Typing with German lessons |
+| [`tuxpaint`](../patches/experiments/tuxpaint/) | P | `orbital` `desktop` `tuxtype` | Tux Paint 0.9.24 in German, as a package (#1228) |
+| [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` `sdl1-orbital` | the NetSurf web browser as a package (#1230) |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
 | [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
@@ -137,7 +144,7 @@ Wi-Fi or compiler.
 | [`bugreport`](../patches/experiments/bugreport/) | P | – | bug report file from inside the image (release variant) |
 | [`bugreport-upload`](../patches/experiments/bugreport-upload/) | P | – | instead of `bugreport`: also sends it to the build host; test only |
 | [`homesync`](../patches/experiments/homesync/) | P | `sshd` `timerd` | backs up the home directory over SSH, optional daily push |
-| [`bluetooth`](../patches/experiments/bluetooth/) | B P | – | first step to Bluetooth on the Pi 3B+: firmware upload, chip info and scans with the tool `bt`, no pairing yet (#54) |
+| [`bluetooth`](../patches/experiments/bluetooth/) | P | – | first step to Bluetooth on the Pi 3B+: firmware upload, chip info and scans with the tool `bt`, no pairing yet (#54) |
 | [`serverfs`](../patches/experiments/serverfs/) | P | – | a WebDAV directory as a scheme (read-only) |
 | [`assistant`](../patches/experiments/assistant/) | P | – | local language model runtime and assistant |
 | [`assistant-model`](../patches/experiments/assistant-model/) | P | `assistant` | the model file (SD card image only) |
@@ -187,6 +194,7 @@ Wi-Fi or compiler.
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
 | [`ffmpeg-bench`](../patches/experiments/ffmpeg-bench/) | P | – | H.264 decoding speed with ffmpeg (#1261); needs ffmpeg with libx264 on the build host; test only |
+| [`sbc-bench`](../patches/experiments/sbc-bench/) | P | – | our SBC encoder (`tools/sbc`) and its speed benchmark `sbc-encode --bench` (#1497); test only |
 | [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |

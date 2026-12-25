@@ -151,13 +151,14 @@ The package release holds every package of the release card, and the
 packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
-(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
+`tuxpaint`): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
 
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
-scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
     --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
 ```
 
@@ -178,7 +179,9 @@ Each game is one package that brings its launcher entry
 | Package | Content | Size with its libraries |
 |---|---|---|
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
 | `ri-li` | Ri-li | 140 MB |
+| `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
 | `rpi-games` | no files, depends on both games | 144 MB |
 
 A new game follows the same pattern: its recipe writes the launcher entry,
@@ -187,14 +190,83 @@ package to another under the same name loses it on `pkg update`: `pkg` leaves
 out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
+RedoxFS compresses the files, so they take less than these sizes. Free on
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU:
+
+| Installed with `rpi-desktop` | Right after the install | After a reboot |
+|---|---|---|
+| `sopwith` | 93 MB | 110 MB |
+| `ri-li` | 15 MB | 70 MB |
+| `tuxtype` | 3 MB | 58 MB |
+
 `pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
 reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
-`pkg update` also writes all new files next to the old ones. A v0.10.0 card
-with the desktop and both games has about 8 MB free right after the
-install and 66 MB without the downloads. An update that needs more stops
-with "No space left on device" and leaves the installed packages as they
-were. The root partition is to grow with the card from v0.11.0
+Do one of the two before the next game: after Tux Typing nothing else fits
+otherwise. With the desktop, Sopwith and Ri-li together about 8 MB are free
+right after the install and 66 MB without the downloads.
+
+`pkg update` also writes all new files next to the old ones. An update that
+needs more space than is free stops with "No space left on device" and
+leaves the installed packages as they were. The root partition is to grow
+with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
+### OpenSSH
+
+`pkg install openssh` brings the OpenSSH client (`ssh`, `scp`, `sftp`,
+`ssh-keygen`) and the server `sshd`, with the libraries they need (libedit,
+libldns, openssl3, terminfo, zlib, zstd). The user `sshd` and
+`/var/empty`, which the server's privilege separation needs, are on every
+image.
+
+Host keys, once after the install (takes up to a few minutes, mostly for
+the RSA key):
+
+```
+ssh-keygen -A
+```
+
+Root logs in with a key only (`PermitRootLogin prohibit-password`, the
+OpenSSH default). Put the public key of the machine you connect from into
+root's `authorized_keys`:
+
+```
+mkdir -p /home/root/.ssh
+echo 'ssh-ed25519 AAAA... you@laptop' > /home/root/.ssh/authorized_keys
+```
+
+Other users with a password can log in with it.
+
+Start the server by hand, with its absolute path (sshd starts itself
+again for each connection):
+
+```
+/usr/bin/sshd -E /tmp/sshd.log
+```
+
+It listens on port 22. From another machine: `ssh root@<address of the Pi>`;
+`scp` and `sftp` work the same way. The login shell is Ion, so stderr is
+redirected with `^>`, not `2>`.
+
+To start it at boot, write a unit `/usr/lib/init.d/92_sshd.service`:
+
+```toml
+[unit]
+description = "OpenSSH server on TCP port 22"
+requires_weak = ["10_net.target"]
+
+[service]
+cmd = "/usr/bin/sshd"
+args = ["-D", "-e"]
+type = "oneshot_async"
+```
+
+- The host keys, `authorized_keys` and the unit live on the root
+  partition. A network-boot image has its root in memory, so there they
+  are gone after a reset. The `sshd` experiment keeps the keys on the SD
+  card's data partition instead.
+- No `chroot` on Redox: the server's pre-authentication part runs as user
+  `sshd` in `/var/empty`, but sees the whole file system.
 
 ### An image you built yourself
 

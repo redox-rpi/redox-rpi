@@ -10,8 +10,10 @@
 # 4. starts the lesson with Space and p, types a s d f j k l (images/tuxtype.ppm.6) and counts
 #    tuxtype's "index" errors, which mean a lesson character was not found
 #    in keyboard.lst (Pi test 829). tuxtype starts through tuxtype-de with
-#    no arguments, as from the launcher.
-# Build with the desktop experiments (../desktop/README.md), keyboard-de and tuxtype.
+#    no arguments, as from the launcher;
+# 5. checks that tuxtype opened the full screen (#920).
+# Build with the desktop experiments (../desktop/README.md), keyboard-de,
+# sdl1-orbital and tuxtype.
 # Usage: qemu-tuxtype-check.sh [image]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -102,6 +104,14 @@ else
     echo "PASS: tuxtype-de (the launcher's entry) with no arguments"
 fi
 check "lesson keys found in keyboard.lst (no index errors)" "^INDEX-ERRORS 0$"
+# #920: SDL's Orbital driver reports the display size, so tuxtype opens
+# its full screen (in QEMU the display is small, so check the message).
+if grep -qa "could not open the display in fullscreen" <<< "$out"; then
+    echo "FAIL: tuxtype opened the full screen"; failed=1
+else
+    echo "PASS: tuxtype opened the full screen"
+fi
+grep -aoE "Setting mode [0-9]+x[0-9]+@32" <<< "$out" | head -1
 grep -aE "^loud_chunks [0-9]+$" <<< "$out" | awk '{print $2}' | tr '\n' ' ' | sed 's/^/loud_chunks before and after: /'; echo
 ls -la "$ROOT"/images/tuxtype.ppm* 2>/dev/null
 exit $failed

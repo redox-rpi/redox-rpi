@@ -1,0 +1,58 @@
+diff -ruN source/src/timer/SDL_timer.c source-new/src/timer/SDL_timer.c
+--- source/src/timer/SDL_timer.c
++++ source-new/src/timer/SDL_timer.c
+@@ -162,6 +162,30 @@
+ 	SDL_mutexV(SDL_timer_mutex);
+ }
+ 
++/* How long the timer thread may sleep: until the next timer is due, but at
++   most SDL_TIMESLICE ms. No timer is shorter than that, so one added during
++   the sleep is still on time.
++*/
++Uint32 SDL_ThreadedTimerDelay(void)
++{
++	Uint32 now;
++	SDL_TimerID t;
++	int left, delay = SDL_TIMESLICE;
++
++	SDL_mutexP(SDL_timer_mutex);
++	now = SDL_GetTicks();
++	for ( t = SDL_timers; t; t = t->next ) {
++		/* the same condition as in SDL_ThreadedTimerCheck() */
++		left = (int)(t->interval - SDL_TIMESLICE) + 1
++				- (int)(now - t->last_alarm);
++		if ( left < delay ) {
++			delay = left;
++		}
++	}
++	SDL_mutexV(SDL_timer_mutex);
++	return (delay < 1) ? 1 : (Uint32)delay;
++}
++
+ static SDL_TimerID SDL_AddTimerInternal(Uint32 interval, SDL_NewTimerCallback callback, void *param)
+ {
+ 	SDL_TimerID t;
+diff -ruN source/src/timer/SDL_timer_c.h source-new/src/timer/SDL_timer_c.h
+--- source/src/timer/SDL_timer_c.h
++++ source-new/src/timer/SDL_timer_c.h
+@@ -44,3 +44,6 @@
+ 
+ /* This function is called from the SDL event thread if it is available */
+ extern void SDL_ThreadedTimerCheck(void);
++
++/* How long the timer thread may sleep before the next check, in ms */
++extern Uint32 SDL_ThreadedTimerDelay(void);
+diff -ruN source/src/timer/unix/SDL_systimer.c source-new/src/timer/unix/SDL_systimer.c
+--- source/src/timer/unix/SDL_systimer.c
++++ source-new/src/timer/unix/SDL_systimer.c
+@@ -200,7 +200,9 @@
+ 		if ( SDL_timer_running ) {
+ 			SDL_ThreadedTimerCheck();
+ 		}
+-		SDL_Delay(1);
++		/* the list's mutex exists once a timer has been added */
++		SDL_Delay(SDL_timer_running ? SDL_ThreadedTimerDelay()
++					    : SDL_TIMESLICE);
+ 	}
+ 	return(0);
+ }
