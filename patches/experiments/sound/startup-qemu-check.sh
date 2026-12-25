@@ -3,7 +3,8 @@
 # an image built with the experiment sound and the network-boot config
 # (60_data.service). QEMU's card has no data partition here (no --data), so
 # startup-sound must not wait for /scheme/data: the saved volume, the kept
-# output and the chime come before the first command after the login. With a
+# output and the chime come before the first command after the login (the lines may come in the middle of the
+# login prompt). With a
 # data partition (`--data`) patches/experiments/sound/qemu-check.sh covers
 # the wait for the mount.
 #
@@ -25,12 +26,12 @@ fail() { echo "FAIL: $1"; failed=1; }
 before="$(sed -n '1,/^R1$/p' <<< "$log")"
 if grep -q "^R1$" <<< "$log"; then pass "the first command ran"; else fail "the first command ran"; fi
 if grep -q "^redoxfs: no RedoxFS on /scheme/disk.mmc/0p1" <<< "$log"; then pass "the card has no data partition"; else fail "the card has no data partition"; fi
-if grep -q "^startup-sound: no data partition, using /etc/startup-sound$" <<< "$before"; then
+if grep -q "startup-sound: no data partition, using /etc/startup-sound$" <<< "$before"; then
     pass "startup-sound saw at once that there is none (before the first command)"
 else
     fail "startup-sound saw at once that there is none (before the first command)"
 fi
-if grep -qE "^startup-sound: (played|skipped|off|failed)" <<< "$before"; then
+if grep -qE "startup-sound: (played|skipped|off|failed)" <<< "$before"; then
     pass "and was done before the first command"
 else
     fail "and was done before the first command"
