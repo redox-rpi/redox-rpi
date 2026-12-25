@@ -24,16 +24,17 @@ repository = "flat https://…/releases/download/v0.12.0"   # optional /etc/pkg.
 [packages]                                       # name = blake3 of the package
 kernel = "…"
 base = "…"
-base-initfs = "…"
 relibc = "…"
 ion = "…"
-pkg = "…"
+pkgutils = "…"
 libgcc = "…"
 libstdcxx = "…"
 rpi-boot-stub = "…"
 ```
 
-All nine packages must be there. Without `repository`, the packages come
+All eight packages must be there: the ones pkg protects, plus
+`rpi-boot-stub`. pkg's list names upstream's `base-initfs` and `pkg`; in
+our builds the initfs is part of `base` and pkg's package is `pkgutils`. Without `repository`, the packages come
 from the running system's `/etc/pkg.d`.
 
 ## What `stage` does

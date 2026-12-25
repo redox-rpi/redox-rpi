@@ -11,7 +11,7 @@ cargo build -q --manifest-path "$here/Cargo.toml"
 bin="$here/target/debug/sysupdate"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 H() { printf '%064d' "$1"; }
-set_names="kernel base base-initfs relibc ion pkg libgcc libstdcxx rpi-boot-stub"
+set_names="kernel base relibc ion pkgutils libgcc libstdcxx rpi-boot-stub"
 # A pkgar-core 0.2 head with these paths: tools/sysupdate/src/lib.rs.
 mkhead() { python3 -c '
 import struct, sys
@@ -81,7 +81,7 @@ grep -qx usr/share/relibc/new $n/files && grep -qx usr/lib/old-only.so $n/files
 grep -qx var/lib/packages/relibc.pkgar_head $n/files
 ! grep -q nano $n/files
 [ "$(cat $n/absent)" = usr/lib/old-only.so ]
-[ $(wc -l < $n/files) -eq $((9 * 3 + 1)) ]
+[ $(wc -l < $n/files) -eq $((8 * 3 + 1)) ]
 run status | tee "$t/status"
 grep -q "slot b: v0.12.0" "$t/status" && grep -q "staged: v0.12.0" "$t/status" && grep -q "try boot: slot b" "$t/status"
 # A pending try boot blocks a second stage.

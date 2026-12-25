@@ -6,14 +6,15 @@
 use std::collections::BTreeMap;
 
 /// The packages that move together as one system version: the ones pkg
-/// protects, plus the boot files.
+/// protects, plus the boot files. pkg's list names upstream's
+/// `base-initfs` and `pkg`; in our builds the initfs is part of `base`
+/// (`/usr/lib/boot/initfs`) and pkg's package is `pkgutils`.
 pub const SYSTEM_SET: &[&str] = &[
     "kernel",
     "base",
-    "base-initfs",
     "relibc",
     "ion",
-    "pkg",
+    "pkgutils",
     "libgcc",
     "libstdcxx",
     "rpi-boot-stub",
@@ -323,7 +324,7 @@ mod tests {
         assert_eq!(t.version, "v0.12.0");
         assert_eq!(t.repository.as_deref(), Some("flat https://example.org/v0.12.0"));
         assert_eq!(t.packages.len(), SYSTEM_SET.len());
-        assert_eq!(t.packages["base-initfs"], H);
+        assert_eq!(t.packages["pkgutils"], H);
         assert_eq!(SystemToml::parse(&system("")).unwrap().repository, None);
     }
 
