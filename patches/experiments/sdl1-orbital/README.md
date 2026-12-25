@@ -1,8 +1,9 @@
 # Experiment: sdl1-orbital, SDL 1.2 with fixes to its Orbital video driver
 
 For [#1230](https://github.com/redox-rpi/redox-rpi/issues/1230). Upstream's
-`recipes/libs/sdl1`, pinned, with four patches to the Orbital video driver.
-Each fixes a fault that any SDL 1.2 program meets on Orbital. The patches
+`recipes/libs/sdl1`, pinned, with four patches to the Orbital video driver
+and one to its timer thread.
+Each fixes a fault that any SDL 1.2 program meets on Redox. The patches
 used to be in experiment [`tuxtype`](../tuxtype/README.md). They live here
 so that other SDL 1.2 programs can use them without building Tux Typing.
 
@@ -12,6 +13,7 @@ so that other SDL 1.2 programs can use them without building Tux Typing.
 | `orbital-text-input.patch` | Orbital sends a key's character as a separate TextInput event, which the driver ignored: `keysym.unicode` was 0 for every key (Tux Typing counted every key as a mistake, Pi test 829). |
 | `orbital-small-window.patch` | Orbital fits a resizable window into the screen, so the window can be smaller than asked for. The program then drew past the window's buffer: NetSurf's 800x600 window crashed on a 640x480 display (#1230, PR #1245). |
 | `orbital-cursor.patch` | `ORBITAL_ShowWMCursor` had no return value, so SDL could draw a software pointer next to Orbital's ([#1228](https://github.com/redox-rpi/redox-rpi/issues/1228)). |
+| `timer-thread-sleep.patch` | A program that starts SDL's timer subsystem got a thread that checked its timers every 1 ms for the program's whole life. The thread now sleeps until the next timer is due, at most 10 ms ([#1303](https://github.com/redox-rpi/redox-rpi/issues/1303)). |
 
 The recipe also keeps SDL's `loadso` (upstream builds with
 `--disable-loadso`): Tux Paint loads its Magic tools with `SDL_LoadObject`.

@@ -5,6 +5,9 @@ name: Patches apply
 # applies patches with patch(1), which takes a patch with fuzz; the image
 # build's drift check uses git apply and refuses it, so a patch that needs
 # fuzz builds nowhere while patch(1) hid it. This job catches that in CI.
+# It also applies each nightly image's full experiment set together (#1524),
+# so a fuzz that shows only in a real image's combination fails here too;
+# that is why the image configs below are among the paths that start a run.
 #
 # It lived as a step in qemu-boot.yml, but that job's concurrency cancels an
 # in-progress run on every new push to main. On a release day with many
@@ -25,6 +28,10 @@ on:
       - "patches/**"
       - "config/upstream.lock"
       - "config/experiment-combos.conf"
+      - "config/test-experiments.conf"
+      - "config/stable-image.conf"
+      - "config/stable-image-pi400.conf"
+      - "config/visit-images.conf"
       - "scripts/check-patches.sh"
       - "scripts/experiment-needs.sh"
       - ".github/workflows/patches.yml"
@@ -33,6 +40,10 @@ on:
       - "patches/**"
       - "config/upstream.lock"
       - "config/experiment-combos.conf"
+      - "config/test-experiments.conf"
+      - "config/stable-image.conf"
+      - "config/stable-image-pi400.conf"
+      - "config/visit-images.conf"
       - "scripts/check-patches.sh"
       - "scripts/experiment-needs.sh"
       - ".github/workflows/patches.yml"
