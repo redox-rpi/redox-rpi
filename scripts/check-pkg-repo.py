@@ -12,6 +12,12 @@ runs two checks over such a repository (one made by scripts/publish-pkg-repo.sh)
   file is gone (a stale entry) and a file no `pkg` client can see (not listed)
   both fail.
 
+- system.toml, when the repository has one (publish-pkg-repo.sh --system,
+  #1518): a version, exactly the eight packages of the system set, and for
+  each the hash that repo.toml lists and that its .pkgar carries. A package
+  missing from the repository, or one changed after system.toml was
+  written, fails: `sysupdate stage` would refuse that system.
+
 - with --image: scripts/check-pkg-libs.py over the repository against that
   image, so every shared library a package asks for is in the image or in the
   repository. The image may be an .img, or an .img.xz / .img.gz, which is
@@ -85,6 +91,56 @@ def check_contents(toml_path):
     return listed, present, problems
 
 
+# The system set (tools/sysupdate/README.md): the packages pkg protects in
+# our builds, plus the boot files.
+SYSTEM_SET = ["kernel", "base", "relibc", "ion", "pkgutils", "libgcc", "libstdcxx", "rpi-boot-stub"]
+
+
+def pkgar_blake3(path):
+    """The blake3 a .pkgar's header carries, as in repo.toml: bytes 96..128
+    (signature 64, public key 32, blake3 32)."""
+    with open(path, "rb") as f:
+        head = f.read(128)
+    return head[96:128].hex() if len(head) == 128 else None
+
+
+def check_system(toml_path):
+    """Problems with the system.toml next to repo.toml; None when there is
+    none. Returns (version, problems)."""
+    directory = toml_path.parent
+    system_path = directory / "system.toml"
+    if not system_path.is_file():
+        return None
+    with open(toml_path, "rb") as f:
+        repo = tomllib.load(f).get("packages", {})
+    problems = []
+    try:
+        with open(system_path, "rb") as f:
+            system = tomllib.load(f)
+    except tomllib.TOMLDecodeError as err:
+        return None, [f"system.toml: not TOML: {err}"]
+    version = system.get("version")
+    if not isinstance(version, str) or not version:
+        problems.append("system.toml: no version")
+    packages = system.get("packages", {})
+    for name in SYSTEM_SET:
+        want = packages.get(name)
+        if want is None:
+            problems.append(f"system.toml: {name} of the system set is missing")
+            continue
+        if name not in repo:
+            problems.append(f"system.toml: {name} is not in repo.toml")
+            continue
+        if repo[name] != want:
+            problems.append(f"system.toml: {name} {want[:12]}, but repo.toml has {repo[name][:12]}")
+        pkgar = directory / f"{name}.pkgar"
+        if pkgar.is_file() and pkgar_blake3(pkgar) != want:
+            problems.append(f"system.toml: {name}.pkgar carries another hash than {want[:12]}")
+    for name in sorted(set(packages) - set(SYSTEM_SET)):
+        problems.append(f"system.toml: {name} is not in the system set")
+    return version, problems
+
+
 def decompress(image, work):
     """A path to a mountable image: <image> itself, or its decompressed copy."""
     suffixes = {".xz": "xz", ".gz": "gzip"}
@@ -119,6 +175,17 @@ def main():
         f"repo.toml: {len(listed)} packages listed, {len(present)} .pkgar files"
         f"{'' if not problems else f', {len(problems)} problem(s)'}"
     )
+
+    system = check_system(toml_path)
+    if system is not None:
+        version, system_problems = system
+        for line in system_problems:
+            print(f"BROKEN {line}")
+        print(
+            f"system.toml: {version}, {len(SYSTEM_SET)} packages"
+            f"{'' if not system_problems else f', {len(system_problems)} problem(s)'}"
+        )
+        problems += system_problems
 
     libs_rc = 0
     if args.image:

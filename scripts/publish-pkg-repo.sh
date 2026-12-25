@@ -33,6 +33,18 @@
 #   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>] [<package>...]
 #   scripts/publish-pkg-repo.sh [--out <dir>] [--flat] [--key-dir <dir>]
 #                               [--image <harddrive.img>] [--closure <package>]...
+#                               [--system <version> [--system-repository <line>]]
+#
+#   --system writes system.toml next to repo.toml, after it: the system
+#   version a card updates to with `sysupdate` (tools/sysupdate/README.md,
+#   #1518), with the blake3 of the eight packages of the system set as they
+#   are in repo.toml. <version> must be the version the release's cards
+#   carry (slots/<x>/system-version, the release name). All eight must be in
+#   the repository, or nothing is written and the run fails.
+#   --system-repository adds the `repository =` line (an /etc/pkg.d line,
+#   e.g. "flat https://github.com/redox-rpi/pkg/releases/download/v0.12.0").
+#   A system.toml left by an earlier run whose hashes no longer match
+#   repo.toml is removed, with a note: sysupdate would refuse it anyway.
 #
 #   --image publishes every package installed in the image (the
 #   [installed] table of its /etc/pkg/packages.toml) and afterwards checks
@@ -68,6 +80,11 @@ closures=()
 image=
 upstream_pkg=https://static.redox-os.org/pkg
 flat=0
+system_version=
+system_repository=
+# The system set: the packages pkg protects in our builds, plus the boot
+# files (tools/sysupdate/README.md).
+SYSTEM_SET=(kernel base relibc ion pkgutils libgcc libstdcxx rpi-boot-stub)
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;
@@ -75,14 +92,19 @@ while [ $# -gt 0 ]; do
         --key-dir) key_dir="$2"; shift 2 ;;
         --closure) closures+=("$2"); shift 2 ;;
         --image) image="$2"; shift 2 ;;
+        --system) system_version="$2"; shift 2 ;;
+        --system-repository) system_repository="$2"; shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) packages+=("$1"); shift ;;
     esac
 done
+[ -n "$system_version" ] || [ -z "$system_repository" ] ||
+    { echo "--system-repository needs --system" >&2; exit 1; }
 [ ${#closures[@]} -eq 0 ] && [ -z "$image" ] || [ ${#packages[@]} -eq 0 ] ||
     { echo "--closure and --image take no package list" >&2; exit 1; }
 [ ${#closures[@]} -gt 0 ] || [ -n "$image" ] || [ ${#packages[@]} -gt 0 ] || packages=(base base-initfs bootloader kernel relibc pkgutils
-    redoxfs pkg-persist redox-fatfs2 reboot timesync mdnsd)
+    redoxfs pkg-persist redox-fatfs2 reboot timesync mdnsd
+    ion libgcc libstdcxx rpi-boot-stub)
 [ -x "$pkgar" ] || cargo install -q --locked --root "$ROOT/build/tools" pkgar --version 0.2.4 --features cli
 [ -f "$key_dir/id_ed25519.toml" ] || { echo "no key in $key_dir; docs/own-package.md shows how to make one" >&2; exit 1; }
 build_pkey="$REDOX/build/id_ed25519.pub.toml"
@@ -205,12 +227,45 @@ cp "$key_dir/id_ed25519.pub.toml" "$out/id_ed25519.pub.toml"
     for toml in "$pkgdir"/*.toml; do
         name="$(basename "$toml" .toml)"
         # Not packages: the index itself, and the key in a flat repository.
-        case "$name" in repo|id_ed25519.pub) continue ;; esac
+        case "$name" in repo|system|id_ed25519.pub) continue ;; esac
         echo "$name = \"$(sed -n 's/^blake3 = "\(.*\)"/\1/p' "$toml")\""
     done
 } > "$work/repo.toml"
 mv "$work/repo.toml" "$pkgdir/repo.toml"
 echo "repository: $out ($(sed '1,/^\[packages\]/d' "$pkgdir/repo.toml" | grep -c .) packages)"
+
+# system.toml, after repo.toml (also when uploading): the hashes it names
+# must be in the index a card then reads.
+repo_hash() { sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" "$pkgdir/repo.toml"; }
+if [ -n "$system_version" ]; then
+    missing=()
+    for name in "${SYSTEM_SET[@]}"; do
+        [ -n "$(repo_hash "$name")" ] && [ -f "$pkgdir/$name.pkgar" ] || missing+=("$name")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        rm -f "$pkgdir/system.toml"
+        echo "system.toml not written: the repository lacks ${missing[*]} of the system set" >&2
+        exit 1
+    fi
+    {
+        echo "version = \"$system_version\""
+        [ -z "$system_repository" ] || echo "repository = \"$system_repository\""
+        echo "[packages]"
+        for name in "${SYSTEM_SET[@]}"; do
+            echo "$name = \"$(repo_hash "$name")\""
+        done
+    } > "$work/system.toml"
+    mv "$work/system.toml" "$pkgdir/system.toml"
+    echo "system.toml: $system_version, ${#SYSTEM_SET[@]} packages"
+elif [ -f "$pkgdir/system.toml" ]; then
+    for name in "${SYSTEM_SET[@]}"; do
+        if [ "$(sed -n "s/^$name = \"\(.*\)\"\$/\1/p" "$pkgdir/system.toml")" != "$(repo_hash "$name")" ]; then
+            rm -f "$pkgdir/system.toml"
+            echo "removed system.toml: $name changed in this run; publish again with --system" >&2
+            break
+        fi
+    done
+fi
 
 # --image: every installed package of the image must have the image's hash
 # in the index, or `pkg update` on its cards would replace it (#1135).

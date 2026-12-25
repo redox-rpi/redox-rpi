@@ -16,7 +16,11 @@ Options: `--root DIR` (default `/`), `--boot DIR` (the FAT, default
 
 ## system.toml
 
-A release publishes it (#1518):
+A release publishes it next to its `repo.toml`, written by
+`scripts/publish-pkg-repo.sh --system <version> [--system-repository <line>]`
+from the hashes in that `repo.toml`, and checked by
+`scripts/check-pkg-repo.py` (#1518). Like `repo.toml` it is not signed:
+the packages it names are, and stage checks each one's hash.
 
 ```toml
 version = "v0.12.0"                              # build ID, as in slots/<x>/system-version

@@ -295,11 +295,19 @@ agent's session.
    install steps, and "Built from" with the build ID, experiments and
    checksum. "What is new" may link the closed issues of the release's
    [milestone](https://github.com/redox-rpi/redox-rpi/milestones).
+   From v0.12.0 the install steps say from which release a card updates
+   with `sysupdate` (v0.12.0 at the earliest: older cards have no
+   `sysupdate` and no boot slots, so they are written anew).
 5. **Package release:** the packages of the candidate's build, published as
    in [packages.md](packages.md#the-releases-package-set) (`--image` for
    the card, `--closure` for the desktop and games) and uploaded as the
-   assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` last.
-   Note the `repo.toml` hash in the checklist.
+   assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` and
+   then `system.toml` last. The `--image` run gives `--system v<version>`
+   and `--system-repository "flat https://github.com/redox-rpi/pkg/releases/download/v<version>"`,
+   so the release has the `system.toml` that `sysupdate` reads
+   ([#1518](https://github.com/redox-rpi/redox-rpi/issues/1518)).
+   `scripts/check-pkg-repo.py <dir>` must pass after both runs. Note the
+   `repo.toml` and `system.toml` hashes in the checklist.
 6. **GitHub release** `v<version>` with the notes as its text and three
    files of the release image: `redox-rpi-v<version>-pi3bplus.img.xz`,
    `redox-rpi-v<version>-pi3bplus.img.manifest.toml` and `SHA256SUMS`.

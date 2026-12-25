@@ -2,7 +2,7 @@
 # QEMU test of a whole system update (#1517): stage, try, confirm, and the
 # ways a try fails.
 #
-# Usage: scripts/test-sysupdate-cycle.sh <card.img> <repo-dir> [--work <dir>]
+# Usage: scripts/test-sysupdate-cycle.sh <card.img> <repo-dir> [--work <dir>] [--marker <path>]
 #
 # <card.img>: a direct card with boot slots (make-sdcard.sh --direct
 #   --card-root --slots) of an image with sysupdate, fatfsd and sysswap
@@ -10,7 +10,12 @@
 # <repo-dir>: a flat package repository with the new system set and its
 #   system.toml (version v2, repository "flat http://10.0.2.2:<port>"). It
 #   is served on 127.0.0.1:<port> (CYCLE_PORT, default 18517) while the
-#   test runs; QEMU's user network reaches it at 10.0.2.2.
+#   test runs; QEMU's user network reaches it at 10.0.2.2. A release's
+#   repository is made by scripts/publish-pkg-repo.sh --flat --system v2
+#   --system-repository "flat http://10.0.2.2:<port>" (#1518).
+# --marker <path>: a file (relative to /) that only the new release has.
+#   It must be missing on the card, there after the good try, and gone
+#   again after the rollback: the new content really moved in and out.
 #
 # QEMU runs no Pi firmware, so this script is the firmware: it reads
 # config.txt from the card (tryboot.txt for a try boot, the one-shot flag
@@ -50,10 +55,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-card="" repo="" work=""
+card="" repo="" work="" marker=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --work) work="$2"; shift 2 ;;
+        --marker) marker="$2"; shift 2 ;;
         *) if [ -z "$card" ]; then card="$1"; else repo="$1"; fi; shift ;;
     esac
 done
@@ -210,7 +216,8 @@ SHOW="sleep 20; sysupdate status"
 
 # --- 1. stage and try --------------------------------------------------------
 boot stage "$card" normal --timeout 900 \
-    --run "sysupdate stage http://10.0.2.2:$port/system.toml; sysupdate try --no-reboot; sysupdate status"
+    --run "sysupdate check http://10.0.2.2:$port/system.toml; sysupdate stage http://10.0.2.2:$port/system.toml; sysupdate try --no-reboot; sysupdate status"
+check "stage: check sees the update" "$(said stage "update: $v1 -> $v2")" yes
 check "stage: staged $v2" "$(said stage "staged $v2: start it once")" yes
 check "stage: slot b holds $v2" "$(fat_text "$work/stage.img" slots/b/system-version | head -n 1)" "$v2"
 check "stage: tryboot.txt names slot b" "$(config_slot "$work/stage.img" tryboot.txt)" b
@@ -219,6 +226,7 @@ check "stage: config.txt still slot a" "$(config_slot "$work/stage.img" config.t
 check "stage: config.txt is whole sectors" "$(config_sectors "$work/stage.img")" 1
 size_a="$(config_bytes "$work/stage.img")"
 check "stage: trying $v2" "$(root_file "$work/stage.img" var/lib/sysupdate/trying)" "$v2"
+[ -z "$marker" ] || check "stage: $marker not on the old system" "$(root_file "$work/stage.img" "$marker")" none
 cp "$work/stage.img" "$work/staged.img"
 mcopy -n -i "$(fat "$work/staged.img")" ::config.txt "$work/config-a.txt"
 
@@ -236,6 +244,8 @@ check "good: status confirmed" "$(status_of "$work/good.img" | sed "s/;.*//")" "
 boot after-good "$work/good.img" normal --timeout 600 --run "$SHOW"
 check "after good: slot b again, root $v2" "$(root_file "$work/after-good.img" usr/lib/redox-rpi/system-version)" "$v2"
 check "after good: no swap" "$(said after-good 'root moved')" no
+[ -z "$marker" ] || check "after good: $marker of the new release is there" \
+    "$([ "$(root_file "$work/after-good.img" "$marker")" != none ] && echo yes)" yes
 
 # --- 3. rollback by hand -----------------------------------------------------
 boot rollback "$work/after-good.img" normal --timeout 600 --run "sleep 5; sysupdate rollback --no-reboot"
@@ -244,6 +254,7 @@ check "rollback: config.txt is as before the update" "$(mcopy -n -i "$(fat "$wor
 boot after-rollback "$work/rollback.img" normal --timeout 600 --run "$SHOW"
 check "after rollback: root moved back" "$(said after-rollback "root moved from system version $v2 to $v1")" yes
 check "after rollback: root at $v1" "$(root_file "$work/after-rollback.img" usr/lib/redox-rpi/system-version)" "$v1"
+[ -z "$marker" ] || check "after rollback: $marker gone" "$(root_file "$work/after-rollback.img" "$marker")" none
 
 # --- 4. a try whose check fails ----------------------------------------------
 # confirm restarts; QEMU's reset would start the same slot again (no
