@@ -46,6 +46,10 @@ patch numbers.
   root parent failed with "Operation not permitted" and `sshd-session`
   waited forever) was base `0040` here; it is default base `0135` since
   redox-rpi#791.
+- `recipes/net/openssh/redox-headers.patch`: upstream's `redox.patch` of
+  our `redox` pin (e079d707), header fixes only. Upstream's newer one
+  removes `setitimer`, `setgroups` and the PTY owner instead of fixing
+  Redox, so the recipe keeps its own copy (#1365).
 - `recipes/net/openssh/0001`: no `chroot` on Redox (relibc's `chroot`
   always fails with EPERM); the pre-authentication child changes into
   `/var/empty` and drops its privileges to user `sshd`, but keeps the
