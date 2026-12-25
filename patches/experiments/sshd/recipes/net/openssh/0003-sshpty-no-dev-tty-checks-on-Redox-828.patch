@@ -7,7 +7,7 @@ the session is, which TIOCSCTTY (relibc) now sets.
 
 --- a/sshpty.c
 +++ b/sshpty.c
-@@ -97,6 +97,11 @@
+@@ -93,6 +93,11 @@
  {
  	int fd;
  
@@ -19,7 +19,7 @@ the session is, which TIOCSCTTY (relibc) now sets.
  	/* First disconnect from the old controlling tty. */
  #ifdef TIOCNOTTY
  	fd = open(_PATH_TTY, O_RDWR | O_NOCTTY);
-@@ -112,11 +117,13 @@
+@@ -108,11 +113,13 @@
  	 * Verify that we are successfully disconnected from the controlling
  	 * tty.
  	 */
@@ -33,7 +33,7 @@ the session is, which TIOCSCTTY (relibc) now sets.
  	/* Make it our controlling tty. */
  #ifdef TIOCSCTTY
  	debug("Setting controlling tty using TIOCSCTTY.");
-@@ -133,6 +140,7 @@
+@@ -129,6 +136,7 @@
  	else
  		close(fd);
  
@@ -41,7 +41,7 @@ the session is, which TIOCSCTTY (relibc) now sets.
  	/* Verify that we now have a controlling tty. */
  	fd = open(_PATH_TTY, O_WRONLY);
  	if (fd == -1)
-@@ -140,6 +148,7 @@
+@@ -136,6 +144,7 @@
  		    strerror(errno));
  	else
  		close(fd);

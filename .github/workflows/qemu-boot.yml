@@ -1,9 +1,10 @@
 name: QEMU boot test
 
-# Checks that all patches apply to the upstream commits pinned in
-# config/upstream.lock, builds the pinned kernel with our patches and boots it
-# with the latest daily server image in QEMU's Raspberry Pi 3 machine.
-# upstream-weekly.yml does the same with the latest upstream sources.
+# Builds the pinned kernel (config/upstream.lock) with our patches and boots
+# it with the latest daily server image in QEMU's Raspberry Pi 3 machine.
+# That the patches apply to the pinned commits is checked separately in
+# patches.yml (git apply, no fuzz); it still reports whether they apply to the
+# newest upstream below. upstream-weekly.yml boots the newest upstream kernel.
 # The full image from the pinned sources is built and tested on the real Pi
 # every night on the build host (scripts/update-stable.sh).
 
@@ -85,6 +86,37 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        # Full history so the recipe-list gate below can diff against the
+        # pull request base / the previous push (#1421).
+        with:
+          fetch-depth: 0
+
+      # Pull requests: the kernel, U-Boot and QEMU boot steps run only when
+      # the change touches what they build or boot (#1476). The boot test
+      # uses Redox's daily image with only our kernel and U-Boot, so a change
+      # to relibc, base, redoxfs or an experiment cannot change its result;
+      # those are tested in images on the real Pi. Pushes to main and manual
+      # runs always run everything, and so does a pull request whose file
+      # list cannot be computed.
+      - name: Does this change touch the boot side?
+        id: boot
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=1
+          # HEAD is the merge commit GitHub made for the run; its first
+          # parent is the base it was merged onto. The event's base SHA can be
+          # older (a reopened pull request), and a diff against it would also
+          # list what main changed since (#1476).
+          if [ "$EVENT" = pull_request ] &&
+             git rev-parse -q --verify HEAD^2 > /dev/null &&
+             files="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$files" ]; then
+            echo "$files"
+            grep -qE '^(patches/(kernel|fdt|u-boot)/|config/(upstream\.lock|u-boot\.config)|scripts/(build-kernel|build-uboot|qemu-raspi3b)\.sh$|scripts/kconfig/|tools/redoxfs-file/|\.github/workflows/qemu-boot\.yml$)' <<< "$files" || run=0
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          [ "$run" = 1 ] && echo "boot steps: run" ||
+            echo "::notice title=Boot steps skipped::no kernel, U-Boot, fdt or boot-script change; the main push and the nightly still boot"
 
       - name: Install QEMU and tools
         if: runner.environment == 'github-hosted'
@@ -92,27 +124,83 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm zstd
 
-      # Pull requests: also against the base, so a change that breaks an
-      # experiment which applies on the base fails here (#672). Parked
-      # experiments (patches/experiments/parked.txt) never fail.
-      - name: Check patches on the pinned commits
+      # The strict "do the patches apply to the pinned commits" check moved to
+      # its own workflow (patches.yml), so a release-day burst of pushes to
+      # main cannot cancel it before it finishes (#1510). This job still needs
+      # the patches to apply to build the kernel below, which fails loudly if
+      # they do not.
+
+      # The per-experiment recipe-list check below (139 invocations) is the
+      # slowest part of this job (#1421). Its result can only change when the
+      # change touches a recipe list: any recipe or experiment (patches/), the
+      # build config (config/), our own packages (tools/), the recipe-list
+      # logic (scripts/build-image.sh) or its checker (check-core-recipes.py).
+      # A change that touches only the kernel/U-Boot/boot scripts, kconfig or
+      # this workflow cannot, so the loop is skipped for those. On anything we
+      # cannot decide (first push, a manual run, a fork without the base) the
+      # loop runs. The default --recipes-only always runs and catches a broken
+      # base recipe list (#394).
+      - name: Recipe list — does this change affect it?
+        id: reclist
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/check-patches.sh ${BASE_SHA:+--base "$BASE_SHA"}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          files=""
+          decided=0
+          case "$EVENT" in
+            pull_request)
+              if git rev-parse -q --verify "$PR_BASE^{commit}" > /dev/null 2>&1; then
+                files="$(git diff --name-only "$PR_BASE" "$PR_HEAD")"; decided=1
+              fi
+              ;;
+            push)
+              if [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] \
+                 && git rev-parse -q --verify "$PUSH_BEFORE^{commit}" > /dev/null 2>&1; then
+                files="$(git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER")"; decided=1
+              fi
+              ;;
+          esac
+          # Default: run. Skip only when we have a real file list and none of
+          # it can change a recipe list.
+          run=1
+          if [ "$decided" = 1 ] && [ -n "$files" ]; then
+            if ! printf '%s\n' "$files" | grep -qE \
+              '^(patches/|config/|tools/|scripts/build-image\.sh$|scripts/check-core-recipes\.py$)'; then
+              run=0
+            fi
+          fi
+          echo "run_experiments=$run" >> "$GITHUB_OUTPUT"
+          echo "recipe-list experiment loop: run=$run (event=$EVENT, decided=$decided)"
 
       # The QEMU boot test builds only the kernel: this catches a recipe list
       # that a full image build would stop at (#394: patches/u-boot taken for
       # a Redox recipe). Seconds, no cooking.
-      - name: Recipe list of build-image.sh (default and each experiment)
+      - name: Recipe list of build-image.sh (default)
+        run: scripts/build-image.sh --recipes-only
+
+      # --list-recipes, not --recipes-only: it gives the same recipe list
+      # without preparing the tree 139 times, the slow part of this job
+      # (#1421). scripts/test-recipes-list.sh (nightly) guards that the two
+      # stay in step; the default --recipes-only above still prepares the tree
+      # and runs the core-recipe check once.
+      - name: Recipe list of build-image.sh (each experiment)
+        if: steps.reclist.outputs.run_experiments == '1'
         run: |
-          scripts/build-image.sh --recipes-only
           for exp in patches/experiments/*/; do
-            # With the experiments it needs first (its needs file), as an
-            # image would be built (#841).
+            # Its needs resolved transitively and in build order, the
+            # experiment itself last, as an image would be built (#841, #1476:
+            # a two-level chain, desktop-autologin needs desktop needs orbital,
+            # left orbital out when only direct needs were added).
             args=()
-            for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
-            scripts/build-image.sh --recipes-only --no-test-experiments \
-              "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
+            for n in $(scripts/experiment-needs.sh "$(basename "$exp")"); do
+              args+=(--experiment "$n")
+            done
+            scripts/build-image.sh --list-recipes --no-test-experiments \
+              "${args[@]}" > /dev/null
           done
 
       # What one build does to the recipes must not change the next one
@@ -137,12 +225,16 @@ jobs:
             echo "::warning title=Latest upstream::patches do not apply to the newest upstream (see the job summary); the pinned check decides"
 
       - name: Build kernel (pinned commit)
+        if: steps.boot.outputs.run == '1'
         run: scripts/build-kernel.sh
 
       - name: Build redoxfs-file
-        run: cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
+        run: |
+          cargo test --release --manifest-path tools/redoxfs-file/Cargo.toml
+          cargo build --release --manifest-path tools/redoxfs-file/Cargo.toml
 
       - name: Build our U-Boot
+        if: steps.boot.outputs.run == '1'
         # Redox's prebuilt U-Boot on gitlab.redox-os.org answers GitHub's
         # runners with 403 since 2026-11-13 (#409); ours is what the Pi runs.
         env:
@@ -155,6 +247,7 @@ jobs:
           scripts/build-uboot.sh rpi
 
       - name: Newest image in our mirror
+        if: steps.boot.outputs.run == '1'
         # latest.txt in release ci-image names the newest copy;
         # scripts/refresh-ci-image.py refreshes it weekly. Falls back to the
         # copy of 2026-11-11 while latest.txt does not exist yet.
@@ -163,6 +256,7 @@ jobs:
           echo "DAILY_IMAGE=${name:-redox_server_aarch64_2026-11-11_584_livedisk.iso.zst}" >> "$GITHUB_ENV"
 
       - name: Boot in QEMU raspi3b
+        if: steps.boot.outputs.run == '1'
         # Redox's daily image from our mirror (release ci-image, #409):
         # static.redox-os.org answers GitHub's runners with 403.
         env:
@@ -175,7 +269,7 @@ jobs:
             --expect "redox login:"
 
       - name: Upload serial log
-        if: always()
+        if: always() && steps.boot.outputs.run == '1'
         uses: actions/upload-artifact@v4
         with:
           name: qemu-raspi3b-log

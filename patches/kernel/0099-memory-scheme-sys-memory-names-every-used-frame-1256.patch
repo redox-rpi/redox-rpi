@@ -1,0 +1,447 @@
+From 0a246e0ce4defb0a4f67dc8fe51a8df91c3a800d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 09:16:12 +0000
+Subject: [PATCH] memory: /scheme/sys/memory names every used frame (#1256)
+
+After 0066 and 0087, part of MemUsed had no line: frames with a
+reference count that no process maps, kernel page tables made after
+boot, the frames of the file descriptor tables, kernel stacks not yet
+freed. DMA buffers looked like ordinary user pages. New lines count
+each used frame once, and they add up to MemUsed:
+
+- UsedUserMapped: frames with a reference count that a process maps
+  (a bitmap over all frames, filled by the page table walk).
+- UsedUserHeld: frames with a reference count that no process maps:
+  the syscall frames of each thread, frames waiting for a TLB flush,
+  and what a released grant left behind.
+- UsedUserDma: physically contiguous buffers that drivers allocate for
+  DMA. Their frames have a reference count like other user pages, so
+  UserDma (0087) does not see them; the grant tells them apart.
+- UsedUserTables: user page tables.
+- UsedKernelHeap: the kernel heap.
+- UsedKernelStacks: from a counter in Kstack::new and its drop, so it
+  includes stacks of contexts not yet freed.
+- UsedKernelTables: kernel-half page tables from the frame allocator
+  (a walk of the kernel table; the boot tables are not in MemUsed).
+- UsedFileTables: frames of FrameAllocated objects (file descriptor
+  tables), from a counter.
+- Unaccounted: MemUsed minus the lines above, signed, so double counting
+  shows as a negative value.
+
+Two info lines: Threads, and BootReserved, the frames the boot bump
+allocator took (page info arrays, boot page tables). They are in
+MemTotal and MemFree, but not in MemUsed. The old lines are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/context.rs    |   2 +
+ src/memory/mod.rs         |  43 +++++++++++++
+ src/scheme/sys/context.rs |  96 ++++++++++++++++++++++++++---
+ src/scheme/sys/memory.rs  | 123 ++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 251 insertions(+), 13 deletions(-)
+
+diff --git a/src/context/context.rs b/src/context/context.rs
+index 7fe5d1b2..4cf39b7e 100644
+--- a/src/context/context.rs
++++ b/src/context/context.rs
+@@ -626,6 +626,7 @@ impl Kstack {
+             allocate_p2frame(4, must_be_zero)
+         }
+         .ok_or(Enomem)?;
++        crate::memory::KERNEL_STACK_FRAMES.fetch_add(1 << 4, core::sync::atomic::Ordering::Relaxed);
+         Ok(Self { base })
+     }
+     pub fn initial_top(&self) -> *mut u8 {
+@@ -658,6 +659,7 @@ impl Drop for Kstack {
+         );
+ 
+         unsafe { deallocate_p2frame(self.base, 4) }
++        crate::memory::KERNEL_STACK_FRAMES.fetch_sub(1 << 4, core::sync::atomic::Ordering::Relaxed);
+     }
+ }
+ impl core::fmt::Debug for Kstack {
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index 7a7686c5..b5dfc8c8 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -93,6 +93,47 @@ pub fn total_frames() -> usize {
+     // TODO: Include bump allocator static pages?
+     sections().iter().map(|section| section.frames.len()).sum()
+ }
++/// Frames of kernel stacks, from `Kstack::new` to its drop.
++pub static KERNEL_STACK_FRAMES: AtomicUsize = AtomicUsize::new(0);
++/// Frames of kernel objects in `FrameAllocated` (the file descriptor tables).
++pub static FRAME_ALLOCATED_FRAMES: AtomicUsize = AtomicUsize::new(0);
++
++/// Frames below this address were taken by the boot bump allocator (page
++/// info arrays, boot page tables). They are marked used, but the free lists
++/// never counted them, so they are in `total_frames` and not in `used_frames`.
++pub fn boot_limit() -> usize {
++    unsafe { ALLOCATOR_DATA.abs_off }
++}
++/// Frames taken by the boot bump allocator (see `boot_limit`).
++pub fn boot_frames() -> usize {
++    let limit = boot_limit();
++    sections()
++        .iter()
++        .map(|section| {
++            let base = section.base.base().data();
++            if base >= limit {
++                0
++            } else {
++                ((limit - base) / PAGE_SIZE).min(section.frames.len())
++            }
++        })
++        .sum()
++}
++/// Index of a frame among all frames with a page info, for a bitmap of
++/// `total_frames()` bits.
++pub fn frame_index(frame: Frame) -> Option<usize> {
++    let mut offset = 0;
++    for section in sections() {
++        let len = section.frames.len();
++        let base = section.base.base().data();
++        let addr = frame.base().data();
++        if addr >= base && addr < base + len * PAGE_SIZE {
++            return Some(offset + (addr - base) / PAGE_SIZE);
++        }
++        offset += len;
++    }
++    None
++}
+ 
+ pub fn allocate_p2frame_with_mask(
+     mask: FreeListMask,
+@@ -605,6 +646,7 @@ impl<T> FrameAllocated<T> {
+     pub fn try_new(val: T) -> Option<Self> {
+         let order = const { Self::order().unwrap() };
+         let frame = crate::memory::allocate_p2frame(order, false)?;
++        FRAME_ALLOCATED_FRAMES.fetch_add(1 << order, Ordering::Relaxed);
+ 
+         let this = Self {
+             frame,
+@@ -648,6 +690,7 @@ impl<T> Drop for FrameAllocated<T> {
+ 
+             let order = const { Self::order().unwrap() };
+             crate::memory::deallocate_p2frame(self.frame, order);
++            FRAME_ALLOCATED_FRAMES.fetch_sub(1 << order, Ordering::Relaxed);
+         }
+     }
+ }
+diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
+index c489ddb5..088a7776 100644
+--- a/src/scheme/sys/context.rs
++++ b/src/scheme/sys/context.rs
+@@ -31,20 +31,84 @@ pub struct Usage {
+     pub virt: usize,
+ }
+ 
++/// Frames seen in the page tables of all address spaces, each counted once.
++pub struct FrameMap {
++    bits: Vec<u64>,
++    /// Frames with a reference count that some process maps.
++    pub mapped: usize,
++    /// Physically contiguous buffers that processes allocated for DMA. Their
++    /// frames have a reference count too, but are not in `mapped`.
++    pub dma: usize,
++    /// RAM without a reference count that some process maps.
++    pub kernel_mapped: usize,
++}
++
++impl FrameMap {
++    pub fn new(frames: usize) -> Self {
++        Self {
++            bits: alloc::vec![0; frames.div_ceil(64)],
++            mapped: 0,
++            dma: 0,
++            kernel_mapped: 0,
++        }
++    }
++    /// Mark a frame, true if it was not marked before.
++    fn mark(&mut self, frame: Frame) -> bool {
++        let Some(i) = crate::memory::frame_index(frame) else {
++            return false;
++        };
++        let Some(word) = self.bits.get_mut(i / 64) else {
++            return false;
++        };
++        let bit = 1 << (i % 64);
++        let new = *word & bit == 0;
++        *word |= bit;
++        new
++    }
++    /// Count a frame of a DMA buffer. Call it for the grant that owns the
++    /// buffer, so once per frame: a process that borrows it may have been
++    /// walked before, and then the frame moves from `mapped` to `dma`.
++    fn mark_dma(&mut self, frame: Frame) {
++        if !self.mark(frame) {
++            self.mapped = self.mapped.saturating_sub(PAGE_SIZE);
++        }
++        self.dma += PAGE_SIZE;
++    }
++}
++
+ /// Count what the address space has in memory, by walking its page tables.
+ pub fn usage(addr_space: &AddrSpace) -> Usage {
++    usage_marking(addr_space, None)
++}
++
++/// As `usage`, and mark the frames in `map` to count each frame once over
++/// all address spaces.
++pub fn usage_marking(addr_space: &AddrSpace, mut map: Option<&mut FrameMap>) -> Usage {
+     let mut usage = Usage::default();
+-    for (_base, info) in addr_space.grants.iter() {
++    for (base, info) in addr_space.grants.iter() {
++        if let Some(map) = map.as_deref_mut()
++            && let context::memory::Provider::Allocated {
++                phys_contiguous: true,
++                ..
++            } = info.provider
++        {
++            for i in 0..info.page_count() {
++                let page = base.next_by(i).start_address();
++                if let Some((phys, _)) = addr_space.table.utable.translate(page) {
++                    map.mark_dma(Frame::containing(phys));
++                }
++            }
++        }
+         if !matches!(info.provider, context::memory::Provider::PhysBorrowed { .. }) {
+             usage.virt += info.page_count() * PAGE_SIZE;
+         }
+     }
+     // SAFETY: the caller holds the address space lock, so no table is freed during the walk.
+-    unsafe { walk(addr_space.table.utable.table(), &mut usage) };
++    unsafe { walk(addr_space.table.utable.table(), &mut usage, &mut map) };
+     usage
+ }
+ 
+-unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage) {
++unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage, map: &mut Option<&mut FrameMap>) {
+     usage.tables += PAGE_SIZE;
+     for i in 0..RmmA::PAGE_ENTRIES {
+         match table.entry_base(i) {
+@@ -59,20 +123,36 @@ unsafe fn walk(table: PageTable<RmmA>, usage: &mut Usage) {
+         }
+         if table.level() > 0 {
+             if let Some(next) = unsafe { table.next(i) } {
+-                unsafe { walk(next, usage) };
++                unsafe { walk(next, usage, map) };
+             }
+             continue;
+         }
+         let Ok(phys) = entry.address() else {
+             continue;
+         };
+-        match get_page_info(Frame::containing(phys)).and_then(|info| info.refcount()) {
+-            Some(RefCount::One) => usage.private += PAGE_SIZE,
+-            Some(_) => usage.shared += PAGE_SIZE,
++        let frame = Frame::containing(phys);
++        match get_page_info(frame).and_then(|info| info.refcount()) {
++            Some(rc) => {
++                if rc == RefCount::One {
++                    usage.private += PAGE_SIZE;
++                } else {
++                    usage.shared += PAGE_SIZE;
++                }
++                if let Some(map) = map.as_deref_mut()
++                    && map.mark(frame)
++                {
++                    map.mapped += PAGE_SIZE;
++                }
++            }
+             None => {
+                 usage.phys += PAGE_SIZE;
+-                if get_page_info(Frame::containing(phys)).is_some() {
++                if get_page_info(frame).is_some() {
+                     usage.dma += PAGE_SIZE;
++                    if let Some(map) = map.as_deref_mut()
++                        && map.mark(frame)
++                    {
++                        map.kernel_mapped += PAGE_SIZE;
++                    }
+                 }
+             }
+         }
+diff --git a/src/scheme/sys/memory.rs b/src/scheme/sys/memory.rs
+index 8daf5ed5..7612a427 100644
+--- a/src/scheme/sys/memory.rs
++++ b/src/scheme/sys/memory.rs
+@@ -1,25 +1,36 @@
+ use alloc::vec::Vec;
++use core::sync::atomic::Ordering;
+ 
+-use super::context::{usage, Usage};
++use super::context::{usage_marking, FrameMap, Usage};
+ use crate::{
+     allocator::Allocator,
+     context::contexts,
+-    memory::{free_frames, total_frames, used_frames, user_frames, PAGE_SIZE},
++    memory::{
++        boot_frames, boot_limit, free_frames, get_page_info, total_frames, used_frames,
++        user_frames, KernelMapper, RmmA, FRAME_ALLOCATED_FRAMES, KERNEL_STACK_FRAMES, PAGE_SIZE,
++    },
+     sync::CleanLockToken,
+     syscall::error::Result,
+ };
++use rmm::{Arch, PageEntry, PageTable};
+ 
+ /// Where the memory goes, in kB, one "name: value kB" line each.
++///
++/// The `Used*` lines and `Unaccounted` count every used frame once and add
++/// up to `MemUsed` (redox-rpi#1256).
+ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+     let mut kernel_stacks = 0;
+     let mut sum = Usage::default();
+     let mut processes = 0;
++    let mut threads = 0;
+     let mut seen: Vec<usize> = Vec::new();
++    let mut map = FrameMap::new(total_frames());
+     {
+         let mut contexts = contexts(token.downgrade());
+         let (contexts, mut token) = contexts.token_split();
+         for context_ref in contexts.iter() {
+             let context = context_ref.read(token.token());
++            threads += 1;
+             // kfx is on the kernel heap, so only the stack itself counts here.
+             kernel_stacks += context.kstack.len();
+             let addr_space = context.addr_space().cloned();
+@@ -33,7 +44,7 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+             }
+             seen.push(key);
+             let guard = addr_space.acquire_read(token.downgrade());
+-            let one = usage(&guard);
++            let one = usage_marking(&guard, Some(&mut map));
+             drop(guard);
+             processes += 1;
+             sum.private += one.private;
+@@ -53,6 +64,23 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+     // kernel buffers, and frames nothing frees any more.
+     let kernel_other =
+         kernel.saturating_sub(heap_size + kernel_stacks + sum.tables + sum.dma);
++
++    // MemUsed, each frame once.
++    let user_held = user.saturating_sub(map.mapped + map.dma);
++    let dma = map.dma + map.kernel_mapped;
++    let stacks_all = KERNEL_STACK_FRAMES.load(Ordering::Relaxed) * PAGE_SIZE;
++    let file_tables = FRAME_ALLOCATED_FRAMES.load(Ordering::Relaxed) * PAGE_SIZE;
++    let kernel_tables = kernel_tables();
++    let accounted = map.mapped
++        + user_held
++        + dma
++        + sum.tables
++        + heap_size
++        + stacks_all
++        + kernel_tables
++        + file_tables;
++    let unaccounted = used as isize - accounted as isize;
++
+     let kb = |bytes: usize| bytes / 1024;
+     let text = format!(
+         "MemTotal: {} kB\n\
+@@ -70,9 +98,20 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+          UserFrames: {} kB\n\
+          UserDma: {} kB\n\
+          Kernel: {} kB\n\
+-         KernelOther: {} kB\n",
++         KernelOther: {} kB\n\
++         Threads: {}\n\
++         BootReserved: {} kB\n\
++         UsedUserMapped: {} kB\n\
++         UsedUserHeld: {} kB\n\
++         UsedUserDma: {} kB\n\
++         UsedUserTables: {} kB\n\
++         UsedKernelHeap: {} kB\n\
++         UsedKernelStacks: {} kB\n\
++         UsedKernelTables: {} kB\n\
++         UsedFileTables: {} kB\n\
++         Unaccounted: {} kB\n",
+         kb(total_frames() * PAGE_SIZE),
+-        kb(used_frames() * PAGE_SIZE),
++        kb(used),
+         kb(free_frames() * PAGE_SIZE),
+         kb(heap_size),
+         kb(heap_used),
+@@ -87,6 +126,80 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+         kb(sum.dma),
+         kb(kernel),
+         kb(kernel_other),
++        threads,
++        kb(boot_frames() * PAGE_SIZE),
++        kb(map.mapped),
++        kb(user_held),
++        kb(dma),
++        kb(sum.tables),
++        kb(heap_size),
++        kb(stacks_all),
++        kb(kernel_tables),
++        kb(file_tables),
++        unaccounted / 1024,
+     );
+     Ok(text.into_bytes())
+ }
++
++/// Page tables of the kernel half that the frame allocator handed out, in
++/// bytes: tables made after boot (heap growth, device mappings). The boot
++/// tables came from the bump allocator and are in `BootReserved`.
++fn kernel_tables() -> usize {
++    let mapper = KernelMapper::lock_ro();
++    let mut bytes = 0;
++    // SAFETY: the kernel mapper lock keeps the kernel tables from changing.
++    unsafe { walk_kernel(mapper.table(), &mut bytes) };
++    drop(mapper);
++    bytes
++}
++
++unsafe fn walk_kernel(table: PageTable<RmmA>, bytes: &mut usize) {
++    let phys = table.phys();
++    if phys.data() >= boot_limit()
++        && get_page_info(crate::memory::Frame::containing(phys)).is_some()
++    {
++        *bytes += PAGE_SIZE;
++    }
++    if table.level() == 0 {
++        return;
++    }
++    for i in 0..RmmA::PAGE_ENTRIES {
++        if !RmmA::KERNEL_SEPARATE_TABLE {
++            // The kernel half shares the root table with the user half.
++            match table.entry_base(i) {
++                Some(base) if base.data() >= crate::USER_END_OFFSET => {}
++                Some(_) => continue,
++                None => break,
++            }
++        }
++        let Some(entry) = (unsafe { table.entry(i) }) else {
++            break;
++        };
++        if !entry.present() || !points_to_table(entry) {
++            continue;
++        }
++        if let Some(next) = unsafe { table.next(i) } {
++            unsafe { walk_kernel(next, bytes) };
++        }
++    }
++}
++
++/// Whether a present entry above the last level points to a table, not to
++/// a large page.
++fn points_to_table(entry: PageEntry<RmmA>) -> bool {
++    #[cfg(target_arch = "aarch64")]
++    {
++        // Bit 1: table descriptor (1) or block (0).
++        entry.data() & (1 << 1) != 0
++    }
++    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
++    {
++        // PS bit: large page.
++        entry.data() & (1 << 7) == 0
++    }
++    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "x86")))]
++    {
++        let _ = entry;
++        false
++    }
++}
+-- 
+2.53.0
+

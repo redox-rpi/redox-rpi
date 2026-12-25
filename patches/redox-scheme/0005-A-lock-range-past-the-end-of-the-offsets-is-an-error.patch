@@ -1,0 +1,98 @@
+From 4096a571842e22d008eb70682d1dffc190c4f258 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:58:57 +0000
+Subject: [PATCH 5/5] A lock range past the end of the offsets is an error, not
+ a panic
+
+A lock whose range runs past OFFSET_MAX (start + len) makes
+LockSet::lock fail with Overflow. Two places turned that into a panic:
+MountLockSet::lock asserted that the first lock on a file succeeds,
+and the Lock call answered every error but Conflict with
+unreachable!(). So an F_SETLK with l_start near i64::MAX, which relibc
+lets through, panicked the scheme: any user could stop the file
+system. Return the error; the Lock call answers EINVAL.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/advisory_flock.rs | 20 +++++++++++++++++---
+ src/scheme.rs         | 20 ++++++++++++++++++++
+ 2 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/src/advisory_flock.rs b/src/advisory_flock.rs
+index 8273e8f..8ffb464 100644
+--- a/src/advisory_flock.rs
++++ b/src/advisory_flock.rs
+@@ -40,11 +40,12 @@ impl MountLockSet {
+             Some(locks) => locks.lock(kind, owner, start, len),
+             None => {
+                 let mut locks = LockSet::new();
+-                let ret = locks.lock(kind, owner, start, len);
+-                assert!(ret.is_ok()); // tree was empty, no contention
++                // The tree is empty, so no conflict; a range past the end
++                // of the offsets is still an error (EINVAL), not a panic.
++                locks.lock(kind, owner, start, len)?;
+                 assert!(!locks.is_empty());
+                 self.file_locks.insert(target, locks);
+-                ret
++                Ok(())
+             }
+         }
+     }
+@@ -446,6 +447,19 @@ mod tests {
+         assert!(set.lock(LockKind::Exclusive, PID2, 89, 1).is_err());
+     }
+ 
++    #[test]
++    fn a_range_past_the_end_is_an_error_on_a_new_file() {
++        let mut set = MountLockSet::new();
++        let file = LockTarget::Inode { inode: 1 };
++        let fd1 = LockOwner::Resource { fd: 1 };
++        let end = i64::MAX as u64;
++        assert_eq!(
++            set.lock(LockKind::Exclusive, fd1, file, end - 1, 10),
++            Err(LockError::Overflow)
++        );
++        assert!(set.file_locks.is_empty());
++    }
++
+     #[test]
+     fn len_counts_the_last_byte() {
+         let mut set = MountLockSet::new();
+diff --git a/src/scheme.rs b/src/scheme.rs
+index 96bac5e..877325f 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1835,6 +1835,7 @@ impl SchemeState {
+                     Err(LockError::Conflict) => {
+                         SchemeResponse::Regular(Err(Error::new(EWOULDBLOCK)))
+                     }
++                    Err(LockError::Overflow) => SchemeResponse::Regular(Err(Error::new(EINVAL))),
+                     _ => unreachable!(),
+                 }
+             }),
+@@ -1933,3 +1934,22 @@ impl SchemeState {
+             .unlock_all(LockOwner::Process { pid }, LockTarget::Inode { inode });
+     }
+ }
++
++#[cfg(all(test, feature = "std"))]
++mod lock_call_tests {
++    use super::*;
++
++    #[test]
++    fn an_out_of_range_lock_is_einval_not_a_panic() {
++        let mut st = SchemeState::new();
++        let ctx = CallerCtx { pid: 1, uid: 0, gid: 0, id: Id(1) };
++        let meta = StdFsCallMeta::new(StdFsCallKind::Lock, (i64::MAX as u64) - 1, 10 | (1 << 63));
++        let r = st.std_fs_call(1, StdFsCallKind::Lock, Some(7), meta, &mut [], &ctx);
++        assert!(matches!(r, Some(SchemeResponse::Regular(Err(Error { errno: EINVAL })))));
++        // Again, now that the file has a lock set: the same answer.
++        let ok = StdFsCallMeta::new(StdFsCallKind::Lock, 0, 1);
++        st.std_fs_call(1, StdFsCallKind::Lock, Some(7), ok, &mut [], &ctx);
++        let r = st.std_fs_call(1, StdFsCallKind::Lock, Some(7), meta, &mut [], &ctx);
++        assert!(matches!(r, Some(SchemeResponse::Regular(Err(Error { errno: EINVAL })))));
++    }
++}
+-- 
+2.53.0
+

@@ -1,0 +1,99 @@
+From 893d2789b4e56e39ee7b5b02fc33e2f9aa81884f Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 07:56:34 +0000
+Subject: [PATCH] procmgr: no warning for a cancellation after the answer
+ (#1192)
+
+A signal that wakes a caller in a procmgr call makes the kernel queue a
+cancellation behind the request. procmgr answers all calls but waitpid
+and exit as soon as it reads them, so it always finds such a
+cancellation after the answer and warned "Cancellation for unknown id".
+Nothing is lost: the kernel keeps the caller waiting until the answer
+is there. Trace it instead.
+
+waitpid and some exit answers left a Placeholder in the state table,
+until the id was used again. Remove the state with the answer, so that
+a cancellation after it takes the same path and "was placeholder" is an
+error again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bootstrap/src/procmgr.rs | 22 ++++++++++++++++------
+ 1 file changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
+index e2f03d9..29ceac7 100644
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -369,12 +369,18 @@ fn handle_scheme<'a>(
+                         resp
+                     }
+                     PendingState::Placeholder => {
+-                        log::warn!("State {:?} was placeholder!", req.id);
++                        // work_on leaves no placeholder behind.
++                        log::error!("State {:?} was placeholder!", req.id);
+                         Pending
+                     }
+                 }
+             } else {
+-                log::warn!("Cancellation for unknown id {:?}", req.id);
++                // Answered already: most requests as soon as they were read,
++                // the others (waitpid, exit) just before this. The kernel
++                // queues a cancellation behind its request, so a signal that
++                // interrupts a short call always ends up here. The caller
++                // still gets the answer (redox-rpi #1192).
++                log::trace!("Cancellation after the answer, id {:?}", req.id);
+                 Pending
+             }
+         }
+@@ -2192,10 +2198,10 @@ impl<'a> ProcScheme<'a> {
+             PendingState::Placeholder => Pending, // unreachable!(),
+             PendingState::AwaitingThreadsTermination(current_pid, tag) => {
+                 let Some(proc_rc) = self.processes.get(&current_pid) else {
++                    state_entry.remove();
+                     return if let Some(tag) = tag {
+                         Response::ready_err(ESRCH, tag)
+                     } else {
+-                        state_entry.remove();
+                         Pending
+                     };
+                 };
+@@ -2207,18 +2213,18 @@ impl<'a> ProcScheme<'a> {
+                     let (signal, status) = match proc.status {
+                         ProcessStatus::Exiting { signal, status } => (signal, status),
+                         ProcessStatus::Exited { .. } => {
++                            state_entry.remove();
+                             return if let Some(tag) = tag {
+                                 Response::ready_ok(0, tag)
+                             } else {
+-                                state_entry.remove();
+                                 Pending
+                             };
+                         }
+                         _ => {
++                            state_entry.remove();
+                             return if let Some(tag) = tag {
+                                 Response::ready_err(ESRCH, tag) // TODO?
+                             } else {
+-                                state_entry.remove();
+                                 Pending
+                             };
+                         }
+@@ -2389,12 +2395,16 @@ impl<'a> ProcScheme<'a> {
+ 
+                 match res {
+                     Ready(Ok((pid, status))) => {
++                        state_entry.remove();
+                         if let Ok(status_out) = plain::from_mut_bytes::<i32>(op.payload()) {
+                             *status_out = status;
+                         }
+                         Response::ready_ok(pid, op)
+                     }
+-                    Ready(Err(e)) => Response::ready_err(e.errno, op),
++                    Ready(Err(e)) => {
++                        state_entry.remove();
++                        Response::ready_err(e.errno, op)
++                    }
+                     Pending => {
+                         *state = PendingState::AwaitingStatusChange {
+                             waiter,

@@ -1,0 +1,302 @@
+From 9690f00f679d2080d0679a8b315779d7eb95a5f9 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:22:17 +0100
+Subject: [PATCH] bcm2835-sdhcid: check the card status, wait until a write is
+ stored
+
+The driver dropped the error bits in the card's answers. A write that the
+card refused (write protected, internal error, ECC) ended as done, and the
+data was lost without a message. It also did not ask the card whether it had
+stored a write.
+
+- Each command of a transfer (CMD17, 18, 23, 24, 25, 12) checks the card
+  status it returns.
+- After each write, CMD13 until the card is back in its transfer state, at
+  most 2 s. Errors while it stores come only with this status. Only then is
+  the write done, so power may go off right after.
+- An error is tried again as before (3 attempts), then it is EIO.
+- A standard capacity card gets its blocks one by one, each complete before
+  the next; before, only the last one was waited for.
+
+- After a failed transfer the controller's command and data lines are reset
+  before CMD12 is sent, and one after the other. A refused write left the
+  data line busy, and every later transfer failed (seen in QEMU).
+
+Same checks as in bcm2835-sdhostd (redox-rpi #307, #1320).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/storage/bcm2835-sdhcid/src/sd/mod.rs | 166 +++++++++++++------
+ 1 file changed, 111 insertions(+), 55 deletions(-)
+
+diff --git a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+index a84a1296..58362f64 100644
+--- a/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
++++ b/drivers/storage/bcm2835-sdhcid/src/sd/mod.rs
+@@ -91,6 +91,7 @@ const CMD_SEND_REL_ADDR: u32 = 0x0302_0000;
+ const CMD_CARD_SELECT: u32 = 0x0703_0000;
+ const CMD_SEND_IF_COND: u32 = 0x0802_0000;
+ const CMD_STOP_TRANS: u32 = 0x0c03_0000;
++const CMD_SEND_STATUS: u32 = 0x0d02_0000;
+ const CMD_READ_SINGLE: u32 = 0x1122_0010;
+ const CMD_READ_MULTI: u32 = 0x1222_0032;
+ const CMD_SET_BLOCKCNT: u32 = 0x1702_0000;
+@@ -102,6 +103,22 @@ const CMD_SET_BUS_WIDTH: u32 = 0x0602_0000 | CMD_NEED_APP;
+ const CMD_SEND_OP_COND: u32 = 0x2902_0000 | CMD_NEED_APP;
+ const CMD_SEND_SCR: u32 = 0x3322_0010 | CMD_NEED_APP;
+ 
++// The card status (R1), the answer to most commands.
++/// The card did not or cannot carry out a transfer: address out of range,
++/// address error, block length error, write protected, ECC failed, internal
++/// card error, general error. Not in here: the CRC and illegal command bits,
++/// which are about the command before (the card does not answer such a
++/// command at all, and that is a timeout here).
++const R1_ERRORS: u32 = 0xe438_0000;
++/// A transfer without a block count runs on until CMD12. At the end of the
++/// card this bit then comes although all blocks are fine.
++const R1_OUT_OF_RANGE: u32 = 0x8000_0000;
++const R1_READY_FOR_DATA: u32 = 0x0000_0100;
++/// Bits 12:9, the card's state: 4 is the transfer state, where it waits for
++/// the next read or write. While it stores data, it is in state 7.
++const R1_STATE_MASK: u32 = 0x0000_1e00;
++const R1_STATE_TRAN: u32 = 4 << 9;
++
+ //STATUS register settings
+ const SR_READ_AVAILABLE: u32 = 0x0000_0800;
+ const SR_WRITE_AVAILABLE: u32 = 0x0000_0400;
+@@ -156,6 +173,8 @@ const INIT_ATTEMPTS: u32 = 3;
+ const CMD_LIMIT_MS: u64 = 100;
+ /// A block to read, or the end of a write: an SDXC card may be busy 500 ms.
+ const DATA_LIMIT_MS: u64 = 1000;
++/// The card stores what was written: as long as bcm2835-sdhostd waits.
++const PROGRAM_LIMIT_MS: u64 = 2000;
+ /// The controller itself: reset and stable clock.
+ const HOST_LIMIT_MS: u64 = 100;
+ 
+@@ -585,7 +604,7 @@ impl SdHostCtrl {
+             Ok(0)
+         } else if code == (CMD_APP_CMD | CMD_RSPNS_48) {
+             Ok(reg_val & SR_APP_CMD)
+-        } else if code == CMD_SEND_OP_COND {
++        } else if code == CMD_SEND_OP_COND || code == CMD_SEND_STATUS {
+             Ok(reg_val)
+         } else if code == CMD_SEND_IF_COND {
+             if reg_val == arg {
+@@ -631,6 +650,48 @@ impl SdHostCtrl {
+         }
+     }
+ 
++    /// Send a command of a transfer and look at the card status it returns:
++    /// an error bit out of `errors` there means that the card refuses.
++    unsafe fn transfer_cmd(&mut self, code: u32, arg: u32, errors: u32) -> Result<()> {
++        let status = self.sd_cmd(code, arg)?;
++        self.check_card_status(status, errors)
++    }
++
++    fn check_card_status(&self, status: u32, errors: u32) -> Result<()> {
++        if status & errors == 0 {
++            return Ok(());
++        }
++        if !self.quiet {
++            println!("bcm2835-sdhcid: the card reports an error, card status 0x{status:08x}");
++        }
++        Err(Error::new(EIO))
++    }
++
++    /// Wait until the card has stored what was written and is back in its
++    /// transfer state. Errors while it stored come with this status only.
++    unsafe fn wait_card_ready(&mut self) -> Result<()> {
++        let start = Instant::now();
++        loop {
++            let status = self.sd_cmd(CMD_SEND_STATUS, self.rca)?;
++            self.check_card_status(status, R1_ERRORS & !R1_OUT_OF_RANGE)?;
++            if status & R1_READY_FOR_DATA != 0 && status & R1_STATE_MASK == R1_STATE_TRAN {
++                return Ok(());
++            }
++            let elapsed = start.elapsed();
++            if elapsed >= Duration::from_millis(PROGRAM_LIMIT_MS) {
++                if !self.quiet {
++                    println!(
++                        "bcm2835-sdhcid: the card does not finish writing, card status 0x{status:08x}"
++                    );
++                }
++                return Err(Error::new(EIO));
++            }
++            if elapsed >= Duration::from_millis(10) {
++                wait_msec(1);
++            }
++        }
++    }
++
+     /// Wait until the status bits in `mask` are off.
+     pub unsafe fn sd_status(&mut self, mask: u32) -> Result<()> {
+         let quiet = self.quiet;
+@@ -685,7 +746,7 @@ impl SdHostCtrl {
+         if (self.scr[0] & SCR_SUPP_CCS) != 0 {
+             if num > 1
+                 && ((self.scr[0] & SCR_SUPP_SET_BLKCNT) != 0)
+-                && self.sd_cmd(CMD_SET_BLOCKCNT, num).is_err()
++                && self.transfer_cmd(CMD_SET_BLOCKCNT, num, R1_ERRORS).is_err()
+             {
+                 return Err(Error::new(EIO));
+             }
+@@ -693,9 +754,9 @@ impl SdHostCtrl {
+             regs.blksizecnt.write((num) << 16 | 512);
+             settle(self.sd_clock);
+             if num == 1 {
+-                self.sd_cmd(CMD_READ_SINGLE, lba)?;
++                self.transfer_cmd(CMD_READ_SINGLE, lba, R1_ERRORS)?;
+             } else {
+-                self.sd_cmd(CMD_READ_MULTI, lba)?;
++                self.transfer_cmd(CMD_READ_MULTI, lba, R1_ERRORS)?;
+             }
+         } else {
+             let regs = self.regs.get_mut().unwrap();
+@@ -706,7 +767,7 @@ impl SdHostCtrl {
+         let mut cnt = 0;
+         while cnt < num {
+             if (self.scr[0] & SCR_SUPP_CCS) == 0 {
+-                self.sd_cmd(CMD_READ_SINGLE, (lba + cnt) * 512)?;
++                self.transfer_cmd(CMD_READ_SINGLE, (lba + cnt) * 512, R1_ERRORS)?;
+             }
+ 
+             if self.sd_int(INT_READ_RDY).is_err() {
+@@ -724,68 +785,57 @@ impl SdHostCtrl {
+ 
+         if num > 1 && (self.scr[0] & SCR_SUPP_SET_BLKCNT) == 0 && (self.scr[0] & SCR_SUPP_CCS) != 0
+         {
+-            self.sd_cmd(CMD_STOP_TRANS, 0)?;
++            self.transfer_cmd(CMD_STOP_TRANS, 0, R1_ERRORS & !R1_OUT_OF_RANGE)?;
+         }
+         Ok((num * 512) as usize)
+     }
+ 
++    /// Write blocks. Returns only when the card has stored them: power may go
++    /// off right after.
+     pub unsafe fn sd_writeblock(&mut self, lba: u32, buf: &[u32], num: u32) -> Result<usize> {
+         let num = if num < 1 { 1 } else { num };
++        let high_capacity = self.scr[0] & SCR_SUPP_CCS != 0;
+ 
+-        //println!("sd_writelock lba 0x{:x}, num 0x{:x}", lba, num);
+-
+-        if self.sd_status(SR_DAT_INHIBIT | SR_WRITE_AVAILABLE).is_err() {
+-            return Err(Error::new(EIO));
+-        }
+-
+-        if (self.scr[0] & SCR_SUPP_CCS) != 0 {
+-            if num > 1
+-                && ((self.scr[0] & SCR_SUPP_SET_BLKCNT) != 0)
+-                && self.sd_cmd(CMD_SET_BLOCKCNT, num).is_err()
+-            {
+-                return Err(Error::new(EIO));
++        if !high_capacity && num > 1 {
++            // A standard capacity card gets its blocks one by one, each
++            // complete before the next.
++            for (i, block) in buf.chunks_exact(128).take(num as usize).enumerate() {
++                self.sd_writeblock(lba + i as u32, block, 1)?;
+             }
+-            let regs = self.regs.get_mut().unwrap();
+-            regs.blksizecnt.write((num) << 16 | 512);
+-            settle(self.sd_clock);
+-            if num == 1 {
+-                self.sd_cmd(CMD_WRITE_SINGLE, lba)?;
+-            } else {
+-                self.sd_cmd(CMD_WRITE_MULTI, lba)?;
+-            }
+-        } else {
+-            let regs = self.regs.get_mut().unwrap();
+-            regs.blksizecnt.write(1 << 16 | 512);
+-            settle(self.sd_clock);
++            return Ok((num * 512) as usize);
+         }
+ 
+-        let mut cnt = 0;
+-        while cnt < num {
+-            if (self.scr[0] & SCR_SUPP_CCS) == 0 {
+-                self.sd_cmd(CMD_WRITE_SINGLE, (lba + cnt) * 512)?;
+-            }
++        self.sd_status(SR_DAT_INHIBIT | SR_WRITE_AVAILABLE)?;
+ 
+-            if self.sd_int(INT_WRITE_RDY).is_err() {
+-                return Err(Error::new(EIO));
+-            }
++        let block_count = num > 1 && self.scr[0] & SCR_SUPP_SET_BLKCNT != 0;
++        if block_count {
++            self.transfer_cmd(CMD_SET_BLOCKCNT, num, R1_ERRORS)?;
++        }
++        let regs = self.regs.get_mut().unwrap();
++        regs.blksizecnt.write(num << 16 | 512);
++        settle(self.sd_clock);
++        if num > 1 {
++            self.transfer_cmd(CMD_WRITE_MULTI, lba, R1_ERRORS)?;
++        } else {
++            let address = if high_capacity { lba } else { lba * 512 };
++            self.transfer_cmd(CMD_WRITE_SINGLE, address, R1_ERRORS)?;
++        }
+ 
++        for block in buf.chunks_exact(128).take(num as usize) {
++            self.sd_int(INT_WRITE_RDY)?;
+             let regs = self.regs.get_mut().unwrap();
+             regs.blksizecnt.write(1 << 16 | 512);
+             settle(self.sd_clock);
+-            for d in 0..128 {
+-                regs.data.write(buf[(128 * cnt + d) as usize]);
++            for word in block {
++                regs.data.write(*word);
+             }
+-            cnt += 1;
+-        }
+-
+-        if self.sd_int(INT_DATA_DONE).is_err() {
+-            return Err(Error::new(EIO));
+         }
++        self.sd_int(INT_DATA_DONE)?;
+ 
+-        if num > 1 && (self.scr[0] & SCR_SUPP_SET_BLKCNT) == 0 && (self.scr[0] & SCR_SUPP_CCS) != 0
+-        {
+-            self.sd_cmd(CMD_STOP_TRANS, 0)?;
++        if num > 1 && !block_count {
++            self.transfer_cmd(CMD_STOP_TRANS, 0, R1_ERRORS & !R1_OUT_OF_RANGE)?;
+         }
++        self.wait_card_ready()?;
+         Ok((num * 512) as usize)
+     }
+ 
+@@ -798,21 +848,27 @@ impl SdHostCtrl {
+         regs.interrupt.write(0xffff_ffff);
+         settle(self.sd_clock);
+         self.quiet = true;
++        // The controller first: while its data line is busy with the failed
++        // transfer, it does not send CMD12.
++        self.reset_lines();
+         let _ = self.sd_cmd(CMD_STOP_TRANS, 0);
+-        self.quiet = false;
+         self.reset_lines();
++        // It may still store the blocks it got; a new transfer has to wait.
++        let _ = self.wait_card_ready();
++        self.quiet = false;
+     }
+ 
+     /// Reset the command and data lines, which a failed command or transfer
+     /// leaves busy, and clear all interrupt flags.
+     unsafe fn reset_lines(&mut self) {
+         let regs = self.regs.get_mut().unwrap();
+-        let reg_val = regs.control1.read();
+-        regs.control1.write(reg_val | C1_SRST_CMD | C1_SRST_DATA);
+-        settle(self.sd_clock);
+-        wait_until(HOST_LIMIT_MS, || {
+-            regs.control1.read() & (C1_SRST_CMD | C1_SRST_DATA) == 0
+-        });
++        // One after the other, as Linux does: QEMU ignores both at once.
++        for reset in [C1_SRST_CMD, C1_SRST_DATA] {
++            let reg_val = regs.control1.read();
++            regs.control1.write(reg_val | reset);
++            settle(self.sd_clock);
++            wait_until(HOST_LIMIT_MS, || regs.control1.read() & reset == 0);
++        }
+         regs.interrupt.write(0xffff_ffff);
+         settle(self.sd_clock);
+     }
+-- 
+2.54.0 (Apple Git-157)
+

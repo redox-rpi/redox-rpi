@@ -1,0 +1,51 @@
+# Upstream's recipes/games/sopwith with our patch and a launcher entry
+# (#1265). Compare with upstream's when the upstream pin moves.
+[source]
+tar = "https://github.com/fragglet/sdl-sopwith/releases/download/sdl-sopwith-2.9.0/sdl-sopwith-2.9.0.tar.gz"
+blake3 = "f06a6d0c826b42989c58074f85ed8e19fbfd5fe53a357ba356bc1109bcf91ef3"
+patches = ["0001-Quit-on-SDL_QUIT-so-that-SIGTERM-and-SIGINT-end-the-.patch"]
+script = """
+DYNAMIC_INIT
+autotools_recursive_regenerate
+"""
+
+[build]
+template = "custom"
+dependencies = [
+    "sdl2",
+    "liborbital",
+    "libiconv",
+]
+dev-dependencies = [
+    "libstdcxx"
+]
+script = """
+DYNAMIC_INIT
+
+# For some reason, cook_configure breaks spectacularly on this
+# We will just copy instead
+rsync -av --delete "${COOKBOOK_SOURCE}/" ./
+COOKBOOK_CONFIGURE="./configure"
+# High scores per user, in "~/.local/share/SDL Sopwith/hiscores.txt" (#1350):
+# the shared /var/games/sopwith/hiscores.txt belongs to root, the game runs as
+# the desktop user and cannot write it, so no score was kept.
+COOKBOOK_CONFIGURE_FLAGS+=(
+    --with-sdl-prefix="${COOKBOOK_SYSROOT}"
+    --with-hiscores-path=
+)
+cookbook_configure
+# The package brings its own launcher entry (#1265), so it installs alone.
+# Without it the launcher lists Sopwith only in the start menu (Games): its
+# .desktop file has categories. The name is not 70_sopwith, which rpi-games
+# owned up to v0.10.0, see README.md "One package per game".
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/68_sopwith" <<'APP'
+name=Sopwith
+binary=/usr/bin/sopwith
+icon=/usr/share/icons/hicolor/128x128/apps/sopwith.png
+description=Biplane game: arrows fly, space fires, b drops a bomb
+APP
+"""
+
+[package]
+description = "SDL Sopwith: a biplane game for the keyboard, with its launcher entry"

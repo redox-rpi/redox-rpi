@@ -1,0 +1,26 @@
+# desktop-autologin (#1475, #1487): the desktop at boot, logged in as
+# `user`, without a login window (Pi 400 daily card). files/ holds what
+# the experiment desktop-autologin used to write from its config.toml, so
+# `pkg update` can fix these files on a card that is already written.
+#
+# It owns 20_orbital, as orbital-boot (experiment orbital) does; experiment
+# desktop leaves orbital-boot out. 30_console_switch stays a file of the
+# image config (upstream writes it): pkg does not replace a file the config
+# wrote. Its switch to the console runs before Orbital is up, and Orbital
+# then switches to its own VT (desktop's orbital patch 0002).
+
+[build]
+template = "custom"
+script = """
+cp -rv "${COOKBOOK_SOURCE}/files/." "${COOKBOOK_STAGE}/"
+chmod 755 "${COOKBOOK_STAGE}/usr/bin/"desktop-autologin*
+chmod 644 "${COOKBOOK_STAGE}/usr/lib/init.d/"*
+"""
+
+[package]
+description = "redox-rpi: start the desktop at boot, logged in as user, without a login window"
+# The desktop itself: Orbital with the end-with-session patches, the
+# launcher, desktop-runas, oomnotice and desktop-quit.
+dependencies = [
+    "rpi-desktop",
+]
