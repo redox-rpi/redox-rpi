@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:36:07 +0000
+Subject: [PATCH] Keep the last looked-up tree entries, keyed by the tree root
+
+Every request on an open file found its node by walking the tree from
+the root: four levels of 4 KiB blocks plus the node, each copied from
+the block cache and hash-checked, about 85 us per request on a Pi 3B+.
+Keep the last eight entries, keyed by the tree root pointer (address and
+hash) and the entry id. The tree is copy-on-write with hashes at every
+level, so any change to any node gives a new root and older keys stop
+matching; within a transaction the root changes at once (redox-rpi
+#1431).
+---
+ src/filesystem.rs  |  3 +++
+ src/lib.rs         |  1 +
+ src/tests.rs       | 64 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/transaction.rs | 30 ++++++++++++++++------
+ src/tree_cache.rs  | 53 ++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 143 insertions(+), 8 deletions(-)
+ create mode 100644 src/tree_cache.rs
+
+diff --git a/src/filesystem.rs b/src/filesystem.rs
+index 75e2962..f5f59df 100644
+--- a/src/filesystem.rs
++++ b/src/filesystem.rs
+@@ -29,6 +29,7 @@ pub struct FileSystem<D: Disk> {
+     pub(crate) cipher_opt: Option<Xts128<Aes128>>,
+     pub(crate) compress_cache: Vec<u8>,
+     pub(crate) record_cache: crate::record_cache::RecordCache,
++    pub(crate) tree_cache: crate::tree_cache::TreeCache,
+     pub node_usages: BTreeMap<u32, u64>,
+ }
+ 
+@@ -98,6 +99,7 @@ impl<D: Disk> FileSystem<D> {
+                 cipher_opt,
+                 compress_cache: compress_cache(),
+             record_cache: Default::default(),
++            tree_cache: Default::default(),
+                 node_usages: BTreeMap::new(),
+             };
+ 
+@@ -182,6 +184,7 @@ impl<D: Disk> FileSystem<D> {
+             cipher_opt,
+             compress_cache: compress_cache(),
+             record_cache: Default::default(),
++            tree_cache: Default::default(),
+             node_usages: BTreeMap::new(),
+         };
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 9076ab6..44c1f01 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -62,6 +62,7 @@ pub mod mount;
+ mod node;
+ mod record;
+ mod record_cache;
++mod tree_cache;
+ mod transaction;
+ mod tree;
+ #[cfg(feature = "std")]
+diff --git a/src/tests.rs b/src/tests.rs
+index 7b98fee..0f70f17 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -1175,3 +1175,67 @@ async fn partial_reads_see_writes() {
+     })
+     .await;
+ }
++
++/// Node lookups go through the tree cache (#1431). A node changed in one
++/// transaction must be seen by the next one, and inside one transaction a
++/// node changed and then read again must come back changed.
++#[pollster::test]
++async fn node_lookups_see_changes() {
++    with_redoxfs(async |mut fs| {
++        let tree_ptr = TreePtr::<Node>::root();
++        let node_ptr = fs
++            .tx(async |tx| {
++                let node = tx
++                    .create_node(tree_ptr, "file", Node::MODE_FILE | 0o644, 1, 0)
++                    .await?;
++                Ok(node.ptr())
++            })
++            .await
++            .unwrap();
++
++        // Fill the cache, then change the node in a later transaction.
++        for _ in 0..3 {
++            let size = fs
++                .tx(async |tx| Ok(tx.read_tree(node_ptr).await?.data().size()))
++                .await
++                .unwrap();
++            assert_eq!(size, 0);
++        }
++        fs.tx(async |tx| tx.write_node(node_ptr, 0, &[7u8; 5000], 2, 0).await)
++            .await
++            .unwrap();
++        let size = fs
++            .tx(async |tx| Ok(tx.read_tree(node_ptr).await?.data().size()))
++            .await
++            .unwrap();
++        assert_eq!(size, 5000);
++
++        // Inside one transaction: read, change, read again.
++        let (before, after) = fs
++            .tx(async |tx| {
++                let before = tx.read_tree(node_ptr).await?.data().mode();
++                let mut node = tx.read_tree(node_ptr).await?;
++                node.data_mut().set_mode(Node::MODE_FILE | 0o600);
++                tx.sync_tree(node).await?;
++                let after = tx.read_tree(node_ptr).await?.data().mode();
++                Ok((before, after))
++            })
++            .await
++            .unwrap();
++        assert_eq!(before & 0o777, 0o644);
++        assert_eq!(after & 0o777, 0o600);
++
++        // And the next transaction sees it, as do the parent's lookups.
++        let mode = fs
++            .tx(async |tx| Ok(tx.read_tree(node_ptr).await?.data().mode()))
++            .await
++            .unwrap();
++        assert_eq!(mode & 0o777, 0o600);
++        let found = fs
++            .tx(async |tx| Ok(tx.find_node(tree_ptr, "file").await?.ptr()))
++            .await
++            .unwrap();
++        assert_eq!(found.id(), node_ptr.id());
++    })
++    .await;
++}
+diff --git a/src/transaction.rs b/src/transaction.rs
+index 0d0d312..b0f8abf 100644
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -515,14 +515,6 @@ impl<'a, D: Disk> Transaction<'a, D> {
+             return Err(Error::new(ENOENT));
+         }
+ 
+-        let (i3, i2, i1, i0) = ptr.indexes();
+-        let l3 = self.read_block(self.header.tree).await?;
+-        let l2 = self.read_block(l3.data().ptrs[i3]).await?;
+-        let l1 = self.read_block(l2.data().ptrs[i2]).await?;
+-        let l0 = self.read_block(l1.data().ptrs[i1]).await?;
+-        let raw = self.read_block(l0.data().ptrs[i0]).await?;
+-
+-        //TODO: transmute instead of copy?
+         let mut data = match T::empty(BlockLevel::default()) {
+             Some(some) => some,
+             None => {
+@@ -531,7 +523,29 @@ impl<'a, D: Disk> Transaction<'a, D> {
+                 return Err(Error::new(ENOENT));
+             }
+         };
++
++        // The same entry under the same tree root: the walk would read the
++        // same blocks (#1431).
++        let (root_addr, root_hash) = (self.header.tree.addr(), self.header.tree.hash());
++        if let Some((addr, cached)) = self.fs.tree_cache.get(root_addr, root_hash, ptr.id()) {
++            if cached.len() == data.len() {
++                data.copy_from_slice(cached);
++                return Ok((TreeData::new(ptr.id(), data), addr));
++            }
++        }
++
++        let (i3, i2, i1, i0) = ptr.indexes();
++        let l3 = self.read_block(self.header.tree).await?;
++        let l2 = self.read_block(l3.data().ptrs[i3]).await?;
++        let l1 = self.read_block(l2.data().ptrs[i2]).await?;
++        let l0 = self.read_block(l1.data().ptrs[i1]).await?;
++        let raw = self.read_block(l0.data().ptrs[i0]).await?;
++
++        //TODO: transmute instead of copy?
+         data.copy_from_slice(raw.data());
++        self.fs
++            .tree_cache
++            .insert(root_addr, root_hash, ptr.id(), raw.addr(), raw.data());
+ 
+         Ok((TreeData::new(ptr.id(), data), raw.addr()))
+     }
+diff --git a/src/tree_cache.rs b/src/tree_cache.rs
+new file mode 100644
+index 0000000..9e170e8
+--- /dev/null
++++ b/src/tree_cache.rs
+@@ -0,0 +1,53 @@
++//! The last few tree entries (nodes) that were looked up (redox-rpi #1431).
++//!
++//! Every request on an open file first finds its node: a walk from the tree
++//! root through four levels of 4 KiB blocks, each copied from the block cache
++//! and hash-checked. On a Pi 3B+ that is about 85 us per request.
++//!
++//! The key is the tree root pointer (address and hash) together with the
++//! entry id. The tree is copy-on-write and every level stores the hash of the
++//! level below, so the root hash covers every entry: when any node changes,
++//! `sync_trees` writes a new root and all older keys stop matching. Within a
++//! transaction the root is updated at once, so a node written earlier in the
++//! same transaction is never answered from an older copy.
++
++use alloc::{boxed::Box, collections::VecDeque};
++
++use crate::{BLOCK_SIZE, BlockAddr};
++
++/// Eight entries of 4 KiB: enough for a few files read at the same time.
++const ENTRIES: usize = 8;
++
++type Key = (BlockAddr, u64, u32);
++
++#[derive(Default)]
++pub(crate) struct TreeCache {
++    entries: VecDeque<(Key, BlockAddr, Box<[u8; BLOCK_SIZE as usize]>)>,
++}
++
++impl TreeCache {
++    /// The block address and data of entry `id` under the tree root
++    /// `(root_addr, root_hash)`, if cached.
++    pub(crate) fn get(&self, root_addr: BlockAddr, root_hash: u64, id: u32) -> Option<(BlockAddr, &[u8])> {
++        let key = (root_addr, root_hash, id);
++        self.entries
++            .iter()
++            .rev()
++            .find(|(k, _, _)| *k == key)
++            .map(|(_, addr, data)| (*addr, &data[..]))
++    }
++
++    pub(crate) fn insert(&mut self, root_addr: BlockAddr, root_hash: u64, id: u32, addr: BlockAddr, data: &[u8]) {
++        if data.len() != BLOCK_SIZE as usize || self.get(root_addr, root_hash, id).is_some() {
++            return;
++        }
++        let key = (root_addr, root_hash, id);
++        let mut buf = if self.entries.len() >= ENTRIES {
++            self.entries.pop_front().unwrap().2
++        } else {
++            Box::new([0; BLOCK_SIZE as usize])
++        };
++        buf.copy_from_slice(data);
++        self.entries.push_back((key, addr, buf));
++    }
++}
+-- 
+2.53.0
+

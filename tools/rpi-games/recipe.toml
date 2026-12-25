@@ -1,4 +1,4 @@
-# rpi-games (#1019): all games of the redox-rpi desktop in one install, apart
+# rpi-games (#1019): Sopwith and Ri-li in one install, apart
 # from rpi-desktop so that the desktop stays small (Ri-li alone is about
 # 135 MB). It only depends on the games and holds no files: each game's
 # package brings its launcher entry and installs alone (#1265), e.g.
@@ -13,7 +13,7 @@ mkdir -p "${COOKBOOK_STAGE}"
 """
 
 [package]
-description = "All games for the redox-rpi desktop: Sopwith and Ri-li"
+description = "Games for the redox-rpi desktop: Sopwith and Ri-li"
 # Published together with this package
 # (scripts/publish-pkg-repo.sh --closure rpi-games).
 dependencies = [
