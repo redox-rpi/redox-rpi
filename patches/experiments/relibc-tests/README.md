@@ -16,6 +16,26 @@ like upstream's `make run` without needing `make`:
 ion /usr/share/relibc-tests/run.ion    # ends with RELIBC-TESTS rc=0 or 1
 ```
 
+## Test list
+
+`run.ion` runs the tests in `/usr/share/relibc-tests/tests.txt`. The
+recipe writes that list from relibc's `tests/Makefile.tests.mk`, in
+`make run` order: the `BINS` as status only (`-s`), then the
+`EXPECT_BINS`, whose output is compared with `tests/expected/`.
+
+To add a test, add it to `Makefile.tests.mk` in the relibc patch that
+brings it, with its expected output if it has one. Nothing else in this
+repository changes, so pull requests that add tests do not conflict.
+
+[`recipes/tests/relibc-tests-bins/skip.txt`](recipes/tests/relibc-tests-bins/skip.txt)
+lists the tests the suite leaves out, each below a line
+`# #<issue> <reason>`. The build fails if an entry has no such line or
+names a test that no longer exists. A test that fails is not skipped:
+it goes into
+[`config/relibc-tests-expected.txt`](../../../config/relibc-tests-expected.txt).
+Only a test that cannot run here (it hangs the suite or needs a network)
+is skipped.
+
 ## Automatic runs
 
 [`scripts/relibc-tests.sh`](../../../scripts/relibc-tests.sh) builds the
