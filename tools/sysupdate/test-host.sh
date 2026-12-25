@@ -25,8 +25,12 @@ export -f mkhead
 mkdir -p "$t/root/etc/pkg.d" "$t/root/usr/bin" "$t/root/tmp" "$t/boot/slots/a/overlays"
 echo "flat https://example.org/v0.11.0" > "$t/root/etc/pkg.d/50_redox-rpi"
 echo old-relibc > "$t/root/usr/bin/relibc-marker"
-mkdir -p "$t/root/var/lib/packages"
+mkdir -p "$t/root/var/lib/packages" "$t/root/usr/lib/boot"
+# The initfs does not change in this update: same entry in both heads, so it
+# is not in files, leaves next/root, and slot b gets the running one.
+echo same-initfs > "$t/root/usr/lib/boot/initfs"
 for n in $set_names; do mkhead "$t/root/var/lib/packages/$n.pkgar_head" "usr/share/$n/common"; done
+mkhead "$t/root/var/lib/packages/base.pkgar_head" usr/share/base/common usr/lib/boot/initfs
 mkhead "$t/root/var/lib/packages/relibc.pkgar_head" usr/share/relibc/common usr/lib/old-only.so
 mkhead "$t/root/var/lib/packages/nano.pkgar_head" usr/bin/nano
 printf 'arm_64bit=1\nos_prefix=slots/a/\nenable_uart=1\n' > "$t/boot/config.txt"
@@ -47,12 +51,16 @@ r="$2"; shift 4
 case "$r" in */var/lib/sysupdate/next/root) ;; *) echo "pkg: --root $r is not next/root" >&2; exit 1 ;; esac
 mkdir -p "$r/etc/pkg" "$r/usr/lib/boot/rpi" "$r/var/lib/packages"
 echo new-kernel8 > "$r/usr/lib/boot/rpi/kernel8.img"
-echo new-initfs > "$r/usr/lib/boot/initfs"
+echo same-initfs > "$r/usr/lib/boot/initfs"
 i=1; : > "$r/etc/pkg/packages.toml"
 for n in "$@" ${EXTRA_DEP:-}; do
   h=$(printf '%064d' $i); [ "$n" = relibc ] && [ -n "${RELIBC_HASH:-}" ] && h=$RELIBC_HASH
   printf '[installed.%s]\nremote = "x"\nblake3 = "%s"\n\n' "$n" "$h" >> "$r/etc/pkg/packages.toml"
-  mkhead "$r/var/lib/packages/$n.pkgar_head" "usr/share/$n/common" "usr/share/$n/new"
+  if [ "$n" = base ]; then
+    mkhead "$r/var/lib/packages/$n.pkgar_head" "usr/share/$n/common" "usr/share/$n/new" usr/lib/boot/initfs
+  else
+    mkhead "$r/var/lib/packages/$n.pkgar_head" "usr/share/$n/common" "usr/share/$n/new"
+  fi
   i=$((i+1))
 done
 PKG
@@ -68,7 +76,7 @@ run stage "$t/system.toml"
 after="$(snap)"
 [ "$before" = "$after" ] || { echo "FAIL: the running root or slot a changed"; diff <(echo "$before") <(echo "$after"); exit 1; }
 b="$t/boot/slots/b"
-[ "$(cat $b/kernel8.img)" = new-kernel8 ] && [ "$(cat $b/initramfs)" = new-initfs ]
+[ "$(cat $b/kernel8.img)" = new-kernel8 ] && [ "$(cat $b/initramfs)" = same-initfs ]
 [ "$(cat $b/system-version)" = v0.12.0 ]
 grep -qx "REDOXFS_UUID=1 quiet BOOT_SLOT=b SYSTEM_VERSION=v0.12.0" $b/cmdline.txt
 [ -f $b/bcm2710-rpi-3-b-plus.dtb ] && [ -f $b/overlays/disable-bt.dtbo ]
@@ -76,12 +84,13 @@ grep -qx "os_prefix=slots/b/" "$t/boot/tryboot.txt" && grep -qx "enable_uart=1" 
 n="$t/root/var/lib/sysupdate/next"
 [ "$(cat $n/system-version)" = v0.12.0 ] && cmp -s "$t/system.toml" $n/system.toml
 grep -qx "flat https://example.org/v0.12.0" $n/root/etc/pkg.d/10_sysupdate
-[ -f $n/root/usr/lib/boot/initfs ] && [ ! -e $n/staged ]
+[ ! -e $n/root/usr/lib/boot/initfs ] && [ -f $n/root/usr/lib/boot/rpi/kernel8.img ] && [ ! -e $n/staged ]
+! grep -q -e usr/lib/boot/initfs -e common $n/files
 grep -qx usr/share/relibc/new $n/files && grep -qx usr/lib/old-only.so $n/files
 grep -qx var/lib/packages/relibc.pkgar_head $n/files
 ! grep -q nano $n/files
 [ "$(cat $n/absent)" = usr/lib/old-only.so ]
-[ $(wc -l < $n/files) -eq $((8 * 3 + 1)) ]
+[ $(wc -l < $n/files) -eq $((8 * 2 + 1)) ]
 run status | tee "$t/status"
 grep -q "slot b: v0.12.0" "$t/status" && grep -q "staged: v0.12.0" "$t/status" && grep -q "try boot: slot b" "$t/status"
 # A pending try boot blocks a second stage.

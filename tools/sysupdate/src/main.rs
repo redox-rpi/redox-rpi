@@ -305,16 +305,21 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
         }
     }
     write_checked(&next.join("system.toml"), &sys_text)?;
-    let (files, absent) = match set_lists(&o.root, &new_root, &names) {
+    let lists = match set_lists(&o.root, &new_root, &names) {
         Ok(l) => l,
         Err(e) => {
             let _ = fs::remove_dir_all(&next);
             return Err(e);
         }
     };
-    write_checked(&next.join("files"), &lines(&files))?;
-    write_checked(&next.join("absent"), &lines(&absent))?;
-    println!("set: {} files, {} of them go away", files.len(), absent.len());
+    write_checked(&next.join("files"), &lines(&lists.files))?;
+    write_checked(&next.join("absent"), &lines(&lists.absent))?;
+    println!(
+        "set: {} files change, {} of them go away, {} stay as they are",
+        lists.files.len(),
+        lists.absent.len(),
+        lists.same.len()
+    );
 
     // 2. The free slot. Its system-version goes first and comes back last,
     // so a slot cut short by a power loss never claims a version.
@@ -326,8 +331,18 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
         ctx(fs::remove_file(&version_file), version_file.display())?;
     }
     let mut bytes = copy_tree(&from, &to, SLOT_OWN_FILES)?;
-    bytes += copy_file(&new_root.join("usr/lib/boot/rpi/kernel8.img"), &to.join("kernel8.img"))?;
-    bytes += copy_file(&new_root.join("usr/lib/boot/initfs"), &to.join("initramfs"))?;
+    // A boot file the new set does not change was left out of next/root:
+    // the running root has the same one.
+    let boot_file = |p: &str| {
+        let staged = new_root.join(p);
+        if staged.exists() {
+            staged
+        } else {
+            o.root.join(p)
+        }
+    };
+    bytes += copy_file(&boot_file("usr/lib/boot/rpi/kernel8.img"), &to.join("kernel8.img"))?;
+    bytes += copy_file(&boot_file("usr/lib/boot/initfs"), &to.join("initramfs"))?;
     write_checked(
         &to.join("cmdline.txt"),
         &staged_cmdline(&read(&from.join("cmdline.txt"))?, free, &sys.version),
@@ -349,10 +364,10 @@ fn lines(paths: &[String]) -> String {
 }
 
 /// Paths of the set in a root: each package's files from its
-/// var/lib/packages/<name>.pkgar_head, plus its var/lib/packages/<name>.*
-/// files themselves.
-fn set_paths(root: &Path, names: &[&str]) -> Res<std::collections::BTreeSet<String>> {
-    let mut out = std::collections::BTreeSet::new();
+/// var/lib/packages/<name>.pkgar_head (with blake3 and mode), plus its
+/// var/lib/packages/<name>.* files themselves (with their bytes).
+fn set_paths(root: &Path, names: &[&str]) -> Res<SetPaths> {
+    let mut out = SetPaths::new();
     let dir = root.join("var/lib/packages");
     let entries = match fs::read_dir(&dir) {
         Ok(e) => e,
@@ -366,25 +381,35 @@ fn set_paths(root: &Path, names: &[&str]) -> Res<std::collections::BTreeSet<Stri
         if !names.contains(&name) {
             continue;
         }
-        out.insert(format!("var/lib/packages/{file}"));
+        let bytes = ctx(fs::read(entry.path()), entry.path().display())?;
         if file.ends_with(".pkgar_head") {
-            let head = ctx(fs::read(entry.path()), entry.path().display())?;
-            let paths = pkgar_head_paths(&head).map_err(|e| format!("{}: {e}", entry.path().display()))?;
-            out.extend(paths);
+            let entries =
+                pkgar_head_entries(&bytes).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            out.extend(entries);
         }
+        out.insert(format!("var/lib/packages/{file}"), bytes);
     }
     Ok(out)
 }
 
-/// next/files and next/absent: the new set's paths in next/root, the old
-/// set's in the running root.
-fn set_lists(root: &Path, new_root: &Path, names: &[&str]) -> Res<(Vec<String>, Vec<String>)> {
+/// The lists for next/files and next/absent: the new set's paths in
+/// next/root, the old set's in the running root. Files that do not change
+/// are removed from next/root: they need not move, and the swap gets
+/// shorter (#1516).
+fn set_lists(root: &Path, new_root: &Path, names: &[&str]) -> Res<SwapLists> {
     let new = set_paths(new_root, names)?;
     for name in names {
-        if !new.contains(&format!("var/lib/packages/{name}.pkgar_head")) {
+        if !new.contains_key(&format!("var/lib/packages/{name}.pkgar_head")) {
             return Err(format!("the staged system has no file list for {name}"));
         }
     }
     let old = set_paths(root, names)?;
-    Ok(swap_lists(&new, &old))
+    let lists = swap_lists(&new, &old);
+    for p in &lists.same {
+        let path = new_root.join(p);
+        if fs::symlink_metadata(&path).is_ok() {
+            ctx(fs::remove_file(&path), path.display())?;
+        }
+    }
+    Ok(lists)
 }

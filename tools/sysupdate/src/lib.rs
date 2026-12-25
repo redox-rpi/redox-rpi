@@ -249,10 +249,12 @@ pub fn staged_cmdline(cmdline: &str, slot: char, version: &str) -> String {
     format!("{} SYSTEM_VERSION={version}\n", line.trim_end())
 }
 
-/// Paths in a `.pkgar_head` file (pkg's `var/lib/packages/<name>.pkgar_head`):
+/// Entries of a `.pkgar_head` file (pkg's `var/lib/packages/<name>.pkgar_head`):
 /// the pkgar-core 0.2 header, 136 bytes with the entry count as u32 at 128,
-/// then one 308-byte entry per file with its NUL-terminated path at 52.
-pub fn pkgar_head_paths(head: &[u8]) -> Result<Vec<String>, String> {
+/// then one 308-byte entry per file: blake3 at 0, mode at 48 and the
+/// NUL-terminated path at 52. Each path comes with its blake3 and mode, the
+/// key that says whether two versions of the file are the same.
+pub fn pkgar_head_entries(head: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     const HEADER: usize = 136;
     const ENTRY: usize = 308;
     const PATH: usize = 52;
@@ -269,14 +271,17 @@ pub fn pkgar_head_paths(head: &[u8]) -> Result<Vec<String>, String> {
     }
     let mut paths = Vec::with_capacity(count);
     for i in 0..count {
-        let raw = &head[HEADER + i * ENTRY + PATH..HEADER + (i + 1) * ENTRY];
+        let entry = &head[HEADER + i * ENTRY..HEADER + (i + 1) * ENTRY];
+        let mut key = entry[..32].to_vec();
+        key.extend_from_slice(&entry[48..52]);
+        let raw = &entry[PATH..];
         let len = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
         let path = std::str::from_utf8(&raw[..len]).map_err(|_| format!("entry {i}: path not UTF-8"))?;
         let path = path.trim_start_matches('/');
         if path.is_empty() || path.split('/').any(|c| c == ".." || c == ".") {
             return Err(format!("entry {i}: bad path {path:?}"));
         }
-        paths.push(path.to_string());
+        paths.push((path.to_string(), key));
     }
     Ok(paths)
 }
@@ -287,15 +292,35 @@ pub fn swapped(path: &str) -> bool {
     !(path.starts_with("var/lib/sysupdate/") || path == "usr/lib/redox-rpi/system-version")
 }
 
-/// next/files and next/absent for sysswap: every path of the old and the
-/// new set, and those of them the new set does not have.
-pub fn swap_lists(
-    new: &std::collections::BTreeSet<String>,
-    old: &std::collections::BTreeSet<String>,
-) -> (Vec<String>, Vec<String>) {
-    let files: Vec<String> = new.union(old).filter(|p| swapped(p)).cloned().collect();
-    let absent = files.iter().filter(|p| !new.contains(*p)).cloned().collect();
-    (files, absent)
+/// A set's paths, each with the key that tells two versions apart.
+pub type SetPaths = BTreeMap<String, Vec<u8>>;
+
+/// The lists for sysswap: `files`, the paths that change between the old
+/// and the new set or exist in only one of them; `absent`, those of them
+/// the new set does not have; and `same`, the new set's paths that do not
+/// change and need not move.
+pub struct SwapLists {
+    pub files: Vec<String>,
+    pub absent: Vec<String>,
+    pub same: Vec<String>,
+}
+
+pub fn swap_lists(new: &SetPaths, old: &SetPaths) -> SwapLists {
+    let mut paths: Vec<&String> = new.keys().chain(old.keys()).filter(|p| swapped(p)).collect();
+    paths.sort();
+    paths.dedup();
+    let mut l = SwapLists { files: Vec::new(), absent: Vec::new(), same: Vec::new() };
+    for p in paths {
+        match (new.get(p), old.get(p)) {
+            (Some(a), Some(b)) if a == b => l.same.push(p.clone()),
+            (Some(_), _) => l.files.push(p.clone()),
+            (None, _) => {
+                l.files.push(p.clone());
+                l.absent.push(p.clone());
+            }
+        }
+    }
+    l
 }
 
 /// Files of a slot that sysupdate writes itself; everything else in the
@@ -388,11 +413,13 @@ mod tests {
         assert_eq!(switch_config("os_prefix=slots/b/", 'a'), "os_prefix=slots/a/");
     }
 
-    fn head(paths: &[&str]) -> Vec<u8> {
+    fn head(entries: &[(&str, u8, u32)]) -> Vec<u8> {
         let mut h = vec![0u8; 136];
-        h[128..132].copy_from_slice(&(paths.len() as u32).to_le_bytes());
-        for p in paths {
+        h[128..132].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (p, hash, mode) in entries {
             let mut e = vec![0u8; 308];
+            e[..32].fill(*hash);
+            e[48..52].copy_from_slice(&mode.to_le_bytes());
             e[52..52 + p.len()].copy_from_slice(p.as_bytes());
             h.extend(e);
         }
@@ -401,21 +428,38 @@ mod tests {
 
     #[test]
     fn pkgar_head() {
-        let h = head(&["usr/bin/ion", "usr/lib/boot/initfs"]);
-        assert_eq!(pkgar_head_paths(&h).unwrap(), ["usr/bin/ion", "usr/lib/boot/initfs"]);
-        assert!(pkgar_head_paths(&h[..h.len() - 1]).is_err());
-        assert!(pkgar_head_paths(&head(&["usr/../etc/x"])).is_err());
-        assert!(pkgar_head_paths(&[0u8; 10]).is_err());
+        let h = head(&[("usr/bin/ion", 1, 0o100755), ("usr/lib/boot/initfs", 2, 0o100644)]);
+        let e = pkgar_head_entries(&h).unwrap();
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].0, "usr/bin/ion");
+        assert_eq!(e[1].0, "usr/lib/boot/initfs");
+        assert_ne!(e[0].1, e[1].1);
+        let mode_only = pkgar_head_entries(&head(&[("usr/bin/ion", 1, 0o100644)])).unwrap();
+        assert_ne!(e[0].1, mode_only[0].1);
+        assert!(pkgar_head_entries(&h[..h.len() - 1]).is_err());
+        assert!(pkgar_head_entries(&head(&[("usr/../etc/x", 0, 0)])).is_err());
+        assert!(pkgar_head_entries(&[0u8; 10]).is_err());
     }
 
     #[test]
     fn lists() {
-        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
-        let new = set(&["usr/bin/ion", "usr/lib/new.so", "var/lib/packages/ion.pkgar_head"]);
-        let old = set(&["usr/bin/ion", "usr/lib/old.so", "usr/lib/redox-rpi/system-version", "var/lib/sysupdate/x"]);
-        let (files, absent) = swap_lists(&new, &old);
-        assert_eq!(files, ["usr/bin/ion", "usr/lib/new.so", "usr/lib/old.so", "var/lib/packages/ion.pkgar_head"]);
-        assert_eq!(absent, ["usr/lib/old.so"]);
+        let set = |v: &[(&str, u8)]| v.iter().map(|(p, k)| (p.to_string(), vec![*k])).collect::<SetPaths>();
+        let new = set(&[("dev/null", 1), ("usr/bin/ion", 2), ("usr/lib/new.so", 3), ("var/lib/packages/ion.pkgar_head", 4)]);
+        let old = set(&[
+            ("dev/null", 1),
+            ("usr/bin/ion", 9),
+            ("usr/lib/old.so", 5),
+            ("usr/lib/redox-rpi/system-version", 6),
+            ("var/lib/sysupdate/x", 7),
+            ("var/lib/packages/ion.pkgar_head", 8),
+        ]);
+        let l = swap_lists(&new, &old);
+        assert_eq!(l.files, ["usr/bin/ion", "usr/lib/new.so", "usr/lib/old.so", "var/lib/packages/ion.pkgar_head"]);
+        assert_eq!(l.absent, ["usr/lib/old.so"]);
+        assert_eq!(l.same, ["dev/null"]);
+        let l = swap_lists(&new, &new);
+        assert!(l.files.is_empty() && l.absent.is_empty());
+        assert_eq!(l.same.len(), 4);
     }
 
     #[test]

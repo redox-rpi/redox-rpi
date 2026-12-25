@@ -52,12 +52,13 @@ from the running system's `/etc/pkg.d`.
    It also stops if pkg installed a package that system.toml does not
    name (a dependency outside the set). The set must be closed, or that
    package's files would stay in `next/root` without being swapped.
-4. Writes `next/files` and `next/absent` (below).
+4. Writes `next/files` and `next/absent` (below), and removes the files
+   that do not change from `next/root`.
 5. Fills the free slot:
    - removes `system-version` first;
    - writes `kernel8.img` (from `next/root/usr/lib/boot/rpi/`), `initramfs`
-     (from `next/root/usr/lib/boot/initfs`) and the active slot's
-     devicetrees and `overlays/`;
+     (from `next/root/usr/lib/boot/initfs`; from `/` when the new set does
+     not change it) and the active slot's devicetrees and `overlays/`;
    - writes `cmdline.txt` with `BOOT_SLOT=<free>` and
      `SYSTEM_VERSION=<version>`;
    - reads every file back;
@@ -79,7 +80,7 @@ system, so its moves are renames.
 | Path | What |
 |---|---|
 | `next/root/` | the new set, a pkg root: `usr/…`, `etc/pkg/packages.toml`, `var/lib/packages/<name>.pkgar_head` |
-| `next/files` | every path of the set relative to `/`, one per line. It is the union of the new set's files (its `.pkgar_head` lists in `next/root`) and the old set's files (`/var/lib/packages/<name>.pkgar_head` of the same packages). The per-package lists `var/lib/packages/<name>.*` are in it too. Leaves out `var/lib/sysupdate/*` and `usr/lib/redox-rpi/system-version` |
+| `next/files` | the paths that change, relative to `/`, one per line. A path changes when its entry (blake3 and mode) differs between the old set's `.pkgar_head` (`/var/lib/packages/<name>.pkgar_head`) and the new set's (in `next/root`), or when only one of them has it. The per-package lists `var/lib/packages/<name>.*` count by their bytes. Leaves out `var/lib/sysupdate/*` and `usr/lib/redox-rpi/system-version`. Paths that do not change (e.g. `dev/null`) are left out, and their copies are removed from `next/root` |
 | `next/absent` | the paths in `files` that the new set does not have |
 | `next/system.toml` | the staged system.toml (sysswap does not read it) |
 | `next/system-version` | the version, written last: sysswap ignores a `next/` without it |
