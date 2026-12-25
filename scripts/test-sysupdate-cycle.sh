@@ -148,7 +148,7 @@ check "good: config.txt names slot b" "$(config_slot "$work/good.img" config.txt
 check "good: config.txt keeps its size" "$(config_bytes "$work/good.img")" "$size_a"
 check "good: config.txt differs in one byte" "$(mcopy -n -i "$(fat "$work/good.img")" ::config.txt "$work/c.txt"; cmp -l "$work/c.txt" "$work/config-a.txt" | wc -l | tr -d ' ')" 1
 check "good: tryboot.txt gone" "$(fat_has "$work/good.img" tryboot.txt)" no
-check "good: status confirmed" "$(status_of "$work/good.img" | cut -c1-20)" "confirmed $v2 on slo"
+check "good: status confirmed" "$(status_of "$work/good.img" | cut -c1-29)" "confirmed $v2 on slot b"
 boot after-good "$work/good.img" normal --timeout 600 --run "$SHOW"
 check "after good: slot b again, root $v2" "$(root_file "$work/after-good.img" usr/lib/redox-rpi/system-version)" "$v2"
 check "after good: no swap" "$(said after-good 'root moved')" no
@@ -162,7 +162,10 @@ check "after rollback: root moved back" "$(said after-rollback "root moved from 
 check "after rollback: root at $v1" "$(root_file "$work/after-rollback.img" usr/lib/redox-rpi/system-version)" "$v1"
 
 # --- 4. a try whose check fails ----------------------------------------------
-boot failed "$work/staged.img" try --words SYSUPDATE_TEST_FAIL=1 --timeout 300 --run "$SHOW"
+# confirm restarts; QEMU's reset would start the same slot again (no
+# firmware), so stop at its message.
+boot failed "$work/staged.img" try --words SYSUPDATE_TEST_FAIL=1 --timeout 600 \
+    --expect "sysupdate: the try of $v2 failed: .*restarting into the old system"
 check "failed: reason kept" "$(root_file "$work/failed.img" var/lib/sysupdate/try-failed)" \
     "forced by SYSUPDATE_TEST_FAIL (tests only)"
 check "failed: config.txt unchanged" "$(mcopy -n -i "$(fat "$work/failed.img")" ::config.txt "$work/c.txt"; cmp -s "$work/c.txt" "$work/config-a.txt" && echo same)" same

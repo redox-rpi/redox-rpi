@@ -610,6 +610,8 @@ fn commit(o: &Opts, boot: &Path, config: &str, running: char, version: &str) -> 
         "confirmed {version} on slot {running}; {old} stays in slot {} and prev/ for sysupdate rollback",
         other_slot(running)
     );
+    // The outcome first: the package update below may take long.
+    set_status(o, &text)?;
     // The user's own packages follow the new release, so they match its
     // relibc. pkg reports packages the release no longer has; none is removed.
     let installed = installed_hashes(&fs::read_to_string(o.root.join("etc/pkg/packages.toml")).unwrap_or_default());
@@ -622,8 +624,9 @@ fn commit(o: &Opts, boot: &Path, config: &str, running: char, version: &str) -> 
             Err(e) => format!("pkg update did not start ({e}); run `pkg update` later"),
         };
         text.push_str(&format!("; your packages ({}): {what}", users.join(", ")));
+        set_status(o, &text)?;
     }
-    set_status(o, &text)
+    Ok(())
 }
 
 fn failed(o: &Opts, version: &str, reason: &str) -> Res<()> {
