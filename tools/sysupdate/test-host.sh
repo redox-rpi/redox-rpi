@@ -49,7 +49,7 @@ mkdir -p "$r/etc/pkg" "$r/usr/lib/boot/rpi" "$r/var/lib/packages"
 echo new-kernel8 > "$r/usr/lib/boot/rpi/kernel8.img"
 echo new-initfs > "$r/usr/lib/boot/initfs"
 i=1; : > "$r/etc/pkg/packages.toml"
-for n in "$@"; do
+for n in "$@" ${EXTRA_DEP:-}; do
   h=$(printf '%064d' $i); [ "$n" = relibc ] && [ -n "${RELIBC_HASH:-}" ] && h=$RELIBC_HASH
   printf '[installed.%s]\nremote = "x"\nblake3 = "%s"\n\n' "$n" "$h" >> "$r/etc/pkg/packages.toml"
   mkhead "$r/var/lib/packages/$n.pkgar_head" "usr/share/$n/common" "usr/share/$n/new"
@@ -90,6 +90,9 @@ if run stage "$t/system.toml" 2>/dev/null; then echo "FAIL: staged over a pendin
 rm "$t/boot/tryboot.txt"
 if RELIBC_HASH=$(printf 'f%063d' 0) run stage "$t/system.toml" 2> "$t/err"; then echo "FAIL: wrong relibc accepted"; exit 1; fi
 grep -q "relibc: f000" "$t/err" && [ ! -e "$n" ]
+# A dependency outside the set: no next/, the package named.
+if EXTRA_DEP=libfoo run stage "$t/system.toml" 2> "$t/err"; then echo "FAIL: open set accepted"; exit 1; fi
+grep -q "needs libfoo" "$t/err" && [ ! -e "$n" ]
 # An unfinished swap blocks staging.
 mkdir -p "$t/root/var/lib/sysupdate"; touch "$t/root/var/lib/sysupdate/journal"
 if run stage "$t/system.toml" 2> "$t/err"; then echo "FAIL: staged during a swap"; exit 1; fi

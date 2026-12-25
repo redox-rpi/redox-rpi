@@ -48,6 +48,9 @@ from the running system's `/etc/pkg.d`.
 3. Checks every package's blake3 in `next/root/etc/pkg/packages.toml`
    against system.toml. If the repository serves other packages, stage
    stops and removes `next/`.
+   It also stops if pkg installed a package that system.toml does not
+   name (a dependency outside the set). The set must be closed, or that
+   package's files would stay in `next/root` without being swapped.
 4. Writes `next/files` and `next/absent` (below).
 5. Fills the free slot:
    - removes `system-version` first;
@@ -93,4 +96,5 @@ slot's `system-version`.
   and `cmdline.txt`, the `.pkgar_head` reader, `files` and `absent`.
 - `./test-host.sh`: `stage` on directories with a stand-in pkg. The
   running root and slot a must stay byte for byte, a pending try boot and
-  a wrong relibc hash and an unfinished swap must stop it.
+  a wrong relibc hash, a dependency outside the set and an unfinished
+  swap must stop it.

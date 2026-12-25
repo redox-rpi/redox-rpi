@@ -157,6 +157,16 @@ pub fn hash_mismatches(
         .collect()
 }
 
+/// Packages pkg installed into next/root beyond the system set: their
+/// dependencies the set does not name. The set must be closed, or their
+/// files would sit in next/root without being swapped (#1516).
+pub fn outside_set(
+    wanted: &BTreeMap<String, String>,
+    installed: &BTreeMap<String, String>,
+) -> Vec<String> {
+    installed.keys().filter(|n| !wanted.contains_key(*n)).cloned().collect()
+}
+
 fn short(h: &str) -> &str {
     &h[..h.len().min(12)]
 }
@@ -351,6 +361,9 @@ mod tests {
         assert_eq!(bad.len(), 2);
         assert!(bad[0].starts_with("base-initfs: f123"));
         assert_eq!(bad[1], "relibc: not installed");
+        assert!(outside_set(&wanted, &got).is_empty());
+        wanted.remove("kernel");
+        assert_eq!(outside_set(&wanted, &got), ["kernel"]);
     }
 
     #[test]

@@ -289,6 +289,15 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
             bad.join("\n  ")
         ));
     }
+    let extra = outside_set(&sys.packages, &installed);
+    if !extra.is_empty() {
+        let _ = fs::remove_dir_all(&next);
+        return Err(format!(
+            "the system set of {} is not closed: it needs {}, which system.toml does not name",
+            sys.version,
+            extra.join(", ")
+        ));
+    }
     for f in ["usr/lib/boot/rpi/kernel8.img", "usr/lib/boot/initfs"] {
         if !new_root.join(f).is_file() {
             let _ = fs::remove_dir_all(&next);
