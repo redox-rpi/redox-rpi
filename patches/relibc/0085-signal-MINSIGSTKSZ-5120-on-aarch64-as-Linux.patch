@@ -1,16 +1,65 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Fri, 25 Dec 2026 23:42:21 +0100
-Subject: [PATCH] tests: a handler on a MINSIGSTKSZ alternate stack above a
- guard page may call printf
+Subject: [PATCH] signal: MINSIGSTKSZ 5120 on aarch64, as Linux
+
+The aarch64 signal entry saves the FP/SIMD registers as well as the
+general ones, so a handler that calls printf on an alternate stack of
+MINSIGSTKSZ (2048) bytes runs past its end. Where a guard page lies
+below the stack, the handler faults a second time and the process
+dies; otherwise it writes over memory below the stack without notice.
+
+MINSIGSTKSZ and redox-rt's MIN_SIGALTSTACK_SIZE are now 5120 on
+aarch64, the value Linux uses there. Other targets keep 2048.
+
+The new test signals/sigaltstack_min puts a MINSIGSTKSZ stack right
+above a PROT_NONE page and calls printf in the handler.
 
 Not reported upstream yet; found in redox-rpi/redox-rpi#1367.
 ---
+ redox-rt/src/signal.rs          |  6 ++++
+ src/header/signal/constants.rs  |  7 +++-
  tests/Makefile.tests.mk         |  1 +
  tests/signals/sigaltstack_min.c | 60 +++++++++++++++++++++++++++++++++
- 2 files changed, 61 insertions(+)
+ 4 files changed, 73 insertions(+), 1 deletion(-)
  create mode 100644 tests/signals/sigaltstack_min.c
 
+diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
+index 5d504ab3..4e489f4c 100644
+--- a/redox-rt/src/signal.rs
++++ b/redox-rt/src/signal.rs
+@@ -1060,6 +1060,12 @@ pub unsafe fn sigaltstack(
+     Ok(())
+ }
+ 
++/// The smallest alternate signal stack. On aarch64 the signal entry saves
++/// the FP/SIMD registers (528 bytes) as well, and a handler that calls
++/// printf needs more than 2048 bytes; Linux uses 5120 there.
++#[cfg(target_arch = "aarch64")]
++pub const MIN_SIGALTSTACK_SIZE: usize = 5120;
++#[cfg(not(target_arch = "aarch64"))]
+ pub const MIN_SIGALTSTACK_SIZE: usize = 2048;
+ 
+ /// Pending signals this thread allows, thread- or process-directed, which
+diff --git a/src/header/signal/constants.rs b/src/header/signal/constants.rs
+index b5702ab9..9c603f70 100644
+--- a/src/header/signal/constants.rs
++++ b/src/header/signal/constants.rs
+@@ -141,8 +141,13 @@ pub const SS_DISABLE: usize = 2;
+ // Redox note: should include both SigStack size, and some extra room for the libc handler
+ // Linux note: Those two should be updated from kernel headers
+ // XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
+-#[cfg(not(relibc_hide_xsi))]
++// On aarch64 the signal entry saves the FP/SIMD registers too, and a
++// handler that calls printf needs more than 2048 bytes: 5120, as Linux.
++/// Minimum stack size for a signal handler.
++#[cfg(all(not(relibc_hide_xsi), target_arch = "aarch64"))]
++pub const MINSIGSTKSZ: usize = 5120;
+ /// Minimum stack size for a signal handler.
++#[cfg(all(not(relibc_hide_xsi), not(target_arch = "aarch64")))]
+ pub const MINSIGSTKSZ: usize = 2048;
+ /// Default size in bytes for the alternate signal stack.
+ pub const SIGSTKSZ: usize = 8096;
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
 index 49407204..aae35be2 100644
 --- a/tests/Makefile.tests.mk
