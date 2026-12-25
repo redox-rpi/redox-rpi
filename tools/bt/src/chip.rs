@@ -34,7 +34,64 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
     match subversion {
         0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
         0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
+        0x410c => Some("BCM43430B0"), // Pi Zero 2 W (CYW43436, #1329)
         _ => None,
+    }
+}
+
+/// A power line of the chip: BT_ON or WL_ON. The Pi 3B+ and the Pi 400 have
+/// both on the firmware's GPIO expander (`rpi-firmwared`'s `bt_power` and
+/// `wifi_power`). The Pi Zero 2 W has them on SoC pins, BT_ON on GPIO 42
+/// (`shutdown-gpios` of the bluetooth node in Linux's
+/// bcm2710-rpi-zero-2-w devicetree) and WL_ON on GPIO 41 (`wifi_pwrseq`),
+/// switched through `bcm2835-gpiod` (#1329).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line {
+    Firmware(&'static str),
+    Gpio(u32),
+}
+
+impl Line {
+    /// BT_ON of this board.
+    pub fn bt_on() -> Line {
+        if board_type() == Some(ZERO_2W) { Line::Gpio(42) } else { Line::Firmware(POWER) }
+    }
+
+    /// WL_ON of this board.
+    pub fn wl_on() -> Line {
+        if board_type() == Some(ZERO_2W) { Line::Gpio(41) } else { Line::Firmware(WL_POWER) }
+    }
+
+    /// The file that holds the level.
+    pub fn path(self) -> String {
+        match self {
+            Line::Firmware(path) => path.to_string(),
+            Line::Gpio(pin) => format!("/scheme/gpio/{pin}/value"),
+        }
+    }
+
+    /// Whether this board lets us switch it.
+    pub fn exists(self) -> bool {
+        fs::metadata(self.path()).is_ok()
+    }
+
+    /// The level, `0` or `1`.
+    pub fn get(self) -> io::Result<String> {
+        fs::read_to_string(self.path()).map(|s| s.trim().to_string())
+    }
+
+    /// Sets the level. A GPIO gets its level first and becomes an output
+    /// after, so it shows no short pulse of the old level.
+    pub fn set(self, on: bool) -> io::Result<()> {
+        let level = if on { "1" } else { "0" };
+        fs::write(self.path(), level)?;
+        if let Line::Gpio(pin) = self {
+            let mode = format!("/scheme/gpio/{pin}/mode");
+            if fs::read_to_string(&mode).map(|m| m.trim() != "out").unwrap_or(true) {
+                fs::write(mode, "out")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -105,26 +162,30 @@ fn local_version(hci: &mut Hci) -> io::Result<(u16, u16, String)> {
 
 /// Switches the chip off and on, if this board lets us.
 pub fn power_cycle(say: Say) {
-    if fs::metadata(POWER).is_err() {
-        say(&format!("power: no {POWER} (not a Pi 3B+?), leaving it as it is"));
+    let (bt_on, wl_on) = (Line::bt_on(), Line::wl_on());
+    if !bt_on.exists() {
+        say(&format!("power: no {} (not a Pi 3B+, Pi 400 or Zero 2 W?), leaving it as it is", bt_on.path()));
         return;
     }
     // The chip starts only with the Wi-Fi half powered too (WL_ON), as Linux
     // does at boot: Pi test #109 step 7. Steps 10 and 11: `bt up` without
     // it got no answer, the same commands after `bt diag` (which switches
     // WL_ON on) did.
-    match fs::read_to_string(WL_POWER).as_deref().map(str::trim) {
+    // On the Zero 2 W, WL_ON is low until the Wi-Fi driver starts the chip
+    // (Pi test 713: `WL_ON (GPIO 41) function 1 level false`); it is only
+    // raised here, never cycled, so a running Wi-Fi keeps its chip.
+    match wl_on.get().as_deref() {
         Ok("1") => {}
-        Ok(was) => match fs::write(WL_POWER, "1") {
+        Ok(was) => match wl_on.set(true) {
             Ok(()) => {
                 sleep(Duration::from_millis(200));
-                say(&format!("power: wifi_power was {was}, switched on"));
+                say(&format!("power: WL_ON ({}) was {was}, switched on", wl_on.path()));
             }
-            Err(err) => say(&format!("power: wifi_power was {was}, cannot switch it on ({err}), going on")),
+            Err(err) => say(&format!("power: WL_ON ({}) was {was}, cannot switch it on ({err}), going on", wl_on.path())),
         },
-        Err(err) => say(&format!("power: no {WL_POWER} ({err}), going on")),
+        Err(err) => say(&format!("power: no WL_ON {} ({err}), going on", wl_on.path())),
     }
-    let result = fs::write(POWER, "0").and_then(|()| {
+    let result = bt_on.set(false).and_then(|()| {
         sleep(Duration::from_millis(50));
         // Setting the flow control empties both FIFOs: a command sent while
         // the chip was off still waits there for CTS, and would reach the
@@ -133,7 +194,7 @@ pub fn power_cycle(say: Say) {
         fs::write(FLOW, flow.trim())?;
         // After power-on the chip talks at its start rate again.
         fs::write(BAUD, START_BAUD.to_string())?;
-        fs::write(POWER, "1")
+        bt_on.set(true)
     });
     match result {
         Ok(()) => {
@@ -252,19 +313,35 @@ fn reset_fast(mut hci: Hci, say: Say) -> Option<Hci> {
 /// The chip of the board, from the firmware's revision code: for a chip in
 /// autobaud mode, which does not say its version.
 pub fn board_chip() -> Option<&'static str> {
+    board_chip_of(board_revision()?)
+}
+
+/// The firmware's board revision code.
+pub fn board_revision() -> Option<u32> {
     let board = fs::read_to_string(BOARD).ok()?;
     let revision = board.lines().find_map(|l| l.strip_prefix("revision 0x"))?;
-    board_chip_of(u32::from_str_radix(revision.trim(), 16).ok()?)
+    u32::from_str_radix(revision.trim(), 16).ok()
+}
+
+/// Board type of the Pi Zero 2 W in new-style revision codes.
+pub const ZERO_2W: u32 = 0x12;
+
+/// The board type (bits 4 to 11) of a new-style revision code (bit 23).
+pub fn type_of(revision: u32) -> Option<u32> {
+    (revision & (1 << 23) != 0).then_some((revision >> 4) & 0xff)
+}
+
+/// This board's type, if the firmware says.
+pub fn board_type() -> Option<u32> {
+    type_of(board_revision()?)
 }
 
 /// New-style revision codes (bit 23) by board type (bits 4 to 11).
 pub fn board_chip_of(revision: u32) -> Option<&'static str> {
-    if revision & (1 << 23) == 0 {
-        return None;
-    }
-    match (revision >> 4) & 0xff {
-        0x0d => Some("BCM4345C0"), // Pi 3B+
-        0x13 => Some("BCM4345C5"), // Pi 400
+    match type_of(revision)? {
+        0x0d => Some("BCM4345C0"),  // Pi 3B+
+        0x13 => Some("BCM4345C5"),  // Pi 400
+        ZERO_2W => Some("BCM43430B0"), // Pi Zero 2 W (#1329)
         _ => None,
     }
 }
@@ -355,7 +432,7 @@ fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
 /// Switches the Bluetooth half off, if this board lets us. WL_ON stays: the
 /// Wi-Fi driver may be using it.
 pub fn power_off() {
-    fs::write(POWER, "0").ok();
+    Line::bt_on().set(false).ok();
 }
 
 /// Switches the chip off at the start rate: BT_ON alone does not reset it
@@ -393,6 +470,7 @@ mod tests {
         use super::board_chip_of;
         assert_eq!(board_chip_of(0x00a020d3), Some("BCM4345C0")); // 3B+
         assert_eq!(board_chip_of(0x00c03130), Some("BCM4345C5")); // Pi 400
+        assert_eq!(board_chip_of(0x00902120), Some("BCM43430B0")); // Zero 2 W
         assert_eq!(board_chip_of(0x00a02082), None); // 3B
         assert_eq!(board_chip_of(0x0000000e), None); // old style
     }
@@ -409,6 +487,7 @@ mod tests {
     fn chip_names() {
         assert_eq!(chip_name(0x6119), Some("BCM4345C0"));
         assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
-        assert_eq!(chip_name(0x410c), None);
+        assert_eq!(chip_name(0x410c), Some("BCM43430B0"));
+        assert_eq!(chip_name(0x2209), None); // BCM43430A1, Pi 3B and Zero W: no file
     }
 }

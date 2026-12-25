@@ -12,6 +12,7 @@ is no input over Bluetooth. Bluetooth Classic is not covered.
 scripts/build-image.sh --experiment bluetooth
 scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
 scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi --experiment bluetooth   # Pi 400
+scripts/build-image.sh --zero2w --experiment bluetooth   # Pi Zero 2 W
 ```
 
 **Pi 400** ([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)):
@@ -21,6 +22,20 @@ expander). Its chip is a CYW43456 (Bluetooth part BCM4345C5) with the file
 (Read Local Version: `6119` BCM4345C0, `6606` BCM4345C5). GPIO 43 is the
 SPI flash's chip select there, not a sleep clock; the driver only reads the
 clock manager, so it is never touched. Not yet tested on a Pi 400.
+
+**Pi Zero 2 W** ([#1329](https://github.com/redox-rpi/redox-rpi/issues/1329)):
+the same pins and mini UART (its `config.txt` has `dtoverlay=disable-bt`
+too), and GPCLK2 on GPIO 43 as the sleep clock, which the firmware starts
+(Pi test 713: 32768 Hz from the oscillator). The power lines are SoC pins,
+not the firmware expander: BT_ON is GPIO 42 (`shutdown-gpios` of the
+bluetooth node in `bcm2710-rpi-zero-2-w.dtb`) and WL_ON GPIO 41. `bt` and
+btd switch them through `bcm2835-gpiod` (`/scheme/gpio/42/value`); WL_ON is
+only raised, never cycled, so Wi-Fi keeps its chip. The chip is a CYW43436
+(Bluetooth part BCM43430B0, subversion `410c`) with the file
+`BCM43430B0.hcd`. Its devicetree node has no `brcm,requires-autobaud-mode`,
+so the chip should answer at 115200 baud as on the 3B+; if not, the board
+type `0x12` picks the file. `zero-qemu-check.sh` plays the CYW43436 in QEMU
+(the file pick only; QEMU has no Zero power lines). Not yet tested on a Zero 2 W.
 
 ## Hardware
 
@@ -238,7 +253,7 @@ has them too and Bluetooth can come as packages
   Run it after `bt up` while `btd` holds no device; it resets the chip
   at the end.
 - **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
-  `BCM4345C5.hcd` (Pi 400) and their licence, downloaded at build time from
+  `BCM4345C5.hcd` (Pi 400), `BCM43430B0.hcd` (Zero 2 W) and their licence, downloaded at build time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
   (pinned commit, checked by SHA-256) and never kept in this repository
   (Cypress licence).
