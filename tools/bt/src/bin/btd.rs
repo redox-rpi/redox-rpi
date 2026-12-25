@@ -120,6 +120,8 @@ struct Chip {
     on: bool,
     /// The adapter btd uses.
     adapter: Option<String>,
+    /// `/scheme/btaudio`: a stream to headphones plays through it.
+    audio: Arc<BtAudio>,
 }
 
 impl Chip {
@@ -223,7 +225,8 @@ impl Chip {
         };
         let bell = self.bell.clone();
         let started = Instant::now();
-        let result = session::run(port, &bell, devices, self);
+        let audio = self.audio.clone();
+        let result = session::run(port, &bell, devices, self, &audio);
         // Ends what the session left behind.
         if let Some(mut hci) = self.adapter.as_deref().and_then(|name| Hci::adapter(name, |_| {}).ok()) {
             hci.command(RESET, &[]).ok();
@@ -588,7 +591,7 @@ impl SchemeSync for BtScheme {
     }
 }
 
-fn serve() -> io::Result<()> {
+fn serve(audio: Arc<BtAudio>) -> io::Result<()> {
     let socket = Arc::new(Socket::create()?);
     let shared = Arc::new(Mutex::new(Shared {
         chip: "off",
@@ -618,6 +621,7 @@ fn serve() -> io::Result<()> {
         again: Cell::new(false),
         on: false,
         adapter: None,
+        audio,
     };
     thread::spawn(move || chip.run());
     let mut scheme = BtScheme { shared, cancel, requests, bell, handles: BTreeMap::new(), next_id: 1 };
@@ -672,12 +676,13 @@ fn main() {
         }
         return;
     }
+    let scheme_audio = audio.clone();
     thread::spawn(move || {
-        if let Err(err) = btaudio_scheme::serve(audio) {
+        if let Err(err) = btaudio_scheme::serve(scheme_audio) {
             eprintln!("btd: btaudio: {err}");
         }
     });
-    if let Err(err) = serve() {
+    if let Err(err) = serve(audio) {
         eprintln!("btd: {err}");
         process::exit(1);
     }

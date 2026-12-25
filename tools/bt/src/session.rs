@@ -16,11 +16,13 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use bt_hci::cmd::info::ReadLocalVersionInformation;
-use embassy_futures::select::{select, select4, Either, Either4};
+use embassy_futures::select::{select, select3, select4, Either, Either4};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
 use crate::classic::{self, Classic};
+use crate::avdtp::{self, Change};
+use crate::btaudio::{self, BtAudio};
 use crate::{l2cap, sdp};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
@@ -99,12 +101,17 @@ struct Session<'a, 'r> {
     /// The classic devices that were connected at the last look.
     classic_up: RefCell<BTreeSet<[u8; 6]>>,
     count: Cell<usize>,
+    /// The sound output btd serves (`/scheme/btaudio`).
+    audio: &'a Arc<BtAudio>,
+    bell: &'a Arc<Bell>,
+    /// The stream to headphones, and their number (#1497 step 7).
+    playing: RefCell<Option<(usize, avdtp::Stream)>>,
 }
 
 /// Runs until no device is paired and nobody asks for anything. An error is
 /// a chip that does not work any more; it ends all connections, and a
 /// request that was being worked on gets no answer.
-pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner) -> io::Result<()> {
+pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner, audio: &Arc<BtAudio>) -> io::Result<()> {
     let seen = Seen::default();
     let unknown = Cell::new(None);
     let (chip, classic) = host::chip(port.try_clone()?, &unknown)?;
@@ -122,6 +129,9 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         next: RefCell::default(),
         classic_up: RefCell::default(),
         count: Cell::new(0),
+        audio,
+        bell,
+        playing: RefCell::default(),
     };
     session.tidy();
     let mut runner = stack.runner();
@@ -132,6 +142,8 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
             Either4::Third(()) | Either4::Fourth(()) => Ok(()),
         }
     });
+    // The headphones are gone with the session.
+    audio.stop();
     owner.connected(0);
     result
 }
@@ -218,8 +230,93 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn work(&self) {
-        // classic::serve never ends.
-        select(self.requests_and_devices(), classic::serve(self.classic)).await;
+        // classic::serve and the stream's watch never end.
+        select3(self.requests_and_devices(), classic::serve(self.classic), self.stream_watch()).await;
+    }
+
+    /// Plays to paired headphones (#1497 step 7): sets an AVDTP stream up
+    /// and hands it to btaudio, so `audio-output bt` sends the sound there.
+    async fn audio_on(&self, number: usize) -> Result<(), String> {
+        self.audio_off().await;
+        self.load()?;
+        let device = self.devices.borrow().get(number.wrapping_sub(1)).cloned().ok_or("there is no paired device with this number")?;
+        if !device.classic() {
+            return Err("this is not a classic device".into());
+        }
+        classic::connect(self.classic, device.address, 1).await?;
+        classic::secure(self.classic, device.address, std::time::Duration::from_secs(10)).await?;
+        let stream = avdtp::start(self.classic, device.address).await?;
+        if let Err(err) = self.play(&stream) {
+            let _ = avdtp::stop(self.classic, stream).await;
+            return Err(err);
+        }
+        self.owner.say(format!("audio: {}, up to {} bytes of frames per packet", avdtp::describe(&stream.config), stream.payload_max));
+        self.owner.log(format!("audio: device {number} playing"));
+        *self.playing.borrow_mut() = Some((number, stream));
+        Ok(())
+    }
+
+    /// Hands a started stream to btaudio.
+    fn play(&self, stream: &avdtp::Stream) -> Result<(), String> {
+        let media = avdtp::Media::new();
+        self.classic.borrow_mut().media = Some((stream.media, media.clone()));
+        let bell = self.bell.clone();
+        let sink = avdtp::Sink::new(media, Arc::new(move || bell.ring()));
+        let started = btaudio::Stream { config: stream.config, payload_max: stream.payload_max, sink: Box::new(sink) };
+        self.audio.start(started).map_err(|err| format!("btaudio refused the stream: {err:?}"))
+    }
+
+    /// btaudio stops; the stream stays set up.
+    fn silence(&self) {
+        self.audio.stop();
+        if let Some((_, media)) = self.classic.borrow_mut().media.take() {
+            media.close();
+        }
+    }
+
+    /// Ends the stream, if there is one.
+    async fn audio_off(&self) -> bool {
+        let Some((_, stream)) = self.playing.borrow_mut().take() else { return false };
+        self.silence();
+        let _ = avdtp::stop(self.classic, stream).await;
+        true
+    }
+
+    /// Answers the headphones while a stream is set up: they may suspend,
+    /// start or end it.
+    async fn stream_watch(&self) {
+        poll_fn(|_| {
+            for _ in 0..8 {
+                let mut playing = self.playing.borrow_mut();
+                let Some((number, stream)) = playing.as_mut() else { break };
+                let change = avdtp::commands(&mut self.classic.borrow_mut(), stream);
+                let number = *number;
+                match change {
+                    None => break,
+                    Some(Change::Started) => {
+                        let started = self.play(stream);
+                        drop(playing);
+                        match started {
+                            Ok(()) => self.owner.log(format!("audio: device {number} started the stream")),
+                            Err(err) => self.owner.log(format!("audio: device {number} started the stream, but {err}")),
+                        }
+                    }
+                    Some(Change::Suspended) => {
+                        drop(playing);
+                        self.silence();
+                        self.owner.log(format!("audio: device {number} suspended the stream"));
+                    }
+                    Some(Change::Ended(why)) => {
+                        *playing = None;
+                        drop(playing);
+                        self.silence();
+                        self.owner.log(format!("audio: device {number}: {why}"));
+                    }
+                }
+            }
+            Poll::Pending::<()>
+        })
+        .await
     }
 
     async fn requests_and_devices(&self) {
@@ -451,6 +548,12 @@ impl<'a, 'r> Session<'a, 'r> {
                 Request::Pair => self.pair().await,
                 Request::L2cap { number, psm, times, bytes } => self.l2cap_test(number, psm, times, bytes).await,
                 Request::Records(number) => self.records(number).await,
+                Request::Audio(Some(number)) => self.audio_on(number).await,
+                Request::Audio(None) => {
+                    let line = if self.audio_off().await { "audio: stopped" } else { "audio: nothing plays" };
+                    self.owner.say(line.into());
+                    Ok(())
+                }
                 Request::Choose(_) => Err("nothing to choose".into()),
             }
         };

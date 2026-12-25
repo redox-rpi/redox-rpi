@@ -458,8 +458,12 @@ pub async fn close(classic: &RefCell<Classic>, local: u16) -> Result<(), String>
 
 /// Sends one frame on an open channel.
 pub fn send(classic: &RefCell<Classic>, local: u16, data: &[u8]) -> Result<(), String> {
-    let mut c = classic.borrow_mut();
-    let acl = acl_len(&c);
+    send_on(&mut classic.borrow_mut(), local, data)
+}
+
+/// [`send`], for code that holds the classic state already.
+pub fn send_on(c: &mut Classic, local: u16, data: &[u8]) -> Result<(), String> {
+    let acl = acl_len(c);
     let channel = c.l2cap.channels.get(&local).filter(|ch| ch.phase == Phase::Open).ok_or("the channel is not open")?;
     if data.len() > channel.their_mtu as usize {
         return Err(format!("{} bytes, but the device takes {} at most", data.len(), channel.their_mtu));

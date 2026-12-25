@@ -39,7 +39,7 @@ import sys
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
 
-from bumble import a2dp, ll, lmp, sdp  # noqa: E402
+from bumble import a2dp, avdtp, ll, lmp, sdp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData, PhysicalTransport  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
@@ -72,6 +72,31 @@ GAMEPAD_MAP = bytes.fromhex(
 
 def say(text):
     print(text, flush=True)
+
+
+# The pieces the chip brings classic data to the host in: Bumble's default
+# buffer size, so btd joins fragments.
+PIECE = 27
+
+
+def sink_capabilities():
+    """What the headphones take: every SBC setting, bitpool 2..=53."""
+    info = a2dp.SbcMediaCodecInformation
+    return avdtp.MediaCodecCapabilities(
+        media_type=avdtp.AVDTP_AUDIO_MEDIA_TYPE,
+        media_codec_type=a2dp.A2DP_SBC_CODEC_TYPE,
+        media_codec_information=info(
+            sampling_frequency=info.SamplingFrequency.SF_48000 | info.SamplingFrequency.SF_44100
+            | info.SamplingFrequency.SF_32000 | info.SamplingFrequency.SF_16000,
+            channel_mode=info.ChannelMode.MONO | info.ChannelMode.DUAL_CHANNEL
+            | info.ChannelMode.STEREO | info.ChannelMode.JOINT_STEREO,
+            block_length=info.BlockLength.BL_4 | info.BlockLength.BL_8 | info.BlockLength.BL_12 | info.BlockLength.BL_16,
+            subbands=info.Subbands.S_4 | info.Subbands.S_8,
+            allocation_method=info.AllocationMethod.LOUDNESS | info.AllocationMethod.SNR,
+            minimum_bitpool_value=2,
+            maximum_bitpool_value=53,
+        ),
+    )
 
 
 class Chip(Controller):
@@ -144,7 +169,7 @@ class Chip(Controller):
         connection = self.classic_connections.get(sender_address)
         if transport != PhysicalTransport.BR_EDR or receiver_address != self.public_address or connection is None:
             return super().on_link_acl_data(sender_address, receiver_address, transport, data)
-        size = self.acl_data_packet_length
+        size = PIECE
         for at in range(0, len(data), size):
             piece = data[at:at + size]
             self.send_hci_packet(HCI_AclDataPacket(connection.handle, 2 if at == 0 else 1, 0, len(piece), piece))
@@ -216,15 +241,51 @@ async def start_headset(link, index, args):
         connection.on("classic_pairing", lambda: say(f"{kind}: paired"))
         connection.on("classic_pairing_failure", lambda status: say(f"{kind}: pairing failed {status}"))
 
+    # AVDTP (step 7): an A2DP sink that takes SBC and keeps the frames.
+    listener = avdtp.Listener()
+    heard = {"packets": 0, "gaps": 0, "last": None}
+
+    def media(packet):
+        heard["packets"] += 1
+        if heard["last"] is not None and packet.sequence_number != (heard["last"] + 1) & 0xFFFF:
+            heard["gaps"] += 1
+        heard["last"] = packet.sequence_number
+        if args.audio:
+            with open(args.audio, "ab") as out:
+                out.write(packet.payload[1:])
+
+    def endpoint(server):
+        sink = server.add_sink(sink_capabilities())
+
+        def configured():
+            for capability in sink.configuration:
+                info = getattr(capability, "media_codec_information", None)
+                if info is not None:
+                    say(f"{kind}: a2dp configured, bitpool {info.maximum_bitpool_value}")
+
+        def closed():
+            say(f"{kind}: a2dp closed after {heard['packets']} packets, {heard['gaps']} gaps")
+
+        sink.on("configuration", configured)
+        sink.on("start", lambda: say(f"{kind}: a2dp started"))
+        sink.on("suspend", lambda: say(f"{kind}: a2dp suspended"))
+        sink.on("close", closed)
+        sink.on("abort", lambda: say(f"{kind}: a2dp aborted"))
+        sink.on("rtp_packet", media)
+
+    listener.on("connection", endpoint)
+
     def serve(psm, echo):
         def channel(ch):
             ch.on("open", lambda: say(f"{kind}: channel {psm:04x} open"))
             ch.on("close", lambda: say(f"{kind}: channel {psm:04x} closed"))
             if echo:
                 ch.sink = ch.send_pdu
+            if psm == avdtp.AVDTP_PSM:
+                listener.on_l2cap_connection(ch)
         device.create_l2cap_server(ClassicChannelSpec(psm=psm, mtu=1021), channel)
 
-    serve(0x0019, False)
+    serve(avdtp.AVDTP_PSM, False)
     serve(0x1001, True)
     device.sdp_service_records = {0x00010001: a2dp.make_audio_sink_service_sdp_records(0x00010001)}
     device.on("connection", connected)
@@ -385,6 +446,7 @@ async def main():
     parser.add_argument("--kinds", default="keyboard")
     parser.add_argument("--passkey")
     parser.add_argument("--keys")
+    parser.add_argument("--audio", help="the headphones append the SBC frames they hear to this file")
     parser.add_argument("--private", action="store_true")
     parser.add_argument("--running", action="store_true")
     parser.add_argument("--ask", type=int)
@@ -401,6 +463,8 @@ async def main():
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
         chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
         chip.headsets = [d for d in devices if d.classic_enabled]
+        # The Pi 400's classic buffers: a media packet goes in one piece.
+        chip.acl_data_packet_length, chip.total_num_acl_data_packets = 1021, 8
         if args.running:
             chip.hci_revision = 0x1158
         say(f"ready, {len(devices)} devices")
