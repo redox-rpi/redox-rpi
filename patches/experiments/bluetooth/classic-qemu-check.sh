@@ -73,7 +73,7 @@ cp "$qemu_log" "$work/first.log"
 mv "$ROOT/images/run.img" "$work/second.img"
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$work/second.img" --timeout 400 \
     --mini-uart "tcp:127.0.0.1:$port" \
-    --run "sleep 25; echo C7; bt list; cat /scheme/bt/status; sleep 2; audio-output; echo C8" \
+    --run "sleep 40; echo C7; bt list; cat /scheme/bt/status; sleep 2; audio-output; echo C8" \
     --run "bt forget 1; echo F \$?; sleep 3; bt list; echo C9" > /dev/null 2>&1
 second=$?
 log="$(cat "$work/first.log" "$qemu_log" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
