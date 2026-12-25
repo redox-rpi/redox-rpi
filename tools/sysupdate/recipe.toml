@@ -1,9 +1,13 @@
 # sysupdate (#1515): stages the next release's system set next to the
 # running one (docs/topics/system-update.md, step 4). Needs pkg with
 # --root (pkgutils 0006) and fatfsd (redox-fatfs2) for the boot slots.
+# Its unit 90_sysupdate-confirm runs `sysupdate confirm` at the end of
+# every boot (#1517); without a pending try it does nothing.
 # Static (#799): no DYNAMIC_INIT.
 [build]
 template = "custom"
 script = """
 cookbook_cargo
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cp "${COOKBOOK_SOURCE}/90_sysupdate-confirm.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
 """

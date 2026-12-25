@@ -327,6 +327,78 @@ pub fn swap_lists(new: &SetPaths, old: &SetPaths) -> SwapLists {
 /// active slot (devicetrees, overlays/) is copied as it is.
 pub const SLOT_OWN_FILES: &[&str] = &["kernel8.img", "initramfs", "cmdline.txt", "system-version"];
 
+/// `config.txt` has this size on a card with boot slots, so switching the
+/// default slot is one sector written in place (#1517): same size, same
+/// cluster, no change to the directory entry.
+pub const CONFIG_SIZE: usize = 512;
+
+/// `config.txt` padded with a comment line to exactly [`CONFIG_SIZE`] bytes.
+pub fn pad_config(config_txt: &str) -> Result<String, String> {
+    const NOTE: &str = "# padded to 512 bytes: sysupdate switches the slot in place ";
+    let mut text: String = config_txt
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with(NOTE.trim_end()))
+        .collect();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let room = CONFIG_SIZE
+        .checked_sub(text.len() + NOTE.len() + 1)
+        .ok_or_else(|| format!("config.txt has {} bytes, more than fit in {CONFIG_SIZE}", text.len()))?;
+    text.push_str(NOTE);
+    text.push_str(&".".repeat(room));
+    text.push('\n');
+    Ok(text)
+}
+
+/// What `sysupdate confirm` does on this boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirm {
+    /// No try boot pending: nothing to do.
+    Nothing,
+    /// This is the try boot of `version` and the root has it: check the
+    /// system, then commit.
+    Check { version: String },
+    /// This is the try boot, but the root is not at `version`: the swap did
+    /// not happen. A failed try.
+    NotSwapped { version: String, root: String },
+    /// A try of `version` was pending, but the default slot booted: the try
+    /// boot did not confirm (a failed check, a hang, a panic or a power cut).
+    FellBack { version: String },
+}
+
+/// Decide from the slots and the files in /var/lib/sysupdate.
+/// `default`: config.txt's slot; `running`: BOOT_SLOT of this boot;
+/// `trying`: the version `sysupdate try` started; `root`: the root's
+/// system version.
+pub fn confirm_action(default: char, running: Option<char>, trying: Option<&str>, root: Option<&str>) -> Confirm {
+    let (Some(running), Some(version)) = (running, trying) else {
+        return Confirm::Nothing;
+    };
+    let version = version.to_string();
+    if running == default {
+        return Confirm::FellBack { version };
+    }
+    match root {
+        Some(r) if r == version => Confirm::Check { version },
+        r => Confirm::NotSwapped { version, root: r.unwrap_or("unknown").to_string() },
+    }
+}
+
+/// Lines of a boot log that make a try boot fail: a kernel or relibc panic.
+pub fn panic_lines(log: &str) -> Vec<String> {
+    log.lines()
+        .filter(|l| l.contains("KERNEL PANIC") || l.contains("RELIBC PANIC"))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// The installed packages that are not in the system set: the user's own,
+/// which `pkg update` brings to the new release after a confirm.
+pub fn user_packages(installed: &BTreeMap<String, String>) -> Vec<String> {
+    installed.keys().filter(|n| !SYSTEM_SET.contains(&n.as_str())).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +549,42 @@ mod tests {
             "REDOXFS_UUID=x quiet BOOT_SLOT=b\n"
         );
         assert_eq!(slot_cmdline("quiet", 'a'), "quiet BOOT_SLOT=a\n");
+    }
+
+    #[test]
+    fn config_padded_to_512() {
+        let c = "arm_64bit=1\nos_prefix=slots/a/\n";
+        let p = pad_config(c).unwrap();
+        assert_eq!(p.len(), CONFIG_SIZE);
+        assert!(p.starts_with(c));
+        assert_eq!(active_slot(&p).unwrap(), 'a');
+        // Switching and padding again keeps the size and one note.
+        let q = pad_config(&switch_config(&p, 'b')).unwrap();
+        assert_eq!(q.len(), CONFIG_SIZE);
+        assert_eq!(active_slot(&q).unwrap(), 'b');
+        assert_eq!(q.matches("# padded").count(), 1);
+        assert!(pad_config(&"x".repeat(500)).is_err());
+    }
+
+    #[test]
+    fn confirm_decisions() {
+        use Confirm::*;
+        assert_eq!(confirm_action('a', Some('a'), None, Some("v1")), Nothing);
+        assert_eq!(confirm_action('a', None, Some("v2"), Some("v1")), Nothing);
+        assert_eq!(confirm_action('a', Some('b'), Some("v2"), Some("v2")), Check { version: "v2".into() });
+        assert_eq!(
+            confirm_action('a', Some('b'), Some("v2"), Some("v1")),
+            NotSwapped { version: "v2".into(), root: "v1".into() }
+        );
+        assert_eq!(confirm_action('a', Some('a'), Some("v2"), Some("v1")), FellBack { version: "v2".into() });
+    }
+
+    #[test]
+    fn panics_and_user_packages() {
+        let log = "ok\nKERNEL PANIC: x\nRELIBC PANIC: y\nrelibc: fine\n";
+        assert_eq!(panic_lines(log).len(), 2);
+        let installed: BTreeMap<String, String> =
+            [("base", "1"), ("nano", "2"), ("relibc", "3")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(user_packages(&installed), ["nano"]);
     }
 }

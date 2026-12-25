@@ -353,6 +353,14 @@ if [ -n "$direct" ]; then
         # initramfs, cmdline.txt, the devicetree and the overlays from it.
         sed -i '/^initramfs initramfs followkernel$/a # Boot slot (system update, #1512): slots/a/ or slots/b/\nos_prefix=slots/a/' "$out.config"
         grep -q '^os_prefix=slots/a/$' "$out.config" || { echo "no os_prefix line in config.txt" >&2; exit 1; }
+        # Exactly 512 bytes, as sysupdate writes it (tools/sysupdate
+        # pad_config, #1517): its commit of a new slot is then one sector
+        # written in place.
+        note='# padded to 512 bytes: sysupdate switches the slot in place '
+        room=$((512 - $(wc -c < "$out.config") - ${#note} - 1))
+        [ "$room" -ge 0 ] || { echo "config.txt is too long for 512 bytes" >&2; exit 1; }
+        { printf '%s' "$note"; printf '%*s' "$room" '' | tr ' ' '.'; echo; } >> "$out.config"
+        [ "$(wc -c < "$out.config")" -eq 512 ] || { echo "config.txt is not 512 bytes" >&2; exit 1; }
     fi
     mcopy -i "$fat" "$out.config" ::config.txt
     rm -f "$out.config"

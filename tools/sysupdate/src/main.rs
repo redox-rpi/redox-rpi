@@ -4,6 +4,9 @@
 //!   sysupdate status
 //!   sysupdate check <system.toml | URL>
 //!   sysupdate stage <system.toml | URL>
+//!   sysupdate try
+//!   sysupdate confirm
+//!   sysupdate rollback
 //!
 //! `stage` installs the system set with `pkg --root` into
 //! /var/lib/sysupdate/next, checks every package against the hashes of
@@ -11,9 +14,16 @@
 //! tryboot.txt for it. Nothing in the running root or the active slot
 //! changes. `reboot --try` (#1519) then starts the new slot once; sysswap
 //! (#1516) moves the staged files in on that boot.
+//!
+//! `try` starts the staged slot once. `confirm` runs at the end of every
+//! boot (init unit 90_sysupdate-confirm, #1517): on the try boot it checks
+//! the system and, if it is good, makes the new slot the default; if not,
+//! it records why and restarts into the old slot. On the old slot after a
+//! try that did not confirm, it records the outcome and clears the try.
+//! `rollback` makes the previous slot the default again by hand.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::thread;
@@ -30,6 +40,13 @@ struct Opts {
     boot_device: String,
     /// The pkg binary, so a test can point to another.
     pkg: String,
+    /// This boot's slot; default: BOOT_SLOT from the kernel command line.
+    slot: Option<char>,
+    /// This boot's log and the process list, for the health check.
+    log: PathBuf,
+    context: PathBuf,
+    /// try, confirm, rollback: do not restart (tests).
+    no_reboot: bool,
 }
 
 fn usage() -> ! {
@@ -40,7 +57,12 @@ fn usage() -> ! {
          \x20 status                     running version, boot slots, staged system\n\
          \x20 check <system.toml|URL>    compare a release's system version with the running one\n\
          \x20 stage <system.toml|URL>    install that system next to the running one and fill the free slot\n\
+         \x20 try                        start the staged slot once (reboot --try)\n\
+         \x20 confirm                    at the end of a boot: confirm a try boot, or record why it failed\n\
+         \x20 rollback                   make the previous system the default again and restart\n\
          \n\
+         more options: --slot a|b (this boot's slot, default BOOT_SLOT), --log FILE, --context FILE,\n\
+         \x20 --no-reboot (try, confirm, rollback: do not restart)\n\
          defaults: --root /  --boot /scheme/boot  --boot-device /scheme/disk.mmc/0p0  --pkg pkg"
     );
     process::exit(2)
@@ -52,6 +74,10 @@ fn main() {
         boot: PathBuf::from("/scheme/boot"),
         boot_device: "/scheme/disk.mmc/0p0".into(),
         pkg: "pkg".into(),
+        slot: std::env::var("BOOT_SLOT").ok().and_then(|s| slot_char(&s)),
+        log: PathBuf::from("/scheme/sys/log"),
+        context: PathBuf::from("/scheme/sys/context"),
+        no_reboot: false,
     };
     let mut args = std::env::args().skip(1);
     let mut rest = Vec::new();
@@ -61,6 +87,10 @@ fn main() {
             "--boot" => opts.boot = args.next().unwrap_or_else(|| usage()).into(),
             "--boot-device" => opts.boot_device = args.next().unwrap_or_else(|| usage()),
             "--pkg" => opts.pkg = args.next().unwrap_or_else(|| usage()),
+            "--slot" => opts.slot = Some(args.next().and_then(|s| slot_char(&s)).unwrap_or_else(|| usage())),
+            "--log" => opts.log = args.next().unwrap_or_else(|| usage()).into(),
+            "--context" => opts.context = args.next().unwrap_or_else(|| usage()).into(),
+            "--no-reboot" => opts.no_reboot = true,
             "-h" | "--help" => usage(),
             _ => rest.push(a),
         }
@@ -69,6 +99,9 @@ fn main() {
         ["status"] => status(&opts),
         ["check", src] => check(&opts, src),
         ["stage", src] => stage(&opts, src),
+        ["try"] => try_boot(&opts),
+        ["confirm"] => confirm(&opts),
+        ["rollback"] => rollback(&opts),
         _ => usage(),
     };
     if let Err(e) = result {
@@ -81,6 +114,14 @@ type Res<T> = Result<T, String>;
 
 fn ctx<T>(r: io::Result<T>, what: impl std::fmt::Display) -> Res<T> {
     r.map_err(|e| format!("{what}: {e}"))
+}
+
+fn slot_char(s: &str) -> Option<char> {
+    match s.trim() {
+        "a" => Some('a'),
+        "b" => Some('b'),
+        _ => None,
+    }
 }
 
 fn sysupdate_dir(o: &Opts) -> PathBuf {
@@ -163,9 +204,19 @@ fn status(o: &Opts) -> Res<()> {
             println!("try boot: slot {s} on the next reboot --try");
         }
     }
-    match fs::read_to_string(sysupdate_dir(o).join("next/system-version")) {
+    let dir = sysupdate_dir(o);
+    match fs::read_to_string(dir.join("next/system-version")) {
         Ok(v) => println!("staged: {}", v.trim()),
         Err(_) => println!("staged: nothing"),
+    }
+    if let Some(v) = read_opt(&dir.join("trying")) {
+        println!("trying: {v}, not confirmed yet");
+    }
+    if let Some(v) = read_opt(&dir.join("prev/system-version")) {
+        println!("previous: {v} (sysupdate rollback)");
+    }
+    if let Ok(t) = fs::read_to_string(dir.join("status")) {
+        print!("last: {t}");
     }
     Ok(())
 }
@@ -355,7 +406,7 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
 
     // 4. Done: sysswap (#1516) takes next/ only with this file.
     write_checked(&next.join("system-version"), &format!("{}\n", sys.version))?;
-    println!("staged {}: start it once with `reboot --try`", sys.version);
+    println!("staged {}: start it once with `sysupdate try`", sys.version);
     Ok(())
 }
 
@@ -412,4 +463,192 @@ fn set_lists(root: &Path, new_root: &Path, names: &[&str]) -> Res<SwapLists> {
         }
     }
     Ok(lists)
+}
+
+/// A file's first line, trimmed; None without the file or with an empty one.
+fn read_opt(path: &Path) -> Option<String> {
+    let t = fs::read_to_string(path).ok()?;
+    let l = t.lines().next()?.trim().to_string();
+    (!l.is_empty()).then_some(l)
+}
+
+fn remove_opt(path: &Path) -> Res<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
+}
+
+/// The outcome of the last try, for `status`; printed too.
+fn set_status(o: &Opts, text: &str) -> Res<()> {
+    println!("sysupdate: {text}");
+    write_checked(&sysupdate_dir(o).join("status"), &format!("{text}\n"))
+}
+
+fn restart(o: &Opts, args: &[&str]) -> Res<()> {
+    if o.no_reboot {
+        println!("sysupdate: (--no-reboot) would run: reboot {}", args.join(" "));
+        return Ok(());
+    }
+    let st = ctx(Command::new("reboot").args(args).status(), "reboot")?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(format!("reboot {} failed ({st})", args.join(" ")))
+    }
+}
+
+/// Writes config.txt padded to 512 bytes. When it already has that size,
+/// in place: one sector, the only write that changes the default slot.
+fn write_config(boot: &Path, text: &str) -> Res<()> {
+    let text = pad_config(text)?;
+    let path = boot.join("config.txt");
+    let size = ctx(fs::metadata(&path), path.display())?.len();
+    if size == CONFIG_SIZE as u64 {
+        let mut f = ctx(OpenOptions::new().write(true).open(&path), path.display())?;
+        ctx(f.write_all(text.as_bytes()), path.display())?;
+        ctx(f.sync_all(), path.display())?;
+    } else {
+        ctx(fs::write(&path, &text), path.display())?;
+    }
+    if read(&path)? != text {
+        return Err(format!("{}: read back differs", path.display()));
+    }
+    Ok(())
+}
+
+/// `sysupdate try`: start the staged slot once.
+fn try_boot(o: &Opts) -> Res<()> {
+    let dir = sysupdate_dir(o);
+    let version = read_opt(&dir.join("next/system-version")).ok_or("nothing staged: run sysupdate stage first")?;
+    let boot = boot_dir(o)?;
+    let tryboot = read(&boot.join("tryboot.txt")).map_err(|_| "no tryboot.txt: stage again")?;
+    let slot = active_slot(&tryboot)?;
+    let slot_version = read_opt(&boot.join(format!("slots/{slot}/system-version")));
+    if slot_version.as_deref() != Some(version.as_str()) {
+        return Err(format!("slot {slot} does not hold the staged {version}: stage again"));
+    }
+    write_checked(&dir.join("trying"), &format!("{version}\n"))?;
+    remove_opt(&dir.join("try-failed"))?;
+    println!("sysupdate: trying {version} from slot {slot} once; it becomes the default only after a good boot");
+    if let Err(e) = restart(o, &["--try"]) {
+        let _ = fs::remove_file(dir.join("trying"));
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Is this a good boot? Err with the reason when not.
+fn health(o: &Opts) -> Result<(), String> {
+    if std::env::var_os("SYSUPDATE_TEST_FAIL").is_some() {
+        return Err("forced by SYSUPDATE_TEST_FAIL (tests only)".into());
+    }
+    if !o.root.join("usr/lib/init.d").is_dir() {
+        return Err("the root file system is not there".into());
+    }
+    match Command::new(&o.pkg).arg("--version").output() {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => return Err(format!("pkg does not run ({})", out.status)),
+        Err(e) => return Err(format!("pkg does not start: {e}")),
+    }
+    let procs = fs::read_to_string(&o.context).map_err(|e| format!("{}: {e}", o.context.display()))?;
+    if !procs.contains("getty") {
+        return Err("no getty runs: there is no login".into());
+    }
+    let log = fs::read_to_string(&o.log).unwrap_or_default();
+    if let Some(line) = panic_lines(&log).first() {
+        return Err(format!("this boot's log has a panic: {line}"));
+    }
+    Ok(())
+}
+
+/// `sysupdate confirm`, at the end of every boot.
+fn confirm(o: &Opts) -> Res<()> {
+    let dir = sysupdate_dir(o);
+    let trying = read_opt(&dir.join("trying"));
+    // Without a pending try, a normal boot: leave the FAT alone.
+    if trying.is_none() {
+        return Ok(());
+    }
+    let boot = boot_dir(o)?.to_path_buf();
+    let config = read(&boot.join("config.txt"))?;
+    let default = active_slot(&config)?;
+    let root_version = read_opt(&o.root.join("usr/lib/redox-rpi/system-version"));
+    match confirm_action(default, o.slot, trying.as_deref(), root_version.as_deref()) {
+        Confirm::Nothing => Ok(()),
+        Confirm::Check { version } => {
+            let running = o.slot.unwrap_or(default);
+            match health(o) {
+                Ok(()) => commit(o, &boot, &config, running, &version),
+                Err(reason) => failed(o, &version, &reason),
+            }
+        }
+        Confirm::NotSwapped { version, root } => {
+            failed(o, &version, &format!("the root is at {root}, not {version}: the swap did not happen"))
+        }
+        Confirm::FellBack { version } => {
+            let reason = read_opt(&dir.join("try-failed"))
+                .unwrap_or_else(|| "no confirm: a hang, a panic or a power cut during the try boot".into());
+            let running = root_version.unwrap_or_else(|| "unknown".into());
+            set_status(o, &format!("the try of {version} failed: {reason}; running {running} from slot {default}"))?;
+            remove_opt(&boot.join("tryboot.txt"))?;
+            remove_opt(&dir.join("trying"))?;
+            remove_opt(&dir.join("try-failed"))
+        }
+    }
+}
+
+fn commit(o: &Opts, boot: &Path, config: &str, running: char, version: &str) -> Res<()> {
+    let dir = sysupdate_dir(o);
+    write_config(boot, &switch_config(config, running))?;
+    remove_opt(&boot.join("tryboot.txt"))?;
+    remove_opt(&dir.join("trying"))?;
+    remove_opt(&dir.join("try-failed"))?;
+    let old = read_opt(&dir.join("prev/system-version")).unwrap_or_else(|| "the old system".into());
+    let mut text = format!(
+        "confirmed {version} on slot {running}; {old} stays in slot {} and prev/ for sysupdate rollback",
+        other_slot(running)
+    );
+    // The user's own packages follow the new release, so they match its
+    // relibc. pkg reports packages the release no longer has; none is removed.
+    let installed = installed_hashes(&fs::read_to_string(o.root.join("etc/pkg/packages.toml")).unwrap_or_default());
+    let users = user_packages(&installed);
+    if !users.is_empty() {
+        let st = Command::new(&o.pkg).args(["--yes", "update"]).args(&users).status();
+        let what = match st {
+            Ok(s) if s.success() => "updated".to_string(),
+            Ok(s) => format!("pkg update failed ({s}); run `pkg update` later"),
+            Err(e) => format!("pkg update did not start ({e}); run `pkg update` later"),
+        };
+        text.push_str(&format!("; your packages ({}): {what}", users.join(", ")));
+    }
+    set_status(o, &text)
+}
+
+fn failed(o: &Opts, version: &str, reason: &str) -> Res<()> {
+    write_checked(&sysupdate_dir(o).join("try-failed"), &format!("{reason}\n"))?;
+    println!("sysupdate: the try of {version} failed: {reason}; restarting into the old system");
+    restart(o, &[])
+}
+
+/// `sysupdate rollback`: the previous system becomes the default again.
+fn rollback(o: &Opts) -> Res<()> {
+    let dir = sysupdate_dir(o);
+    if dir.join("trying").exists() {
+        return Err("a try is pending: let it finish first".into());
+    }
+    let prev = read_opt(&dir.join("prev/system-version")).ok_or("no previous system in prev/")?;
+    let boot = boot_dir(o)?.to_path_buf();
+    let config = read(&boot.join("config.txt"))?;
+    let default = active_slot(&config)?;
+    if let Some(s) = o.slot.filter(|s| *s != default) {
+        return Err(format!("running from slot {s}, not the default slot {default}"));
+    }
+    let old = other_slot(default);
+    if read_opt(&boot.join(format!("slots/{old}/system-version"))).as_deref() != Some(prev.as_str()) {
+        return Err(format!("slot {old} no longer holds {prev}"));
+    }
+    write_config(&boot, &switch_config(&config, old))?;
+    set_status(o, &format!("rollback to {prev}: slot {old} is the default again; the next boot moves the root back"))?;
+    restart(o, &[])
 }
