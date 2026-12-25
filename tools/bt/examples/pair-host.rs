@@ -60,7 +60,9 @@ impl Owner for Host {
     }
     fn log(&self, line: String) {
         println!("{line}");
-        if self.what == "reconnect" {
+        // The first line about the device decides; the session also logs
+        // other things first, such as the classic setup.
+        if self.what == "reconnect" && line.starts_with("device ") {
             println!("{}", if line.ends_with(" connected") { "encrypted".to_string() } else { format!("error {line}") });
             exit(0);
         }
