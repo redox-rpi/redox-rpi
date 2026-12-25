@@ -25,6 +25,21 @@ pub fn spec_name(version: u8) -> &'static str {
 /// the HCI revision (0 while the chip runs from ROM), as Linux's btbcm
 /// prints it.
 pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
+    local_version(hci).map(|(build, _, line)| (build, line))
+}
+
+/// The chip's name for its firmware file, from the subversion of Read Local
+/// Version in ROM (Linux's `bcm_uart_subver_table`).
+pub fn chip_name(subversion: u16) -> Option<&'static str> {
+    match subversion {
+        0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
+        0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
+        _ => None,
+    }
+}
+
+/// Firmware build, subversion and the line of [`version`].
+fn local_version(hci: &mut Hci) -> io::Result<(u16, u16, String)> {
     let v = hci.command(READ_LOCAL_VERSION, &[])?;
     if v.len() < 8 {
         return Err(error(format!("short version answer: {}", hex(&v))));
@@ -40,7 +55,7 @@ pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
         if manufacturer == 15 { " (Broadcom)" } else { "" },
         revision & 0x0fff
     );
-    Ok((revision & 0x0fff, line))
+    Ok((revision & 0x0fff, subversion, line))
 }
 
 /// Switches the chip off and on, if this board lets us.
@@ -160,16 +175,59 @@ pub fn start(say: Say) -> io::Result<Hci> {
     }
 }
 
+/// The chip of the board, from the firmware's revision code: for a chip in
+/// autobaud mode, which does not say its version.
+pub fn board_chip() -> Option<&'static str> {
+    let board = fs::read_to_string(BOARD).ok()?;
+    let revision = board.lines().find_map(|l| l.strip_prefix("revision 0x"))?;
+    board_chip_of(u32::from_str_radix(revision.trim(), 16).ok()?)
+}
+
+/// New-style revision codes (bit 23) by board type (bits 4 to 11).
+pub fn board_chip_of(revision: u32) -> Option<&'static str> {
+    if revision & (1 << 23) == 0 {
+        return None;
+    }
+    match (revision >> 4) & 0xff {
+        0x0d => Some("BCM4345C0"), // Pi 3B+
+        0x13 => Some("BCM4345C5"), // Pi 400
+        _ => None,
+    }
+}
+
 /// Power cycle, reset, load the firmware, reset. Returns the chip, ready
 /// for use, and its firmware build.
 pub fn up(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
-    let (before, line) = version(&mut hci)?;
+    let (before, subversion, line) = match local_version(&mut hci) {
+        Ok(version) => version,
+        // A chip in autobaud mode takes Reset and the firmware download,
+        // but not Read Local Version until its firmware runs (Linux:
+        // brcm,requires-autobaud-mode; Pi tests 1276 and 1280 on the Pi 400).
+        Err(err) => {
+            let name = board_chip().ok_or(err)?;
+            say(&format!("version: no answer (autobaud mode?), loading the board's {name}"));
+            load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?;
+            return finish(hci, say);
+        }
+    };
     say(&line);
     if before != 0 {
         say(&format!("firmware: already running build {before}, loading it again"));
     }
-    load_firmware(&mut hci, FIRMWARE, say)?;
+    // The subversion names the chip only while it runs from ROM. A chip
+    // that runs a firmware already (no power control) keeps it, rather than
+    // getting the file of another chip.
+    match chip_name(subversion) {
+        Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
+        None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
+        None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
+    }
+    finish(hci, say)
+}
+
+/// Reset after the firmware download, and its build.
+fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
     hci.command(RESET, &[])?;
     let (build, line) = version(&mut hci)?;
     say(&line);
@@ -195,4 +253,25 @@ pub fn reported_core() -> Option<String> {
 /// The core clock the firmware measures now, in Hz (`core_clock`).
 pub fn measured_core() -> Option<String> {
     fs::read_to_string(CORE_CLOCK).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn board_chips() {
+        use super::board_chip_of;
+        assert_eq!(board_chip_of(0x00a020d3), Some("BCM4345C0")); // 3B+
+        assert_eq!(board_chip_of(0x00c03130), Some("BCM4345C5")); // Pi 400
+        assert_eq!(board_chip_of(0x00a02082), None); // 3B
+        assert_eq!(board_chip_of(0x0000000e), None); // old style
+    }
+
+    use super::*;
+
+    #[test]
+    fn chip_names() {
+        assert_eq!(chip_name(0x6119), Some("BCM4345C0"));
+        assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
+        assert_eq!(chip_name(0x410c), None);
+    }
 }

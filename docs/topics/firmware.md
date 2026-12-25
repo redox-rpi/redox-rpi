@@ -96,7 +96,8 @@ half of the Pi 3B+ Wi-Fi/Bluetooth chip (CYW43455) over the mini UART.
   lines asserted low.
 
 It has no Bluetooth stack (L2CAP, pairing, GATT, HID), runs at 115200 baud
-and covers only the 3B+.
+and covers the 3B+; the Pi 400 has the code but is not tested yet
+([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)).
 
 ## Later
 
