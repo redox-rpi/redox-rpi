@@ -73,7 +73,7 @@ index bdbd6acb..1d7a65c9 100644
          }
      }
 @@ -237,6 +258,20 @@ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
-     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x0d | 0x13)).then_some(129)
+     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d | 0x13)).then_some(129)
  }
  
 +/// The V3D power domain's state (GET_DOMAIN_STATE); None where the

@@ -1,15 +1,16 @@
 # Wi-Fi over SDIO (experiment `wifi`)
 
-Wi-Fi on the Pi 3B+ (CYW43455), the Pi Zero 2 W (CYW43436 family) and, as
-a first step, the Pi 400 (CYW43456,
-[#1199](https://github.com/redox-rpi/redox-rpi/issues/1199)); issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26) and
-[#783](https://github.com/redox-rpi/redox-rpi/issues/783). All boards wire
+Wi-Fi on the Pi 3B+ (CYW43455), the Pi Zero 2 W (CYW43436 family), the
+Pi 3B (CYW43438) and, as a first step, the Pi 400 (CYW43456,
+[#1199](https://github.com/redox-rpi/redox-rpi/issues/1199)); issues [#26](https://github.com/redox-rpi/redox-rpi/issues/26),
+[#783](https://github.com/redox-rpi/redox-rpi/issues/783) and
+[#1030](https://github.com/redox-rpi/redox-rpi/issues/1030). All boards wire
 the chip to GPIO 34-39; ALT3 connects them to the Arasan controller, which
 is free because the SD card runs on sdhost (default since base `0027`), on
 the Pi 400 on EMMC2.
 
 ```bash
-scripts/build-image.sh --experiment wifi            # Pi 3B+
+scripts/build-image.sh --experiment wifi            # Pi 3B+ and Pi 3B
 scripts/build-image.sh --zero2w --experiment wifi   # Pi Zero 2 W
 scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi   # Pi 400
 ```
@@ -171,6 +172,18 @@ experiment adds that package and the `wlan0` section of
   `/usr/lib/drivers/bcm2835-sdiod once` as root
   scans without any settings and prints what the firmware says about
   itself: its capability list and the answer to `sup_wpa`.
+- base `0274`: the Pi 3B (#1030).
+  - The board comes from the devicetree (`raspberrypi,3-model-b`). Its
+    WL_REG_ON is pin 1 of the firmware GPIO expander, as on the 3B+, so
+    `wifi_power` (rpi-firmwared) now also answers on board type 0x08. The
+    driver starts the sleep clock on GPIO 43 if the firmware has not, as on
+    the Zero 2 W.
+  - Firmware by board, chip ID and revision: the 3B's CYW43438 reads as
+    chip `0xa9a6` revision 1, like the Zero 2 W's CYW43436S. On the 3B it
+    takes `brcmfmac43430-sdio.*` (the Cypress 43430 firmware, its CLM and
+    the 43430 NVRAM), on the Zero 2 W still `brcmfmac43436s-sdio.*`.
+  - A board file `<name>.<compatible>.<ext>` is taken first on every board,
+    else the plain one.
 - recipe `wifi-firmware` (`tools/wifi-firmware/`): downloads the firmware,
   CLM and NVRAM files and the Cypress and Broadcom licences from pinned
   commits of RPi-Distro/firmware-nonfree and linux-firmware, checks their
@@ -227,6 +240,8 @@ Pi 3B+ with `0110`-`0120`: join, `wlan0` lease and gateway ping (Test
 834). Pi Zero 2 W (CYW43436S): chip ID `0xa9a6` rev 1, firmware
 7.45.96.s1, scan, settings over serial, join, `wlan0` lease and gateway
 ping (Test 713).
+
+Pi 3B: not run on a board yet (#1030).
 
 Not yet: rejoining after the link drops, the chip's interrupt, scanning
 from netstack or a settings tool, a host-side WPA2 handshake for firmware
