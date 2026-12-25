@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::future::{poll_fn, Future};
 use std::io;
-use std::pin::pin;
+use std::pin::{pin, Pin};
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Poll, Waker};
 
 use bt_hci::cmd::info::ReadLocalVersionInformation;
 use embassy_futures::select::{select, select4, Either, Either4};
@@ -23,7 +23,7 @@ use trouble_host::prelude::*;
 use crate::classic::{self, Classic};
 use crate::avdtp::{self, Change};
 use crate::btaudio::{self, BtAudio};
-use crate::{hid, l2cap, sdp};
+use crate::{hid, hogp, l2cap, sdp};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Chosen, Seen};
@@ -125,7 +125,15 @@ struct Session<'a, 'r> {
     /// Controllers whose HID failed or ended while they stayed connected:
     /// not again until they connect again.
     hid_quiet: RefCell<BTreeSet<[u8; 6]>>,
+    /// LE game controllers (HID over GATT, #1551 step 5): one GATT client
+    /// per connected LE device; it ends by itself for one without a gamepad.
+    le_hid: RefCell<Vec<(Id, usize, LeHid<'a>)>>,
+    /// Wakes [`le_hid_watch`](Self::le_hid_watch) for a new one.
+    le_hid_waker: RefCell<Option<Waker>>,
 }
+
+/// An LE controller's GATT client while its link runs.
+type LeHid<'a> = Pin<Box<dyn Future<Output = hogp::Ended> + 'a>>;
 
 /// Runs until no device is paired and nobody asks for anything. An error is
 /// a chip that does not work any more; it ends all connections, and a
@@ -154,6 +162,8 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         quiet: RefCell::default(),
         hid: RefCell::default(),
         hid_quiet: RefCell::default(),
+        le_hid: RefCell::default(),
+        le_hid_waker: RefCell::default(),
     };
     session.tidy();
     let mut runner = stack.runner();
@@ -280,7 +290,7 @@ impl<'a, 'r> Session<'a, 'r> {
 
     async fn work(&self) {
         // classic::serve and the watches never end.
-        select4(self.requests_and_devices(), classic::serve(self.classic), self.stream_watch(), self.hid_watch()).await;
+        select4(self.requests_and_devices(), classic::serve(self.classic), self.stream_watch(), select(self.hid_watch(), self.le_hid_watch())).await;
     }
 
     /// Plays to paired headphones (#1497 step 7): sets an AVDTP stream up
@@ -345,6 +355,7 @@ impl<'a, 'r> Session<'a, 'r> {
             self.audio_off().await;
         }
         self.hid_end(&device.address);
+        self.le_hid_end(id(&device));
         if device.classic() {
             self.classic.borrow_mut().held.insert(device.address);
             classic::disconnect(self.classic, &device.address);
@@ -683,7 +694,67 @@ impl<'a, 'r> Session<'a, 'r> {
         }
     }
 
+    /// Starts the GATT client of an LE device that was linked: it reads the
+    /// report map and, for a game controller, sends its reports to inputd
+    /// until the link goes (#1551 step 5). Keyboards and mice are left alone.
+    fn le_hid_on(&self, device: &Device, conn: Connection<'a, Pool>) {
+        let Some(number) = self.devices.borrow().iter().position(|d| id(d) == id(device)).map(|i| i + 1) else { return };
+        let (stack, owner) = (self.stack, self.owner);
+        let client = Box::pin(async move {
+            let say = |line: String| owner.log(format!("hid: device {number}{line}"));
+            let open = || hid::Producer::open().map(|p| Box::new(p) as Box<dyn hid::Sink>);
+            hogp::run(stack, &conn, open, &say).await
+        });
+        self.le_hid_end(id(device));
+        self.le_hid.borrow_mut().push((id(device), number, client));
+        if let Some(waker) = self.le_hid_waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+
+    /// Ends an LE controller's GATT client; what it held is let go.
+    fn le_hid_end(&self, device: Id) {
+        let ended: Vec<_> = {
+            let mut running = self.le_hid.borrow_mut();
+            let (gone, kept) = running.drain(..).partition(|(i, _, _)| *i == device);
+            *running = kept;
+            gone
+        };
+        // Dropped outside the borrow: the drop sends the releases.
+        for (_, number, client) in ended {
+            drop(client);
+            self.owner.log(format!("hid: device {number} ended"));
+        }
+    }
+
+    /// Runs the LE controllers' GATT clients.
+    async fn le_hid_watch(&self) {
+        poll_fn(|cx| {
+            *self.le_hid_waker.borrow_mut() = Some(cx.waker().clone());
+            let mut done = Vec::new();
+            if let Ok(mut running) = self.le_hid.try_borrow_mut() {
+                running.retain_mut(|(_, number, client)| match client.as_mut().poll(cx) {
+                    Poll::Pending => true,
+                    Poll::Ready(ended) => {
+                        done.push((*number, ended));
+                        false
+                    }
+                });
+            }
+            for (number, ended) in done {
+                match ended {
+                    hogp::Ended::NoGamepad => {}
+                    hogp::Ended::Gone => self.owner.log(format!("hid: device {number} ended")),
+                    hogp::Ended::Failed(err) => self.owner.log(format!("hid: device {number}: {err}")),
+                }
+            }
+            Poll::Pending::<()>
+        })
+        .await
+    }
+
     fn link(&self, device: &Device, conn: Connection<'a, Pool>) {
+        self.le_hid_on(device, conn.clone());
         self.links.borrow_mut().push((id(device), conn));
         self.report();
         self.log(id(device), "connected");

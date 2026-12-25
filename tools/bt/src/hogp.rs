@@ -112,7 +112,9 @@ pub async fn run<'r>(
                 client.read_characteristic(&id, &mut pnp).await.ok()
             }
             .await;
-            say(format!("report descriptor: {}", map.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+            // For a controller that maps wrongly: what it says it is.
+            let hex: Vec<String> = map.iter().map(|b| format!("{b:02x}")).collect();
+            say(format!(" report descriptor: {}", hex.join(" ")));
             let Some(controller) = controller(&map, pnp_len.map(|n| &pnp[..n.min(7)])) else {
                 return Ok(None);
             };
@@ -141,7 +143,7 @@ pub async fn run<'r>(
             Ok(Ok(Some(found))) => found,
         };
         let sink = open().map_err(|err| format!("cannot open the input producer: {err}"))?;
-        say(format!("{}, {} input report(s)", controller.describe(), inputs.len()));
+        say(format!(": {}, {} input report(s)", controller.describe(), inputs.len()));
         // Lets go of what is held however this ends, also when dropped.
         let mut active = Active { controller, sink };
         loop {
