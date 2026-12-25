@@ -68,6 +68,10 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
 - `free-bkgd-once.patch`: leaving the lesson menu freed the background
   image twice when it already had the screen size
   ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).
+- A menu entry without a description (the levels of Fish Cascade) shows
+  none (`t4k-empty-desc.patch`). In German it crashed Tux Typing: the
+  translation of an empty text is the header of `de.po`, longer than the
+  menu's buffer.
 - t4kcommon is built without speech (there is no espeak on Redox, so
   `t4k_tts.c` is a stub) and without SDL_Pango, librsvg and SDL_net. It is
   static and linked into `tuxtype`. The other libraries are shared and
