@@ -91,7 +91,11 @@ async fn run(client: &Client<'_, '_>, owner: &dyn Owner, ready: &Cell<bool>) -> 
         .characteristic_by_uuid(service, &Uuid::from(lego::CHARACTERISTIC))
         .await
         .map_err(|err| format!("the hub has no LEGO Hub Characteristic: {err:?}"))?;
-    let mut heard = client.subscribe(&value, false).await.map_err(|err| format!("the hub does not talk: {err:?}"))?;
+    // Listen before the hub is asked to talk: it says what is plugged in at
+    // once, and TrouBLE's subscribe() would only listen after asking.
+    let mut heard = client.listen(&value).map_err(|err| format!("the hub does not talk: {err:?}"))?;
+    let cccd = value.cccd_handle.ok_or("the hub does not talk: it cannot notify")?;
+    client.write_handle(cccd, &[1, 0]).await.map_err(|err| format!("the hub does not talk: {err:?}"))?;
     let value = &value;
     let send = |message: &[u8]| {
         let message = message.to_vec();

@@ -48,7 +48,7 @@ impl Btd {
                 Ok(control) => return Ok(Btd { control, text: Vec::new() }),
                 Err(err) if err.raw_os_error() == Some(libc::EBUSY) && started.elapsed() < CLEAN_UP => sleep(Duration::from_millis(100)),
                 Err(err) if err.raw_os_error() == Some(libc::EBUSY) => return Err(error("btd is busy: another bt or legotrain is using it")),
-                Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root may use Bluetooth")),
+                Err(err) if err.kind() == ErrorKind::PermissionDenied => return Err(error("only root and the group bluetooth may use Bluetooth")),
                 Err(err) if err.kind() == ErrorKind::NotFound => return Err(error("btd is not running")),
                 Err(err) => return Err(err),
             }

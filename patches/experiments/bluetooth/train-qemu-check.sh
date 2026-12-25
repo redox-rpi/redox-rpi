@@ -60,7 +60,7 @@ check "q ends it" T4 T5 "^T4 0$"
 check "the killed one was driving" T5 T6 "^speed 60$"
 check "and was killed" T4 T5 "KILL 0$"
 check "speed without a train is refused" T5 T6 "Invalid argument"
-check "a normal user cannot drive" T6 T7 "^legotrain: only root may use Bluetooth$"
+check "a user in the group bluetooth finds the hub too" T6 T7 "^hubs: 1$"
 check "a speed over 100 is refused" T7 T8 "^usage: legotrain"
 check "btd still answers" T8 T9 "^chip on$"
 count "the hub got speed 40" "^legohub: port 0 power 40$" 1
