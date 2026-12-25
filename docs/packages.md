@@ -151,13 +151,13 @@ The package release holds every package of the release card, and the
 packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
-(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
 
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
-scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype \
     --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
 ```
 
@@ -178,6 +178,7 @@ Each game is one package that brings its launcher entry
 | Package | Content | Size with its libraries |
 |---|---|---|
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
 | `ri-li` | Ri-li | 140 MB |
 | `rpi-games` | no files, depends on both games | 144 MB |
 
@@ -187,13 +188,25 @@ package to another under the same name loses it on `pkg update`: `pkg` leaves
 out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
+RedoxFS compresses the files, so they take less than these sizes. Free on
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU:
+
+| Installed with `rpi-desktop` | Right after the install | After a reboot |
+|---|---|---|
+| `sopwith` | 93 MB | 110 MB |
+| `ri-li` | 15 MB | 70 MB |
+| `tuxtype` | 3 MB | 58 MB |
+
 `pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
 reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
-`pkg update` also writes all new files next to the old ones. A v0.10.0 card
-with the desktop and both games has about 8 MB free right after the
-install and 66 MB without the downloads. An update that needs more stops
-with "No space left on device" and leaves the installed packages as they
-were. The root partition is to grow with the card from v0.11.0
+Do one of the two before the next game: after Tux Typing nothing else fits
+otherwise. With the desktop, Sopwith and Ri-li together about 8 MB are free
+right after the install and 66 MB without the downloads.
+
+`pkg update` also writes all new files next to the old ones. An update that
+needs more space than is free stops with "No space left on device" and
+leaves the installed packages as they were. The root partition is to grow
+with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
 
 ### An image you built yourself

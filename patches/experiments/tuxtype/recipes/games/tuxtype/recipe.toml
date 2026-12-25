@@ -108,3 +108,6 @@ end
 WRAP
 chmod 755 "${COOKBOOK_STAGE}/usr/bin/tuxtype-de"
 """
+
+[package]
+description = "Tux Typing: a typing tutor with German lessons, with its launcher entry"
