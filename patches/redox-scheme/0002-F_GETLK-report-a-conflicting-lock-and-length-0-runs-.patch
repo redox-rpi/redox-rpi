@@ -1,0 +1,58 @@
+From dd66bec9f6c4dab4673d4ec6aeead827cf144a75 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:24:02 +0000
+Subject: [PATCH 2/5] F_GETLK: report a conflicting lock, and length 0 runs to
+ the end
+
+LockSet::get_lock built its query with start + (len - 1), which
+underflows for len 0 (to the end of the file): a panic in a debug build,
+a wrong range in a release build. It also returned the first lock that
+overlaps, which can be the caller's own lock or a read lock that does
+not block a read lock. It now uses span_end and conflicts_with.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/advisory_flock.rs | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/src/advisory_flock.rs b/src/advisory_flock.rs
+index ad0da45..16f0641 100644
+--- a/src/advisory_flock.rs
++++ b/src/advisory_flock.rs
+@@ -264,8 +264,11 @@ impl LockSet {
+         start: u64,
+         len: u64,
+     ) -> Option<&Lock> {
+-        let query = Lock::new(kind, owner, start, start + (len - 1));
+-        self.list.iter().find(|lck| lck.overlaps_with(&query))
++        // F_GETLK asks for the first lock that would block this one: of
++        // another owner, and exclusive on one side. Length 0 runs to the end
++        // of the file.
++        let query = Lock::new(kind, owner, start, span_end(start, len).ok()?);
++        self.list.iter().find(|lck| lck.conflicts_with(&query))
+     }
+ }
+ 
+@@ -453,4 +456,19 @@ mod tests {
+         assert!(set.get_lock(LockKind::Exclusive, fd1, b, 20, 1).is_some());
+         assert!(set.file_locks.get(&a).is_none());
+     }
++
++    #[test]
++    fn get_lock_finds_only_conflicting_locks() {
++        let mut set = MountLockSet::new();
++        let file = LockTarget::Inode { inode: 1 };
++        let fd1 = LockOwner::Resource { fd: 1 };
++        let fd2 = LockOwner::Resource { fd: 2 };
++        set.lock(LockKind::Shared, fd1, file, 10, 10).unwrap();
++        // A read lock does not block a read lock, and the owner's own lock
++        // blocks nothing.
++        assert!(set.get_lock(LockKind::Shared, fd2, file, 0, 0).is_none());
++        assert!(set.get_lock(LockKind::Exclusive, fd1, file, 0, 0).is_none());
++        assert!(set.get_lock(LockKind::Exclusive, fd2, file, 15, 0).is_some());
++        assert!(set.get_lock(LockKind::Exclusive, fd2, file, 20, 0).is_none());
++    }
+ }
+-- 
+2.53.0
+
