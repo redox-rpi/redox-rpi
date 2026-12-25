@@ -1,4 +1,4 @@
-From 185031b045fb1f270d4bfa99c1cb0b9ee3f0175b Mon Sep 17 00:00:00 2001
+From 9bfabb74ce0a375dc03b70825620c2dc9e89f614 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:21:52 +0000
 Subject: [PATCH] fcntl: F_GETLK reports the conflicting lock; l_whence
@@ -18,7 +18,7 @@ New test fcntl/getlk.
  create mode 100644 tests/fcntl/getlk.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index dec3bbd0..9572a521 100644
+index 4908a49d..65182f5c 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
 @@ -32,7 +32,7 @@ use crate::{
@@ -60,7 +60,7 @@ index dec3bbd0..9572a521 100644
                  flock.l_len = len as i64;
                  return Ok(0);
              }
-@@ -2048,30 +2051,30 @@ impl Sys {
+@@ -2089,30 +2092,30 @@ impl Sys {
          start: off_t,
          len: off_t,
      ) -> Result<(off_t, off_t)> {
@@ -114,12 +114,12 @@ index dec3bbd0..9572a521 100644
  }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..99c647c7 100644
+index d1be84e1..c5425039 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -245,6 +245,7 @@ VARIED_NAMES=\
- 	pwd \
+@@ -249,6 +249,7 @@ VARIED_NAMES=\
  	sa_restart \
+ 	signals/siglongjmp \
  	signals/kill-self \
 +	fcntl/getlk \
  	signals/kill0-self \
