@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:23:59 +0000
+Date: Fri, 25 Dec 2026 02:28:29 +0000
 Subject: [PATCH] audiod: audio-output bt, the sound to Bluetooth headphones
 
 A new file /scheme/audio/output reads `hw` (the sound card,
@@ -16,12 +16,12 @@ sound goes back to the wired output (HDMI on the Pi 400).
 audiod's namespace gets the pattern `btaudio*`, so it can open the
 scheme btd registers after audiod started (redox-rpi #1497 step 8).
 ---
- audiod/src/main.rs   | 111 +++++++++++++++++++++++++++++++++++++++++--
+ audiod/src/main.rs   | 115 +++++++++++++++++++++++++++++++++++++++++--
  audiod/src/scheme.rs |  58 ++++++++++++++++++++--
- 2 files changed, 161 insertions(+), 8 deletions(-)
+ 2 files changed, 165 insertions(+), 8 deletions(-)
 
 diff --git a/audiod/src/main.rs b/audiod/src/main.rs
-index cd5dfdd..9682dd0 100644
+index cd5dfdd..8e187ba 100644
 --- a/audiod/src/main.rs
 +++ b/audiod/src/main.rs
 @@ -1,7 +1,8 @@
@@ -34,7 +34,7 @@ index cd5dfdd..9682dd0 100644
  use std::{process, thread};
  
  use anyhow::Context;
-@@ -66,20 +67,120 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+@@ -66,20 +67,124 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
      }
  }
  
@@ -42,12 +42,13 @@ index cd5dfdd..9682dd0 100644
 +/// no stream plays.
 +const BT_RETRY: Duration = Duration::from_secs(1);
 +
-+/// Write one chunk to btaudio, waiting up to a second for room.
++/// Write one chunk to btaudio, waiting up to `BT_ROOM` for room.
 +///
 +/// The file is non-blocking: btd answers at once, with EWOULDBLOCK while its
-+/// ring is full.
++/// ring is full. btd's sink may take up to a second per packet before btd
++/// ends the stream (EPIPE), so the wait is longer than that.
 +fn write_bt(bt: &Fd, chunk: &[u8]) -> Result<usize> {
-+    let deadline = Instant::now() + Duration::from_secs(1);
++    let deadline = Instant::now() + BT_ROOM;
 +    loop {
 +        match bt.write(chunk) {
 +            Err(err) if err.is_wouldblock() && Instant::now() < deadline => {
@@ -70,7 +71,10 @@ index cd5dfdd..9682dd0 100644
 +}
 +
 +/// How long the mixing thread waits for the headphones to take a chunk.
-+const BT_REPLY: Duration = Duration::from_millis(1500);
++const BT_REPLY: Duration = Duration::from_secs(4);
++
++/// How long a chunk may wait for room in btd's ring.
++const BT_ROOM: Duration = Duration::from_secs(3);
 +
 +impl BtLink {
 +    /// Open the headphones' stream (btd's /scheme/btaudio), non-blocking.
@@ -158,7 +162,7 @@ index cd5dfdd..9682dd0 100644
          hw_file.write(buffer_u8)?;
      }
  }
-@@ -111,6 +212,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
+@@ -111,6 +216,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
      let ns = libredox::call::mkns(&[
          IoSlice::new(b"memory"),
          IoSlice::new(b"rand"), // for HashMap
