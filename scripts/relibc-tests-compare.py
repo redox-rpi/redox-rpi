@@ -17,8 +17,9 @@ import sys
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07")
 TEST = re.compile(r"^# (\./bins_\S+) #$")
-# "<test> failed - ...", "# <test>: process exited ...", "<test>: assumed hangs ..."
-FAILURE = re.compile(r"^(?:# )?(\./bins_\S+?)(?::| failed)")
+# "<test> failed - ...", "# <test>: process exited ...", "<test>: assumed hangs ...",
+# "<test> expected file not found: ...": any line that starts with a test.
+FAILURE = re.compile(r"^(?:# )?(\./bins_\S+?)(?::|\s)")
 DONE = re.compile(r"RELIBC-TESTS rc=(\d+)")
 
 

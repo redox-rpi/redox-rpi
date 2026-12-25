@@ -7,9 +7,9 @@ Fails (exit 1) when:
   section);
 - the page names an experiment that has no directory;
 - a needs file names an experiment that does not exist, names one twice or
-  itself, or is not complete: every experiment a needed one needs must be in
-  the same file, before it (the files hold the whole list in build order,
-  because CI reads them without following them further).
+  itself, or the needs form a cycle (the build and the recipe-list CI resolve
+  needs transitively with scripts/experiment-needs.sh, so a cycle would never
+  terminate; #1476).
 
 Usage: scripts/check-experiments.py [<repository root>]
 """
@@ -61,18 +61,38 @@ for name in dirs:
     where = f"patches/experiments/{name}/needs"
     if len(set(own)) != len(own):
         errors.append(f"{where}: an experiment is listed twice")
-    for i, dep in enumerate(own):
+    for dep in own:
         if dep == name:
             errors.append(f"{where}: lists {name} itself")
         elif dep not in dirs:
             errors.append(f"{where}: {dep} does not exist")
-        else:
-            for sub in needs(dep):
-                if sub not in own[:i]:
-                    errors.append(f"{where}: {dep} needs {sub}, so {sub} must come before {dep} here")
+
+# The needs graph must be acyclic: the build and the recipe-list CI resolve
+# needs transitively (scripts/experiment-needs.sh), so a cycle never ends.
+# A file may list only its direct needs; it need not repeat a need's needs.
+colour = {}  # experiment -> "grey" while on the current path, "black" when done
+
+
+def check_acyclic(name, stack):
+    colour[name] = "grey"
+    stack = stack + [name]
+    for dep in needs(name):
+        if dep not in dirs:
+            continue  # the missing-experiment error is reported above
+        if colour.get(dep) == "grey":
+            cycle = stack[stack.index(dep):] + [dep]
+            errors.append(f"patches/experiments/{name}/needs: the needs form a cycle: {' -> '.join(cycle)}")
+        elif dep not in colour:
+            check_acyclic(dep, stack)
+    colour[name] = "black"
+
+
+for name in dirs:
+    if name not in colour:
+        check_acyclic(name, [])
 
 for e in errors:
     print(e)
 if errors:
     sys.exit(1)
-print(f"{len(dirs)} experiments, all on docs/experiments.md; needs files complete")
+print(f"{len(dirs)} experiments, all on docs/experiments.md; needs files valid and acyclic")
