@@ -13,18 +13,21 @@
 # past the window's buffer (NetSurf's 800x600 window on a 640x480 display
 # crashed, #1230). The surface gets a buffer of its own then, and
 # UpdateRects copies the visible part.
+# orbital-cursor.patch: ORBITAL_ShowWMCursor had no return value, so SDL
+# could draw a software cursor next to Orbital's pointer (#1228).
 [source]
 git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
 rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
-patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch"]
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch"]
 
 [build]
 template = "configure"
+# Upstream builds with --disable-loadso; Tux Paint (#1228) loads its Magic
+# tools with SDL_LoadObject, so this build keeps it.
 dependencies = [
     "liborbital"
 ]
 configure = [
-    "--disable-loadso",
     "--disable-pulseaudio",
     "--disable-video-x11",
     "--enable-clock_gettime",
