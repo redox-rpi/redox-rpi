@@ -73,7 +73,7 @@ cp "$qemu_log" "$work/first.log"
 mv "$ROOT/images/run.img" "$work/second.img"
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$work/second.img" --timeout 400 \
     --mini-uart "tcp:127.0.0.1:$port" \
-    --run "sleep 25; echo C7; bt list; cat /scheme/bt/status; echo C8" \
+    --run "sleep 25; echo C7; bt list; cat /scheme/bt/status; sleep 2; audio-output; echo C8" \
     --run "bt forget 1; echo F \$?; sleep 3; bt list; echo C9" > /dev/null 2>&1
 second=$?
 log="$(cat "$work/first.log" "$qemu_log" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
@@ -123,7 +123,8 @@ check "AVDTP: the tone is played" P3 P4 "^P3 0$"
 check "AVDTP: packets sent" P3 P4 "^packets [1-9][0-9]+$"
 check "AVDTP: no sink errors" P3 P4 "^sink_errors 0$"
 check "AVDTP: bt audio off" P4 P6 "^audio: stopped$"
-check "AVDTP: audiod is back on the sound card" P5 P6 "^route hw \(sound card\)$"
+# audiod keeps the choice bt (step 9) and plays to the sound card meanwhile.
+check "AVDTP: audiod waits for the headphones, sound card meanwhile" P5 P6 "^route bt waiting "
 count "AVDTP: the headphones were configured with bitpool 53 (pairing, bt audio, back, restart)" "-ge 4" "^headset: a2dp configured, bitpool 53$" "$partner_log"
 count "AVDTP: and started" "-ge 4" "^headset: a2dp started$" "$partner_log"
 # A stream gets packets only while audiod plays to it.
@@ -156,6 +157,7 @@ count "btd logs both connections" "-ge 2" "^btd: device 1 connected$" "$first"
 count "btd logs that they were away" "-ge 1" "^btd: device 1 disconnected$" "$first"
 count "the stream started by itself when they came back" "-ge 3" "^btd: audio: device 1 playing$" "$first"
 check "after a restart the stream starts by itself" C7 C8 "^audio 1$"
+check "and audiod plays to the headphones, with no command typed" C7 C8 "^route bt \(Bluetooth headphones\)$"
 check "after a restart they connect without pairing" C7 C8 "^1 headphones Test headset \(.*, connected\)$"
 count "with the stored key each time" "-ge 2" "^chip: stored key given$" "$partner_log"
 count "the links are encrypted" "-ge 3" "^chip: classic link encrypted$" "$partner_log"
