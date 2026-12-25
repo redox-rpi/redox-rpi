@@ -148,7 +148,7 @@ check "good: config.txt names slot b" "$(config_slot "$work/good.img" config.txt
 check "good: config.txt keeps its size" "$(config_bytes "$work/good.img")" "$size_a"
 check "good: config.txt differs in one byte" "$(mcopy -n -i "$(fat "$work/good.img")" ::config.txt "$work/c.txt"; cmp -l "$work/c.txt" "$work/config-a.txt" | wc -l | tr -d ' ')" 1
 check "good: tryboot.txt gone" "$(fat_has "$work/good.img" tryboot.txt)" no
-check "good: status confirmed" "$(status_of "$work/good.img" | cut -c1-29)" "confirmed $v2 on slot b"
+check "good: status confirmed" "$(status_of "$work/good.img" | sed "s/;.*//")" "confirmed $v2 on slot b"
 boot after-good "$work/good.img" normal --timeout 600 --run "$SHOW"
 check "after good: slot b again, root $v2" "$(root_file "$work/after-good.img" usr/lib/redox-rpi/system-version)" "$v2"
 check "after good: no swap" "$(said after-good 'root moved')" no
