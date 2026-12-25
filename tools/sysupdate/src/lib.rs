@@ -226,6 +226,67 @@ pub fn slot_cmdline(cmdline: &str, slot: char) -> String {
     words.join(" ") + "\n"
 }
 
+/// The free slot's `cmdline.txt`: `BOOT_SLOT=` and `SYSTEM_VERSION=`. The
+/// initfs cannot read the FAT, so this is how sysswap (#1516) learns the
+/// slot's version.
+pub fn staged_cmdline(cmdline: &str, slot: char, version: &str) -> String {
+    let rest: Vec<&str> = cmdline
+        .split_whitespace()
+        .filter(|w| !w.starts_with("SYSTEM_VERSION="))
+        .collect();
+    let line = slot_cmdline(&rest.join(" "), slot);
+    format!("{} SYSTEM_VERSION={version}\n", line.trim_end())
+}
+
+/// Paths in a `.pkgar_head` file (pkg's `var/lib/packages/<name>.pkgar_head`):
+/// the pkgar-core 0.2 header, 136 bytes with the entry count as u32 at 128,
+/// then one 308-byte entry per file with its NUL-terminated path at 52.
+pub fn pkgar_head_paths(head: &[u8]) -> Result<Vec<String>, String> {
+    const HEADER: usize = 136;
+    const ENTRY: usize = 308;
+    const PATH: usize = 52;
+    if head.len() < HEADER {
+        return Err("shorter than a pkgar header".into());
+    }
+    let count = u32::from_le_bytes(head[128..132].try_into().unwrap()) as usize;
+    let end = count
+        .checked_mul(ENTRY)
+        .and_then(|n| n.checked_add(HEADER))
+        .ok_or("entry count overflows")?;
+    if head.len() < end {
+        return Err(format!("{count} entries announced, {} bytes", head.len()));
+    }
+    let mut paths = Vec::with_capacity(count);
+    for i in 0..count {
+        let raw = &head[HEADER + i * ENTRY + PATH..HEADER + (i + 1) * ENTRY];
+        let len = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+        let path = std::str::from_utf8(&raw[..len]).map_err(|_| format!("entry {i}: path not UTF-8"))?;
+        let path = path.trim_start_matches('/');
+        if path.is_empty() || path.split('/').any(|c| c == ".." || c == ".") {
+            return Err(format!("entry {i}: bad path {path:?}"));
+        }
+        paths.push(path.to_string());
+    }
+    Ok(paths)
+}
+
+/// Paths that never belong to the set: sysupdate's own directory and the
+/// version file sysswap writes.
+pub fn swapped(path: &str) -> bool {
+    !(path.starts_with("var/lib/sysupdate/") || path == "usr/lib/redox-rpi/system-version")
+}
+
+/// next/files and next/absent for sysswap: every path of the old and the
+/// new set, and those of them the new set does not have.
+pub fn swap_lists(
+    new: &std::collections::BTreeSet<String>,
+    old: &std::collections::BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let files: Vec<String> = new.union(old).filter(|p| swapped(p)).cloned().collect();
+    let absent = files.iter().filter(|p| !new.contains(*p)).cloned().collect();
+    (files, absent)
+}
+
 /// Files of a slot that sysupdate writes itself; everything else in the
 /// active slot (devicetrees, overlays/) is copied as it is.
 pub const SLOT_OWN_FILES: &[&str] = &["kernel8.img", "initramfs", "cmdline.txt", "system-version"];
@@ -311,6 +372,44 @@ mod tests {
         assert_eq!(t, "arm_64bit=1\r\nos_prefix=slots/b/\r\nenable_uart=1\r\n");
         assert_eq!(active_slot(&t).unwrap(), 'b');
         assert_eq!(switch_config("os_prefix=slots/b/", 'a'), "os_prefix=slots/a/");
+    }
+
+    fn head(paths: &[&str]) -> Vec<u8> {
+        let mut h = vec![0u8; 136];
+        h[128..132].copy_from_slice(&(paths.len() as u32).to_le_bytes());
+        for p in paths {
+            let mut e = vec![0u8; 308];
+            e[52..52 + p.len()].copy_from_slice(p.as_bytes());
+            h.extend(e);
+        }
+        h
+    }
+
+    #[test]
+    fn pkgar_head() {
+        let h = head(&["usr/bin/ion", "usr/lib/boot/initfs"]);
+        assert_eq!(pkgar_head_paths(&h).unwrap(), ["usr/bin/ion", "usr/lib/boot/initfs"]);
+        assert!(pkgar_head_paths(&h[..h.len() - 1]).is_err());
+        assert!(pkgar_head_paths(&head(&["usr/../etc/x"])).is_err());
+        assert!(pkgar_head_paths(&[0u8; 10]).is_err());
+    }
+
+    #[test]
+    fn lists() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        let new = set(&["usr/bin/ion", "usr/lib/new.so", "var/lib/packages/ion.pkgar_head"]);
+        let old = set(&["usr/bin/ion", "usr/lib/old.so", "usr/lib/redox-rpi/system-version", "var/lib/sysupdate/x"]);
+        let (files, absent) = swap_lists(&new, &old);
+        assert_eq!(files, ["usr/bin/ion", "usr/lib/new.so", "usr/lib/old.so", "var/lib/packages/ion.pkgar_head"]);
+        assert_eq!(absent, ["usr/lib/old.so"]);
+    }
+
+    #[test]
+    fn cmdline_staged() {
+        assert_eq!(
+            staged_cmdline("REDOXFS_UUID=x BOOT_SLOT=a SYSTEM_VERSION=v1\n", 'b', "v2"),
+            "REDOXFS_UUID=x BOOT_SLOT=b SYSTEM_VERSION=v2\n"
+        );
     }
 
     #[test]

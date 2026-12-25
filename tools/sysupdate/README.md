@@ -39,35 +39,58 @@ from the running system's `/etc/pkg.d`.
 ## What `stage` does
 
 1. Reads the active slot from `config.txt` (`os_prefix=slots/<x>/`). The
-   other slot is the free one. If `tryboot.txt` exists, a try boot is
-   pending: stage stops.
-2. Installs the system set into `/var/lib/sysupdate/next/` with
+   other slot is the free one. It stops if `tryboot.txt` exists (a try boot
+   is pending) or `/var/lib/sysupdate/journal` exists (a swap is not
+   finished). An old `next/` is removed, also one that a fallback left.
+2. Installs the system set into `/var/lib/sysupdate/next/root/` with
    `pkg --root` (patches/pkgutils 0006), with the same repositories,
-   signatures and dependencies as a normal install. `next/` is a pkg root
-   of its own: `next/etc/pkg/packages.toml` and `next/var/lib/packages/`
-   tell sysswap ([#1516](https://github.com/redox-rpi/redox-rpi/issues/1516))
-   which files belong to the set.
-3. Checks every package's blake3 in `next/etc/pkg/packages.toml` against
-   system.toml. A repository that serves other packages stops the stage
-   and `next/` is removed.
-4. Fills the free slot: `system-version` is removed first, then
-   `kernel8.img` (from `next/usr/lib/boot/rpi/`), `initramfs` (from
-   `next/usr/lib/boot/initfs`), the active slot's devicetrees and
-   `overlays/`, and `cmdline.txt` with `BOOT_SLOT=<free>`. Every file is
-   read back. `system-version` comes last, so a slot cut short by a power
-   loss never claims a version.
-5. Writes `tryboot.txt`: `config.txt` with the free slot. The firmware
+   signatures and dependencies as a normal install.
+3. Checks every package's blake3 in `next/root/etc/pkg/packages.toml`
+   against system.toml. If the repository serves other packages, stage
+   stops and removes `next/`.
+4. Writes `next/files` and `next/absent` (below).
+5. Fills the free slot:
+   - removes `system-version` first;
+   - writes `kernel8.img` (from `next/root/usr/lib/boot/rpi/`), `initramfs`
+     (from `next/root/usr/lib/boot/initfs`) and the active slot's
+     devicetrees and `overlays/`;
+   - writes `cmdline.txt` with `BOOT_SLOT=<free>` and
+     `SYSTEM_VERSION=<version>`;
+   - reads every file back;
+   - writes `system-version` last, so a slot cut short by a power loss
+     never claims a version.
+6. Writes `tryboot.txt`: `config.txt` with the free slot. The firmware
    reads it only after `reboot --try` (#1519).
-6. Writes `next/staged` with the version, last. sysswap takes `next/`
-   only with this file.
+7. Writes `next/system-version`, last.
 
 Nothing in the running root outside `/var/lib/sysupdate`, and nothing in
 the active slot or `config.txt` changes.
 
+## The staged set: the contract with sysswap
+
+sysswap ([#1516](https://github.com/redox-rpi/redox-rpi/issues/1516)) moves
+the set in on the try boot. `/var/lib/sysupdate/` is on the root's file
+system, so its moves are renames.
+
+| Path | What |
+|---|---|
+| `next/root/` | the new set, a pkg root: `usr/…`, `etc/pkg/packages.toml`, `var/lib/packages/<name>.pkgar_head` |
+| `next/files` | every path of the set relative to `/`, one per line. It is the union of the new set's files (its `.pkgar_head` lists in `next/root`) and the old set's files (`/var/lib/packages/<name>.pkgar_head` of the same packages). The per-package lists `var/lib/packages/<name>.*` are in it too. Leaves out `var/lib/sysupdate/*` and `usr/lib/redox-rpi/system-version` |
+| `next/absent` | the paths in `files` that the new set does not have |
+| `next/system.toml` | the staged system.toml (sysswap does not read it) |
+| `next/system-version` | the version, written last: sysswap ignores a `next/` without it |
+| `journal` | sysswap's, while a swap runs: stage refuses |
+| `prev/` | sysswap's: stage leaves it alone |
+
+The free slot's `cmdline.txt` carries `SYSTEM_VERSION=`, because the
+initfs cannot read the FAT. `/usr/lib/redox-rpi/system-version` is written
+by sysswap. sysupdate reads it as the running version, else the active
+slot's `system-version`.
+
 ## Tests
 
 - `cargo test`: system.toml, packages.toml, the slot choice, `tryboot.txt`
-  and `cmdline.txt`.
+  and `cmdline.txt`, the `.pkgar_head` reader, `files` and `absent`.
 - `./test-host.sh`: `stage` on directories with a stand-in pkg. The
   running root and slot a must stay byte for byte, a pending try boot and
-  a wrong relibc hash must stop it.
+  a wrong relibc hash and an unfinished swap must stop it.

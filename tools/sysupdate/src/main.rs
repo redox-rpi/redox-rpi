@@ -163,7 +163,7 @@ fn status(o: &Opts) -> Res<()> {
             println!("try boot: slot {s} on the next reboot --try");
         }
     }
-    match fs::read_to_string(sysupdate_dir(o).join("next/staged")) {
+    match fs::read_to_string(sysupdate_dir(o).join("next/system-version")) {
         Ok(v) => println!("staged: {}", v.trim()),
         Err(_) => println!("staged: nothing"),
     }
@@ -234,6 +234,13 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
                     finish it first (sysupdate confirm, #1517)"
             .into());
     }
+    let dir = sysupdate_dir(o);
+    if dir.join("journal").exists() {
+        return Err(format!(
+            "{}: a swap (sysswap, #1516) is not finished; boot once more",
+            dir.join("journal").display()
+        ));
+    }
     let running = running_version(o, &boot, active)?;
     if running == sys.version {
         println!("up to date: {running}, nothing to stage");
@@ -241,13 +248,15 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
     }
     println!("staging {} next to {running}: slot {free} (running from slot {active})", sys.version);
 
-    // 1. The system set in next/, a pkg root of its own.
-    let dir = sysupdate_dir(o);
+    // 1. The system set in next/root/, a pkg root of its own (the
+    // contract with sysswap: tools/sysupdate/README.md). An old next/ goes,
+    // also one a fallback left behind.
     let next = dir.join("next");
     if next.exists() {
         ctx(fs::remove_dir_all(&next), next.display())?;
     }
-    let pkgd = next.join("etc/pkg.d");
+    let new_root = next.join("root");
+    let pkgd = new_root.join("etc/pkg.d");
     ctx(fs::create_dir_all(&pkgd), pkgd.display())?;
     match &sys.repository {
         Some(line) => write_checked(&pkgd.join("10_sysupdate"), &format!("{line}\n"))?,
@@ -256,11 +265,11 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
         }
     }
     let names: Vec<&str> = sys.packages.keys().map(String::as_str).collect();
-    println!("pkg --root {} install {}", next.display(), names.join(" "));
+    println!("pkg --root {} install {}", new_root.display(), names.join(" "));
     let st = ctx(
         Command::new(&o.pkg)
             .arg("--root")
-            .arg(&next)
+            .arg(&new_root)
             .args(["--yes", "install"])
             .args(&names)
             .status(),
@@ -268,9 +277,9 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
     )?;
     if !st.success() {
         let _ = fs::remove_dir_all(&next);
-        return Err(format!("pkg install into {} failed ({st})", next.display()));
+        return Err(format!("pkg install into {} failed ({st})", new_root.display()));
     }
-    let installed = installed_hashes(&read(&next.join("etc/pkg/packages.toml"))?);
+    let installed = installed_hashes(&read(&new_root.join("etc/pkg/packages.toml"))?);
     let bad = hash_mismatches(&sys.packages, &installed);
     if !bad.is_empty() {
         let _ = fs::remove_dir_all(&next);
@@ -281,12 +290,22 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
         ));
     }
     for f in ["usr/lib/boot/rpi/kernel8.img", "usr/lib/boot/initfs"] {
-        if !next.join(f).is_file() {
+        if !new_root.join(f).is_file() {
             let _ = fs::remove_dir_all(&next);
             return Err(format!("the staged system has no {f}"));
         }
     }
     write_checked(&next.join("system.toml"), &sys_text)?;
+    let (files, absent) = match set_lists(&o.root, &new_root, &names) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&next);
+            return Err(e);
+        }
+    };
+    write_checked(&next.join("files"), &lines(&files))?;
+    write_checked(&next.join("absent"), &lines(&absent))?;
+    println!("set: {} files, {} of them go away", files.len(), absent.len());
 
     // 2. The free slot. Its system-version goes first and comes back last,
     // so a slot cut short by a power loss never claims a version.
@@ -298,9 +317,12 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
         ctx(fs::remove_file(&version_file), version_file.display())?;
     }
     let mut bytes = copy_tree(&from, &to, SLOT_OWN_FILES)?;
-    bytes += copy_file(&next.join("usr/lib/boot/rpi/kernel8.img"), &to.join("kernel8.img"))?;
-    bytes += copy_file(&next.join("usr/lib/boot/initfs"), &to.join("initramfs"))?;
-    write_checked(&to.join("cmdline.txt"), &slot_cmdline(&read(&from.join("cmdline.txt"))?, free))?;
+    bytes += copy_file(&new_root.join("usr/lib/boot/rpi/kernel8.img"), &to.join("kernel8.img"))?;
+    bytes += copy_file(&new_root.join("usr/lib/boot/initfs"), &to.join("initramfs"))?;
+    write_checked(
+        &to.join("cmdline.txt"),
+        &staged_cmdline(&read(&from.join("cmdline.txt"))?, free, &sys.version),
+    )?;
     write_checked(&version_file, &format!("{}\n", sys.version))?;
     println!("slot {free}: {} written ({} KiB)", sys.version, bytes / 1024);
 
@@ -308,7 +330,52 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
     write_checked(&boot.join("tryboot.txt"), &switch_config(&config, free))?;
 
     // 4. Done: sysswap (#1516) takes next/ only with this file.
-    write_checked(&next.join("staged"), &format!("{}\n", sys.version))?;
+    write_checked(&next.join("system-version"), &format!("{}\n", sys.version))?;
     println!("staged {}: start it once with `reboot --try`", sys.version);
     Ok(())
+}
+
+fn lines(paths: &[String]) -> String {
+    paths.iter().map(|p| format!("{p}\n")).collect()
+}
+
+/// Paths of the set in a root: each package's files from its
+/// var/lib/packages/<name>.pkgar_head, plus its var/lib/packages/<name>.*
+/// files themselves.
+fn set_paths(root: &Path, names: &[&str]) -> Res<std::collections::BTreeSet<String>> {
+    let mut out = std::collections::BTreeSet::new();
+    let dir = root.join("var/lib/packages");
+    let entries = match fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    for entry in entries {
+        let entry = ctx(entry, dir.display())?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let Some((name, _)) = file.split_once('.') else { continue };
+        if !names.contains(&name) {
+            continue;
+        }
+        out.insert(format!("var/lib/packages/{file}"));
+        if file.ends_with(".pkgar_head") {
+            let head = ctx(fs::read(entry.path()), entry.path().display())?;
+            let paths = pkgar_head_paths(&head).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            out.extend(paths);
+        }
+    }
+    Ok(out)
+}
+
+/// next/files and next/absent: the new set's paths in next/root, the old
+/// set's in the running root.
+fn set_lists(root: &Path, new_root: &Path, names: &[&str]) -> Res<(Vec<String>, Vec<String>)> {
+    let new = set_paths(new_root, names)?;
+    for name in names {
+        if !new.contains(&format!("var/lib/packages/{name}.pkgar_head")) {
+            return Err(format!("the staged system has no file list for {name}"));
+        }
+    }
+    let old = set_paths(root, names)?;
+    Ok(swap_lists(&new, &old))
 }
