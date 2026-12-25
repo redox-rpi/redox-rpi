@@ -38,6 +38,7 @@ data = '''
 -s./bins_dynamic/math_ldbl
 -s./bins_dynamic/limits
 -s./bins_dynamic/limits_cpp
+-s./bins_dynamic/fenv/complex
 -s./bins_dynamic/math_fma
 -s./bins_dynamic/math_fenv_ldbl
 -s./bins_dynamic/pthread/timedwait
