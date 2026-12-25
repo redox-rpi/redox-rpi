@@ -11,8 +11,8 @@
 #
 # 1. Stage: boot slot a; the root takes v1. Then stage v2 in
 #    /var/lib/sysupdate/next as sysupdate stage (#1515) will: every file of
-#    the base and relibc packages with a marker line added, one file only v2
-#    has and one only v1 has.
+#    the base and relibc packages with a marker line added, a link that
+#    points elsewhere, one file only v2 has and one only v1 has.
 # 2. Forward: boot slot b; the root is v2, prev holds v1.
 # 3. Back: then slot a; the root is v1 again, byte for byte, next holds v2.
 #    pkg's list follows: v2's entries for the set's packages, the rest kept.
@@ -132,7 +132,12 @@ new=usr/lib/sysswap-test/new-in-v2
 mkdir -p "$work/v1/usr/lib/sysswap-test" "$work/v2/usr/lib/sysswap-test"
 echo gone > "$work/v1/$gone"
 echo new > "$work/v2/$new"
-printf '%s\n' "$gone" "$new" >> "$work/set"
+# A link that points elsewhere in v2 (relibc's rename must move the link,
+# not its target); redoxfs-file reads a link as its target.
+link=usr/lib/sysswap-test/link
+printf target-v1 > "$work/v1/$link"
+printf target-v2 > "$work/v2/$link"
+printf '%s\n' "$link" "$gone" "$new" >> "$work/set"
 mkdir -p "$work/v1/$(dirname "$VERSION")" "$work/v2/$(dirname "$VERSION")"
 echo v1 > "$work/v1/$VERSION.want"
 echo v2 > "$work/v2/$VERSION.want"
@@ -166,11 +171,13 @@ next="/$STATE/next"
 {
     echo "mkdir -p /usr/lib/sysswap-test"
     echo "echo gone > /$gone"
+    echo "ln -s target-v1 /$link"
     # Every path in single quotes: in ion, @ starts an array (getty@.service).
     sed 's#/[^/]*$##' "$work/set" | sort -u | sed "s#^\(.*\)\$#mkdir -p '$next/root/\1'#"
     while read -r path; do
         case "$path" in
             "$gone") ;;
+            "$link") echo "ln -s target-v2 '$next/root/$link'" ;;
             "$new") echo "echo new > '$next/root/$new'" ;;
             *) echo "cp '/$path' '$next/root/$path'"
                echo "echo '$MARK' >> '$next/root/$path'" ;;
