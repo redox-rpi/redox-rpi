@@ -1,0 +1,152 @@
+From 6d65906f09909c0ec7d21e5b7b689c1814142608 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:33:59 +0000
+Subject: [PATCH] sync: write out every file system
+
+sync() did nothing on Redox. Redox has no sync system call and no mount
+table, so sync() now lists /scheme, keeps the schemes that answer
+fstatvfs (as df does), opens the root of each as a directory and calls
+fsync on it. The file system writes all it holds (redoxfs and fatfsd do,
+redox-rpi #1449). Errors are skipped, as sync() reports none, and errno
+is kept.
+---
+ src/platform/redox/mod.rs | 50 +++++++++++++++++++++++++++++++++++++++
+ tests/Makefile.tests.mk   |  1 +
+ tests/unistd/sync.c       | 48 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 99 insertions(+)
+ create mode 100644 tests/unistd/sync.c
+
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index dec3bbd0..970c1904 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -1688,6 +1688,38 @@ impl Pal for Sys {
+     }
+ 
+     fn sync() -> Result<()> {
++        // Redox has neither a sync system call nor a mount table
++        // (redox-rpi #1449). The file systems are the schemes that answer
++        // fstatvfs, as for df; each one is asked with fsync on a directory
++        // handle of its root (the kernel refuses fsync on an O_PATH handle)
++        // to write all it holds. sync() reports nothing, so errors are
++        // skipped, and errno is kept.
++        let errno = crate::platform::ERRNO.get();
++        let dir = unsafe { crate::header::dirent::opendir(c"/scheme".as_ptr()) };
++        if !dir.is_null() {
++            // SAFETY: opendir returned a live DIR, owned here until closedir.
++            let mut dir = unsafe { Box::from_raw(dir) };
++            loop {
++                let entry = crate::header::dirent::readdir(&mut dir);
++                if entry.is_null() {
++                    break;
++                }
++                let name = unsafe { core::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
++                let name = name.to_bytes();
++                if name.is_empty() || name[0] == b'.' {
++                    continue;
++                }
++                let mut path = Vec::with_capacity(b"/scheme/".len() + name.len() + 1);
++                path.extend_from_slice(b"/scheme/");
++                path.extend_from_slice(name);
++                path.push(0);
++                if let Ok(path) = core::ffi::CStr::from_bytes_with_nul(&path) {
++                    sync_scheme(path.into());
++                }
++            }
++            crate::header::dirent::closedir(dir);
++        }
++        crate::platform::ERRNO.set(errno);
+         Ok(())
+     }
+ 
+@@ -2092,3 +2124,21 @@ fn sigpipe_on_epipe(result: Result<usize>) -> Result<usize> {
+     }
+     result
+ }
++
++/// Writes out the file system behind the scheme root `path`, if it is one.
++fn sync_scheme(path: CStr) {
++    let Ok(fd) = Sys::open(path, fcntl::O_PATH | fcntl::O_CLOEXEC, 0) else {
++        return;
++    };
++    let mut stat = statvfs::default();
++    let is_fs = Sys::fstatvfs(fd, Out::from_mut(&mut stat)).is_ok();
++    let _ = Sys::close(fd);
++    if !is_fs {
++        return;
++    }
++    let flags = fcntl::O_RDONLY | fcntl::O_DIRECTORY | fcntl::O_CLOEXEC;
++    if let Ok(fd) = Sys::open(path, flags, 0) {
++        let _ = Sys::fsync(fd);
++        let _ = Sys::close(fd);
++    }
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 278d2303..8ce7d10e 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -323,6 +323,7 @@ VARIED_NAMES=\
+ 	unistd/gethostname \
+ 	unistd/getid \
+ 	unistd/getpagesize \
++	unistd/sync \
+ 	unistd/pathconf \
+ 	unistd/setid \
+ 	unistd/setuid-drop \
+diff --git a/tests/unistd/sync.c b/tests/unistd/sync.c
+new file mode 100644
+index 00000000..b1bbcf5f
+--- /dev/null
++++ b/tests/unistd/sync.c
+@@ -0,0 +1,48 @@
++// sync() writes out every file system and keeps errno (redox-rpi #1449).
++// That the data really is on the disk is checked with a power cut outside
++// this suite; here sync() has to come back, soon, with errno untouched.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++static int bad;
++
++static void check(const char *what, int ok) {
++    printf("%s: %s\n", what, ok ? "ok" : "FAIL");
++    bad |= !ok;
++}
++
++int main(void) {
++    char path[] = "/tmp/sync_test_XXXXXX";
++    int fd = mkstemp(path);
++    check("mkstemp", fd >= 0);
++    const char data[] = "written before sync\n";
++    check("write", write(fd, data, sizeof data - 1) == (ssize_t)(sizeof data - 1));
++    check("close", close(fd) == 0);
++
++    struct timespec t0, t1;
++    clock_gettime(CLOCK_MONOTONIC, &t0);
++    errno = 1234;
++    sync();
++    check("errno kept", errno == 1234);
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
++    fprintf(stderr, "sync took %.3f s\n", s);
++    check("sync within 10 s", s < 10.0);
++
++    // A second sync with nothing to write.
++    sync();
++
++    char buf[64] = {0};
++    fd = open(path, O_RDONLY);
++    check("read back", fd >= 0 && read(fd, buf, sizeof buf) == (ssize_t)(sizeof data - 1)
++                           && memcmp(buf, data, sizeof data - 1) == 0);
++    if (fd >= 0) close(fd);
++    unlink(path);
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 21:00:00 +0000
+Subject: [PATCH] setjmp: sigsetjmp on aarch64 keeps x28 and fits its buffer
+ (redox-rpi #1397)
+
+sigsetjmp on aarch64 (from musl) stores its return address at [22] and
+x19 at [24] of the buffer, but jmp_buf had only 22 entries: both writes
+went past its end. And __sigsetjmp_tail saved the signal mask at [9],
+the x86_64 place; on aarch64 [9] holds x28, so siglongjmp restored the
+mask as x28 and the program crashed (os-test basic/setjmp/siglongjmp,
+SIGSEGV).
+
+jmp_buf on aarch64 now has musl's size (22 + 1 + 16), and the mask goes
+to [23], as in musl. New test signals/siglongjmp: registers across the
+jump, both savemask values, and a jump out of a signal handler.
+---
+--- a/include/setjmp.h
++++ b/include/setjmp.h
+@@ -2,7 +2,10 @@
+ #define _SETJMP_H
+ 
+ #ifdef __aarch64__
+-typedef unsigned long long jmp_buf[22];
++/* 22 registers, then (as in musl) the return address of sigsetjmp at
++ * [22], the signal mask at [23] and the x19 of sigsetjmp at [24]; 128
++ * bytes for the mask, as musl reserves (redox-rpi #1397). */
++typedef unsigned long long jmp_buf[22 + 1 + 16];
+ #endif
+ 
+ #ifdef __i386__
+--- a/src/header/signal/mod.rs
++++ b/src/header/signal/mod.rs
+@@ -238,6 +238,12 @@
+ //     https://git.musl-libc.org/cgit/musl/commit/?id=583e55122e767b1586286a0d9c35e2a4027998ab
+ #[unsafe(no_mangle)]
+ unsafe extern "C" fn __sigsetjmp_tail(jb: *mut c_ulonglong, ret: c_int) -> c_int {
++    // The mask goes where sigsetjmp.s leaves room for it, after the
++    // registers setjmp saves. On aarch64 those fill [0..22]: [9] held x28,
++    // which siglongjmp then restored as the mask (redox-rpi #1397).
++    #[cfg(target_arch = "aarch64")]
++    let set = jb.wrapping_add(23);
++    #[cfg(not(target_arch = "aarch64"))]
+     let set = jb.wrapping_add(9);
+     if ret > 0 {
+         unsafe { sigprocmask(SIG_SETMASK, set, ptr::null_mut()) };
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -245,6 +245,7 @@
+ 	psignal \
+ 	pwd \
+ 	sa_restart \
++	signals/siglongjmp \
+ 	signals/kill-self \
+ 	signals/kill0-self \
+ 	signals/kill-invalid \
+--- /dev/null
++++ b/tests/signals/siglongjmp.c
+@@ -0,0 +1,86 @@
++/*
++ * sigsetjmp()/siglongjmp() keep the callee-saved registers and the signal
++ * mask, also from a signal handler (aarch64: redox-rpi #1397, the saved
++ * mask overwrote x28 and siglongjmp crashed).
++ */
++#include <setjmp.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++static sigjmp_buf jb;
++
++static void handler(int sig)
++{
++    siglongjmp(jb, sig);
++}
++
++/* Many live values across the jump, so the compiler keeps some in the
++ * callee-saved registers (x19-x28 on aarch64). */
++static __attribute__((noinline)) int busy(volatile int *seen)
++{
++    long a = seen[0], b = a + 1, c = b + 1, d = c + 1, e = d + 1, f = e + 1;
++    long g = f + 1, h = g + 1, i = h + 1, j = i + 1, k = j + 1;
++    int r = sigsetjmp(jb, 1);
++    if (r == 0) {
++        seen[1] = 1;
++        siglongjmp(jb, 7);
++    }
++    return (int)(a + b + c + d + e + f + g + h + i + j + k) + r;
++}
++
++int main(void)
++{
++    sigset_t set, old;
++    volatile int seen[2] = {1, 0};
++    volatile int done = 0;
++    volatile int r;
++
++    CHECK(sizeof(sigjmp_buf) >= 200, "sigjmp_buf has %zu bytes", sizeof(sigjmp_buf));
++
++    /* Values in callee-saved registers survive the jump. */
++    r = busy(seen);
++    CHECK(seen[1] == 1 && r == 66 + 7, "got %d", r);
++
++    /* savemask 1: the mask of sigsetjmp comes back. */
++    sigemptyset(&set);
++    sigaddset(&set, SIGUSR1);
++    sigprocmask(SIG_BLOCK, &set, NULL);
++    r = sigsetjmp(jb, 1);
++    if (r == 0) {
++        sigprocmask(SIG_UNBLOCK, &set, NULL);
++        siglongjmp(jb, 42);
++    }
++    sigprocmask(SIG_SETMASK, NULL, &old);
++    CHECK(r == 42 && sigismember(&old, SIGUSR1), "r %d, blocked %d", r, sigismember(&old, SIGUSR1));
++
++    /* savemask 0: the mask stays as it is; a value of 0 becomes 1. */
++    r = sigsetjmp(jb, 0);
++    if (r == 0) {
++        sigprocmask(SIG_UNBLOCK, &set, NULL);
++        siglongjmp(jb, 0);
++    }
++    sigprocmask(SIG_SETMASK, NULL, &old);
++    CHECK(r == 1 && !sigismember(&old, SIGUSR1), "r %d, blocked %d", r, sigismember(&old, SIGUSR1));
++
++    /* From a signal handler: back to sigsetjmp, SIGUSR2 unblocked again. */
++    signal(SIGUSR2, handler);
++    r = sigsetjmp(jb, 1);
++    if (r == 0) {
++        raise(SIGUSR2);
++        CHECK(0, "the handler did not jump");
++    } else {
++        done = 1;
++    }
++    sigprocmask(SIG_SETMASK, NULL, &old);
++    CHECK(done && r == SIGUSR2 && !sigismember(&old, SIGUSR2), "r %d", r);
++    return failed;
++}

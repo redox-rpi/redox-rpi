@@ -7,15 +7,40 @@ Subject: [PATCH 2/2] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth
 Serves the mini UART on GPIO 30 to 33 as /scheme/btuart. Base neither
 builds nor starts it; the package bluetooth of the experiment does.
 ---
+ Cargo.lock                          |  13 +
  Cargo.toml                          |   1 +
  drivers/bcm2835-btuartd/Cargo.toml  |  18 +
  drivers/bcm2835-btuartd/src/main.rs | 632 ++++++++++++++++++++++++++++
  drivers/bcm2835-btuartd/src/uart.rs | 175 ++++++++
- 4 files changed, 826 insertions(+)
+ 5 files changed, 839 insertions(+)
  create mode 100644 drivers/bcm2835-btuartd/Cargo.toml
  create mode 100644 drivers/bcm2835-btuartd/src/main.rs
  create mode 100644 drivers/bcm2835-btuartd/src/uart.rs
 
+diff --git a/Cargo.lock b/Cargo.lock
+index 8490f72d..e6aad281 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -284,6 +284,19 @@ dependencies = [
+  "scheme-utils",
+ ]
+ 
++[[package]]
++name = "bcm2835-btuartd"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
+ [[package]]
+ name = "bcm2835-gpiod"
+ version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
 index 79e59b34..18b1907e 100644
 --- a/Cargo.toml

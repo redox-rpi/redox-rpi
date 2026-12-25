@@ -3,7 +3,7 @@
 //!
 //! | File | Use |
 //! |---|---|
-//! | `status` | chip state, firmware build, connected devices, chip starts |
+//! | `status` | chip state, firmware build, UART baud rate, connected devices, chip starts |
 //! | `control` | one session at a time: write a request, read the answer lines; closing it cancels the request |
 //!
 //! | Request | Answer lines |
@@ -81,7 +81,8 @@ struct Shared {
 
 impl Shared {
     fn status(&self) -> String {
-        format!("chip {}\nfirmware {}\nconnected {}\nstarts {}\n", self.chip, self.build, self.connected, self.starts)
+        let baud = chip::baud().map_or("?".into(), |b| b.to_string());
+        format!("chip {}\nfirmware {}\nbaud {baud}\nconnected {}\nstarts {}\n", self.chip, self.build, self.connected, self.starts)
     }
 }
 
