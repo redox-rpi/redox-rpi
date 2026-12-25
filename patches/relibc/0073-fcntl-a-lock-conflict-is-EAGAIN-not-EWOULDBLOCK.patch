@@ -1,0 +1,46 @@
+From 4ab85a2d36383cdc7439736524dc894c3a155ef0 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:41:08 +0000
+Subject: [PATCH] fcntl: a lock conflict is EAGAIN, not EWOULDBLOCK
+
+Schemes answer a conflict with EWOULDBLOCK, which on Redox is 41, not
+EAGAIN (11). POSIX allows only EACCES or EAGAIN for F_SETLK; programs
+(os-test lockf, flock wrappers) check for those.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/platform/redox/mod.rs | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index a77a217c..abf4064d 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -31,8 +31,8 @@ use crate::{
+     header::{
+         bits_sigset_t::sigset_t,
+         errno::{
+-            EBADF, EBADFD, EFAULT, EFBIG, EINTR, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT,
+-            ENOEXEC, ENOMEM, ENOSYS, EOPNOTSUPP, EOVERFLOW,
++            EAGAIN, EBADF, EBADFD, EFAULT, EFBIG, EINTR, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT,
++            ENOEXEC, ENOMEM, ENOSYS, EOPNOTSUPP, EOVERFLOW, EWOULDBLOCK,
+         },
+         fcntl::{
+             self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
+@@ -429,7 +429,12 @@ impl Pal for Sys {
+                             len + start,
+                             flock.l_pid
+                         );
+-                        return r.map(|_| 0).map_err(Errno::from);
++                        // A conflict comes back as EWOULDBLOCK, which is not
++                        // EAGAIN on Redox; POSIX allows EACCES or EAGAIN.
++                        return r.map(|_| 0).map_err(|err| match err.errno {
++                            EWOULDBLOCK => Errno(EAGAIN),
++                            errno => Errno(errno),
++                        });
+                     }
+ 
+                     _ => return Err(Errno(EINVAL)),
+-- 
+2.53.0
+

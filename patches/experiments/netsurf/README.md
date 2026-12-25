@@ -54,6 +54,19 @@ page (default https://www.redox-os.org/), and again with the local page;
 it takes screenshots (`images/netsurf.ppm` to `.3`) and checks for a relibc
 panic or a crash.
 
+**QEMU check as a user meets it:** `qemu-netsurf-pkg-check.sh <card> <repo>
+[https URL]` takes a card without the desktop and a flat package set
+(`publish-pkg-repo.sh --flat --closure rpi-desktop --closure netsurf`):
+`pkg install rpi-desktop netsurf`, a click on NetSurf's icon in the launcher
+bar, an address typed into the address bar, a click on a link, Page Down
+and the mouse wheel, and an https address. The script's web server log shows
+which pages NetSurf fetched; screendumps (`images/netsurf-pkg-*.ppm`) show
+the rest. The launcher start needs SDL 1.2's fix for a window larger than
+the display (#1245; the window is 800x600 on QEMU's 640x480). That fix is a
+patch of experiment `tuxtype` (`orbital-small-window.patch`), so `netsurf`
+needs `tuxtype`: give `--pkg-only tuxtype` (or `--experiment tuxtype`)
+before `netsurf`.
+
 Limits:
 
 - **Window larger than the display:** NetSurf opens an 800x600 window by
