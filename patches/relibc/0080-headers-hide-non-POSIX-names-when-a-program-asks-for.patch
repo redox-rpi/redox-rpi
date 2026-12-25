@@ -1,4 +1,4 @@
-From 56390f5410428e20f96f0b7b55ce8c126aa4dbb0 Mon Sep 17 00:00:00 2001
+From 114c2091772d5fae4035c87d9208140c8f7926b9 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 15:34:24 +0000
 Subject: [PATCH] headers: hide non-POSIX names when a program asks for POSIX
@@ -1033,12 +1033,12 @@ index 8172de8f..7b4bb8a0 100644
  ///
  /// Sets the terminal to something similar to "raw" mode: input is available
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 322c1113..1d50590b 100644
+index ed65be81..aab88d5e 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -63,7 +63,9 @@ EXPECT_NAMES=\
- 	features \
+@@ -64,7 +64,9 @@ EXPECT_NAMES=\
  	fnmatch \
+ 	fnmatch_posix \
  	glob \
 +	header_default_ext \
  	header_param_names \
