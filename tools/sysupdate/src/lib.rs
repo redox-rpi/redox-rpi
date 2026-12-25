@@ -226,6 +226,26 @@ pub fn switch_config(config_txt: &str, slot: char) -> String {
     out
 }
 
+/// Seconds of the boot watchdog that the firmware starts for a try boot;
+/// bootwatch feeds it until the confirm (#1513). The counter holds at most
+/// 16.7 s.
+pub const WATCHDOG_SECS: u32 = 15;
+
+/// `tryboot.txt`: `config.txt` with the slot switched and the boot
+/// watchdog on, so a try boot that hangs is reset into `config.txt`.
+pub fn tryboot_config(config_txt: &str, slot: char) -> String {
+    let mut out: String = switch_config(config_txt, slot)
+        .split_inclusive('\n')
+        .filter(|l| !l.trim_start().starts_with("kernel_watchdog_timeout="))
+        .collect();
+    let end = if out.contains("\r\n") { "\r\n" } else { "\n" };
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(end);
+    }
+    out.push_str(&format!("kernel_watchdog_timeout={WATCHDOG_SECS}{end}"));
+    out
+}
+
 /// The slot's `cmdline.txt`: one line, with `BOOT_SLOT=` set to the slot.
 pub fn slot_cmdline(cmdline: &str, slot: char) -> String {
     let mut words: Vec<String> = cmdline
@@ -485,6 +505,15 @@ mod tests {
         assert_eq!(t, "arm_64bit=1\r\nos_prefix=slots/b/\r\nenable_uart=1\r\n");
         assert_eq!(active_slot(&t).unwrap(), 'b');
         assert_eq!(switch_config("os_prefix=slots/b/", 'a'), "os_prefix=slots/a/");
+    }
+
+    #[test]
+    fn tryboot_has_the_watchdog() {
+        let t = tryboot_config("arm_64bit=1\r\nos_prefix=slots/a/\r\n", 'b');
+        assert_eq!(t, "arm_64bit=1\r\nos_prefix=slots/b/\r\nkernel_watchdog_timeout=15\r\n");
+        // Once, also from a config.txt that had one.
+        let t = tryboot_config("kernel_watchdog_timeout=5\nos_prefix=slots/b/", 'a');
+        assert_eq!(t, "os_prefix=slots/a/\nkernel_watchdog_timeout=15\n");
     }
 
     fn head(entries: &[(&str, u8, u32)]) -> Vec<u8> {

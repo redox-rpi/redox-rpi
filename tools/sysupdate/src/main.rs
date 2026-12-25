@@ -402,7 +402,7 @@ fn stage(o: &Opts, src: &str) -> Res<()> {
     println!("slot {free}: {} written ({} KiB)", sys.version, bytes / 1024);
 
     // 3. tryboot.txt, read by the firmware only after reboot --try.
-    write_checked(&boot.join("tryboot.txt"), &switch_config(&config, free))?;
+    write_checked(&boot.join("tryboot.txt"), &tryboot_config(&config, free))?;
 
     // 4. Done: sysswap (#1516) takes next/ only with this file.
     write_checked(&next.join("system-version"), &format!("{}\n", sys.version))?;
@@ -578,6 +578,14 @@ fn confirm(o: &Opts) -> Res<()> {
     match confirm_action(default, o.slot, trying.as_deref(), root_version.as_deref()) {
         Confirm::Nothing => Ok(()),
         Confirm::Check { version } => {
+            // Tests only: a system that hangs before its confirm. bootwatch
+            // then stops feeding and the watchdog resets (#1513).
+            if std::env::var("SYSUPDATE_TEST_FAIL").is_ok_and(|v| v == "hang") {
+                println!("sysupdate: hanging before the confirm (SYSUPDATE_TEST_FAIL=hang, tests only)");
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
+                }
+            }
             let running = o.slot.unwrap_or(default);
             match health(o) {
                 Ok(()) => commit(o, &boot, &config, running, &version),

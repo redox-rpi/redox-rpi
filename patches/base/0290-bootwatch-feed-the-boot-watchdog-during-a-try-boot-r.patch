@@ -1,0 +1,343 @@
+From 38a9656eb8805a193587fdfa9d2acba8a0204d08 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 25 Dec 2026 03:22:57 +0000
+Subject: [PATCH] bootwatch: feed the boot watchdog during a try boot
+ (redox-rpi#1513)
+
+For a try boot the firmware starts the BCM2835 watchdog
+(kernel_watchdog_timeout in tryboot.txt). bootwatch feeds it from early in
+the initfs until sysupdate confirm has committed the new slot, then stops
+it. It stops feeding after a limit, so a system that hangs before its
+confirm is reset, and the firmware boots the old slot. On a normal boot
+the watchdog is not running and bootwatch exits.
+---
+ Cargo.lock                         |   8 ++
+ Cargo.toml                         |   1 +
+ Makefile                           |   2 +-
+ drivers/bootwatch/Cargo.toml       |  12 ++
+ drivers/bootwatch/src/main.rs      | 222 +++++++++++++++++++++++++++++
+ init.initfs.d/02_bootwatch.service |  10 ++
+ init.initfs.d/90_initfs.target     |   2 +-
+ 7 files changed, 255 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/bootwatch/Cargo.toml
+ create mode 100644 drivers/bootwatch/src/main.rs
+ create mode 100644 init.initfs.d/02_bootwatch.service
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 03c6a56..69a3908 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -426,6 +426,14 @@ dependencies = [
+  "byte-tools",
+ ]
+ 
++[[package]]
++name = "bootwatch"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "fdt 0.2.0-alpha1",
++]
++
+ [[package]]
+ name = "bumpalo"
+ version = "3.20.4"
+diff --git a/Cargo.toml b/Cargo.toml
+index c0f9111..8d774e3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -62,6 +62,7 @@ members = [
+     "drivers/bcm2835-gpiod",
+     "drivers/bcm2835-i2cd",
+     "drivers/bcm2835-spid",
++    "drivers/bootwatch",
+     "drivers/rpi-firmwared",
+     "drivers/redoxerd",
+ 
+diff --git a/Makefile b/Makefile
+index 644621f..466e1ad 100644
+--- a/Makefile
++++ b/Makefile
+@@ -71,7 +71,7 @@ endif
+ INITFS_STRIP ?= $(TARGET)-strip
+ 
+ ifeq ($(TARGET),aarch64-unknown-redox)
+-	INITFS_BINS += rootcheck sysswap
++	INITFS_BINS += bootwatch rootcheck sysswap
+ endif
+ 
+ # For testing/benchmarking only
+diff --git a/drivers/bootwatch/Cargo.toml b/drivers/bootwatch/Cargo.toml
+new file mode 100644
+index 0000000..bd587b7
+--- /dev/null
++++ b/drivers/bootwatch/Cargo.toml
+@@ -0,0 +1,12 @@
++[package]
++name = "bootwatch"
++description = "Feeds the boot watchdog during a try boot until the system is confirmed"
++version = "0.1.0"
++edition = "2021"
++
++[lints]
++workspace = true
++
++[target.'cfg(target_os = "redox")'.dependencies]
++common = { path = "../common" }
++fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+diff --git a/drivers/bootwatch/src/main.rs b/drivers/bootwatch/src/main.rs
+new file mode 100644
+index 0000000..9455ee8
+--- /dev/null
++++ b/drivers/bootwatch/src/main.rs
+@@ -0,0 +1,222 @@
++//! bootwatch: the boot watchdog during a try boot (redox-rpi #1513).
++//!
++//! For a try boot of a new system version, `tryboot.txt` has
++//! `kernel_watchdog_timeout`, so the firmware starts the BCM2835 power
++//! management watchdog before it hands over. If nobody feeds it, it resets
++//! the Pi, and the firmware then boots `config.txt`: the old slot.
++//!
++//! bootwatch runs early in the initfs and feeds the watchdog while the
++//! system comes up. It stops the watchdog once `sysupdate confirm` has
++//! committed the new slot (the root is mounted and
++//! `/var/lib/sysupdate/trying` is gone). It stops feeding after a limit, so
++//! a system that hangs, or never gets to the confirm, is reset.
++//!
++//! On a normal boot the watchdog is not running and bootwatch exits at
++//! once. BOOTWATCH_TEST_ARMED=1 (tests only; QEMU has no running watchdog)
++//! makes it feed anyway; BOOTWATCH_LIMIT=<seconds> changes the limit.
++
++use std::time::{Duration, Instant};
++
++/// Seconds a feed gives the watchdog: near the most its 20-bit counter of
++/// 16 µs ticks holds (16.7 s).
++const FEED_SECS: u32 = 15;
++/// How often bootwatch feeds.
++const PERIOD: Duration = Duration::from_secs(5);
++/// How long bootwatch feeds without a confirm.
++const LIMIT_SECS: u64 = 300;
++
++/// Where the root filesystem is seen from the initfs.
++const ROOT: &str = "/scheme/file";
++/// Written by `sysupdate try`, removed by the confirm that commits.
++const TRYING: &str = "var/lib/sysupdate/trying";
++
++#[derive(Debug, PartialEq)]
++enum Step {
++    Feed,
++    /// The new slot is committed: stop the watchdog.
++    Stop,
++    /// No confirm in time: stop feeding, the watchdog resets.
++    GiveUp,
++}
++
++fn step(elapsed: Duration, limit: Duration, root_up: bool, trying: bool) -> Step {
++    if root_up && !trying {
++        Step::Stop
++    } else if elapsed >= limit {
++        Step::GiveUp
++    } else {
++        Step::Feed
++    }
++}
++
++/// Watchdog ticks (16 µs each) for `secs` seconds.
++fn ticks(secs: u32) -> u32 {
++    secs.saturating_mul(1 << 16).min(WDOG_TIME)
++}
++
++/// PM_WDOG: the counter.
++const WDOG_TIME: u32 = 0x000f_ffff;
++
++fn root_up() -> bool {
++    std::path::Path::new(ROOT).join("usr/lib/init.d").exists()
++}
++
++fn trying() -> bool {
++    std::path::Path::new(ROOT).join(TRYING).exists()
++}
++
++fn main() {
++    let armed_by_test = std::env::var("BOOTWATCH_TEST_ARMED").is_ok_and(|v| v == "1");
++    let limit = Duration::from_secs(
++        std::env::var("BOOTWATCH_LIMIT")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(LIMIT_SECS),
++    );
++    let Some(wdt) = watchdog::Watchdog::open() else {
++        if armed_by_test {
++            println!("bootwatch: no BCM2835 watchdog in the devicetree");
++        }
++        return;
++    };
++    if !armed_by_test && !wdt.running() {
++        return;
++    }
++    println!(
++        "bootwatch: feeding the boot watchdog until the confirm, at most {} s{}",
++        limit.as_secs(),
++        if armed_by_test { " (BOOTWATCH_TEST_ARMED)" } else { "" }
++    );
++    let start = Instant::now();
++    loop {
++        match step(start.elapsed(), limit, root_up(), trying()) {
++            Step::Feed => wdt.feed(ticks(FEED_SECS)),
++            Step::Stop => {
++                wdt.stop();
++                println!("bootwatch: confirmed; watchdog stopped");
++                return;
++            }
++            Step::GiveUp => {
++                println!(
++                    "bootwatch: no confirm in {} s; the watchdog resets to the old slot",
++                    limit.as_secs()
++                );
++                return;
++            }
++        }
++        std::thread::sleep(PERIOD);
++    }
++}
++
++#[cfg(target_os = "redox")]
++mod watchdog {
++    use std::ptr::{read_volatile, write_volatile};
++
++    const PM_RSTC: usize = 0x1c;
++    const PM_WDOG: usize = 0x24;
++    const PM_PASSWORD: u32 = 0x5a00_0000;
++    const RSTC_WRCFG: u32 = 0x0000_0030;
++    const RSTC_WRCFG_FULL_RESET: u32 = 0x0000_0020;
++    /// RSTC: no reset, the watchdog stopped (Linux bcm2835_wdt_stop).
++    const RSTC_RESET: u32 = 0x0000_0102;
++
++    pub struct Watchdog {
++        regs: *mut u32,
++    }
++
++    /// The CPU physical address of the power management block.
++    fn phys(fdt: &fdt::Fdt) -> Option<usize> {
++        let bus = fdt
++            .find_compatible(&["brcm,bcm2835-pm-wdt", "brcm,bcm2835-pm"])?
++            .reg()?
++            .next()?
++            .starting_address as usize;
++        let cpu = fdt
++            .find_node("/soc")
++            .and_then(|soc| soc.ranges())
++            .and_then(|mut ranges| {
++                ranges.find(|r| r.child_bus_address <= bus && bus - r.child_bus_address < r.size)
++            })
++            .map_or(bus, |r| r.parent_bus_address + (bus - r.child_bus_address));
++        Some(cpu)
++    }
++
++    impl Watchdog {
++        pub fn open() -> Option<Self> {
++            let dtb = std::fs::read("/scheme/kernel.dtb").ok()?;
++            let phys = phys(&fdt::Fdt::new(&dtb).ok()?)?;
++            common::init();
++            match unsafe {
++                common::physmap(phys, 4096, common::Prot::RW, common::MemoryType::DeviceMemory)
++            } {
++                Ok(regs) => Some(Watchdog { regs: regs as *mut u32 }),
++                Err(err) => {
++                    println!("bootwatch: cannot map the watchdog at {phys:#x}: {err}");
++                    None
++                }
++            }
++        }
++
++        fn reg(&self, offset: usize) -> *mut u32 {
++            unsafe { self.regs.add(offset / 4) }
++        }
++
++        /// The firmware started it: a full reset when the counter ends.
++        pub fn running(&self) -> bool {
++            unsafe { read_volatile(self.reg(PM_RSTC)) } & RSTC_WRCFG == RSTC_WRCFG_FULL_RESET
++        }
++
++        /// Loads the counter again. RSTC stays as the firmware set it.
++        pub fn feed(&self, ticks: u32) {
++            unsafe { write_volatile(self.reg(PM_WDOG), PM_PASSWORD | ticks) }
++        }
++
++        pub fn stop(&self) {
++            unsafe { write_volatile(self.reg(PM_RSTC), PM_PASSWORD | RSTC_RESET) }
++        }
++    }
++}
++
++/// Elsewhere (host tests) there is no watchdog.
++#[cfg(not(target_os = "redox"))]
++mod watchdog {
++    pub struct Watchdog;
++    impl Watchdog {
++        pub fn open() -> Option<Self> {
++            None
++        }
++        pub fn running(&self) -> bool {
++            false
++        }
++        pub fn feed(&self, _ticks: u32) {}
++        pub fn stop(&self) {}
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn steps() {
++        let s = Duration::from_secs;
++        // In the initfs, before the root is there: feed.
++        assert_eq!(step(s(1), s(300), false, false), Step::Feed);
++        // Root up, try pending: feed until the limit.
++        assert_eq!(step(s(100), s(300), true, true), Step::Feed);
++        assert_eq!(step(s(300), s(300), true, true), Step::GiveUp);
++        // Never got to the root.
++        assert_eq!(step(s(301), s(300), false, false), Step::GiveUp);
++        // Confirmed: stop, even late.
++        assert_eq!(step(s(10), s(300), true, false), Step::Stop);
++        assert_eq!(step(s(999), s(300), true, false), Step::Stop);
++    }
++
++    #[test]
++    fn feed_ticks() {
++        assert_eq!(ticks(15), 15 << 16);
++        assert!(ticks(15) <= WDOG_TIME);
++        // More than the counter holds is the most it holds, not wrapped.
++        assert_eq!(ticks(20), WDOG_TIME);
++    }
++}
+diff --git a/init.initfs.d/02_bootwatch.service b/init.initfs.d/02_bootwatch.service
+new file mode 100644
+index 0000000..d530219
+--- /dev/null
++++ b/init.initfs.d/02_bootwatch.service
+@@ -0,0 +1,10 @@
++[unit]
++description = "Feed the boot watchdog during a try boot until the confirm"
++requires_weak = ["00_runtime.target"]
++condition_architecture = ["aarch64"]
++
++[service]
++cmd = "bootwatch"
++# BOOTWATCH_TEST_ARMED and BOOTWATCH_LIMIT only from tests (redox-rpi #1513)
++inherit_envs = ["BOOTWATCH_TEST_ARMED", "BOOTWATCH_LIMIT"]
++type = "oneshot_async"
+diff --git a/init.initfs.d/90_initfs.target b/init.initfs.d/90_initfs.target
+index e22aa53..266c679 100644
+--- a/init.initfs.d/90_initfs.target
++++ b/init.initfs.d/90_initfs.target
+@@ -1,3 +1,3 @@
+ [unit]
+ description = "initfs finalized"
+-requires_weak = ["50_rootfs.service", "52_sysswap.service", "55_rootcheck.service"]
++requires_weak = ["02_bootwatch.service", "50_rootfs.service", "52_sysswap.service", "55_rootcheck.service"]
+-- 
+2.53.0
+
