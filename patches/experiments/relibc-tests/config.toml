@@ -138,6 +138,7 @@ data = '''
 -s./bins_dynamic/unistd/setuid-drop
 -s./bins_dynamic/unistd/sysconf
 -s./bins_dynamic/unistd/sysconf_legacy
+-s./bins_dynamic/unistd/sysconf_names
 -s./bins_dynamic/pthread/main
 -s./bins_dynamic/pthread/cleanup
 -s./bins_dynamic/pthread/exit
