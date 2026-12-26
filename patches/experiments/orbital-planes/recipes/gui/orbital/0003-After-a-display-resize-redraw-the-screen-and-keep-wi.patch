@@ -1,0 +1,89 @@
+From a6554e743bfcbca79e7becb3c61f395cb3934bc3 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Mon, 21 Dec 2026 20:12:11 +0100
+Subject: [PATCH] After a display resize, redraw the screen and keep windows on
+ it
+
+On a connector hot plug event with a new mode, Orbital makes a new, empty
+framebuffer of the new size and tells its windows. It drew only what the
+windows changed afterwards, so most of the screen stayed black until every
+window had been drawn again (seen with vc4d's mode change from 1280x720 to
+1920x1080). Now it draws the whole screen.
+
+Windows kept their place, so on a smaller screen a window could reach over
+the edges and the taskbar, with its close button out of reach. Windows with
+a title bar are now moved back onto the screen, and asked to shrink if they
+are larger than it. Tiled windows are tiled again as before.
+---
+ src/compositor/mod.rs |  5 +++++
+ src/scheme.rs         | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/src/compositor/mod.rs b/src/compositor/mod.rs
+index 140baf8..f51250f 100644
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -146,6 +146,11 @@ impl Compositor {
+                 max_scale = cmp::max(max_scale, display.scale());
+                 max_factored_scale = cmp::max(max_factored_scale, display.factored_scale());
+             }
++
++            // The new framebuffers are empty: draw everything again.
++            for display in self.displays.displays.iter() {
++                self.redraws.push(display.screen_rect());
++            }
+         }
+ 
+         any_resized
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..0143c40 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1010,6 +1010,35 @@ impl OrbitalScheme {
+         });
+     }
+ 
++    /// After the screen became smaller: moves a window with a title bar back
++    /// between the screen's edges and the taskbar, and asks it to shrink if
++    /// it is larger than that. The caller redraws the screen.
++    fn move_onto_screen(compositor: &Compositor, window: &mut Window) {
++        let title_rect = window.title_rect();
++        if title_rect.is_empty() {
++            return;
++        }
++        let screen_rect = compositor.get_screen_rect_for_window(&window.rect());
++        let area = compositor.get_window_rect_from_screen_rect(&screen_rect);
++        let top = area.top() + title_rect.iheight();
++        let rect = window.rect();
++
++        let width = (rect.right() - rect.left()).min(area.right() - area.left());
++        let height = (rect.bottom() - rect.top()).min(area.bottom() - top);
++        let x = rect.left().min(area.right() - width).max(area.left());
++        let y = rect.top().min(area.bottom() - height).max(top);
++        if (x, y) != (window.x, window.y) {
++            window.x = x;
++            window.y = y;
++            window.event(MoveEvent { x, y }.to_event());
++        }
++        if window.resizable
++            && (width, height) != (rect.right() - rect.left(), rect.bottom() - rect.top())
++        {
++            window.send_resize_event(width as u32, height as u32);
++        }
++    }
++
+     // undraw any overlay that was being displayed and exit the mode causing it to be displayed
+     fn close_overlays(&mut self) {
+         // disable drawing of the win-tab or volume popup or shortcuts overlay on redraw
+@@ -1641,6 +1670,8 @@ impl OrbitalScheme {
+             window.event(screen_event);
+             if let Some((_, position)) = window.restore.take() {
+                 Self::tile_window(&mut self.compositor, window, position);
++            } else {
++                Self::move_onto_screen(&self.compositor, window);
+             }
+         }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
