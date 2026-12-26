@@ -207,7 +207,9 @@ Checks, in this order:
                 the RAM root keeps the files the checks wrote)
   serial        with --serial-log: no kernel panic, "panicked at",
                 "RELIBC PANIC", "UNHANDLED EXCEPTION" or "main loop stuck"
-                (#92, #151) in the whole log, and no pcid or rtcd (base 0030)
+                (#92, #151) in the whole log, no init unit that "failed with
+                exit status" except SERIAL_INIT_FAIL_ALLOW (#1602), and no
+                pcid or rtcd (base 0030)
 
 Prints one line per check (PASS, FAIL or SKIP) and, with --report, appends a
 Markdown table to that file. Every failed check keeps its raw output (#611):
@@ -262,6 +264,14 @@ def _recorded_run(self, command, timeout=120):
 pi_test.Shell.run = _recorded_run
 
 SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPTION|main loop stuck", re.I)
+# An init unit that exits non-zero logs `init: <command> failed with exit
+# status: N`. Every such line fails the serial check (#1602: our pkgutils had
+# no `trigger` subcommand, so upstream's 40_pkg_trigger unit failed on every
+# boot and the regression set passed anyway).
+SERIAL_INIT_FAIL = re.compile(r"init: .*failed with exit status", re.I)
+# Init failures that are expected and cannot be fixed. Keep each pattern
+# specific (match the unit or command, not just "failed"). None now.
+SERIAL_INIT_FAIL_ALLOW = ()
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
@@ -1400,10 +1410,13 @@ def check_end(check, args, first_free):
 def check_serial(check, args):
     text = serial_text(args.serial_log)
     bad = [l.strip()[:100] for l in text.splitlines() if SERIAL_BAD.search(l)]
+    bad += [l.strip()[:100] for l in text.splitlines()
+            if SERIAL_INIT_FAIL.search(l) and not any(a.search(l) for a in SERIAL_INIT_FAIL_ALLOW)]
     pcid = SERIAL_PCID.findall(text)
     detail = (f"{len(bad)} bad lines" + (": " + "; ".join(bad[:3]) if bad else "")
               + ("; pcid or rtcd started" if pcid else "; no pcid, no rtcd"))
-    raw = [l for l in text.splitlines() if SERIAL_BAD.search(l) or SERIAL_PCID.search(l)]
+    raw = [l for l in text.splitlines()
+           if SERIAL_BAD.search(l) or SERIAL_INIT_FAIL.search(l) or SERIAL_PCID.search(l)]
     check("serial", not bad and not pcid, detail, raw=raw)
 
 
