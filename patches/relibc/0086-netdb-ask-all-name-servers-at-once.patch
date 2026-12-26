@@ -18,13 +18,14 @@ public server does not beat the local one for a local name. A server
 that did not answer stays in the silent list for the rest of the
 lookup.
 ---
- src/header/netdb/lookup.rs | 183 +-
- 1 file changed, 132 insertions(+), 51 deletions(-)
+ src/header/netdb/lookup.rs | 186 ++++++++++++++++++++++++++-----------
+ 1 file changed, 134 insertions(+), 52 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
+index b5c4f4ff..03135463 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
-@@ -13,10 +13,10 @@
+@@ -14,10 +14,10 @@ use crate::{
  
  use crate::header::{
      bits_arpainet::htons,
@@ -38,7 +39,7 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
      time::{self, timespec},
  };
  
-@@ -231,9 +231,14 @@
+@@ -232,9 +232,14 @@ fn dns_servers() -> Vec<IpAddr> {
      servers
  }
  
@@ -56,7 +57,7 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
  fn query(name: &str, q_type: u16, silent: &mut Vec<IpAddr>) -> Result<Dns, Errno> {
      let tid = (time_monotonic().tv_nsec >> 16) as u16;
  
-@@ -249,33 +254,132 @@
+@@ -250,33 +255,132 @@ fn query(name: &str, q_type: u16, silent: &mut Vec<IpAddr>) -> Result<Dns, Errno
      };
      let packet_data = packet.compile();
  
@@ -86,8 +87,9 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 +        match open_socket(server) {
 +            Ok(sock) => asked.push((server, sock)),
 +            Err(err) => last_err = err,
-+        }
-+    }
+         }
+     }
+-    Err(last_err)
 +    let result = ask_all(&asked, &packet_data, tid, &mut last_err);
 +    for &(_, sock) in &asked {
 +        let _ = Sys::close(sock);
@@ -96,9 +98,8 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 +    for (i, &(server, _)) in asked.iter().enumerate() {
 +        if !answered[i] {
 +            silent.push(server);
-         }
-     }
--    Err(last_err)
++        }
++    }
 +    answer.ok_or(last_err)
  }
  
@@ -207,15 +208,15 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
 +fn open_socket(server: IpAddr) -> Result<i32, Errno> {
      let (domain, dest) = match server {
          IpAddr::V4(addr) => {
-             let mut dest = vec![0_u8; size_of::<sockaddr_in>()];
-@@ -303,34 +407,12 @@
-             (AF_INET6, dest)
+             let dest = sockaddr_in {
+@@ -302,34 +406,12 @@ fn query_server(server: IpAddr, packet_data: &[u8], tid: u16) -> Result<Dns, Err
+             (AF_INET6, dest.as_bytes().to_vec())
          }
      };
 -
      let sock = Sys::socket(domain, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
 -    let result = (|| {
--        let _ = Sys::connect(sock, &dest)?;
+-        Sys::connect(sock, &dest)?;
 -        let mut buf = vec![0u8; 65536];
 -        for timeout_ms in QUERY_TIMEOUTS_MS {
 -            let timeout = timeval {
@@ -249,5 +250,5 @@ diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
  
  pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
 -- 
-2.43.0
+2.53.0
 
