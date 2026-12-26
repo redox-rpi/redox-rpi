@@ -13,7 +13,7 @@ virtio-fsd do; other errors still panic.
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/graphics/vesad/src/main.rs b/drivers/graphics/vesad/src/main.rs
-index 5aa1e75..ebfbebc 100644
+index 5aa1e75..67630d5 100644
 --- a/drivers/graphics/vesad/src/main.rs
 +++ b/drivers/graphics/vesad/src/main.rs
 @@ -106,7 +106,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -25,7 +25,7 @@ index 5aa1e75..ebfbebc 100644
 +            Ok(e) => Some(e.user_data),
 +            // A signal (SIGCONT, for one) interrupts the blocking read:
 +            // read again, as driver-block and virtio-fsd do.
-+            Err(err) if err.errno == syscall::EINTR => None,
++            Err(err) if err.errno() == syscall::EINTR => None,
 +            Err(err) => panic!("vesad: failed to get next event: {err}"),
 +        }))
      {
