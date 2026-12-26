@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: redox-rpi
+Date: Mon, 21 Dec 2026 21:09:07 +0100
+Subject: [PATCH] launcher: network sign next to the clock
+
+A socket for the cable or arcs for Wi-Fi, from netstack's
+/scheme/netcfg/ifaces: grey with a red line without a link, grey with a
+yellow dot without an address, white when connected. With the pointer on
+it, the bar says the state and the address. A thread reads the files every
+3 seconds, so that the bar does not wait for the network.
+---
+ launcher/src/main.rs    |  83 +++++++++++++++++
+ launcher/src/network.rs | 192 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 275 insertions(+)
+ create mode 100644 launcher/src/network.rs
+
+diff --git a/launcher/src/main.rs b/launcher/src/main.rs
+index 49384a4..87a7565 100644
+--- a/launcher/src/main.rs
++++ b/launcher/src/main.rs
+@@ -18,15 +18,18 @@ use std::os::unix::io::AsRawFd;
+ use std::path::Path;
+ use std::process::{Child, Command};
+ use std::sync::atomic::{AtomicIsize, Ordering};
++use std::sync::{Arc, Mutex};
+ use std::{env, io, mem};
+ 
+ use orbclient::image::Image;
+ use orbclient::{Color, EventOption, Renderer, Window, WindowFlag, K_ESC};
+ use orbfont::Font;
+ 
++use network::Network;
+ use package::{IconSource, Package};
+ use theme::{BAR_COLOR, BAR_HIGHLIGHT_COLOR, TEXT_COLOR, TEXT_HIGHLIGHT_COLOR};
+ 
++mod network;
+ mod package;
+ mod theme;
+ 
+@@ -184,6 +187,30 @@ fn load_icon_svg<P: AsRef<Path>>(path: P, small: bool) -> Option<Image> {
+     Some(size_icon(icon, small))
+ }
+ 
++/// The network sign, drawn at the size it is shown at.
++fn network_icon(network: &Network) -> Option<Image> {
++    let size = icon_small_size() as u32;
++    // Without text the picture needs no fonts, so not USVG_OPTIONS.
++    let options = resvg::usvg::Options::default();
++    let tree = resvg::usvg::Tree::from_str(&network.svg(), &options).ok()?;
++    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
++    let scale = size as f32 / tree.size().width();
++    resvg::render(
++        &tree,
++        resvg::tiny_skia::Transform::from_scale(scale, scale),
++        &mut pixmap.as_mut(),
++    );
++    let data: Vec<Color> = pixmap
++        .pixels()
++        .iter()
++        .map(|pixel| {
++            let c = pixel.demultiply();
++            Color::rgba(c.red(), c.green(), c.blue(), c.alpha())
++        })
++        .collect();
++    Image::from_data(size, size, data.into())
++}
++
+ fn get_packages() -> Vec<Package> {
+     let mut packages: Vec<Package> = Vec::new();
+ 
+@@ -269,6 +296,10 @@ struct Bar {
+     selected: i32,
+     selected_window: Window,
+     time: String,
++    network_shared: Arc<Mutex<Option<Network>>>,
++    network: Option<(Network, Image)>,
++    /// Where the network sign is, for the pointer: left edge and width.
++    network_place: (i32, i32),
+ }
+ 
+ impl Bar {
+@@ -378,9 +409,31 @@ impl Bar {
+             )
+             .expect("launcher: failed to open selected window"),
+             time: String::new(),
++            network_shared: network::watch(),
++            network: None,
++            network_place: (0, 0),
+         }
+     }
+ 
++    /// Takes over what the thread has read; a new picture only when
++    /// something changed.
++    fn update_network(&mut self) {
++        let Ok(new) = self.network_shared.lock().map(|shared| shared.clone()) else {
++            return;
++        };
++        if new.as_ref() != self.network.as_ref().map(|(network, _)| network) {
++            self.network = new.and_then(|network| {
++                let icon = network_icon(&network)?;
++                Some((network, icon))
++            });
++        }
++    }
++
++    /// The network sign's number in `selected`, after the packages.
++    fn network_index(&self) -> i32 {
++        self.start.is_some() as i32 + self.packages.len() as i32
++    }
++
+     fn update_time(&mut self) {
+         let time = libredox::call::clock_gettime(flag::CLOCK_REALTIME)
+             .expect("launcher: failed to read time");
+@@ -477,6 +530,30 @@ impl Bar {
+         y = (icon_size() - text.height() as i32) / 2;
+         text.draw(&mut self.window, x, y, TEXT_HIGHLIGHT_COLOR);
+ 
++        self.network_place = (0, 0);
++        let network_selected = self.selected == self.network_index();
++        if let Some((network, icon)) = self.network.as_ref() {
++            x -= icon.width() as i32 + 12;
++            self.network_place = (x, icon.width() as i32);
++            let y = (icon_size() - icon.height() as i32) / 2;
++            self.window
++                .image(x, y, icon.width(), icon.height(), icon.data());
++
++            if network_selected {
++                self.selected_window.set(Color::rgba(0, 0, 0, 0));
++
++                let text = self.font.render(&network.label(), font_size() as f32);
++                let x = self.width as i32 - text.width() as i32 - 16;
++                self.selected_window
++                    .rect(x, 0, text.width() + 8, text.height() + 8, BAR_COLOR);
++                text.draw(&mut self.selected_window, x + 4, 4, TEXT_HIGHLIGHT_COLOR);
++
++                self.selected_window.sync();
++                let sw_y = self.window.y() - self.selected_window.height() as i32 - 4;
++                self.selected_window.set_pos(0, sw_y);
++            }
++        }
++
+         self.window.sync();
+     }
+ 
+@@ -665,6 +742,7 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+                 }
+ 
+                 bar.update_time();
++                bar.update_network();
+                 bar.draw();
+ 
+                 match libredox::data::timespec_from_mut_bytes(&mut time_buf) {
+@@ -777,6 +855,11 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+                             }
+                         }
+ 
++                        let (network_x, network_w) = bar.network_place;
++                        if mouse_y >= 0 && mouse_x >= network_x && mouse_x < network_x + network_w {
++                            now_selected = bar.network_index();
++                        }
++
+                         if now_selected != bar.selected {
+                             bar.selected = now_selected;
+                             let sw_y = bar.height as i32;
+diff --git a/launcher/src/network.rs b/launcher/src/network.rs
+new file mode 100644
+index 0000000..f587600
+--- /dev/null
++++ b/launcher/src/network.rs
+@@ -0,0 +1,192 @@
++//! The network sign in the bar, from what netstack serves in
++//! `/scheme/netcfg/ifaces`. A thread reads it, so that the bar never waits
++//! for the network.
++
++use std::fs;
++use std::path::Path;
++use std::sync::{Arc, Mutex};
++use std::thread;
++use std::time::Duration;
++
++const IFACES: &str = "/scheme/netcfg/ifaces";
++const INTERVAL: Duration = Duration::from_secs(3);
++
++/// In the order of preference: the bar shows the greatest one.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub enum State {
++    /// No adapter has a link.
++    Off,
++    /// A link, but no address yet.
++    Waiting,
++    Connected,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Network {
++    pub state: State,
++    pub wifi: bool,
++    /// With the prefix length, as netstack writes it.
++    pub address: String,
++}
++
++impl Network {
++    const NONE: Network = Network {
++        state: State::Off,
++        wifi: false,
++        address: String::new(),
++    };
++
++    /// What the bar says when the pointer is on the sign.
++    pub fn label(&self) -> String {
++        let kind = if self.wifi { "Wi-Fi" } else { "Cable" };
++        match self.state {
++            State::Off => "No network".to_string(),
++            State::Waiting => format!("{}: no address yet", kind),
++            State::Connected => format!("{}: {}", kind, self.address),
++        }
++    }
++
++    pub fn svg(&self) -> String {
++        let color = match self.state {
++            State::Connected => "#e7e7e7",
++            _ => "#7a7a7a",
++        };
++        let shape = if self.wifi {
++            // Three arcs over a dot.
++            r##"<g fill="none" stroke="COLOR" stroke-width="3" stroke-linecap="round">
++<path d="M4 13 A17 17 0 0 1 28 13"/><path d="M8.5 18 A10.5 10.5 0 0 1 23.5 18"/></g>
++<circle cx="16" cy="24" r="3" fill="COLOR"/>"##
++        } else {
++            // A network socket.
++            r##"<path fill="none" stroke="COLOR" stroke-width="2.5" stroke-linejoin="round"
++d="M4 26 V11 H10 V6 H22 V11 H28 V26 Z"/>
++<path stroke="COLOR" stroke-width="2" d="M10 25 V19 M14 25 V19 M18 25 V19 M22 25 V19"/>"##
++        };
++        let mark = match self.state {
++            State::Off => {
++                r##"<path stroke="#1b1b1b" stroke-width="7" d="M5 28 L27 4"/>
++<path stroke="#e05a4e" stroke-width="3" stroke-linecap="round" d="M5 28 L27 4"/>"##
++            }
++            State::Waiting => {
++                r##"<circle cx="26" cy="26" r="6.5" fill="#1b1b1b"/><circle cx="26" cy="26" r="4.5" fill="#e8b339"/>"##
++            }
++            State::Connected => "",
++        };
++        format!(
++            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">{}{}</svg>"#,
++            shape.replace("COLOR", color),
++            mark
++        )
++    }
++}
++
++/// The best of the adapters; a cable goes before Wi-Fi. A file that is
++/// missing counts as "no": an adapter can go away at any time.
++fn read(ifaces: &Path) -> Network {
++    let mut best = Network::NONE;
++    let Ok(entries) = fs::read_dir(ifaces) else {
++        return best;
++    };
++    for entry in entries.flatten() {
++        let name = entry.file_name().to_string_lossy().into_owned();
++        if name == "loopback" {
++            continue;
++        }
++        let file = |path: &str| fs::read_to_string(ifaces.join(&name).join(path)).unwrap_or_default();
++        if file("link").trim() != "1" {
++            continue;
++        }
++        // An address can stay for a while after the link is lost, so it
++        // counts only with a link.
++        let list = file("addr/list");
++        let address = list
++            .lines()
++            .next()
++            .unwrap_or("")
++            .trim()
++            .to_string();
++        let found = if address.starts_with(|c: char| c.is_ascii_hexdigit() || c == ':')
++            && address.contains(['.', ':'])
++        {
++            Network {
++                state: State::Connected,
++                wifi: name.starts_with("wlan"),
++                address,
++            }
++        } else {
++            Network {
++                state: State::Waiting,
++                wifi: name.starts_with("wlan"),
++                address: String::new(),
++            }
++        };
++        if (found.state, !found.wifi) > (best.state, !best.wifi) {
++            best = found;
++        }
++    }
++    best
++}
++
++/// Starts the thread; None until it has read for the first time, and on a
++/// system without netstack.
++pub fn watch() -> Arc<Mutex<Option<Network>>> {
++    let shared = Arc::new(Mutex::new(None));
++    let writer = shared.clone();
++    let _ = thread::Builder::new()
++        .name("network".to_string())
++        .spawn(move || loop {
++            let ifaces = Path::new(IFACES);
++            let network = ifaces.exists().then(|| read(ifaces));
++            if let Ok(mut current) = writer.lock() {
++                *current = network;
++            }
++            thread::sleep(INTERVAL);
++        });
++    shared
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::PathBuf;
++
++    fn dir(test: &str, adapters: &[(&str, &str, &str)]) -> PathBuf {
++        let root = std::env::temp_dir().join(format!("launcher-net-{}-{}", test, std::process::id()));
++        let _ = fs::remove_dir_all(&root);
++        fs::create_dir_all(&root).unwrap();
++        for (name, link, list) in adapters {
++            fs::create_dir_all(root.join(name).join("addr")).unwrap();
++            fs::write(root.join(name).join("link"), link).unwrap();
++            fs::write(root.join(name).join("addr/list"), list).unwrap();
++        }
++        root
++    }
++
++    fn label(test: &str, adapters: &[(&str, &str, &str)]) -> String {
++        let root = dir(test, adapters);
++        let label = read(&root).label();
++        fs::remove_dir_all(root).unwrap();
++        label
++    }
++
++    const LO: (&str, &str, &str) = ("loopback", "1\n", "127.0.0.1/8\n");
++
++    #[test]
++    fn states() {
++        assert_eq!(label("lo", &[LO]), "No network");
++        // The old address stays for a while after the cable is out.
++        assert_eq!(label("out", &[LO, ("eth0", "0\n", "192.0.2.7/24\n")]), "No network");
++        assert_eq!(label("wait", &[LO, ("eth0", "1\n", "Not configured\n")]), "Cable: no address yet");
++        assert_eq!(label("up", &[LO, ("eth0", "1\n", "192.0.2.7/24\n")]), "Cable: 192.0.2.7/24");
++        assert_eq!(label("v6", &[("wlan0", "1\n", "2001:db8::7/64\n")]), "Wi-Fi: 2001:db8::7/64");
++        assert_eq!(read(Path::new("/nonexistent")), Network::NONE);
++    }
++
++    #[test]
++    fn cable_before_wifi() {
++        let wifi = ("wlan0", "1\n", "192.0.2.8/24\n");
++        assert_eq!(label("both", &[wifi, ("eth0", "1\n", "192.0.2.7/24\n")]), "Cable: 192.0.2.7/24");
++        assert_eq!(label("ready", &[wifi, ("eth0", "1\n", "Not configured\n")]), "Wi-Fi: 192.0.2.8/24");
++        assert_eq!(label("one", &[wifi, ("eth0", "0\n", "Not configured\n")]), "Wi-Fi: 192.0.2.8/24");
++    }
++}
+-- 
+2.54.0 (Apple Git-157)
+
