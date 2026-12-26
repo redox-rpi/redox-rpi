@@ -10,7 +10,6 @@ so every access of a shared object (libc.so itself) landed 16 bytes
 early: the .tdata init bytes overlapped the next variables and the
 variables lost their init values. Add the 16 bytes, and size the static
 TLS area up to the end of the block.
-
 ---
  src/ld_so/dso.rs    |  5 +++++
  src/ld_so/linker.rs | 10 ++++++++++
@@ -61,5 +60,5 @@ index c2b740a9..a7669027 100644
  
              tcb_masters.push(master);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

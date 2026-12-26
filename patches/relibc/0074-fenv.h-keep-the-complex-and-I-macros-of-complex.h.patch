@@ -1,4 +1,4 @@
-From da790364a1987b201bb08d5008ad28805b338e2d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 11:20:48 +0000
 Subject: [PATCH] fenv.h: keep the complex and I macros of complex.h
@@ -29,10 +29,10 @@ index e2437bd8..b762729a 100644
 -#undef complex
 -#undef I
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index ceaee658..9a1e6f11 100644
+index fe989985..6061f874 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -238,6 +238,7 @@ VARIED_NAMES=\
+@@ -241,6 +241,7 @@ VARIED_NAMES=\
  	math_ldbl \
  	limits \
  	limits_cpp \

@@ -1,9 +1,13 @@
-# Upstream's recipes/libs/sdl1-mixer for Tux Typing (#899). Tux Typing
-# turns off all its sound unless Mix_Init reports both Ogg and MOD:
+# Upstream's recipes/libs/sdl1-mixer, the same file in experiments
+# orbital-apps and tuxtype (#903; scripts/check-experiments.py keeps them
+# equal): either may be named last in a build, and that one counts.
+# - MOD and XM through libmodplug, for Ri-li's music (#533). MikMod stays
+#   off (no recipe upstream). mixinit-modplug.patch makes Mix_Init count
+#   that as MOD.
 # - Ogg Vorbis linked in (--disable-music-ogg-shared): upstream's build
-#   dlopens libvorbisfile.so.3 at run time, which Redox does not have;
-# - MOD through libmodplug, as experiment orbital-apps has it for Ri-li
-#   (#533), and mixinit-modplug.patch so Mix_Init counts that as MOD.
+#   dlopens libvorbisfile.so.3 at run time, which Redox does not have.
+# Tux Typing turns off all its sound unless Mix_Init reports both Ogg and
+# MOD (#899).
 [source]
 tar = "https://www.libsdl.org/projects/SDL_mixer/release/SDL_mixer-1.2.12.tar.gz"
 blake3 = "ef23bab2d42250dfdc51ce6939ee7b393973ff11a0dd3481f32180b489d2661c"

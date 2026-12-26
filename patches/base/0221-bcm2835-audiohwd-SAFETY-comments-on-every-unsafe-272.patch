@@ -15,7 +15,6 @@ check their offset against them (as #1086). DmaRing::new refuses a
 channel outside the mapped page (>= 15) instead of reaching past it.
 
 No change in behaviour for any valid offset or channel.
-
 ---
  drivers/audio/bcm2835-audiohwd/src/dma.rs     | 31 ++++++++++++++++++-
  drivers/audio/bcm2835-audiohwd/src/hdmi.rs    | 27 +++++++++++++++-
@@ -351,5 +350,5 @@ index 49e98682..457729f7 100644
      }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,5 +1,6 @@
 # Bluetooth of the Pi 3B+ as a package (#54): the driver bcm2835-btuartd and
-# its init service, and the service of the daemon btd (in the package bt).
+# its init service, and the services of the adapter bcm-hcid and the daemon
+# btd (both in the package bt).
 # The driver source comes from base patch 0276, but base
 # neither builds nor starts it; this recipe builds that one crate from
 # base's source, as the package wifi does. It pulls in bt and the firmware
@@ -28,12 +29,23 @@ requires_weak = ["40_bcm2835-gpiod.service"]
 cmd = "/usr/lib/drivers/bcm2835-btuartd"
 type = { scheme = "btuart" }
 SERVICE
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/51_bcm-hcid.service" << SERVICE
+[unit]
+description = "The Bluetooth chip as an adapter (/scheme/hci0)"
+condition_architecture = ["aarch64"]
+condition_board = ["raspi3bp"]
+requires_weak = ["50_bcm2835-btuartd.service"]
+
+[service]
+cmd = "bcm-hcid"
+type = "oneshot_async"
+SERVICE
 cat > "${COOKBOOK_STAGE}/usr/lib/init.d/51_btd.service" << SERVICE
 [unit]
 description = "Bluetooth daemon (/scheme/bt)"
 condition_architecture = ["aarch64"]
 condition_board = ["raspi3bp"]
-requires_weak = ["50_bcm2835-btuartd.service"]
+requires_weak = ["51_bcm-hcid.service"]
 
 [service]
 cmd = "btd"

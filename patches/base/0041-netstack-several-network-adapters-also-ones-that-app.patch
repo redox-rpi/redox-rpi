@@ -338,7 +338,7 @@ index 86498410..6926f104 100644
              EventSource::UdpScheme => smolnetd.on_udp_scheme_event(),
              EventSource::TcpScheme => smolnetd.on_tcp_scheme_event(),
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index ce7e3db8..114fb270 100644
+index 52095c07..f1f543a3 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -15,7 +15,7 @@ use smoltcp::phy::Tracer;
@@ -366,7 +366,7 @@ index ce7e3db8..114fb270 100644
      iface: Interface,
      time_file: File,
  
-@@ -76,8 +78,7 @@ impl Smolnetd {
+@@ -75,8 +77,7 @@ impl Smolnetd {
  
      #[expect(clippy::too_many_arguments, reason = "all needed")]
      pub fn new(
@@ -376,7 +376,7 @@ index ce7e3db8..114fb270 100644
          ip_file: Socket,
          udp_file: Socket,
          tcp_file: Socket,
-@@ -120,15 +121,13 @@ impl Smolnetd {
+@@ -119,15 +120,13 @@ impl Smolnetd {
              "127.0.0.1".parse().unwrap(),
          ));
  
@@ -396,7 +396,7 @@ index ce7e3db8..114fb270 100644
              iface: Rc::clone(&iface),
              router_device: network_device,
              socket_set: Rc::clone(&socket_set),
-@@ -171,6 +170,13 @@ impl Smolnetd {
+@@ -169,6 +168,13 @@ impl Smolnetd {
          })
      }
  
@@ -410,7 +410,7 @@ index ce7e3db8..114fb270 100644
      pub fn on_network_scheme_event(&mut self) -> Result<()> {
          self.poll()?;
          Ok(())
-@@ -276,6 +282,14 @@ impl Smolnetd {
+@@ -274,6 +280,14 @@ impl Smolnetd {
      }
  }
  
@@ -627,5 +627,5 @@ index 2a31cc7d..4476aeb0 100644
          while let ControlFlow::Continue(()) = self
              .handler
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

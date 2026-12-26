@@ -1,4 +1,4 @@
-From 0d35db861f33b4726f273c9dc54a0a81b9d9c7c7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 16:28:45 +0000
 Subject: [PATCH] timespec: subtract borrows a second with the right sign
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/header/bits_timespec/mod.rs b/src/header/bits_timespec/mod.rs
-index 171fd92..c20d498 100644
+index 171fd928..c20d4989 100644
 --- a/src/header/bits_timespec/mod.rs
 +++ b/src/header/bits_timespec/mod.rs
 @@ -49,7 +49,8 @@ impl timespec {

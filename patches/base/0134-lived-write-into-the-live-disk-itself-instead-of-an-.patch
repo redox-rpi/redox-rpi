@@ -14,7 +14,6 @@ longer grows with use.
 The only other reader of the original image is the installer's fast
 install (installer_tui), which clones the pristine live disk; it is not
 part of the Raspberry Pi images.
-
 ---
  drivers/storage/lived/src/main.rs | 55 +++++++++++--------------------
  1 file changed, 19 insertions(+), 36 deletions(-)
@@ -124,5 +123,5 @@ index 72976749..6cf29eba 100644
      }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,4 +1,4 @@
-From b2d36fc1182906e29b00bb8a06f0977ec08a02d9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 13 Dec 2026 18:54:04 +0000
 Subject: [PATCH] time: a read-only time page for reading the clocks without a
@@ -19,7 +19,7 @@ architectures report counter 0, and user space keeps the syscall.
  4 files changed, 223 insertions(+), 7 deletions(-)
 
 diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
-index 4baa5f5..d4011b5 100644
+index 67a256f6..cd2ef26c 100644
 --- a/src/arch/aarch64/device/generic_timer.rs
 +++ b/src/arch/aarch64/device/generic_timer.rs
 @@ -140,6 +140,7 @@ pub unsafe fn init_acpi(non_secure_physical_gsiv: u32, virtual_gsiv: u32) {
@@ -57,7 +57,7 @@ index 4baa5f5..d4011b5 100644
      let next_tick = &PercpuBlock::current().misc_arch_info.timer_next_tick;
      let mut next = next_tick.load(Ordering::Relaxed) + u64::from(config.reload_count);
 diff --git a/src/arch/aarch64/time.rs b/src/arch/aarch64/time.rs
-index ce2a8cf..7b0759d 100644
+index ce2a8cfe..7b0759dd 100644
 --- a/src/arch/aarch64/time.rs
 +++ b/src/arch/aarch64/time.rs
 @@ -1,13 +1,35 @@
@@ -102,7 +102,7 @@ index ce2a8cf..7b0759d 100644
  
  /// Arm this CPU's timer for the earliest sleeping context on it, if that
 diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
-index f29cc05..caba53e 100644
+index f29cc056..caba53e4 100644
 --- a/src/scheme/sys/mod.rs
 +++ b/src/scheme/sys/mod.rs
 @@ -24,6 +24,12 @@ use crate::{
@@ -185,7 +185,7 @@ index f29cc05..caba53e 100644
          HANDLES.write(token.token()).remove(id)?;
          Ok(())
 diff --git a/src/time.rs b/src/time.rs
-index 72992f1..e86740e 100644
+index 72992f1d..e86740e5 100644
 --- a/src/time.rs
 +++ b/src/time.rs
 @@ -1,6 +1,11 @@

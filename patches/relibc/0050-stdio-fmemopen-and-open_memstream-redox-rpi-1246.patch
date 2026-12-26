@@ -1,4 +1,4 @@
-From ebf8f74c865c5bd7bdeae88978013e51cae2ee3a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 12:08:41 +0000
 Subject: [PATCH] stdio: fmemopen and open_memstream (redox-rpi #1246)
@@ -486,10 +486,10 @@ index be24b9b5..250dd2e7 100644
          return -1;
      }
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 0bfe0473..e5c1587e 100644
+index 7ed9e88c..3bd943c9 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -296,6 +296,8 @@ VARIED_NAMES=\
+@@ -300,6 +300,8 @@ VARIED_NAMES=\
  	signals/sigset-9 \
  	signals/stackoverflow \
  	stdio/ctermid \

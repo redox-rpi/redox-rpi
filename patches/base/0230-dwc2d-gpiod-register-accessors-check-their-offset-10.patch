@@ -1,4 +1,4 @@
-From cd955a06a0846b7d57584bafc8ab6ff3650b6dbd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 04:28:22 +0000
 Subject: [PATCH] dwc2d, gpiod: register accessors check their offset (#1086)
@@ -18,7 +18,7 @@ away for constant offsets. No change for any valid caller.
  2 files changed, 43 insertions(+), 22 deletions(-)
 
 diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
-index ff4f05f..bd7fd13 100644
+index ff4f05f3..bd7fd137 100644
 --- a/drivers/bcm2835-gpiod/src/gpio.rs
 +++ b/drivers/bcm2835-gpiod/src/gpio.rs
 @@ -93,6 +93,11 @@ impl Pull {
@@ -90,7 +90,7 @@ index ff4f05f..bd7fd13 100644
          let shift = (pin % 10) * 3;
          let value = self.read(reg) & !(0b111 << shift) | (mode.code() << shift);
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index cfe2033..4730e40 100644
+index cfe20336..4730e404 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -62,33 +62,42 @@ pub struct Phase {

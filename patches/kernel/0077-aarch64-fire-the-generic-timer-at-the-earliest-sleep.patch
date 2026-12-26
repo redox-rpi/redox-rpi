@@ -10,7 +10,6 @@ to the architecture (set_next_wakeup, a no-op on x86 and riscv64), and
 the generic timer fires at that time when it comes before the tick. Such
 an early interrupt only ends the CPU's idle wait; the periodic tick, its
 slice accounting and the timeouts stay as they were.
-
 ---
  .../device/cpu/registers/control_regs.rs      | 20 ++++++
  src/arch/aarch64/device/generic_timer.rs      | 70 +++++++++++++++++--
@@ -53,7 +52,7 @@ index e6e00b5a..1a7956e4 100644
      unsafe {
          let ret: usize;
 diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
-index 4eeec257..47fef926 100644
+index 393e8b50..be8a8c83 100644
 --- a/src/arch/aarch64/device/generic_timer.rs
 +++ b/src/arch/aarch64/device/generic_timer.rs
 @@ -1,12 +1,15 @@
@@ -248,5 +247,5 @@ index f6823189..6b0b62d0 100644
      let mut prev_is_eligible = false;
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

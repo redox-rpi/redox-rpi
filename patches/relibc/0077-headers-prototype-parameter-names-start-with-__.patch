@@ -1,4 +1,4 @@
-From 1d25407062367e063c8d445548401f38c107a57b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 13:19:00 +0000
 Subject: [PATCH] headers: prototype parameter names start with __
@@ -138,10 +138,10 @@ index ed1bc2a5..8fc0e023 100644
      ))
  }
 diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
-index 0bd19d32..3a0cba3a 100644
+index deaa6155..c956466f 100644
 --- a/src/header/signal/mod.rs
 +++ b/src/header/signal/mod.rs
-@@ -292,9 +292,9 @@ pub extern "C" fn killpg(pgrp: pid_t, sig: c_int) -> c_int {
+@@ -298,9 +298,9 @@ pub extern "C" fn killpg(pgrp: pid_t, sig: c_int) -> c_int {
  /// Upon success, returns `0`. Upon failure, returns an error number and does
  /// not send the signal.
  #[unsafe(no_mangle)]
@@ -154,10 +154,10 @@ index 0bd19d32..3a0cba3a 100644
      };
      crate::header::pthread::e(unsafe { Sys::rlct_kill(os_tid, sig as usize) })
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 016567de..e1f4c154 100644
+index 2995a971..6fe75988 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -64,6 +64,7 @@ EXPECT_NAMES=\
+@@ -66,6 +66,7 @@ EXPECT_NAMES=\
  	fnmatch \
  	fnmatch_posix \
  	glob \

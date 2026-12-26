@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 17:13:19 +0000
+Subject: [PATCH] scheme: a provider thread that is being killed stops waiting
+ for requests
+
+Upstream 6b7804d7 lets a thread that waits for requests on its scheme
+socket leave only for a pending, unblocked signal. A thread that is being
+killed (its process exits while the thread waits, or SIGKILL) has no
+pending signal, so it went back to waiting, and the process never ended:
+after sleeptest the shell waited for ever (redox-rpi #1367). It now
+leaves with EINTR, as before 6b7804d7.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock         | 1 -
+ src/scheme/user.rs | 7 +++++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index a8acd502..e6954976 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -88,7 +88,6 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+ [[package]]
+ name = "fdt"
+ version = "0.2.0-alpha3"
+-source = "git+https://github.com/repnop/fdt.git?rev=8fa4388e056e48826e8898557a1c8600f9ee5d6a#8fa4388e056e48826e8898557a1c8600f9ee5d6a"
+ 
+ [[package]]
+ name = "find-msvc-tools"
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index 90e44f14..f5d815bc 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -853,6 +853,13 @@ impl UserInner {
+                 {
+                     return Err(Error::new(EINTR));
+                 }
++                // A thread that is being killed (its process exits, or
++                // SIGKILL) must not wait for requests again: SIGKILL is no
++                // pending signal, so the check above does not see it, and the
++                // process never ended (redox-rpi #1367).
++                if context.being_sigkilled {
++                    return Err(Error::new(EINTR));
++                }
+ 
+                 states.is_waiting = true;
+ 
+-- 
+2.53.0
+

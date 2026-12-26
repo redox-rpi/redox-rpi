@@ -92,5 +92,5 @@ index e8777c20..c8b1a0ec 100644
              context_switches: val.context_switches.load(Ordering::Relaxed),
              syscall_switches: val.syscall_switches.load(Ordering::Relaxed),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

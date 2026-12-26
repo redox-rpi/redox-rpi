@@ -1,4 +1,4 @@
-From 047f967203be6be2b5e0f62aea33a6dfd05c675c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 15 Dec 2026 11:34:04 +0000
 Subject: [PATCH] user scheme: copy a lent payload page when the scheme writes
@@ -24,7 +24,7 @@ answer there.
  3 files changed, 149 insertions(+), 7 deletions(-)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 5ae5a2c..3e5b4d7 100644
+index 5ae5a2c4..3e5b4d73 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
 @@ -10,7 +10,7 @@ use core::{
@@ -222,7 +222,7 @@ index 5ae5a2c..3e5b4d7 100644
  
          // By now, the memory at the faulting page is actually valid, but simply not yet mapped, either
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 705895b..fefad60 100644
+index 6e7bb85a..4ba00f2d 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
 @@ -587,6 +587,7 @@ impl KernelScheme for ProcScheme {
@@ -234,10 +234,10 @@ index 705895b..fefad60 100644
                          },
                      )?
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index b1ed800..0414fb4 100644
+index e1c0a789..90e44f14 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
-@@ -21,7 +21,7 @@ use crate::{
+@@ -22,7 +22,7 @@ use crate::{
          file::{FileDescription, FileDescriptor, InternalFlags, LockedFileDescription},
          memory::{
              handle_notify_files, AddrSpace, AddrSpaceWrapper, BorrowedFmapSource, Grant,
@@ -246,7 +246,7 @@ index b1ed800..0414fb4 100644
          },
          unblock_context, wakeup_context, BorrowedHtBuf, ContextLock, PreemptGuardL1, Status,
      },
-@@ -432,8 +432,11 @@ impl UserInner {
+@@ -449,8 +449,11 @@ impl UserInner {
      /// cannot see the flag, so a handler that answers into such a payload must
      /// not fault (redox-rpi #1193): it writes into the kernel's copy.
      ///
@@ -260,7 +260,7 @@ index b1ed800..0414fb4 100644
      fn capture_call_payload(
          &self,
          buf: UserSlice<true, false>,
-@@ -490,6 +493,7 @@ impl UserInner {
+@@ -507,6 +510,7 @@ impl UserInner {
              len,
              destroyed: false,
              try_copy_back: false,
@@ -268,7 +268,7 @@ index b1ed800..0414fb4 100644
              head: CopyInfo {
                  src: Some(tail),
                  dst: None,
-@@ -539,6 +543,7 @@ impl UserInner {
+@@ -556,6 +560,7 @@ impl UserInner {
              return Ok(CaptureGuard {
                  destroyed: false,
                  try_copy_back: false,
@@ -276,7 +276,7 @@ index b1ed800..0414fb4 100644
                  base: DANGLING,
                  len: 0,
                  head: CopyInfo {
-@@ -574,6 +579,7 @@ impl UserInner {
+@@ -591,6 +596,7 @@ impl UserInner {
              return Ok(CaptureGuard {
                  destroyed: false,
                  try_copy_back: false,
@@ -284,7 +284,7 @@ index b1ed800..0414fb4 100644
                  base: user_buf.addr(),
                  len: user_buf.len(),
                  head: CopyInfo {
-@@ -689,6 +695,10 @@ impl UserInner {
+@@ -706,6 +712,10 @@ impl UserInner {
              (free_span.base, src_page)
          };
  
@@ -295,7 +295,7 @@ index b1ed800..0414fb4 100644
          if let Some(middle_page_count) = NonZeroUsize::new(middle_page_count) {
              dst_space.mmap(
                  &dst_space_lock,
-@@ -722,6 +732,7 @@ impl UserInner {
+@@ -739,6 +749,7 @@ impl UserInner {
                          eager,
                          allow_phys,
                          is_pinned_userscheme_borrow,
@@ -303,7 +303,7 @@ index b1ed800..0414fb4 100644
                      )
                  },
              )?;
-@@ -763,6 +774,7 @@ impl UserInner {
+@@ -780,6 +791,7 @@ impl UserInner {
          Ok(CaptureGuard {
              destroyed: false,
              try_copy_back,
@@ -311,7 +311,7 @@ index b1ed800..0414fb4 100644
              base,
              len: user_buf.len(),
              head,
-@@ -1336,6 +1348,7 @@ pub struct CaptureGuard<const READ: bool, const WRITE: bool> {
+@@ -1407,6 +1419,7 @@ pub struct CaptureGuard<const READ: bool, const WRITE: bool> {
      destroyed: bool,
      /// Copying back may fail, see `UnreadAnswer::TryCopyBack`.
      try_copy_back: bool,
@@ -319,7 +319,7 @@ index b1ed800..0414fb4 100644
      base: usize,
      len: usize,
      span: PageSpan,
-@@ -1414,7 +1427,17 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
+@@ -1485,7 +1498,17 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
                  res?;
              }
          }
@@ -338,3 +338,6 @@ index b1ed800..0414fb4 100644
      }
      pub fn release(mut self, token: &mut CleanLockToken) -> Result<()> {
          self.release_inner(token)?;
+-- 
+2.53.0
+

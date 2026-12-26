@@ -9,7 +9,6 @@ there, "off" or no section starts nothing; boards limits a section to
 some boards (init BOARD names). No file, or no interface with DHCP: dhcpd
 exits at once, silently. Keys for a fixed address and IPv6 are accepted
 for later; unknown keys give one error line (redox-rpi #622).
-
 ---
  Cargo.lock        |   4 ++
  dhcpd/Cargo.toml  |   2 +
@@ -17,7 +16,7 @@ for later; unknown keys give one error line (redox-rpi #622).
  3 files changed, 119 insertions(+), 3 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index cab0439b..e717009f 100644
+index 027fff10..fda23659 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -594,6 +594,10 @@ dependencies = [
@@ -207,5 +206,5 @@ index 25b20585..b66022f6 100644
  
      fn reply(op: u8, tid: u32, mac: [u8; 6], options: &[u8]) -> Vec<u8> {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
