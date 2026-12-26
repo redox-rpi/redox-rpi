@@ -1381,7 +1381,8 @@ build_host_installer() {
     inst_rev="$(pin installer)"
     pkg_rev="$(pin pkgutils)"
     local -a patches=("$ROOT"/patches/pkgutils/*.patch)
-    sum="$({ echo "$inst_rev $pkg_rev"; for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done; } |
+    # "2": bump when this function builds differently, so the stamp changes.
+    sum="$({ echo "2 $inst_rev $pkg_rev"; for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done; } |
         sha256sum | cut -d' ' -f1)"
     stamp="$REDOX/build/fstools.redox-rpi"
     if [ -x "$bin" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" ]; then
