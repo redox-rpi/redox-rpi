@@ -152,14 +152,15 @@ packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
 (`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
-`tuxpaint`): their
+`tuxpaint`), and from v0.11.0 Bluetooth too (`--pkg-only bluetooth`,
+[#1594](https://github.com/redox-rpi/redox-rpi/issues/1594)): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
 
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
 scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
-    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bluetooth
 ```
 
 `--image` publishes the packages installed in the image and checks that
@@ -210,6 +211,27 @@ needs more space than is free stops with "No space left on device" and
 leaves the installed packages as they were. The root partition is to grow
 with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
+### Bluetooth
+
+`bluetooth` holds the UART driver and the init entries of the driver,
+`bcm-hcid` and `btd`; it pulls in `bt` (the tools and the daemons) and
+`bt-firmware` (the chips' firmware files). On the card:
+
+```
+pkg install bluetooth
+reboot
+```
+
+The services start at the next boot. A newer version is `pkg update
+bluetooth bt bt-firmware` and a reboot, with no new card
+([#1594](https://github.com/redox-rpi/redox-rpi/issues/1594)); until the
+reboot the running driver and daemons stay, while `bt` and the firmware
+files are new already. On a network boot the root is in RAM, and only init
+can start the driver (it hands its scheme to init), so a fresh `pkg install
+bluetooth` there waits for a way to start services without a reboot
+([#1344](https://github.com/redox-rpi/redox-rpi/issues/1344)); `pkg update`
+works on an image that has Bluetooth.
 
 ### OpenSSH
 
