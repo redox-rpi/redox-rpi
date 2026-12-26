@@ -360,6 +360,17 @@ if [ ! -d "$REDOX" ]; then
 fi
 if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q -- recipes/core
+    # Experiments also change recipe.toml files outside recipes/core: they
+    # patch an upstream recipe (recipe_dirs, listed in .redox-rpi-recipes) or
+    # replace one with their own (e.g. tests/relibc-tests-bins). Both are put
+    # back only later, after this pin checkout, which would otherwise stop on
+    # them ("local changes would be overwritten by checkout") on the first
+    # build in a clone after a pin change (#1597). Put every recipe.toml an
+    # earlier build changed back first; a recipe's source and target are not
+    # tracked, so this never touches them.
+    git -C "$REDOX" diff --name-only -z | while IFS= read -r -d '' f; do
+        case "$f" in */recipe.toml | recipe.toml) git -C "$REDOX" checkout -q -- "$f" ;; esac
+    done
     git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev" || {
         echo "fetching redox $redox_rev from gitlab.redox-os.org failed or stalled (#1079)" >&2
         exit 1

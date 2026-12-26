@@ -75,6 +75,10 @@ diffutils = {}
 # of 2026-11-18 (source f5e8626a) dropped it for uutils-grep. `desktop`
 # needs it, and so do people at the shell (#554).
 uutils-grep = {}
+# /usr/bin/sh (#1231): runs bash as sh once `pkg install bash sed` has
+# installed it, and says how to install them until then (tools/sh-hint).
+# bash and sed themselves are packages only (experiment bash-sed).
+sh-hint = "source"
 # curl comes from config/raspi3bp-http-client.toml, which
 # scripts/build-image.sh adds to every image but the Zero 2 W's.
 # tone, volume, audiotop and the startup sound: experiment sound (#841).
