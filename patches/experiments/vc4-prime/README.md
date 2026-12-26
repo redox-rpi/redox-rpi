@@ -22,9 +22,10 @@ Parts:
   never shows a half-drawn frame. Experiment `vc4-orbital` adds
   `/etc/vc4d-gpu-direct` for GL compositing: vc4d then scans the clients'
   buffers out directly, because V3D 2.1 cannot render into normal memory
-  (Test 1000). `prime-probe --show` renders into screen-sized buffers and
-  needs that file too (add `vc4-orbital`); `prime-probe` without `--show`
-  works either way.
+  (Test 1000). `prime-probe` at its default size renders into
+  screen-sized buffers and needs that file too (add `vc4-orbital`; Test
+  1332 without it: `PRIME import refused: … not contiguous`);
+  `prime-probe --size 1024x1024` works either way.
 - `prime-probe` (`tools/prime-probe`): renders into two vc4d buffers
   through EGL dma-buf import and shows them in turn; it compares the
   CPU's view of the buffer with what the GPU drew.
