@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 02:19:35 +0000
+Subject: [PATCH] netdb: ask all name servers at once (redox-rpi #1568)
+
+The resolver asked the name servers one after another, and a server
+that does not answer cost about 6 s (1 + 2 + 3 s) in every lookup: the
+silent list of #1061 lasts one lookup, and every new process starts
+again. With a silent primary and an answering IPv6 server from a router
+advertisement a lookup took 12.8 s, a short name 25.5 s.
+
+Now the query goes to all servers at once, one connected UDP socket
+each, and poll waits for the replies, as musl does. An answer with
+records is taken at once. One without records (no such name) waits for
+the others until the end of the first round (1 s): a record from
+another server wins, else the first such answer in server order, so a
+public server does not beat the local one for a local name. A server
+that did not answer stays in the silent list for the rest of the
+lookup.
+---
+ src/header/netdb/lookup.rs | 183 +-
+ 1 file changed, 132 insertions(+), 51 deletions(-)
+
+diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -13,10 +13,10 @@
+ 
+ use crate::header::{
+     bits_arpainet::htons,
+-    errno::{EINVAL, ETIMEDOUT},
++    errno::{EINTR, EINVAL, ETIMEDOUT},
+     netinet_in::{IPPROTO_UDP, in_addr, in6_addr, sockaddr_in, sockaddr_in6},
+-    sys_select::timeval,
+-    sys_socket::constants::{AF_INET, AF_INET6, SO_RCVTIMEO, SOCK_DGRAM, SOL_SOCKET},
++    poll::{POLLIN, pollfd},
++    sys_socket::constants::{AF_INET, AF_INET6, SOCK_DGRAM},
+     time::{self, timespec},
+ };
+ 
+@@ -231,9 +231,14 @@
+     servers
+ }
+ 
+-/// Asks the name servers in turn until one answers.
+-/// Asks the name servers in turn, skipping those in `silent`; one that
+-/// times out is added to it.
++/// Asks all name servers at once, skipping those in `silent`, as musl
++/// does: a server that does not answer then costs nothing while another one
++/// does (redox-rpi #1568). An answer with records is taken at once. One
++/// without records (no such name) waits for the others until the end of
++/// the first round: a record from another server wins, else the first such
++/// answer in server order, so that a public server's "no such name" does
++/// not beat the local server's answer for a local name. Servers that did
++/// not answer are added to `silent`.
+ fn query(name: &str, q_type: u16, silent: &mut Vec<IpAddr>) -> Result<Dns, Errno> {
+     let tid = (time_monotonic().tv_nsec >> 16) as u16;
+ 
+@@ -249,33 +254,132 @@
+     };
+     let packet_data = packet.compile();
+ 
+-    let servers = dns_servers();
+-    let mut last_err = Errno(if servers.is_empty() { EINVAL } else { ETIMEDOUT });
+-    for server in servers {
+-        if silent.contains(&server) {
++    let all = dns_servers();
++    if all.is_empty() {
++        return Err(Errno(EINVAL));
++    }
++    let mut last_err = Errno(ETIMEDOUT);
++    // One connected socket per server: it takes replies from that server only.
++    let mut asked: Vec<(IpAddr, i32)> = Vec::new();
++    for server in all {
++        if silent.contains(&server) || asked.iter().any(|(s, _)| *s == server) {
+             continue;
+         }
+-        match query_server(server, &packet_data, tid) {
+-            Ok(response) => return Ok(response),
+-            Err(err) => {
+-                if err.0 == ETIMEDOUT {
+-                    silent.push(server);
+-                }
+-                last_err = err;
+-            }
++        match open_socket(server) {
++            Ok(sock) => asked.push((server, sock)),
++            Err(err) => last_err = err,
++        }
++    }
++    let result = ask_all(&asked, &packet_data, tid, &mut last_err);
++    for &(_, sock) in &asked {
++        let _ = Sys::close(sock);
++    }
++    let (answer, answered) = result;
++    for (i, &(server, _)) in asked.iter().enumerate() {
++        if !answered[i] {
++            silent.push(server);
+         }
+     }
+-    Err(last_err)
++    answer.ok_or(last_err)
+ }
+ 
+-/// How long to wait for a server's reply, per try. Without a timeout a
+-/// lost reply (or a server that never answers, like a public resolver
+-/// asked for "lan") blocked the caller for good (redox-rpi #290).
++/// How long to wait for the servers' replies, per round; each round asks
++/// again those that have not answered. Without a timeout a lost reply (or a
++/// server that never answers, like a public resolver asked for "lan")
++/// blocked the caller for good (redox-rpi #290).
+ const QUERY_TIMEOUTS_MS: [i64; 3] = [1000, 2000, 3000];
+ 
+-/// Sends the query to one server and waits for the reply with transaction
+-/// id `tid`, asking again after each timeout.
+-fn query_server(server: IpAddr, packet_data: &[u8], tid: u16) -> Result<Dns, Errno> {
++fn now_ms() -> i64 {
++    let now = time_monotonic();
++    now.tv_sec.saturating_mul(1000) + i64::from(now.tv_nsec) / 1_000_000
++}
++
++/// Sends the query to every socket in `asked` and waits for the replies
++/// with transaction id `tid`. Returns the answer, if any, and which servers
++/// answered (or failed with an error other than a timeout).
++fn ask_all(
++    asked: &[(IpAddr, i32)],
++    packet_data: &[u8],
++    tid: u16,
++    last_err: &mut Errno,
++) -> (Option<Dns>, Vec<bool>) {
++    let mut done = vec![false; asked.len()];
++    let mut answered = vec![false; asked.len()];
++    let mut without_records: Vec<Option<Dns>> = asked.iter().map(|_| None).collect();
++    let mut buf = vec![0u8; 65536];
++    for timeout_ms in QUERY_TIMEOUTS_MS {
++        for (i, &(_, sock)) in asked.iter().enumerate() {
++            if !done[i] {
++                if let Err(err) = Sys::sendto(sock, packet_data, 0, None) {
++                    done[i] = true;
++                    answered[i] = true;
++                    *last_err = err;
++                }
++            }
++        }
++        let deadline = now_ms() + timeout_ms;
++        loop {
++            let waiting: Vec<usize> = (0..asked.len()).filter(|&i| !done[i]).collect();
++            let left = deadline - now_ms();
++            if waiting.is_empty() || left <= 0 {
++                break;
++            }
++            let mut fds: Vec<pollfd> = waiting
++                .iter()
++                .map(|&i| pollfd {
++                    fd: asked[i].1,
++                    events: POLLIN,
++                    revents: 0,
++                })
++                .collect();
++            match Sys::poll(&mut fds, left as _) {
++                Ok(0) => break,
++                Ok(_) => {}
++                Err(err) if err.0 == EINTR => continue,
++                Err(err) => {
++                    *last_err = err;
++                    break;
++                }
++            }
++            for (fd, &i) in fds.iter().zip(&waiting) {
++                if fd.revents == 0 {
++                    continue;
++                }
++                match Sys::recvfrom(asked[i].1, Out::from_mut(&mut buf), 0, None) {
++                    Ok((count, _)) => {
++                        // Replies to an earlier query (another id) are skipped.
++                        let Ok(response) = Dns::parse(&buf[..count]) else {
++                            continue;
++                        };
++                        if response.transaction_id != tid {
++                            continue;
++                        }
++                        if !response.answers.is_empty() {
++                            answered[i] = true;
++                            return (Some(response), answered);
++                        }
++                        done[i] = true;
++                        answered[i] = true;
++                        without_records[i] = Some(response);
++                    }
++                    Err(err) => {
++                        done[i] = true;
++                        answered[i] = true;
++                        *last_err = err;
++                    }
++                }
++            }
++        }
++        // An answer without records ends the lookup after the first round.
++        if without_records.iter().any(Option::is_some) || done.iter().all(|&d| d) {
++            break;
++        }
++    }
++    (without_records.into_iter().flatten().next(), answered)
++}
++
++/// A UDP socket connected to `server`'s port 53.
++fn open_socket(server: IpAddr) -> Result<i32, Errno> {
+     let (domain, dest) = match server {
+         IpAddr::V4(addr) => {
+             let mut dest = vec![0_u8; size_of::<sockaddr_in>()];
+@@ -303,34 +407,12 @@
+             (AF_INET6, dest)
+         }
+     };
+-
+     let sock = Sys::socket(domain, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
+-    let result = (|| {
+-        let _ = Sys::connect(sock, &dest)?;
+-        let mut buf = vec![0u8; 65536];
+-        for timeout_ms in QUERY_TIMEOUTS_MS {
+-            let timeout = timeval {
+-                tv_sec: (timeout_ms / 1000) as _,
+-                tv_usec: ((timeout_ms % 1000) * 1000) as _,
+-            };
+-            // SAFETY: timeval is plain data (repr(C), impl Plain).
+-            let timeout = unsafe { plain::as_bytes(&timeout) };
+-            Sys::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, timeout)?;
+-            Sys::sendto(sock, packet_data, 0, None)?;
+-            // Replies to an earlier query (another id) are skipped; a
+-            // timeout or error ends this try.
+-            while let Ok((count, _)) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None) {
+-                if let Ok(response) = Dns::parse(&buf[..count]) {
+-                    if response.transaction_id == tid {
+-                        return Ok(response);
+-                    }
+-                }
+-            }
+-        }
+-        Err(Errno(ETIMEDOUT))
+-    })();
+-    let _ = Sys::close(sock);
+-    result
++    if let Err(err) = Sys::connect(sock, &dest) {
++        let _ = Sys::close(sock);
++        return Err(err);
++    }
++    Ok(sock)
+ }
+ 
+ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
+-- 
+2.43.0
+
