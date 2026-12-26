@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 06:23:27 +0000
+Subject: [PATCH] vesad: read the event queue again on EINTR (redox-rpi #1581)
+
+A signal interrupts vesad's blocking event read; kill -s CONT is
+enough. The main loop took every error as fatal, so vesad panicked
+("failed to get next event: Interrupted system call") and the
+framebuffer went away. Read again on EINTR, as driver-block and
+virtio-fsd do; other errors still panic.
+---
+ drivers/graphics/vesad/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/graphics/vesad/src/main.rs b/drivers/graphics/vesad/src/main.rs
+index 5aa1e75..ebfbebc 100644
+--- a/drivers/graphics/vesad/src/main.rs
++++ b/drivers/graphics/vesad/src/main.rs
+@@ -106,7 +106,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     let all = [Source::Scheme];
+     for event in all
+         .into_iter()
+-        .chain(event_queue.map(|e| e.expect("vesad: failed to get next event").user_data))
++        .chain(event_queue.filter_map(|e| match e {
++            Ok(e) => Some(e.user_data),
++            // A signal (SIGCONT, for one) interrupts the blocking read:
++            // read again, as driver-block and virtio-fsd do.
++            Err(err) if err.errno == syscall::EINTR => None,
++            Err(err) => panic!("vesad: failed to get next event: {err}"),
++        }))
+     {
+         match event {
+             Source::Scheme => {
+-- 
+2.53.0
+
