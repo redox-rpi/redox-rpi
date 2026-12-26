@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
-Date: Sat, 26 Dec 2026 15:23:19 +0000
+Date: Sat, 26 Dec 2026 15:36:30 +0000
 Subject: [PATCH] bcm2835-audiohwd, rpi-firmwared: HDMI hotplug of the Pi 3B
  and 3B+ from the firmware GPIO expander (redox-rpi #868)
 
@@ -8,15 +8,18 @@ On the Pi 3B and 3B+ the HDMI HPD line hangs on the firmware GPIO
 expander (Linux: hpd-gpios = <&expgpio 4 GPIO_ACTIVE_LOW>), so the HDMI
 core hotplug bit stays 0 with a display connected. rpi-firmwared serves
 the line as /scheme/rpi-firmware/hdmi_hotplug (expander pin 4, GPIO 132,
-active low), and opens files relative to its top directory as well as
-its root. bcm2835-audiohwd counts the line as hotplug next to the core
-bit and reports hotplug_core and hotplug_firmware in its stats. It keeps
-/scheme/rpi-firmware open from set-up and opens the file relative to it,
-since the driver runs in the null namespace afterwards.
+active low), from a module of its own, and opens files relative to its
+top directory as well as its root. bcm2835-audiohwd counts the line as
+hotplug next to the core bit and reports hotplug_core and
+hotplug_firmware in its stats. It keeps /scheme/rpi-firmware open from
+set-up and opens the file relative to it, since the driver runs in the
+null namespace afterwards.
 ---
- .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 41 ++++++++++++++--
- drivers/rpi-firmwared/src/main.rs             | 47 +++++++++++++++++--
- 2 files changed, 81 insertions(+), 7 deletions(-)
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 41 ++++++++++++--
+ drivers/rpi-firmwared/src/hotplug.rs          | 55 +++++++++++++++++++
+ drivers/rpi-firmwared/src/main.rs             | 14 ++++-
+ 3 files changed, 103 insertions(+), 7 deletions(-)
+ create mode 100644 drivers/rpi-firmwared/src/hotplug.rs
 
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 index 7a81a123..4b9cd2e1 100644
@@ -109,96 +112,117 @@ index 7a81a123..4b9cd2e1 100644
          if state.hdmi_mode() { "HDMI" } else { "DVI" },
          pixel_hz as f64 / 1e6,
          hsm_hz as f64 / 1e6,
-diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 3d219541..e9d18b84 100644
---- a/drivers/rpi-firmwared/src/main.rs
-+++ b/drivers/rpi-firmwared/src/main.rs
-@@ -27,6 +27,11 @@
- //!   Wi-Fi chip, `1` (on) or `0` (off); writing sets it. Like the power LED
- //!   it hangs on the firmware's GPIO expander. Other boards do not have
- //!   this file.
+diff --git a/drivers/rpi-firmwared/src/hotplug.rs b/drivers/rpi-firmwared/src/hotplug.rs
+new file mode 100644
+index 00000000..e633c222
+--- /dev/null
++++ b/drivers/rpi-firmwared/src/hotplug.rs
+@@ -0,0 +1,55 @@
++//! The HDMI hotplug line of the Pi 3B and 3B+ (redox-rpi #868), in a
++//! module of its own:
++//!
 +//! - `/scheme/rpi-firmware/hdmi_hotplug`: `1` while a display is plugged
-+//!   into the HDMI port of the Pi 3B or 3B+, else `0`. Their HPD line hangs
-+//!   on the firmware's GPIO expander, not on the HDMI core, so the core's
-+//!   hotplug bit stays 0 (redox-rpi #868). Other boards do not have this
-+//!   file.
- //! - `bt_power`, `bt_power_config`, `core_clock`: see `bluetooth.rs`.
- //!
- //! At start it sets the ARM clock to its maximum; then the governor
-@@ -66,7 +71,7 @@ use mbox::*;
- const MBOX_BUS_ADDR: usize = 0x7e00_b880;
- const PAGE_SIZE: usize = 4096;
- 
--const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
-+const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "hdmi_hotplug", "power_led", "temperature", "throttled", "wifi_power"];
- /// Files that can be written: settings.
- const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
- 
-@@ -145,6 +150,15 @@ impl FirmwareScheme {
-                 };
-                 writeln!(text, "{state}").unwrap();
-             }
-+            "hdmi_hotplug" => {
-+                let gpio = hdmi_hpd_gpio(mbox).ok_or(Error::new(ENOENT))?;
-+                let state = match mbox.property(TAG_GET_GPIO_STATE, &[gpio, 0], 2).map_err(log)?[..] {
-+                    [0, state] => state,
-+                    _ => return Err(log(format!("HDMI hotplug: firmware refused GPIO {gpio}"))),
-+                };
-+                // Active low: a display pulls the line low.
-+                writeln!(text, "{}", u8::from(state == 0)).unwrap();
-+            }
-             _ => return Err(Error::new(ENOENT)),
-         }
-         Ok(text)
-@@ -259,6 +273,22 @@ fn wifi_power_pin(revision: u32) -> Option<u32> {
-     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x0d | 0x13)).then_some(129)
- }
- 
-+/// The firmware GPIO of the HDMI hotplug line: pin 4 of the GPIO expander
-+/// (128 + 4) on the Pi 3B and 3B+ (`hpd-gpios = <&expgpio 4
-+/// GPIO_ACTIVE_LOW>` in Linux's devicetree).
-+fn hdmi_hpd_gpio(mbox: &mut Mailbox) -> Option<u32> {
-+    let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).ok()?[..] else {
-+        return None;
-+    };
-+    hdmi_hpd_pin(revision)
++//!   into the HDMI port, else `0`. The HPD line of these boards hangs on the
++//!   firmware's GPIO expander, not on the HDMI core, so the core's hotplug
++//!   bit stays 0. Other boards do not have this file.
++
++use syscall::error::{Error, Result, ENOENT};
++
++use crate::log;
++use crate::mbox::{Mailbox, TAG_BOARD_REVISION, TAG_GET_GPIO_STATE};
++
++pub const FILES: &[&str] = &["hdmi_hotplug"];
++
++/// What a file of this module holds; `None` for any other name.
++pub fn contents(name: &str, mbox: &mut Mailbox) -> Option<Result<String>> {
++    (name == "hdmi_hotplug").then(|| hotplug(mbox).map(|on| format!("{}\n", u8::from(on))))
 +}
 +
-+/// [`hdmi_hpd_gpio`] for a board revision code: new-style code (bit 23),
-+/// type 0x08 (Pi 3 Model B) or 0x0d (Pi 3 Model B+).
-+fn hdmi_hpd_pin(revision: u32) -> Option<u32> {
++fn hotplug(mbox: &mut Mailbox) -> Result<bool> {
++    let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).map_err(log)?[..] else {
++        return Err(Error::new(ENOENT));
++    };
++    let gpio = hpd_pin(revision).ok_or(Error::new(ENOENT))?;
++    // The firmware answers 0 in the first word on success, then the state
++    // (raspberrypi-exp-gpio in Linux).
++    match mbox.property(TAG_GET_GPIO_STATE, &[gpio, 0], 2).map_err(log)?[..] {
++        // Active low: a display pulls the line low.
++        [0, state] => Ok(state == 0),
++        _ => Err(log(format!("HDMI hotplug: firmware refused GPIO {gpio}"))),
++    }
++}
++
++/// The firmware GPIO of the HPD line for a board revision code: pin 4 of
++/// the GPIO expander (128 + 4) on the Pi 3B and 3B+ (`hpd-gpios =
++/// <&expgpio 4 GPIO_ACTIVE_LOW>` in Linux's devicetree); new-style code
++/// (bit 23), type 0x08 (Pi 3 Model B) or 0x0d (Pi 3 Model B+).
++fn hpd_pin(revision: u32) -> Option<u32> {
 +    (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(132)
 +}
 +
- /// Sets the ARM clock to its maximum and says from what to what.
- fn arm_clock_max(mbox: &mut Mailbox) {
-     let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
-@@ -416,7 +446,9 @@ impl SchemeSync for FirmwareScheme {
++#[cfg(test)]
++mod tests {
++    use super::hpd_pin;
++
++    #[test]
++    fn hpd_boards() {
++        assert_eq!(hpd_pin(0xa020d3), Some(132)); // 3B+
++        assert_eq!(hpd_pin(0xa02082), Some(132)); // 3B
++        assert_eq!(hpd_pin(0xc03131), None); // Pi 400: HPD on the SoC
++        assert_eq!(hpd_pin(0x902120), None); // Zero 2 W
++        assert_eq!(hpd_pin(0x0010), None); // old-style code
++    }
++}
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 3d219541..2ba64c11 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -55,6 +55,7 @@ use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
+ 
+ mod bluetooth;
+ mod governor;
++mod hotplug;
+ mod mbox;
+ 
+ use governor::{Governor, Mode};
+@@ -97,6 +98,9 @@ impl FirmwareScheme {
+         if let Some(contents) = bluetooth::contents(name, mbox) {
+             return contents;
+         }
++        if let Some(contents) = hotplug::contents(name, mbox) {
++            return contents;
++        }
+         match name {
+             "arm_clock" => {
+                 let value = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM).map_err(log)?;
+@@ -416,7 +420,9 @@ impl SchemeSync for FirmwareScheme {
          _fcntl_flags: u32,
          _ctx: &CallerCtx,
      ) -> Result<OpenResult> {
 -        if !matches!(self.handles.get(dirfd)?, Handle::Root) {
-+        // The top directory opened by a program (`Dir`, e.g. bcm2835-audiohwd
-+        // keeping it for after its null namespace) is a base like the root.
++        // The top directory a program opened (`Dir`; bcm2835-audiohwd keeps it
++        // for after its null namespace) is a base like the root (#868).
 +        if !matches!(self.handles.get(dirfd)?, Handle::Root | Handle::Dir) {
              return Err(Error::new(EACCES));
          }
          if path.trim_matches('/') == USB_HUB && flags & O_WRONLY != 0 {
-@@ -627,7 +659,16 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
- 
- #[cfg(test)]
- mod tests {
--    use super::wifi_power_pin;
-+    use super::{hdmi_hpd_pin, wifi_power_pin};
-+
-+    #[test]
-+    fn hdmi_hpd_boards() {
-+        assert_eq!(hdmi_hpd_pin(0xa020d3), Some(132)); // 3B+
-+        assert_eq!(hdmi_hpd_pin(0xa02082), Some(132)); // 3B
-+        assert_eq!(hdmi_hpd_pin(0xc03131), None); // Pi 400: HPD on the SoC
-+        assert_eq!(hdmi_hpd_pin(0x902120), None); // Zero 2 W
-+        assert_eq!(hdmi_hpd_pin(0x0010), None); // old-style code
-+    }
- 
-     #[test]
-     fn wifi_power_boards() {
+@@ -433,7 +439,9 @@ impl SchemeSync for FirmwareScheme {
+             match WRITABLE.iter().find(|name| **name == path) {
+                 Some(name) => Handle::Setting(name),
+                 None if path == bluetooth::SETTING => Handle::Setting(bluetooth::SETTING),
+-                None if FILES.contains(&path) || bluetooth::FILES.contains(&path) => return Err(Error::new(EROFS)),
++                None if FILES.contains(&path) || bluetooth::FILES.contains(&path) || hotplug::FILES.contains(&path) => {
++                    return Err(Error::new(EROFS))
++                }
+                 None => return Err(Error::new(ENOENT)),
+             }
+         } else {
+@@ -499,7 +507,7 @@ impl SchemeSync for FirmwareScheme {
+             return Err(Error::new(ENOTDIR));
+         }
+         let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
+-        for (i, name) in FILES.iter().chain(bluetooth::FILES).enumerate().skip(skip) {
++        for (i, name) in FILES.iter().chain(bluetooth::FILES).chain(hotplug::FILES).enumerate().skip(skip) {
+             buf.entry(DirEntry {
+                 inode: i as u64,
+                 name,
