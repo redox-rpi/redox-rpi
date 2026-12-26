@@ -1,4 +1,4 @@
-From 30d91e80929b53867abccb66b103e01959fa0dd4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 12:28:07 +0000
 Subject: [PATCH] write: a closed pipe raises SIGPIPE in the writer (redox-rpi
@@ -20,10 +20,10 @@ write_nosignal.
  2 files changed, 25 insertions(+), 7 deletions(-)
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index ab065dc5..75e46d29 100644
+index 43926ba5..65dc0962 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -2004,20 +2004,20 @@ impl Pal for Sys {
+@@ -2043,20 +2043,20 @@ impl Pal for Sys {
      }
  
      fn write(fd: c_int, buf: &[u8]) -> Result<usize> {
@@ -49,7 +49,7 @@ index ab065dc5..75e46d29 100644
      }
  
      unsafe fn writev(fildes: c_int, iov: *const iovec, iovcnt: c_int) -> Result<usize> {
-@@ -2073,3 +2073,21 @@ impl Sys {
+@@ -2112,3 +2112,21 @@ impl Sys {
          }
      }
  }
@@ -72,10 +72,10 @@ index ab065dc5..75e46d29 100644
 +    result
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 427951c9..3107b0cb 100644
+index d27e8819..0b91e821 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -1069,12 +1069,12 @@ impl PalSocket for Sys {
+@@ -1091,12 +1091,12 @@ impl PalSocket for Sys {
              match bind_or_connect(SocketCall::Connect, socket, dest) {
                  Ok(fd) => {
                      let fd = FdGuard::new(fd);
@@ -90,3 +90,6 @@ index 427951c9..3107b0cb 100644
          };
  
          match result {
+-- 
+2.53.0
+

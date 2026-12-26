@@ -1,4 +1,4 @@
-From 2322da80775bf2e64ed7023197c952470966a055 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 09:02:39 +0000
 Subject: [PATCH] memory: unmap a large region with fewer TLB flushes, freeing
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 22 insertions(+)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 70851eb..9403b5e 100644
+index 70851eb4..9403b5e0 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
 @@ -3472,6 +3472,28 @@ impl GenericFlusher for Flusher<'_, '_> {
@@ -52,3 +52,6 @@ index 70851eb..9403b5e 100644
          let entry = if actions.contains(TlbShootdownActions::FREE) {
              PageQueueEntry::Free {
                  base: frame,
+-- 
+2.53.0
+

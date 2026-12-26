@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 15:54:56 +0100
-Subject: [PATCH] usbhidd: joysticks and gamepads through the dwc2d
- report parser, pads sleep their poll interval (#887, #947)
+Subject: [PATCH] usbhidd: joysticks and gamepads through the dwc2d report
+ parser, pads sleep their poll interval (#887, #947)
 
 Port of our two pad patches to upstream's device/input modules.
 
@@ -235,5 +235,5 @@ index 1c3e63bd..726b3a4b 100644
                  events.push(PadEvent::Button(button, dpad[n]));
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

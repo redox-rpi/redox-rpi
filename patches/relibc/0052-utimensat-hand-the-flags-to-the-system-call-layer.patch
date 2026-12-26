@@ -1,4 +1,4 @@
-From 03c76c352f5b16cf848a1434d72077d79ba5cfbe Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 20 Dec 2026 00:36:41 +0000
 Subject: [PATCH] utimensat: hand the flags to the system call layer
@@ -15,7 +15,7 @@ links (redox-rpi #1232).
  2 files changed, 33 insertions(+), 7 deletions(-)
 
 diff --git a/src/header/sys_stat/mod.rs b/src/header/sys_stat/mod.rs
-index 21f60c33..9f1c65e5 100644
+index ee3cfd47..c56678f9 100644
 --- a/src/header/sys_stat/mod.rs
 +++ b/src/header/sys_stat/mod.rs
 @@ -5,8 +5,7 @@
@@ -28,7 +28,7 @@ index 21f60c33..9f1c65e5 100644
      out::Out,
      platform::{
          Pal, Sys,
-@@ -265,9 +264,7 @@ pub unsafe extern "C" fn utimensat(
+@@ -274,9 +273,7 @@ pub unsafe extern "C" fn utimensat(
  ) -> c_int {
      let path = unsafe { CStr::from_ptr(path) };
      let times = unsafe { times.cast::<[timespec; 2]>().as_ref() };

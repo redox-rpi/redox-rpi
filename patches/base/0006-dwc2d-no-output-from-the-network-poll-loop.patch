@@ -5,7 +5,6 @@ Subject: [PATCH] dwc2d: no output from the network poll loop
 
 After boot nobody may read the stdout of initfs daemons, so printing
 can block the adapter for good.
-
 ---
  drivers/usb/dwc2d/src/ecm.rs  | 16 ++++++++++++----
  drivers/usb/dwc2d/src/main.rs |  2 ++
@@ -85,5 +84,5 @@ index 53a518b8..80609f6e 100644
          scheme.tick().expect("dwc2d: network scheme failed");
          std::thread::sleep(std::time::Duration::from_millis(1));
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -46,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  rename init.initfs.d/{41_bcm2835-pwmaudiod.service => 41_bcm2835-audiohwd.service} (65%)
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 480f5288..2ce361b2 100644
+index 5c2da535..0a445af2 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -56,7 +56,7 @@ members = [
@@ -4247,5 +4247,5 @@ index 0fff6d57..896af62a 100644
 +cmd = "bcm2835-audiohwd"
  type = { scheme = "audiohw" }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

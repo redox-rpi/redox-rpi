@@ -10,7 +10,6 @@ on the expect; the panic then hit the stack guard page and ended in
 SIGTRAP (pi-tests Test 876). The client modes -A, -K, --keymap-file,
 --keymap-boot and --keymap now print the error and exit with status 1,
 as do a missing or bad VT number and a failed VT or layout switch.
-
 ---
  drivers/inputd/src/main.rs | 41 ++++++++++++++++++++++++++------------
  1 file changed, 28 insertions(+), 13 deletions(-)
@@ -86,5 +85,5 @@ index 90a8a63a..2e79225f 100644
                      Ok(name) => println!("{name}"),
                      Err(err) => {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

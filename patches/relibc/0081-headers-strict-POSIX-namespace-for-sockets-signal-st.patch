@@ -1,4 +1,4 @@
-From 1512e21b9ac0c20cb49ec81e253d4fe74ea6a9ba Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 17:24:53 +0000
 Subject: [PATCH] headers: strict POSIX namespace for sockets, signal, stdio,
@@ -57,10 +57,10 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
  20 files changed, 340 insertions(+), 12 deletions(-)
 
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index 8d819502..bcab2f26 100644
+index bea27183..205489f8 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -201,6 +201,8 @@ pub const EAI_AGAIN: c_int = -3;
+@@ -202,6 +202,8 @@ pub const EAI_AGAIN: c_int = -3;
  /// A non-recoverable error occurred.
  pub const EAI_FAIL: c_int = -4;
  // TODO should be guarded by _GNU_SOURCE
@@ -69,7 +69,7 @@ index 8d819502..bcab2f26 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
  /// The specified network host exists but does not have any network addresses
  /// defined.
-@@ -213,6 +215,8 @@ pub const EAI_SOCKTYPE: c_int = -7;
+@@ -214,6 +216,8 @@ pub const EAI_SOCKTYPE: c_int = -7;
  /// The service passed was not recognized for the specified socket type.
  pub const EAI_SERVICE: c_int = -8;
  // TODO should be guarded by _GNU_SOURCE
@@ -78,7 +78,7 @@ index 8d819502..bcab2f26 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
  /// The specified network host does not have any network adresses in the
  /// requested address family.
-@@ -225,9 +229,13 @@ pub const EAI_SYSTEM: c_int = -11;
+@@ -226,9 +230,13 @@ pub const EAI_SYSTEM: c_int = -11;
  pub const EAI_OVERFLOW: c_int = -12;
  
  // TODO should be guarded by _GNU_SOURCE
@@ -92,7 +92,7 @@ index 8d819502..bcab2f26 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getnameinfo.3.html>.
  pub const NI_MAXSERV: c_int = 32;
  
-@@ -245,12 +253,20 @@ pub const NI_DGRAM: c_int = 0x0010;
+@@ -246,12 +254,20 @@ pub const NI_DGRAM: c_int = 0x0010;
  #[thread_local]
  pub static H_ERRNO: Cell<c_int> = Cell::new(0);
  const H_UNSET: c_int = 0;
@@ -113,7 +113,7 @@ index 8d819502..bcab2f26 100644
  /// Removed in POSIX issue 7.
  pub const TRY_AGAIN: c_int = 4;
  
-@@ -282,6 +298,8 @@ pub unsafe extern "C" fn endservent() {
+@@ -283,6 +299,8 @@ pub unsafe extern "C" fn endservent() {
      SERV_STATE.lock().endservent();
  }
  
@@ -122,7 +122,7 @@ index 8d819502..bcab2f26 100644
  /// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
  /// Resolve a host name from a given network address.
  ///
-@@ -338,6 +356,8 @@ pub unsafe extern "C" fn gethostbyaddr(
+@@ -339,6 +357,8 @@ pub unsafe extern "C" fn gethostbyaddr(
      }
  }
  
@@ -131,7 +131,7 @@ index 8d819502..bcab2f26 100644
  /// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
  /// Resolve host information by name or IP address.
  ///
-@@ -363,6 +383,8 @@ pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut hostent {
+@@ -364,6 +384,8 @@ pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut hostent {
      }
  }
  
@@ -140,7 +140,7 @@ index 8d819502..bcab2f26 100644
  /// Non-POSIX, see <https://man7.org/linux/man-pages/man3/gethostbyname.3.html>.
  /// Resolve host information by name or IP address using AF_INET or AF_INET6.
  ///
-@@ -838,6 +860,8 @@ pub extern "C" fn __h_errno_location() -> *mut c_int {
+@@ -837,6 +859,8 @@ pub extern "C" fn __h_errno_location() -> *mut c_int {
  }
  
  #[unsafe(no_mangle)]
@@ -149,7 +149,7 @@ index 8d819502..bcab2f26 100644
  #[deprecated]
  pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
      match errcode {
-@@ -851,6 +875,8 @@ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
+@@ -850,6 +874,8 @@ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
      .as_ptr()
  }
  
@@ -159,7 +159,7 @@ index 8d819502..bcab2f26 100644
  ///
  /// # Arguments
 diff --git a/src/header/netinet_in/cbindgen.toml b/src/header/netinet_in/cbindgen.toml
-index f7f359c2..4f17c541 100644
+index ba645446..86686f73 100644
 --- a/src/header/netinet_in/cbindgen.toml
 +++ b/src/header/netinet_in/cbindgen.toml
 @@ -14,7 +14,7 @@
@@ -172,10 +172,10 @@ index f7f359c2..4f17c541 100644
  #include <bits/arpainet.h> // for htonl, htons, ntohl, ntohs
  """
 diff --git a/src/header/netinet_in/mod.rs b/src/header/netinet_in/mod.rs
-index da1f6521..d3dec532 100644
+index e9fc8643..dea1c6ff 100644
 --- a/src/header/netinet_in/mod.rs
 +++ b/src/header/netinet_in/mod.rs
-@@ -138,6 +138,8 @@ pub const INADDR_ALLRTRS_GROUP: u32 = 0xE000_0002;
+@@ -140,6 +140,8 @@ pub const INADDR_ALLRTRS_GROUP: u32 = 0xE000_0002;
  /// Non-POSIX.
  pub const INADDR_MAX_LOCAL_GROUP: u32 = 0xE000_00FF;
  
@@ -184,7 +184,7 @@ index da1f6521..d3dec532 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/ip.7.html>.
  #[repr(C)]
  pub struct ip_mreq_source {
-@@ -146,6 +148,8 @@ pub struct ip_mreq_source {
+@@ -148,6 +150,8 @@ pub struct ip_mreq_source {
      pub imr_sourceaddr: in_addr,
  }
  
@@ -193,7 +193,7 @@ index da1f6521..d3dec532 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/ip.7.html>.
  #[repr(C)]
  pub struct ip_mreq {
-@@ -153,6 +157,8 @@ pub struct ip_mreq {
+@@ -155,6 +159,8 @@ pub struct ip_mreq {
      pub imr_interface: in_addr,
  }
  
@@ -202,7 +202,7 @@ index da1f6521..d3dec532 100644
  /// Non-POSIX.
  #[repr(C)]
  pub struct group_req {
-@@ -160,6 +166,8 @@ pub struct group_req {
+@@ -162,6 +168,8 @@ pub struct group_req {
      pub gr_group: sockaddr_storage,
  }
  
@@ -212,12 +212,12 @@ index da1f6521..d3dec532 100644
  #[repr(C)]
  pub struct group_source_req {
 diff --git a/src/header/signal/cbindgen.toml b/src/header/signal/cbindgen.toml
-index 76fe71be..dca980c7 100644
+index 63bc43e9..863182ba 100644
 --- a/src/header/signal/cbindgen.toml
 +++ b/src/header/signal/cbindgen.toml
-@@ -33,9 +33,10 @@ after_includes = """
- // Request that signal be held.
- #define SIG_HOLD ((void (*)(int))2)
+@@ -37,9 +37,10 @@ after_includes = """
+ typedef void (*sighandler_t)(int);
+ #endif
  
 -typedef struct siginfo siginfo_t;
 -typedef struct ucontext ucontext_t;
@@ -229,7 +229,7 @@ index 76fe71be..dca980c7 100644
  typedef long sig_atomic_t;
  
  struct sigaction {
-@@ -75,4 +76,8 @@ include = [
+@@ -79,4 +80,8 @@ include = [
  
  [export.rename]
  "sigaction" = "struct sigaction"
@@ -285,10 +285,10 @@ index 247925b2..b5702ab9 100644
  pub const TRAP_TRACE: i32 = 2;
  
 diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
-index 3a0cba3a..1ebba419 100644
+index c956466f..dfe8c1bf 100644
 --- a/src/header/signal/mod.rs
 +++ b/src/header/signal/mod.rs
-@@ -272,6 +272,8 @@ pub extern "C" fn sigqueue(pid: pid_t, signo: c_int, value: sigval) -> c_int {
+@@ -278,6 +278,8 @@ pub extern "C" fn sigqueue(pid: pid_t, signo: c_int, value: sigval) -> c_int {
          .or_minus_one_errno()
  }
  
@@ -297,7 +297,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/killpg.html>.
  ///
  /// Sends the signali specified by `sig` to the process group specified by
-@@ -380,6 +382,8 @@ pub unsafe extern "C" fn sigaddset(set: *mut sigset_t, signo: c_int) -> c_int {
+@@ -386,6 +388,8 @@ pub unsafe extern "C" fn sigaddset(set: *mut sigset_t, signo: c_int) -> c_int {
      0
  }
  
@@ -306,7 +306,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaltstack.html>.
  ///
  /// Allows a process to define and examine the state of an alternate stack for
-@@ -459,6 +463,8 @@ pub unsafe extern "C" fn sigfillset(set: *mut sigset_t) -> c_int {
+@@ -465,6 +469,8 @@ pub unsafe extern "C" fn sigfillset(set: *mut sigset_t) -> c_int {
      0
  }
  
@@ -315,7 +315,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
  ///
  /// Adds `sig` to the signal mask of the calling process.
-@@ -487,6 +493,8 @@ pub unsafe extern "C" fn sighold(sig: c_int) -> c_int {
+@@ -493,6 +499,8 @@ pub unsafe extern "C" fn sighold(sig: c_int) -> c_int {
      unsafe { sigprocmask(SIG_BLOCK, &raw const set, ptr::null_mut()) }
  }
  
@@ -324,7 +324,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
  ///
  /// Sets the disposition of `sig` to `SIG_IGN`.
-@@ -515,6 +523,8 @@ pub extern "C" fn sigignore(sig: c_int) -> c_int {
+@@ -521,6 +529,8 @@ pub extern "C" fn sigignore(sig: c_int) -> c_int {
      unsafe { sigaction(sig, &raw const sa, ptr::null_mut()) }
  }
  
@@ -333,7 +333,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/siginterrupt.html>.
  ///
  /// Changes the restart behaviour when a function is interrupted by the
-@@ -604,6 +614,8 @@ pub extern "C" fn signal(
+@@ -610,6 +620,8 @@ pub extern "C" fn signal(
      unsafe { old_sa.assume_init() }.sa_handler
  }
  
@@ -342,7 +342,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
  ///
  /// Removes `sig` from the signal mask of the calling process and suspend the
-@@ -689,6 +701,8 @@ pub unsafe extern "C" fn sigprocmask(
+@@ -695,6 +707,8 @@ pub unsafe extern "C" fn sigprocmask(
      .or_minus_one_errno()
  }
  
@@ -351,7 +351,7 @@ index 3a0cba3a..1ebba419 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
  ///
  /// Removes `sig` from the signal mask of the calling process.
-@@ -717,6 +731,8 @@ pub unsafe extern "C" fn sigrelse(sig: c_int) -> c_int {
+@@ -723,6 +737,8 @@ pub unsafe extern "C" fn sigrelse(sig: c_int) -> c_int {
      unsafe { sigprocmask(SIG_UNBLOCK, &raw const set, ptr::null_mut()) }
  }
  
@@ -391,17 +391,19 @@ index b74e8639..b681f447 100644
 +# POSIX names FILE as a typedef only: the struct tag is reserved.
 +"FILE" = "__FILE"
 diff --git a/src/header/stdio/constants.rs b/src/header/stdio/constants.rs
-index 6b5e7f56..9f312ce3 100644
+index d746b434..79b83ee7 100644
 --- a/src/header/stdio/constants.rs
 +++ b/src/header/stdio/constants.rs
-@@ -3,17 +3,35 @@ use crate::platform::types::{c_int, c_uint, int32_t, off_t};
- pub const EOF: c_int = -1;
+@@ -5,19 +5,37 @@ pub const EOF: c_int = -1;
+ /// Size of stdio.h buffers.
  pub const BUFSIZ: c_int = 1024;
  
 +// Non-POSIX: hidden in a strict POSIX build (see features.h).
 +#[cfg(not(relibc_hide_ext))]
  pub const UNGET: c_int = 8;
  
+ /// Maximum size in bytes of the longest pathname that the implementation
+ /// guarantees can be opened.
  pub const FILENAME_MAX: c_int = 4096;
  
 +// Non-POSIX: hidden in a strict POSIX build (see features.h).
@@ -430,7 +432,7 @@ index 6b5e7f56..9f312ce3 100644
  pub const F_BADJ: c_int = 256;
  
  // SEEK_SET, SEEK_CUR and SEEK_END defined in fcntl bits header
-@@ -24,6 +42,8 @@ pub const _IONBF: c_int = 2;
+@@ -31,6 +49,8 @@ pub const _IONBF: c_int = 2;
  
  // renameat2
  // (uint instead of int is intentional)
@@ -440,10 +442,10 @@ index 6b5e7f56..9f312ce3 100644
  pub const RENAME_NOREPLACE: c_uint = 0x01;
  /// Atomically swap two files.
 diff --git a/src/header/stdio/mod.rs b/src/header/stdio/mod.rs
-index 250dd2e7..3d8779bf 100644
+index c9fe3820..0ae23951 100644
 --- a/src/header/stdio/mod.rs
 +++ b/src/header/stdio/mod.rs
-@@ -1097,6 +1097,8 @@ pub unsafe extern "C" fn getchar_unlocked() -> c_int {
+@@ -1131,6 +1131,8 @@ pub unsafe extern "C" fn getchar_unlocked() -> c_int {
      unsafe { getc_unlocked(&raw mut *stdin) }
  }
  
@@ -452,7 +454,7 @@ index 250dd2e7..3d8779bf 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/gets.html>.
  ///
  /// Marked obsolescent in issue 7.
-@@ -1109,6 +1111,8 @@ pub unsafe extern "C" fn gets(s: *mut c_char) -> *mut c_char {
+@@ -1143,6 +1145,8 @@ pub unsafe extern "C" fn gets(s: *mut c_char) -> *mut c_char {
      unsafe { fgets(s, c_int::MAX, &raw mut *stdin) }
  }
  
@@ -461,7 +463,7 @@ index 250dd2e7..3d8779bf 100644
  /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getw.html>.
  ///
  /// Was marked legacy and removed in issue 6.
-@@ -1330,6 +1334,8 @@ pub unsafe extern "C" fn puts(s: *const c_char) -> c_int {
+@@ -1364,6 +1368,8 @@ pub unsafe extern "C" fn puts(s: *const c_char) -> c_int {
      0
  }
  
@@ -470,7 +472,7 @@ index 250dd2e7..3d8779bf 100644
  /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/putw.html>.
  ///
  /// Marked legacy in SUS Version 2.
-@@ -1387,6 +1393,8 @@ pub unsafe extern "C" fn renameat(
+@@ -1421,6 +1427,8 @@ pub unsafe extern "C" fn renameat(
          .or_minus_one_errno()
  }
  
@@ -479,7 +481,7 @@ index 250dd2e7..3d8779bf 100644
  /// See <https://www.man7.org/linux/man-pages/man2/rename.2.html>.
  ///
  /// Non-POSIX. Seems to be a GNU extension.
-@@ -1428,6 +1436,8 @@ pub unsafe extern "C" fn setbuf(stream: *mut FILE, buf: *mut c_char) {
+@@ -1462,6 +1470,8 @@ pub unsafe extern "C" fn setbuf(stream: *mut FILE, buf: *mut c_char) {
      };
  }
  
@@ -488,7 +490,7 @@ index 250dd2e7..3d8779bf 100644
  /// See <https://www.man7.org/linux/man-pages/man3/setlinebuf.3.html>.
  ///
  /// Non-POSIX.
-@@ -1484,6 +1494,8 @@ pub unsafe extern "C" fn setvbuf(
+@@ -1518,6 +1528,8 @@ pub unsafe extern "C" fn setvbuf(
      0
  }
  
@@ -997,7 +999,7 @@ index 65d65441..90b9cd51 100644
  ///
  /// # Deprecation
 diff --git a/src/header/unistd/cbindgen.toml b/src/header/unistd/cbindgen.toml
-index a998d91c..6b0bc872 100644
+index b08b7a79..c9280d78 100644
 --- a/src/header/unistd/cbindgen.toml
 +++ b/src/header/unistd/cbindgen.toml
 @@ -16,7 +16,7 @@
@@ -1023,7 +1025,7 @@ index 6f926bd2..a5c0ffeb 100644
  ///
  /// # Deprecation
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 3c40c8e8..6cedcc31 100644
+index c8d98a4e..0d159834 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
 @@ -84,6 +84,8 @@ pub const STDIN_FILENO: c_int = 0;
@@ -1035,7 +1037,7 @@ index 3c40c8e8..6cedcc31 100644
  pub const L_cuserid: usize = 9;
  
  /// This symbol shall be defined to be the value of a character that shall
-@@ -187,6 +189,8 @@ pub unsafe extern "C" fn chown(path: *const c_char, owner: uid_t, group: gid_t)
+@@ -208,6 +210,8 @@ pub unsafe extern "C" fn chown(path: *const c_char, owner: uid_t, group: gid_t)
          .or_minus_one_errno()
  }
  
@@ -1044,7 +1046,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/chroot.html>.
  ///
  /// # Deprecation
-@@ -236,6 +240,8 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) ->
+@@ -265,6 +269,8 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) ->
      }
  }
  
@@ -1053,7 +1055,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/crypt.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn crypt(key: *const c_char, salt: *const c_char) -> *mut c_char {
-@@ -243,6 +249,8 @@ pub unsafe extern "C" fn crypt(key: *const c_char, salt: *const c_char) -> *mut
+@@ -272,6 +278,8 @@ pub unsafe extern "C" fn crypt(key: *const c_char, salt: *const c_char) -> *mut
      unsafe { crypt_r(key, salt, &raw mut data) }
  }
  
@@ -1062,7 +1064,7 @@ index 3c40c8e8..6cedcc31 100644
  /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/daemon.3.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn daemon(nochdir: c_int, noclose: c_int) -> c_int {
-@@ -528,6 +536,8 @@ pub unsafe extern "C" fn getcwd(mut buf: *mut c_char, mut size: size_t) -> *mut
+@@ -557,6 +565,8 @@ pub unsafe extern "C" fn getcwd(mut buf: *mut c_char, mut size: size_t) -> *mut
      }
  }
  
@@ -1071,7 +1073,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getdtablesize.html>.
  ///
  /// # Deprecation
-@@ -665,6 +675,8 @@ pub extern "C" fn getlogin_r(name: *mut c_char, namesize: size_t) -> c_int {
+@@ -694,6 +704,8 @@ pub extern "C" fn getlogin_r(name: *mut c_char, namesize: size_t) -> c_int {
      -1
  }
  
@@ -1080,7 +1082,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getpagesize.html>.
  ///
  /// # Deprecation
-@@ -720,6 +732,8 @@ pub extern "C" fn getppid() -> pid_t {
+@@ -749,6 +761,8 @@ pub extern "C" fn getppid() -> pid_t {
      Sys::getppid()
  }
  
@@ -1089,7 +1091,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getresgid.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn getresgid(rgid: *mut gid_t, egid: *mut gid_t, sgid: *mut gid_t) -> c_int {
-@@ -732,6 +746,8 @@ pub unsafe extern "C" fn getresgid(rgid: *mut gid_t, egid: *mut gid_t, sgid: *mu
+@@ -761,6 +775,8 @@ pub unsafe extern "C" fn getresgid(rgid: *mut gid_t, egid: *mut gid_t, sgid: *mu
      .or_minus_one_errno()
  }
  
@@ -1098,7 +1100,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getresuid.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn getresuid(ruid: *mut uid_t, euid: *mut uid_t, suid: *mut uid_t) -> c_int {
-@@ -765,6 +781,8 @@ pub extern "C" fn getuid() -> uid_t {
+@@ -804,6 +820,8 @@ pub extern "C" fn getuid() -> uid_t {
      Sys::getuid()
  }
  
@@ -1107,7 +1109,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/getwd.html>.
  ///
  /// # Deprecation
-@@ -826,6 +844,8 @@ pub unsafe extern "C" fn linkat(
+@@ -865,6 +883,8 @@ pub unsafe extern "C" fn linkat(
          .or_minus_one_errno()
  }
  
@@ -1116,7 +1118,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lockf.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn lockf(fildes: c_int, function: c_int, size: off_t) -> c_int {
-@@ -870,6 +890,8 @@ pub extern "C" fn lseek(fildes: c_int, offset: off_t, whence: c_int) -> off_t {
+@@ -909,6 +929,8 @@ pub extern "C" fn lseek(fildes: c_int, offset: off_t, whence: c_int) -> off_t {
      Sys::lseek(fildes, offset, whence).or_minus_one_errno()
  }
  
@@ -1125,7 +1127,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/nice.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn nice(incr: c_int) -> c_int {
-@@ -1116,6 +1138,8 @@ pub extern "C" fn setpgid(pid: pid_t, pgid: pid_t) -> c_int {
+@@ -1155,6 +1177,8 @@ pub extern "C" fn setpgid(pid: pid_t, pgid: pid_t) -> c_int {
      Sys::setpgid(pid, pgid).map(|()| 0).or_minus_one_errno()
  }
  
@@ -1134,7 +1136,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/setpgrp.html>.
  ///
  /// # Deprecation
-@@ -1127,6 +1151,8 @@ pub extern "C" fn setpgrp() -> pid_t {
+@@ -1166,6 +1190,8 @@ pub extern "C" fn setpgrp() -> pid_t {
      setpgid(0, 0)
  }
  
@@ -1143,7 +1145,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setregid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setregid(rgid: gid_t, egid: gid_t) -> c_int {
-@@ -1135,6 +1161,8 @@ pub extern "C" fn setregid(rgid: gid_t, egid: gid_t) -> c_int {
+@@ -1174,6 +1200,8 @@ pub extern "C" fn setregid(rgid: gid_t, egid: gid_t) -> c_int {
          .or_minus_one_errno()
  }
  
@@ -1152,7 +1154,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setresgid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setresgid(rgid: gid_t, egid: gid_t, sgid: gid_t) -> c_int {
-@@ -1143,6 +1171,8 @@ pub extern "C" fn setresgid(rgid: gid_t, egid: gid_t, sgid: gid_t) -> c_int {
+@@ -1182,6 +1210,8 @@ pub extern "C" fn setresgid(rgid: gid_t, egid: gid_t, sgid: gid_t) -> c_int {
          .or_minus_one_errno()
  }
  
@@ -1161,7 +1163,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setresuid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setresuid(ruid: uid_t, euid: uid_t, suid: uid_t) -> c_int {
-@@ -1151,6 +1181,8 @@ pub extern "C" fn setresuid(ruid: uid_t, euid: uid_t, suid: uid_t) -> c_int {
+@@ -1190,6 +1220,8 @@ pub extern "C" fn setresuid(ruid: uid_t, euid: uid_t, suid: uid_t) -> c_int {
          .or_minus_one_errno()
  }
  
@@ -1170,7 +1172,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setreuid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setreuid(ruid: uid_t, euid: uid_t) -> c_int {
-@@ -1218,6 +1250,8 @@ pub extern "C" fn sleep(seconds: c_uint) -> c_uint {
+@@ -1257,6 +1289,8 @@ pub extern "C" fn sleep(seconds: c_uint) -> c_uint {
      }
  }
  
@@ -1179,7 +1181,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/swab.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn swab(src: *const c_void, dest: *mut c_void, nbytes: ssize_t) {
-@@ -1253,6 +1287,8 @@ pub unsafe extern "C" fn symlinkat(path1: *const c_char, fd: c_int, path2: *cons
+@@ -1292,6 +1326,8 @@ pub unsafe extern "C" fn symlinkat(path1: *const c_char, fd: c_int, path2: *cons
          .or_minus_one_errno()
  }
  
@@ -1188,7 +1190,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sync.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn sync() {
-@@ -1349,6 +1385,8 @@ pub extern "C" fn ttyname_r(fildes: c_int, name: *mut c_char, namesize: size_t)
+@@ -1388,6 +1424,8 @@ pub extern "C" fn ttyname_r(fildes: c_int, name: *mut c_char, namesize: size_t)
      0
  }
  
@@ -1197,7 +1199,7 @@ index 3c40c8e8..6cedcc31 100644
  /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/ualarm.html>.
  ///
  /// # Deprecation
-@@ -1406,6 +1444,8 @@ pub unsafe extern "C" fn unlinkat(fd: c_int, path: *const c_char, flags: c_int)
+@@ -1445,6 +1483,8 @@ pub unsafe extern "C" fn unlinkat(fd: c_int, path: *const c_char, flags: c_int)
          .map(|()| 0)
          .or_minus_one_errno()
  }

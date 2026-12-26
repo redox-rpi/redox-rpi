@@ -99,12 +99,39 @@ has them too and Bluetooth can come as packages
   reads until `EAGAIN` and then waits for the event (`poll`, or an event
   queue). Without `O_NONBLOCK` a read waits up to 100 ms and then returns 0
   bytes; nothing else gets through to the driver in that time.
-- **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): owns the chip
-  and serves the scheme `bt`, for root only:
+- **Adapter `bcm-hcid`** (`tools/bt`, started by `51_bcm-hcid.service`,
+  [#1497](https://github.com/redox-rpi/redox-rpi/issues/1497) decision 5):
+  everything that is Pi and Broadcom. It switches the chip on and off,
+  sets the UART's clock, loads the firmware and raises the rate (above),
+  and serves the chip as a Bluetooth adapter: the first free scheme
+  `hci<n>`, on a Pi `hci0`, for root only. Other transports (a USB
+  adapter later, `hci-tcpd` for tests) serve `hci1` and on.
+
+  | Path | Read | Write |
+  |---|---|---|
+  | `data` | one H4 packet (type byte, then the packet) per read, or `EAGAIN`; a read event when one comes | one H4 packet |
+  | `ctl` | `key value` lines: `transport` (`bcm-uart`), `ready` (`yes`/`no`), `starts`, `speed` (baud, `-` when off), `firmware` build, `error` | `power on`, `power off`, `reset [baud]` |
+  | `log` | the steps of the last start | – |
+
+  `data` is for one program at a time (`EBUSY`). Opening it asks the chip
+  its version first: a chip that was reset (switching Wi-Fi does that) or
+  does not answer gets its firmware again, and a `data` opened before
+  then gives `EIO`, so its program opens it again. BT_ON alone does not
+  reset the chip while WL_ON stays on (Pi test 1279), so `power off` first
+  sets the chip back to 115200 baud, and a start whose Reset gets no
+  answer tries the fast rates too. When WL_ON goes off (Wi-Fi switched off)
+  the whole chip loses its power: `bcm-hcid` watches WL_ON and starts the
+  chip again without sending it anything at the fast rate. The chip is off until
+  a program writes `power on` or `reset`; `power off` also lets go of the
+  UART. The keys of `ctl` are only ever added, never renamed.
+- **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): talks
+  standard HCI to an adapter, the first `hci<n>` that is ready, else the
+  first one, which it switches on; it knows no chip and no board. It serves
+  the scheme `bt`, for root only:
 
   | Path | Use |
   |---|---|
-  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, UART `baud` rate, `connected` devices, chip `starts` |
+  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, the `adapter` and its `baud` rate, `connected` devices, adapter `starts` |
   | `control` | one session at a time, others get `EBUSY`: write a request, read the answer lines up to `done` or `error <text>` |
 
   | Request | Answer lines |
@@ -116,13 +143,28 @@ has them too and Bluetooth can come as packages
 
   A read of `control` without an answer gives `EAGAIN`; a read event comes
   with the answer. Closing the file cancels the request within a second.
-  While a device is paired, the chip is on and `btd` holds the UART
-  ([below](#connecting-again)). Otherwise the chip is off until the first
-  request and goes off again a minute after the last one, and `btd` holds
-  the UART only during a request. It logs no names, addresses, keys or
+  While a device is paired, the chip is on and `btd` holds the adapter's
+  `data` ([below](#connecting-again)). Otherwise the chip is off until the
+  first request and goes off again a minute after the last one (`power
+  off`), and `btd` holds `data` only during a request. It logs no names, addresses, keys or
   passkeys.
+- **Classic next to LE** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 2b, `tools/bt/src/classic.rs`): TrouBLE is an LE host only, so
+  `btd` splits the adapter's packets below it. Classic events, the ACL data
+  of classic links (by handle), SCO and the answers to classic commands go
+  to the classic side; Number Of Completed Packets is split by handle;
+  everything else goes to TrouBLE. Both write whole packets only, and the
+  classic events are added to TrouBLE's event mask. After TrouBLE's own
+  setup, `btd` switches on extended inquiry results, Secure Simple Pairing,
+  the class of device (Computer, Desktop) and page scan, and logs
+  `classic: …` with the ACL and LE buffer sizes (an LE size of 0 would mean
+  LE shares the ACL buffers). `bt inquiry` and `bt scan --classic` go
+  through `btd` when it runs.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
-  commands ask `btd`; the others talk to the chip themselves, for debugging:
+  commands ask `btd`; the others talk to the adapter themselves (the first
+  ready one; the UART itself when no adapter runs), for debugging. `bt up`
+  asks the adapter for `reset` and prints its `log`; `bt diag` switches
+  it off and uses the UART:
 
   ```
   bt pair               pair a keyboard, mouse or game controller
@@ -259,6 +301,16 @@ QEMU has the mini UART but no Bluetooth chip.
 (`qemu-raspi3b.sh --mini-uart`) and runs every `bt` command. QEMU's board
 is a 3B without `bt_power`, so the power lines, flow control and the baud
 rate can only be tested on a Pi.
+
+```bash
+BUMBLE=<bumble source> patches/experiments/bluetooth/transport-qemu-check.sh [image]
+```
+
+[`transport-qemu-check.sh`](transport-qemu-check.sh) checks the adapter seam:
+`hci-tcpd` connects over QEMU's user network to Bumble's chip
+([`partner.py`](partner/partner.py), firmware already running) and serves
+`hci1`, while `bcm-hcid`'s `hci0` stays off; `bt info`, `bt scan` and
+`btd` work through `hci1`.
 
 ## On the Pi
 

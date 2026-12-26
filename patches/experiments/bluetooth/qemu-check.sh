@@ -29,10 +29,12 @@ done
     --run "echo P \$(cat /scheme/gpio/30/mode) \$(cat /scheme/gpio/33/mode) \$(cat /scheme/gpio/33/pull)" \
     --run "ls /scheme/btuart" \
     --run "grep lost /scheme/btuart/status" \
+    --run "ls /scheme/hci0; echo H0; cat /scheme/hci0/ctl" \
     --run "bt up" \
     --run "bt info" \
+    --run "echo H1; cat /scheme/hci0/ctl" \
     --run "bt loopback 64" \
-    --run "bt cmd fc96; bt up" \
+    --run "echo power off > /scheme/hci0/ctl; bt cmd fc96; bt up" \
     --run "bt up 115200; echo U1 \$(cat /scheme/btuart/baud)" \
     --run "bt up 460800; echo U2 \$(cat /scheme/btuart/baud)" \
     --run "bt up" \
@@ -45,7 +47,7 @@ done
     --run "bt scan 5 > /dev/null &" \
     --run "sleep 1; cat /scheme/btuart/data" \
     --run "sleep 6" \
-    --run "bt inquiry 2" \
+    --run "bt inquiry 2; bt scan --classic 2" \
     --run "bt cmd 1009" \
     --run "bt cmd fc99" \
     --run "echo 400000000 > /scheme/btuart/clock" \
@@ -83,7 +85,11 @@ check "firmware loaded" "^firmware: /usr/lib/firmware/brcm/BCM4345C0.hcd, 323 re
 check "firmware build after loading" "firmware build 344$"
 check "up" "^up$"
 check "UART switched to 921600" "^uart: 9[0-9]{5} baud \(asked for 921600\)"
-check "bt info shows the rate" "^uart: 9[0-9]{5} baud, flow auto-low"
+check "bt info shows the adapter and its speed" "^adapter: hci0, bcm-uart, speed 9[0-9]{5}$"
+check "bcm-hcid serves hci0" "^ctl[[:space:]]+data[[:space:]]+log"
+if sed -n '/^H0$/,/^firmware/p' <<< "$log" | tr '\n' ' ' | grep -qE "transport bcm-uart ready no starts 0 speed - firmware 0"; then echo "PASS: hci0 is off at boot"; else echo "FAIL: hci0 is off at boot"; failed=1; fi
+if sed -n '/^H1$/,/^firmware/p' <<< "$log" | tr '\n' ' ' | grep -qE "transport bcm-uart ready yes starts 1 speed 9[0-9]{5} firmware 344"; then echo "PASS: hci0 after bt up: ready, 921600, firmware"; else echo "FAIL: hci0 after bt up: ready, 921600, firmware"; failed=1; fi
+check "btd status names the adapter" "^adapter hci0$"
 check "btd status has the rate" "^baud 9[0-9]{5}$"
 check "loopback 64 KiB back whole" "^loopback: 65 of 65 packets of 1021 bytes back, 0 wrong, 0 lost, 66365 bytes good"
 check "refused rate keeps 115200" "^uart: the chip refused 921600 baud \(status 01\), staying at 115200"
@@ -108,6 +114,8 @@ check "control characters in a name become dots" "^le 07:08:09:0A:0B:0C rssi -70
 check "reset answered on the first try" "^reset: answered on try 1$"
 check "inquiry finds the PC" "^bredr FE:CA:EF:BE:ED:FE class 0a010c$"
 check "inquiry count" "^inquiry: 1 devices$"
+check "inquiry goes through btd" "^inquiry: 2 s, through btd$"
+if [ "$(grep -cE "^inquiry: 1 devices$" <<< "$log")" -ge 2 ]; then echo "PASS: bt scan --classic finds the PC too"; else echo "FAIL: bt scan --classic finds the PC too"; failed=1; fi
 check "raw command" "^00 ac 1f 00 c0 45 43$"
 check "unknown command status" "^01$"
 check "diag: pins" "^gpio 32: mode alt5"
@@ -137,7 +145,7 @@ btd_status() { sed -n "/^$1\$/,/^starts/p" <<< "$log" | grep -E '^(chip|firmware
 starts() { btd_status "$1" | sed 's/.*starts //; s/ //g'; }
 check "bt scan goes through btd" "^scan: LE for 2 s, through btd$"
 check "bt says that another bt is scanning" "^bt: another bt is using btd$"
-check "bt says that btd has the chip" "^bt: .*another program is using the chip\)$"
+check "bt says that btd has the adapter" "^bt: .*another program is using the adapter\)$"
 for d in D1 D2 D3; do
     if [[ "$(btd_status $d)" == "chip on firmware 344 connected 0 starts "* ]]; then
         echo "PASS: $d: btd's chip is on with its firmware"

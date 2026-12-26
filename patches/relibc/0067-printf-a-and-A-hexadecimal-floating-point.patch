@@ -1,4 +1,4 @@
-From 8e87a93497602ad05cf101a26a725eb591db4cbb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 02:49:01 +0000
 Subject: [PATCH] printf: %a and %A, hexadecimal floating point
@@ -17,7 +17,7 @@ through double, like the other long double conversions (redox-rpi #1437).
  create mode 100644 tests/stdio/printf_a.c
 
 diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
-index bb509245..b87e4c90 100644
+index c60a3f94..d4c71a67 100644
 --- a/src/header/stdio/printf.rs
 +++ b/src/header/stdio/printf.rs
 @@ -56,6 +56,7 @@ pub(crate) enum FmtKind {
@@ -244,7 +244,7 @@ index bb509245..b87e4c90 100644
              _ => None,
          };
  
-@@ -1071,6 +1237,32 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+@@ -1073,6 +1239,32 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
                      fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
                  }
              }
@@ -278,10 +278,10 @@ index bb509245..b87e4c90 100644
                  let ptr = match unsafe {
                      varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index e8e3e0e8..a194d172 100644
+index b2b1ba1f..bcc8facb 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -300,6 +300,7 @@ VARIED_NAMES=\
+@@ -310,6 +310,7 @@ VARIED_NAMES=\
  	stdio/exit_flush \
  	stdio/fmemopen \
  	stdio/open_memstream \

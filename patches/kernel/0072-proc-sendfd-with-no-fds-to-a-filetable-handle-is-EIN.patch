@@ -1,4 +1,4 @@
-From cbcd2bf405e3f3a5af3f12f0e90d4a94db81933c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 19:53:44 +0000
 Subject: [PATCH] proc: sendfd with no fds to a filetable handle is EINVAL, not
@@ -17,10 +17,10 @@ filetable needs an fd.
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index ee9f049..31c71ce 100644
+index 705895b6..f13f876c 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -926,6 +926,12 @@ impl KernelScheme for ProcScheme {
+@@ -928,6 +928,12 @@ impl KernelScheme for ProcScheme {
          };
  
          let target_fd = metadata.first().ok_or(Error::new(EINVAL))?;
@@ -33,7 +33,7 @@ index ee9f049..31c71ce 100644
  
          if let Some(file) = {
              let mut context = context.read(token.token());
-@@ -935,7 +941,6 @@ impl KernelScheme for ProcScheme {
+@@ -937,7 +943,6 @@ impl KernelScheme for ProcScheme {
              file.close(token)?;
          }
  

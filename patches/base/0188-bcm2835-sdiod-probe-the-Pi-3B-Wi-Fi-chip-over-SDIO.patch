@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/net/bcm2835-sdiod/src/main.rs
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 2ce361b2..79e59b34 100644
+index 0a445af2..2f457777 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -48,6 +48,7 @@ members = [
@@ -688,5 +688,5 @@ index 00000000..0ec3b870
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

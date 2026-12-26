@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 19:20:41 +0000
-Subject: [PATCH 249/249] dhcpd: say why there is no lease when it could not
- ask (redox-rpi #1219)
+Subject: [PATCH] dhcpd: say why there is no lease when it could not ask
+ (redox-rpi #1219)
 
 Without -v an error such as "Address already in use" was reported as "no
 DHCP answer", which points at the network instead of at this machine.
