@@ -162,7 +162,7 @@ after the build, from the same build:
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
 scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
-    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bash --closure sed \\
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bash --closure sed \
     --closure bluetooth
 ```
 
