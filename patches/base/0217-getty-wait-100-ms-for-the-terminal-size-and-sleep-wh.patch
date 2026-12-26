@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Fri, 11 Dec 2026 23:00:00 +0000
+Subject: [PATCH] getty: wait 100 ms for the terminal size, and sleep while
+ waiting
+
+getty asks the terminal for its size (cursor to 999;999, then ESC[6n)
+and waited up to 500 ms for the answer, reading a non-blocking file in a
+busy loop. A terminal answers within a few ms, also through a USB serial
+adapter. On a line nobody answers (the Pi's serial port with a logger, or
+nothing connected) the full wait delayed the login prompt by 0.5 s, and
+the loop kept one CPU busy during the boot.
+
+Now it waits up to 100 ms and sleeps 1 ms between reads. Without an
+answer getty uses the default size, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/getty/src/main.rs
++++ b/getty/src/main.rs
+@@ -187,7 +187,11 @@
+     write!(tty, "\x1B[6n")?;
+     tty.flush()?;
+ 
+-    let timeout = Duration::from_millis(500);
++    // A terminal answers within a few ms, also through a USB serial adapter
++    // (latency timer 16 ms). On a line nobody answers, such as a serial port
++    // with a logger or nothing at all, every ms here delays the login prompt
++    // (redox-rpi/rpi-open-firmware#44).
++    let timeout = Duration::from_millis(100);
+     let instant = Instant::now();
+     let mut data = String::new();
+     while instant.elapsed() < timeout {
+@@ -206,6 +210,8 @@
+                 if err.kind() != ErrorKind::WouldBlock {
+                     return Err(err.into());
+                 }
++                // nothing yet: give the CPU to the rest of the boot
++                std::thread::sleep(Duration::from_millis(1));
+             }
+         }
+     }
