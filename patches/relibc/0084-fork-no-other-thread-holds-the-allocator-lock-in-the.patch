@@ -1,4 +1,4 @@
-From 5c26855e25a55a593230bac438db6811ceb90ec0 Mon Sep 17 00:00:00 2001
+From c7e15dcab54b2539d6bdfb5ba408e517b5a0d41e Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sat, 26 Dec 2026 06:00:47 +0000
 Subject: [PATCH] fork: no other thread holds the allocator lock in the child
@@ -9,8 +9,9 @@ forking thread, then inherited the allocator lock as held and blocked on
 its first allocation, before it reached _exit(). A waitpid for it hung
 too (redox-rpi/redox-rpi#1578, upstream test pthread/thread_fork).
 
-fork() now takes the allocator lock after the prepare handlers and
-releases it in the parent and in the child. The forking thread allocates
+fork() now takes the allocator lock right after CLONE_LOCK and releases
+it in the parent and in the child. The order matters: rlct_clone
+allocates while it holds CLONE_LOCK for reading. The forking thread allocates
 during the fork (redox-rt names grants and sets up the child file table),
 so that thread uses the allocator without taking the lock again.
 
@@ -21,24 +22,32 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1578.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/header/unistd/mod.rs      |  3 ++
+ src/header/unistd/mod.rs      | 10 ++++++
  src/platform/allocator/mod.rs | 63 ++++++++++++++++++++++++++++-------
  src/platform/mod.rs           |  2 +-
+ src/platform/redox/mod.rs     |  4 +++
  tests/Makefile.tests.mk       |  1 +
- 4 files changed, 56 insertions(+), 13 deletions(-)
+ 5 files changed, 67 insertions(+), 13 deletions(-)
 
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 5047ec15..3c994302 100644
+index 5047ec15..8c7d46a3 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
-@@ -502,7 +502,10 @@ pub unsafe extern "C" fn fork() -> pid_t {
+@@ -502,7 +502,17 @@ pub unsafe extern "C" fn fork() -> pid_t {
      for prepare in unsafe { &fork_hooks[0] } {
          prepare();
      }
 +    // No other thread may be inside malloc while the address space is copied.
-+    unsafe { crate::platform::allocator::lock_for_fork() };
++    // On Redox, Sys::fork takes the allocator lock itself, after CLONE_LOCK.
++    #[cfg(not(target_os = "redox"))]
++    unsafe {
++        crate::platform::allocator::lock_for_fork()
++    };
      let pid = unsafe { Sys::fork() }.or_minus_one_errno();
-+    unsafe { crate::platform::allocator::unlock_after_fork() };
++    #[cfg(not(target_os = "redox"))]
++    unsafe {
++        crate::platform::allocator::unlock_after_fork()
++    };
      if pid == 0 {
          for child in unsafe { &fork_hooks[2] } {
              child();
@@ -196,6 +205,22 @@ index 386b971a..2a3fb385 100644
  
  pub mod logger;
  
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index 14b5ac02..c25126a3 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -530,7 +530,11 @@ impl Pal for Sys {
+         // TODO: Find way to avoid lock.
+         let _guard = CLONE_LOCK.write();
+ 
++        // The allocator lock comes after CLONE_LOCK: rlct_clone allocates
++        // while it holds CLONE_LOCK for reading.
++        unsafe { crate::platform::allocator::lock_for_fork() };
+         let r = redox_rt::proc::fork_impl(&redox_rt::proc::ForkArgs::Managed);
++        unsafe { crate::platform::allocator::unlock_after_fork() };
+ 
+         #[cfg(not(feature = "no_trace"))]
+         if !matches!(r, Ok(0)) {
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
 index 49407204..b8f621d2 100644
 --- a/tests/Makefile.tests.mk
