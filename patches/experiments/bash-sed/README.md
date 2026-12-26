@@ -21,11 +21,13 @@ pkg install bash sed
   package's `sh` to keep. Removing bash brings the hint back.
 - `bash` needs `ncursesw`, `readline` and `terminfo`; `pkg` installs them
   with it. About 9.5 MB with them.
-- `ncursesw` also has `clear` and `reset`, and `sed` has
-  `usr/lib/charset.alias`. `coreutils` and `diffutils` on the card already
-  have them; `pkg` keeps the card's files and prints "Some transactions are
-  ignored ... (modified locally)" for those three. The same happens on a
-  reinstall.
+- Upstream's `ncursesw` also has `clear` and `reset`, and upstream's `sed`
+  has `usr/lib/charset.alias`. `coreutils` and `diffutils` on every card
+  already have them, and with two owners `pkg` prints "Some transactions are
+  ignored ... (modified locally)" for those three. So this experiment's
+  `ncursesw` (`recipes/libs/ncursesw`) and `sed` (`recipes/tools/sed`) are
+  upstream's without these files: each has one owner, the card's
+  ([#1618](https://github.com/redox-rpi/redox-rpi/issues/1618)).
 
 **Building the packages:** give the experiment with `--pkg-only`, so the
 packages are built but the image stays without them, and publish them with
@@ -37,5 +39,6 @@ with sh-hint and without bash and sed, and a flat repository with them.
 Typed `sed` and `bash` and the `#!/bin/sh` script wcurl show the hint; it
 installs both, runs a `#!/bin/sh` script with `sed` and `wcurl` against a
 local web server, checks that `/usr/bin/sh` is still sh-hint's and that
-`clear`, `reset` and `charset.alias` are still the card's; removes and
+`clear`, `reset` and `charset.alias` are still the card's and that `pkg`
+lists no file with two owners; removes and
 installs them again; and removes bash alone, after which the hint is back.

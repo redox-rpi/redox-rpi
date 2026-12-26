@@ -36,6 +36,10 @@
 #                 scripts/publish-pkg-repo.sh, and its files are left out.
 #                 For packages a card installs later with pkg (#1134). Shown
 #                 as <name>(pkg) in the experiment list
+#   --pkg-repo    with pkg-repo: the image names the flat repository
+#                 <build server>:8080/pkg/<name> instead of /pkg, for a card
+#                 family with a repository of its own (pi400-min, Pi test
+#                 1353). Not with --release, which names the GitHub release
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
 #                 and as release in the manifest (docs/release-process.md);
@@ -116,6 +120,7 @@ experiments=()
 pkg_only=()
 allow_dirty=0
 release=""
+pkg_repo_name=""
 log_server="${LOG_SERVER:-}"
 log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
@@ -147,6 +152,10 @@ while [ $# -gt 0 ]; do
             [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
             experiments+=("$2")
             pkg_only+=("$2")
+            shift 2 ;;
+        --pkg-repo)
+            [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "--pkg-repo needs the name of a repository under /pkg, like pi400-min" >&2; exit 1; }
+            pkg_repo_name="$2"
             shift 2 ;;
         --release)
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
@@ -581,6 +590,7 @@ fi
 # asks for both in every image, #1500); otherwise the image takes the upstream
 # binary, without our patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
+# installer is the host tool, built by build_host_installer (#1620).
 asks_for_source() {
     local exp
     local -a confs=("$CONFIG" "$ROOT/config/raspi3bp-sdcard.toml")
@@ -589,7 +599,7 @@ asks_for_source() {
 }
 recipes=(bootloader base relibc)
 while read -r name; do
-    case " ${recipes[*]} redox kernel fdt redox-scheme experiments recipes u-boot " in *" $name "*) continue ;; esac
+    case " ${recipes[*]} redox kernel fdt redox-scheme installer experiments recipes u-boot " in *" $name "*) continue ;; esac
     case "$name" in pkgutils|netutils)
         [ -n "$(patch_files "$name")" ] && asks_for_source "$name" || continue ;;
     esac
@@ -982,9 +992,16 @@ for exp in "${experiments[@]}"; do
         pkg_host="github.com"
     else
         pkg_repo="http://$build_server:8080/pkg"
+        # A family's own flat repository (--pkg-repo): same host, so the
+        # hold list's @PKG_HOST@ still allows it
+        [ -n "$pkg_repo_name" ] && pkg_repo="flat http://$build_server:8080/pkg/$pkg_repo_name"
         pkg_host="$build_server"
     fi
 done
+if [ -n "$pkg_repo_name" ]; then
+    [ -z "$release" ] || { echo "--pkg-repo is not for --release builds: they name the GitHub release" >&2; exit 1; }
+    [ -n "$pkg_repo" ] || { echo "--pkg-repo needs --experiment pkg-repo (pkg-hold first)" >&2; exit 1; }
+fi
 
 # Log server for internal images (#842): the image sends its system log
 # there (logsink). Release images never name one. Without --log-server the
@@ -1463,6 +1480,71 @@ if [ "${1:-all}" = all ] && [ -d recipes/core/redoxfs/source ] &&
    [ ! -d recipes/core/redoxfs/target/aarch64-unknown-redox ]; then
     rm -rf recipes/core/redoxfs/source recipes/core/redoxfs/source.tmp
 fi
+
+# The host installer writes the image's list of installed packages
+# (etc/pkg/packages.toml) with its own copy of redox-pkg. make fstools builds
+# it from crates.io, unpinned, and only when build/fstools is missing, so a
+# clone kept the installer of its first build, and the image's packages had
+# no version in `pkg list` (#1620). Build it here instead: the installer at
+# its pin in upstream.lock, with [patch.crates-io] for redox-pkg, pkgar,
+# pkgar-core and pkgar-keys onto pkgutils at its pin plus patches/pkgutils/
+# (not the experiments' patches, so every image gets the same installer). A
+# stamp of both pins, the patch set and the binary builds it again when one
+# changes. Default features, as make fstools (FUSE mount; FSTOOLS_NO_MOUNT is
+# not used here). make fstools still builds redoxfs, and never touches an
+# existing build/fstools.
+build_host_installer() {
+    local inst_rev pkg_rev sum stamp patch src
+    local dir="$REDOX/build/host-installer" bin="$REDOX/build/fstools/bin/redox_installer"
+    inst_rev="$(pin installer)"
+    pkg_rev="$(pin pkgutils)"
+    local -a patches=("$ROOT"/patches/pkgutils/*.patch)
+    # "2": bump when this function builds differently, so the stamp changes.
+    sum="$({ echo "2 $inst_rev $pkg_rev"; for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done; } |
+        sha256sum | cut -d' ' -f1)"
+    stamp="$REDOX/build/fstools.redox-rpi"
+    if [ -x "$bin" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" ]; then
+        return 0
+    fi
+    [ -d "$REDOX/build/fstools" ] || make fstools "${make_vars[@]}"
+    echo "building the host installer $inst_rev with pkgutils $pkg_rev and patches/pkgutils (#1620)" >&2
+    rm -rf "$dir" "$stamp"
+    mkdir -p "$dir"
+    for src in "pkgutils $pkg_rev" "installer $inst_rev"; do
+        set -- $src
+        git init -q "$dir/$1"
+        git -C "$dir/$1" fetch -q --depth 1 "https://gitlab.redox-os.org/redox-os/$1.git" "$2" &&
+            git -C "$dir/$1" checkout -q FETCH_HEAD || {
+            echo "fetching $1 $2 for the host installer failed" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    for patch in "${patches[@]}"; do
+        git -C "$dir/pkgutils" -c user.name=redox-rpi -c user.email=build@redox-rpi am -q "$patch" || {
+            echo "host installer: $(basename "$patch") does not apply to pkgutils $pkg_rev" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    # The installer's Cargo.toml ends with its [patch.crates-io] (ring).
+    grep -q '^\[patch.crates-io\]' "$dir/installer/Cargo.toml" ||
+        echo '[patch.crates-io]' >> "$dir/installer/Cargo.toml"
+    sed -i '/^\[patch.crates-io\]/a\
+redox-pkg = { path = "'"$dir"'/pkgutils/pkg-lib" }\
+pkgar = { path = "'"$dir"'/pkgutils/pkgar" }\
+pkgar-core = { path = "'"$dir"'/pkgutils/pkgar-core" }\
+pkgar-keys = { path = "'"$dir"'/pkgutils/pkgar-keys" }' "$dir/installer/Cargo.toml"
+    (
+        cd "$dir/installer" &&
+        env -u RUSTUP_TOOLCHAIN -u CC -u TARGET cargo update -q -p redox-pkg -p pkgar -p pkgar-core -p pkgar-keys &&
+        CARGO_TARGET_DIR="$REDOX/build/host-installer-target" env -u RUSTUP_TOOLCHAIN -u CC -u TARGET \
+            cargo install -q --root "$REDOX/build/fstools" --path . --locked --force
+    ) || { echo "building the host installer failed" >&2; exit 1; }
+    echo "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" > "$stamp"
+}
+if [ "${1:-all}" = all ]; then
+    build_host_installer
+fi
+
 # The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
 # binary is built by the cook below (make fstools), not before the restore,
 # so on a fresh clone it does not exist yet and the first build fails in
