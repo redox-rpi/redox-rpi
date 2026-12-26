@@ -35,6 +35,9 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
         0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
         0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
         0x410c => Some("BCM43430B0"), // Pi Zero 2 W (CYW43436, #1329)
+        // Pi 3B and Zero W; also the lab Zero 2 W (Pi test 1293), whose
+        // board takes Synaptics' file for it (see firmware_name).
+        0x2209 => Some("BCM43430A1"),
         // CYW43439. Zero 2 W boards whose Wi-Fi takes the 43436s files (the
         // lab Zero: chip 0xa9a6 rev 1) may answer with this one (#1329).
         0x2310 => Some("BCM4343A2"),
@@ -42,11 +45,19 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
     }
 }
 
-/// The firmware file's chip name: from the subversion, else from the board.
-/// The Zero 2 W's chip answers 0x2209 in ROM, the same as the Pi 3B's
-/// BCM43430A1, so there the board decides (Pi test 1293, #1329).
-pub fn firmware_name(subversion: u16, board: Option<&'static str>) -> Option<&'static str> {
-    chip_name(subversion).or(board)
+/// The firmware file (without `.hcd`): the chip's name from the
+/// subversion, else the board's chip. On the Zero 2 W, Raspberry Pi OS
+/// links `BCM43430A1.raspberrypi,model-zero-2-w.hcd` to Synaptics'
+/// `SYN43430A1.hcd`, and Linux takes that board file first. The lab Zero
+/// answers 0x2209 and did not answer Reset after BCM43430B0 (Pi test 1293,
+/// #1329). Its B0 link names `SYN43430B0.hcd`, the same bytes as
+/// `BCM43430B0.hcd`.
+pub fn firmware_name(subversion: u16, board_type: Option<u32>) -> Option<&'static str> {
+    let name = chip_name(subversion).or_else(|| board_type.and_then(chip_of_type))?;
+    Some(match (name, board_type) {
+        ("BCM43430A1", Some(ZERO_2W)) => "SYN43430A1",
+        _ => name,
+    })
 }
 
 /// A power line of the chip: BT_ON or WL_ON. The Pi 3B+ and the Pi 400 have
@@ -348,7 +359,12 @@ pub fn board_type() -> Option<u32> {
 
 /// New-style revision codes (bit 23) by board type (bits 4 to 11).
 pub fn board_chip_of(revision: u32) -> Option<&'static str> {
-    match type_of(revision)? {
+    chip_of_type(type_of(revision)?)
+}
+
+/// The chip of a board type (bits 4 to 11 of the revision code).
+pub fn chip_of_type(board_type: u32) -> Option<&'static str> {
+    match board_type {
         0x0d => Some("BCM4345C0"),  // Pi 3B+
         0x13 => Some("BCM4345C5"),  // Pi 400
         ZERO_2W => Some("BCM43430B0"), // Pi Zero 2 W (#1329)
@@ -420,7 +436,7 @@ fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     // The subversion names the chip only while it runs from ROM. A chip
     // that runs a firmware already (no power control) keeps it, rather than
     // getting the file of another chip.
-    match firmware_name(subversion, board_chip()) {
+    match firmware_name(subversion, board_type()) {
         Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
         None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
         None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
@@ -499,14 +515,20 @@ mod tests {
         assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
         assert_eq!(chip_name(0x410c), Some("BCM43430B0"));
         assert_eq!(chip_name(0x2310), Some("BCM4343A2"));
-        assert_eq!(chip_name(0x2209), None); // BCM43430A1, Pi 3B and Zero W: no file
+        assert_eq!(chip_name(0x2209), Some("BCM43430A1")); // Pi 3B, Zero W, lab Zero 2 W
     }
 
     #[test]
     fn firmware_names() {
-        // The lab Zero 2 W answers 0x2209 (Pi test 1293): the board decides.
-        assert_eq!(firmware_name(0x2209, board_chip_of(0x00902120)), Some("BCM43430B0"));
-        assert_eq!(firmware_name(0x2209, board_chip_of(0x00a02082)), None); // 3B
-        assert_eq!(firmware_name(0x6606, board_chip_of(0x00c03130)), Some("BCM4345C5"));
+        // The lab Zero 2 W answers 0x2209 (Pi test 1293): Synaptics' file,
+        // as Raspberry Pi OS links it for this board.
+        assert_eq!(firmware_name(0x2209, type_of(0x00902120)), Some("SYN43430A1"));
+        assert_eq!(firmware_name(0x410c, type_of(0x00902120)), Some("BCM43430B0"));
+        assert_eq!(firmware_name(0x2209, type_of(0x00a02082)), Some("BCM43430A1")); // 3B: not shipped
+        assert_eq!(firmware_name(0x6606, type_of(0x00c03130)), Some("BCM4345C5"));
+        assert_eq!(firmware_name(0x6119, type_of(0x00a020d3)), Some("BCM4345C0"));
+        // Unknown subversion: the board's chip.
+        assert_eq!(firmware_name(0x1234, type_of(0x00902120)), Some("BCM43430B0"));
+        assert_eq!(firmware_name(0x1234, None), None);
     }
 }
