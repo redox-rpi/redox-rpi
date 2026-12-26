@@ -548,6 +548,36 @@ async def advertise(device):
     await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
 
 
+# `hold <kind> <control> <seconds>`: one controller holds one control, then
+# lets go (#1551, games): a stick direction (left, right, up, down) or a
+# button (a, b, x, y). The game check drives LTris and PrBoom with it.
+HOLD = {
+    "left": dict(sticks=(0, 0x8000, 0x8000, 0x8000)),
+    "right": dict(sticks=(0xFFFF, 0x8000, 0x8000, 0x8000)),
+    "up": dict(sticks=(0x8000, 0, 0x8000, 0x8000)),
+    "down": dict(sticks=(0x8000, 0xFFFF, 0x8000, 0x8000)),
+    "a": dict(buttons=0x0001),
+    "b": dict(buttons=0x0002),
+    "x": dict(buttons=0x0008),
+    "y": dict(buttons=0x0010),
+}
+
+
+async def hold(devices, kind, control, seconds):
+    for device in devices:
+        report = getattr(device, "report", None)
+        pad = getattr(device, "pad", None)
+        if device.name != f"Test {kind}" or not device.connections:
+            continue
+        for value, wait in ((xbox_report(**HOLD[control]), seconds), (xbox_report(), 0)):
+            if report is not None:
+                await device.notify_subscribers(report, value[1:])
+            elif pad is not None and pad.interrupt_channel is not None:
+                pad.send_interrupt_data(value)
+            await asyncio.sleep(wait)
+        say(f"{kind}: held {control} {seconds} s")
+
+
 async def obey(path, chip, devices):
     while True:
         await asyncio.sleep(0.1)
@@ -566,6 +596,9 @@ async def obey(path, chip, devices):
             continue
         if word == "burst":
             await burst(devices)
+            continue
+        if word == "hold" and len(rest) == 3 and rest[1] in HOLD:
+            await hold(devices, rest[0], rest[1], float(rest[2]))
             continue
         if word == "wake":
             await wake(chip, devices)
