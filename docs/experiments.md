@@ -91,7 +91,7 @@ Wi-Fi or compiler.
 | [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
-| [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer), for the SDL 1.2 programs below |
+| [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer) and a joystick driver, for the SDL 1.2 programs below |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` `sdl1-orbital` (sound with `sound`) | Tux Typing with German lessons |
 | [`tuxpaint`](../patches/experiments/tuxpaint/) | P | `orbital` `desktop` `tuxtype` | Tux Paint 0.9.24 in German, as a package (#1228) |
 | [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` `sdl1-orbital` | the NetSurf web browser as a package (#1230) |
