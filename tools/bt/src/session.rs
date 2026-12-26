@@ -30,6 +30,7 @@ use crate::pair::{self, Chosen, Seen};
 use crate::request::Request;
 use crate::rules;
 use crate::store::{self, Device};
+use crate::train;
 
 /// What the session needs from btd. All of them return at once; what
 /// changes their answer rings the [`Bell`].
@@ -56,6 +57,10 @@ pub trait Owner {
     /// leaves them alone until `connect`. By address; never shown.
     fn held(&self) -> BTreeSet<[u8; 6]>;
     fn hold(&self, address: [u8; 6], held: bool);
+    /// While a train is driven: the next of `speed`, `stop` or `battery`, once.
+    fn command(&self) -> Option<Request> {
+        None
+    }
 }
 
 /// How often the chip is asked whether it still runs its firmware: switching
@@ -629,6 +634,12 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn answer(&self, request: Request) {
+        // It handles the end itself: the motors brake first.
+        if request == Request::Train {
+            let result = train::drive(self.stack, self.seen, self.owner).await;
+            self.owner.done(result);
+            return;
+        }
         let work = async {
             match request {
                 Request::List => {
@@ -674,7 +685,14 @@ impl<'a, 'r> Session<'a, 'r> {
                     self.owner.say(line.into());
                     Ok(())
                 }
+                Request::Hubs(seconds) => {
+                    let lines = train::hubs(self.stack, self.seen, self.owner, seconds).await?;
+                    lines.into_iter().for_each(|line| self.owner.say(line));
+                    Ok(())
+                }
                 Request::Choose(_) => Err("nothing to choose".into()),
+                Request::Train => unreachable!("handled above"),
+                Request::Speed(_) | Request::Stop | Request::Battery => Err("no train is driven".into()),
             }
         };
         let result = match select(work, self.until(Duration::from_secs(3600), || self.owner.cancelled())).await {

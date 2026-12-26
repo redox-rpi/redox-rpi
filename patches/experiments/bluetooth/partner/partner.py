@@ -20,6 +20,8 @@ The chip listens on TCP, as H4 (the UART framing).
              L2CAP channels (step 4) on PSM 0x0019 (AVDTP's, nothing behind it
              yet) and 0x1001 (sends back what comes), SDP on 0x0001 with an
              A2DP Sink record (step 5)
+  legohub    a LEGO train hub (redox-rpi #1331): LEGO Wireless Protocol 3.0,
+             a train motor on port A, no pairing; prints the power it is given
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -43,7 +45,7 @@ from bumble import a2dp, avdtp, ll, lmp, sdp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData, PhysicalTransport  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
-from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
+from bumble.gatt import Characteristic, CharacteristicValue, Descriptor, Service  # noqa: E402
 from bumble.hci import (  # noqa: E402
     Address,
     HCI_AclDataPacket,
@@ -313,6 +315,8 @@ async def start_device(link, index, kind, args):
     device = Device.from_config_with_hci(config, chip, chip)
     if args.keys:
         device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
+    if kind == "legohub":
+        return await lego_hub(device)
     types = kind in ("keyboard", "quiet")
     io = PairingDelegate.IoCapability.KEYBOARD_INPUT_ONLY if types else PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
     device.pairing_config_factory = lambda connection: PairingConfig(
@@ -374,6 +378,64 @@ async def start_device(link, index, kind, args):
             return await stored_key(handle, rand, ediv)
 
         device.get_long_term_key = device.host.long_term_key_provider = get_long_term_key
+
+    device.on("connection", connected)
+    await device.power_on()
+    await advertise(device)
+    return device
+
+
+LEGO_SERVICE = UUID("00001623-1212-EFDE-1623-785FEABCD123")
+LEGO_VALUE = UUID("00001624-1212-EFDE-1623-785FEABCD123")
+# Hub Attached I/O: port A, attached, a train motor (0x0002), versions.
+TRAIN_MOTOR = bytes([15, 0, 0x04, 0, 1, 2, 0, 0, 0, 0, 0x10, 0, 0, 0, 0x10])
+
+
+async def lego_hub(device):
+    """A train hub 88009 as LEGO describes it: one value that takes the
+    commands and notifies the answers. It knows the power of a port, the
+    battery and says what is attached when somebody listens."""
+    kind = device.kind = "legohub"
+    loop = asyncio.get_running_loop()
+
+    def written(connection, data):
+        data = bytes(data)
+        if len(data) == 8 and data[2] == 0x81 and data[4:7] == bytes([0x11, 0x51, 0]):
+            power = data[7]
+            say(f"{kind}: port {data[3]} " + ("brake" if power == 127 else f"power {power - 256 if power > 127 else power}"))
+            # Port Output Command Feedback: done.
+            loop.create_task(device.notify_subscribers(value, bytes([5, 0, 0x82, data[3], 0x0A]), force=True))
+        elif data == bytes([5, 0, 0x01, 0x06, 0x05]):
+            say(f"{kind}: battery asked")
+            loop.create_task(device.notify_subscribers(value, bytes([6, 0, 0x01, 0x06, 0x06, 77]), force=True))
+        else:
+            say(f"{kind}: unknown {data.hex()}")
+            loop.create_task(device.notify_subscribers(value, bytes([5, 0, 0x05, data[2] if len(data) > 2 else 0, 0x05]), force=True))
+
+    props = Characteristic.Properties
+    value = Characteristic(
+        LEGO_VALUE, props.READ | props.WRITE | props.WRITE_WITHOUT_RESPONSE | props.NOTIFY,
+        Characteristic.READABLE | Characteristic.WRITEABLE, CharacteristicValue(read=lambda _: bytes(), write=written),
+    )
+
+    def subscribed(_bearer, notify, _indicate):
+        say(f"{kind}: listened to {notify}")
+        if notify:
+            loop.create_task(device.notify_subscribers(value, TRAIN_MOTOR, force=True))
+
+    value.on("subscription", subscribed)
+    device.add_services([Service(LEGO_SERVICE, [value])])
+    device.advertising_data = bytes(AdvertisingData([
+        (AdvertisingData.FLAGS, bytes([0x06])),
+        (AdvertisingData.COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS, bytes(LEGO_SERVICE)),
+        # LEGO, button, Hub No.4, capabilities, last network, status, option.
+        (AdvertisingData.MANUFACTURER_SPECIFIC_DATA, bytes([0x97, 0x03, 0x00, 0x41, 0x07, 0x00, 0x43, 0x00])),
+    ]))
+    device.scan_response_data = bytes(AdvertisingData([(AdvertisingData.COMPLETE_LOCAL_NAME, b"Test hub")]))
+
+    def connected(connection):
+        say(f"{kind}: connected")
+        connection.on("disconnection", lambda reason: say(f"{kind}: disconnected {reason}"))
 
     device.on("connection", connected)
     await device.power_on()

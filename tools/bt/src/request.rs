@@ -30,6 +30,24 @@ pub enum Request {
     /// Disconnect a paired device and hold it: btd does not connect it again
     /// until `connect` or a restart.
     Disconnect(usize),
+    /// Look for LEGO train hubs for 1 to [`MAX_SCAN`] seconds.
+    Hubs(u64),
+    /// Connect the LEGO train hub whose light flashes and hold it until
+    /// `control` is closed.
+    Train,
+    /// While a train is driven: the power of its motors, -100 to 100.
+    Speed(i8),
+    /// While a train is driven: brake.
+    Stop,
+    /// While a train is driven: the hub's battery.
+    Battery,
+}
+
+impl Request {
+    /// Whether it is meant for the train that is driven now.
+    pub fn for_train(&self) -> bool {
+        matches!(self, Request::Speed(_) | Request::Stop | Request::Battery)
+    }
 }
 
 /// Most rounds and bytes of one L2CAP test.
@@ -72,6 +90,11 @@ pub fn parse_request(text: &str) -> Option<Request> {
                 bytes: number(bytes).and_then(|b| usize::try_from(b).ok()).filter(|b| *b <= MAX_BYTES)?,
             }
         }
+        ("hubs", Some(seconds)) => Request::Hubs(seconds.parse().ok().filter(|s| (1..=MAX_SCAN).contains(s))?),
+        ("train", None) => Request::Train,
+        ("speed", Some(speed)) => Request::Speed(speed.parse().ok().filter(|s: &i8| (-100..=100).contains(s))?),
+        ("stop", None) => Request::Stop,
+        ("battery", None) => Request::Battery,
         _ => return None,
     };
     words.next().is_none().then_some(request)
@@ -99,7 +122,14 @@ mod tests {
         assert_eq!(parse_request("audio on\n"), None);
         assert_eq!(parse_request("l2cap 1 0x19 50 0\n"), Some(Request::L2cap { number: 1, psm: 0x19, times: 50, bytes: 0 }));
         assert_eq!(parse_request("l2cap 2 1 1 3000"), Some(Request::L2cap { number: 2, psm: 1, times: 1, bytes: 3000 }));
-        for wrong in ["choose", "choose -1", "forget", "forget x", "list 1", "", "scan", "scan 0", "scan 61", "scan x", "scan 5 6", "pair 1", "inquiry", "inquiry 0", "l2cap 1 0x19 50", "l2cap 1 0x18 1 0", "l2cap 1 0x119 1 0", "l2cap 1 1 0 0", "l2cap 1 1 1001 0", "l2cap 1 1 1 65537"] {
+        assert_eq!(parse_request("hubs 5\n"), Some(Request::Hubs(5)));
+        assert_eq!(parse_request("train\n"), Some(Request::Train));
+        assert_eq!(parse_request("speed -100\n"), Some(Request::Speed(-100)));
+        assert_eq!(parse_request("speed 100"), Some(Request::Speed(100)));
+        assert_eq!(parse_request("stop"), Some(Request::Stop));
+        assert_eq!(parse_request("battery"), Some(Request::Battery));
+        assert!(Request::Speed(5).for_train() && Request::Stop.for_train() && !Request::Train.for_train());
+        for wrong in ["choose", "choose -1", "forget", "forget x", "list 1", "", "scan", "scan 0", "scan 61", "scan x", "scan 5 6", "pair 1", "hubs", "hubs 0", "hubs 61", "train 1", "speed", "speed 101", "speed -101", "speed x", "stop 1", "battery 1", "inquiry", "inquiry 0", "l2cap 1 0x19 50", "l2cap 1 0x18 1 0", "l2cap 1 0x119 1 0", "l2cap 1 1 0 0", "l2cap 1 1 1001 0", "l2cap 1 1 1 65537"] {
             assert_eq!(parse_request(wrong), None, "{wrong}");
         }
     }
