@@ -2,9 +2,8 @@
 # docs/usb-sticks.md).
 #
 # scripts/build-image.sh includes this file after the image's config for
-# every image without the experiment pi400: there the USB ports are on an
-# xHCI controller, and upstream's stick driver for it (usbscsid) is switched
-# off, so usbmountd would have nothing to do.
+# every image. On the Pi 3B+ and the Zero 2 W, dwc2d serves the stick; on
+# the Pi 400 (xHCI), usbscsid does (#1403).
 
 [packages]
 # `fatfsd`, one process for each mounted partition; none without a stick.

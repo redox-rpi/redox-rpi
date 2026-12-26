@@ -1,0 +1,63 @@
+From 1ba0499f33326dd90932b8bcdb301f98f6b5b4be Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:12:16 +0000
+Subject: [PATCH 274/275] usbscsid: run without a readiness pipe, as xhcid
+ starts it (redox-rpi#1403)
+
+xhcid starts its subdrivers with a plain spawn, like usbhidd and usbhubd:
+no INIT_NOTIFY pipe. usbscsid used daemon::Daemon, which took the
+INIT_NOTIFY variable it inherited from xhcid; that descriptor was closed
+already, so it panicked at once ("failed to set CLOEXEC flag for
+INIT_NOTIFY fd: Bad file number") and no USB stick came up on the Pi 400
+(Test 1197). Start without daemon::Daemon and drop the ready call.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/storage/usbscsid/Cargo.toml  | 1 -
+ drivers/storage/usbscsid/src/main.rs | 9 ++++++---
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/storage/usbscsid/Cargo.toml b/drivers/storage/usbscsid/Cargo.toml
+index b700ba74..f82e15d4 100644
+--- a/drivers/storage/usbscsid/Cargo.toml
++++ b/drivers/storage/usbscsid/Cargo.toml
+@@ -13,7 +13,6 @@ base64 = "0.23" # Only for debugging
+ libredox.workspace = true
+ plain.workspace = true
+ driver-block = { path = "../driver-block" }
+-daemon = { path = "../../../daemon" }
+ redox_event.workspace = true
+ redox_syscall = { workspace = true, features = ["std"] }
+ thiserror.workspace = true
+diff --git a/drivers/storage/usbscsid/src/main.rs b/drivers/storage/usbscsid/src/main.rs
+index 0acc8bd7..002d0e22 100644
+--- a/drivers/storage/usbscsid/src/main.rs
++++ b/drivers/storage/usbscsid/src/main.rs
+@@ -11,10 +11,14 @@ pub mod scsi;
+ use crate::protocol::Protocol;
+ use crate::scsi::Scsi;
+ 
++// xhcid starts its subdrivers with a plain spawn, like usbhidd and
++// usbhubd: there is no INIT_NOTIFY pipe to report readiness on. The
++// variable it inherits from xhcid names a descriptor xhcid already
++// closed, so daemon::Daemon panicked at once (redox-rpi#1403, Test 1197).
+ fn main() {
+-    daemon::Daemon::new(daemon);
++    daemon();
+ }
+-fn daemon(daemon: daemon::Daemon) -> ! {
++fn daemon() -> ! {
+     let mut args = env::args().skip(1);
+ 
+     const USAGE: &str = "usbscsid <scheme> <port> <protocol>";
+@@ -119,7 +123,6 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     );
+ 
+     // FIXME should this wait notifying readiness until the disk scheme is created?
+-    daemon.ready();
+ 
+     //libredox::call::setrens(0, 0).expect("usbscsid: failed to enter null namespace");
+ 
+-- 
+2.53.0
+
