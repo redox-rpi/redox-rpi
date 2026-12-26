@@ -1,0 +1,219 @@
+From f0d5545af6e2dfe2bbb401b70d8ca0b49a3d6c54 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 13:20:40 +0000
+Subject: [PATCH] ld.so: load the executed file, not the program argv[0] names
+
+ld.so found the program to link through argv[0], looked up like a
+command. argv[0] is only a name: bash run as "sh" (POSIX mode), a login
+shell "-bash", or exec -a. With such a name ld.so linked another
+program or none ("failed to link /usr/bin/sh: Malformed", a panic for
+coreutils, "failed to locate").
+
+exec now passes the path of the executed file in AT_EXECFN when it
+starts ld.so. redox-rt takes it from fpath on the opened image, so it
+is the real file for a #! script and for fexecve too. ld.so uses it and
+falls back to argv[0] only without it.
+
+New test unistd/exec_argv0: a program execs itself with argv[0] "ls",
+"-login", "no-such-program" and "/usr/bin/sh".
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1595.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ redox-rt/src/proc.rs                    | 24 ++++++++++++++++-
+ src/ld_so/start.rs                      | 34 ++++++++++++++++++------
+ tests/Makefile.tests.mk                 |  1 +
+ tests/expected/unistd/exec_argv0.stdout |  8 ++++++
+ tests/unistd/exec_argv0.c               | 35 +++++++++++++++++++++++++
+ 5 files changed, 93 insertions(+), 9 deletions(-)
+ create mode 100644 tests/expected/unistd/exec_argv0.stdout
+ create mode 100644 tests/unistd/exec_argv0.c
+
+diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
+index fefc099e..1b254ebf 100644
+--- a/redox-rt/src/proc.rs
++++ b/redox-rt/src/proc.rs
+@@ -43,6 +43,9 @@ pub struct InterpOverride {
+     at_phnum: usize,
+     at_phent: usize,
+     name: Box<[u8]>,
++    /// Path of the executed file, for ld.so (AT_EXECFN). Not taken from
++    /// `name`: for a script that is the script, and argv[0] can be anything.
++    execfn: Option<Box<[u8]>>,
+     min_mmap_addr: usize,
+     grants_fd: usize,
+ }
+@@ -266,6 +269,7 @@ pub fn fexec_impl(
+                 at_phent: phentsize,
+                 phdrs_vaddr,
+                 name: path.into(),
++                execfn: file_path(&image_file),
+                 min_mmap_addr,
+                 grants_fd: grants_fd.take(),
+             },
+@@ -349,9 +353,11 @@ pub fn fexec_impl(
+     )?;
+     push(AT_PHENT)?;
+ 
++    let execfn = interp_override.as_ref().and_then(|o| o.execfn.as_deref());
+     let total_args_envs_auxvpointee_size = args.iter().map(|arg| arg.len() + 1).sum::<usize>()
+         + envs.iter().map(|env| env.len() + 1).sum::<usize>()
+-        + extrainfo.cwd.map_or(0, |s| s.len() + 1);
++        + extrainfo.cwd.map_or(0, |s| s.len() + 1)
++        + execfn.map_or(0, |s| s.len() + 1);
+     let args_envs_size_aligned = total_args_envs_auxvpointee_size.next_multiple_of(PAGE_SIZE);
+     let target_args_env_address = mmap_anon_remote(
+         &grants_fd,
+@@ -394,6 +400,11 @@ pub fn fexec_impl(
+             push(AT_REDOX_INITIAL_CWD_LEN)?;
+         }
+ 
++        if let Some(execfn) = execfn {
++            push(append(execfn)?)?;
++            push(AT_EXECFN)?;
++        }
++
+         #[cfg(target_pointer_width = "32")]
+         {
+             push((extrainfo.sigignmask >> 32) as usize)?;
+@@ -562,6 +573,17 @@ pub fn fexec_impl(
+ fn write_usizes<const N: usize>(fd: &FdGuardUpper, usizes: [usize; N]) -> Result<usize> {
+     fd.write(unsafe { plain::as_bytes(&usizes) })
+ }
++/// The path of an open file, as the file scheme names it (for AT_EXECFN).
++fn file_path(file: &FdGuardUpper) -> Option<Box<[u8]>> {
++    let mut buf = vec![0_u8; 4096];
++    let len = syscall::fpath(file.as_raw_fd(), &mut buf).ok()?;
++    if len == 0 || len >= buf.len() || buf[..len].contains(&0) {
++        return None;
++    }
++    buf.truncate(len);
++    Some(buf.into_boxed_slice())
++}
++
+ pub fn mmap_remote(
+     addrspace_fd: &FdGuardUpper,
+     fd: &FdGuardUpper,
+diff --git a/src/ld_so/start.rs b/src/ld_so/start.rs
+index a08df636..3ffbc78a 100644
+--- a/src/ld_so/start.rs
++++ b/src/ld_so/start.rs
+@@ -468,6 +468,22 @@ fn stage2(
+         argv[0].clone()
+     };
+ 
++    // Load the file that was executed: exec passes its path in AT_EXECFN.
++    // argv[0] is only a name ("sh" for bash, "-bash" for a login shell) and
++    // may name another program or none (redox-rpi/redox-rpi#1595).
++    let execfn = if is_manual {
++        None
++    } else {
++        crate::platform::get_auxv(&auxv, crate::platform::auxv_defs::AT_EXECFN)
++            .filter(|&ptr| ptr != 0)
++            .and_then(|ptr| {
++                unsafe { core::ffi::CStr::from_ptr(ptr as *const c_char) }
++                    .to_str()
++                    .ok()
++                    .map(String::from)
++            })
++    };
++
+     {
+         let name = name_or_path.split('/').next_back();
+         let level = envs.get(RELIBC_LOG_ENV_VAR_STR).map(String::as_str);
+@@ -482,14 +498,16 @@ fn stage2(
+         crate::platform::init_inner(auxv);
+     }
+ 
+-    // A login shell gets "-" in front of its name in argv[0] ("-ion" from
+-    // login or sshd); ld.so finds the program through argv[0], so try the name
+-    // without it. TODO: pass the executable's path (AT_EXECFN) instead.
+-    let resolved = resolve_path_name(&name_or_path, &envs).or_else(|| {
+-        name_or_path
+-            .strip_prefix('-')
+-            .and_then(|name| resolve_path_name(name, &envs))
+-    });
++    // Without AT_EXECFN, find the program through argv[0]; a login shell has
++    // "-" in front of its name ("-ion" from login or sshd).
++    let resolved = execfn
++        .map(alloc::borrow::Cow::Owned)
++        .or_else(|| resolve_path_name(&name_or_path, &envs))
++        .or_else(|| {
++            name_or_path
++                .strip_prefix('-')
++                .and_then(|name| resolve_path_name(name, &envs))
++        });
+     let Some(path) = resolved else {
+         eprintln!("[ld.so]: failed to locate '{name_or_path}'");
+         unistd::_exit(1);
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 8748cedc..662668d2 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -183,6 +183,7 @@ EXPECT_NAMES=\
+ 	unistd/confstr \
+ 	unistd/dup \
+ 	unistd/exec \
++	unistd/exec_argv0 \
+ 	unistd/fchdir \
+ 	unistd/fork \
+ 	unistd/fsync \
+diff --git a/tests/expected/unistd/exec_argv0.stdout b/tests/expected/unistd/exec_argv0.stdout
+new file mode 100644
+index 00000000..3612db54
+--- /dev/null
++++ b/tests/expected/unistd/exec_argv0.stdout
+@@ -0,0 +1,8 @@
++child: argv[0] = ls
++parent: ls exited 0
++child: argv[0] = -login
++parent: -login exited 0
++child: argv[0] = no-such-program
++parent: no-such-program exited 0
++child: argv[0] = /usr/bin/sh
++parent: /usr/bin/sh exited 0
+diff --git a/tests/unistd/exec_argv0.c b/tests/unistd/exec_argv0.c
+new file mode 100644
+index 00000000..00680375
+--- /dev/null
++++ b/tests/unistd/exec_argv0.c
+@@ -0,0 +1,35 @@
++// A program started with an argv[0] that names another program, or no
++// program at all, is still loaded from the executed file
++// (redox-rpi/redox-rpi#1595).
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++int main(int argc, char **argv) {
++    if (argc == 2 && strcmp(argv[1], "child") == 0) {
++        printf("child: argv[0] = %s\n", argv[0]);
++        return 0;
++    }
++
++    const char *names[] = {"ls", "-login", "no-such-program", "/usr/bin/sh"};
++    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++        fflush(stdout);
++        pid_t pid = fork();
++        ERROR_IF(fork, pid, == -1);
++        if (pid == 0) {
++            char *args[] = {(char *)names[i], "child", NULL};
++            execv(argv[0], args);
++            perror("execv");
++            _exit(127);
++        }
++        int status = 0;
++        pid_t w = waitpid(pid, &status, 0);
++        ERROR_IF(waitpid, w, == -1);
++        printf("parent: %s exited %d\n", names[i],
++               WIFEXITED(status) ? WEXITSTATUS(status) : -1);
++    }
++    return 0;
++}
+-- 
+2.53.0
+

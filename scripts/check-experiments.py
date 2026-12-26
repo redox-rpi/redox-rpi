@@ -91,6 +91,28 @@ for name in dirs:
     if name not in colour:
         check_acyclic(name, [])
 
+# A recipe that more than one experiment overlays must be the same in each
+# when a build may name them in any order: the one named last counts.
+SHARED = {"libs/sdl1-mixer": ["orbital-apps", "tuxtype"]}  # #903
+
+
+def files(d):
+    out = {}
+    for base, _, names in os.walk(d):
+        for n in names:
+            f = os.path.join(base, n)
+            with open(f, "rb") as fh:
+                out[os.path.relpath(f, d)] = fh.read()
+    return out
+
+
+for recipe, owners in SHARED.items():
+    first = owners[0]
+    want = files(os.path.join(exp_dir, first, "recipes", recipe))
+    for other in owners[1:]:
+        if files(os.path.join(exp_dir, other, "recipes", recipe)) != want:
+            errors.append(f"patches/experiments/{other}/recipes/{recipe} differs from {first}'s: keep the two the same (#903)")
+
 for e in errors:
     print(e)
 if errors:
