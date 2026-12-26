@@ -1444,6 +1444,25 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# make fstools fetches redoxfs for the host (host:redoxfs) into the same
+# recipes/core/redoxfs/source and applies our patches. The cookbook keeps its
+# fetch record per target, so the aarch64 cook then sees an unknown source,
+# resets it with `git reset --hard` (which keeps new, untracked files) and
+# applies the patches again; a patch that creates a file (redoxfs 0054,
+# src/record_cache.rs) then fails, and so did every fresh clone (#1624). So
+# when this run builds the host tools, it removes that source afterwards and
+# the cook clones it again. Never reset or cleaned in place (#1235). So the
+# host tools are built first (before the package-store restore, which would
+# build them itself, #1385), and a redoxfs source without an aarch64 build
+# next to it is removed: the one make fstools left, or one a failed build left.
+# A warm clone has both and skips this.
+if [ "${1:-all}" = all ] && [ ! -d build/fstools ]; then
+    make fstools "${make_vars[@]}"
+fi
+if [ "${1:-all}" = all ] && [ -d recipes/core/redoxfs/source ] &&
+   [ ! -d recipes/core/redoxfs/target/aarch64-unknown-redox ]; then
+    rm -rf recipes/core/redoxfs/source recipes/core/redoxfs/source.tmp
+fi
 # The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
 # binary is built by the cook below (make fstools), not before the restore,
 # so on a fresh clone it does not exist yet and the first build fails in
@@ -1452,19 +1471,6 @@ rm -f "$store_log"
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ] && [ ! -x target/release/repo ]; then
     echo "building the cookbook tools before the package-store restore (fresh clone)" >&2
     make fstools "${make_vars[@]}"
-fi
-# make fstools fetches redoxfs for the host (host:redoxfs) into the same
-# recipes/core/redoxfs/source and applies our patches. The cookbook keeps its
-# fetch record per target, so the aarch64 cook then sees an unknown source,
-# resets it with `git reset --hard` (which keeps new, untracked files) and
-# applies the patches again; a patch that creates a file (redoxfs 0054,
-# src/record_cache.rs) then fails, and so did every fresh clone (#1624). So
-# when this run builds the host tools, it removes that source afterwards and
-# the cook clones it again. Never reset or cleaned in place (#1235). A warm
-# clone has build/fstools and skips this.
-if [ "${1:-all}" = all ] && [ ! -d build/fstools ]; then
-    make fstools "${make_vars[@]}"
-    rm -rf recipes/core/redoxfs/source recipes/core/redoxfs/source.tmp
 fi
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
     python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
