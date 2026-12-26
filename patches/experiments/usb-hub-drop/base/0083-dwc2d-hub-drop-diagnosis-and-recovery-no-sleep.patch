@@ -16,17 +16,17 @@ sleeps hung dwc2d in QEMU; on the Pi it stopped right after a hub drop,
 test 168). delay() yields until the time has passed.
 ---
  drivers/usb/dwc2d/src/dwc2.rs      |  43 +++++++++
- drivers/usb/dwc2d/src/enumerate.rs | 110 +++++++++++++++++++----
+ drivers/usb/dwc2d/src/enumerate.rs | 111 ++++++++++++++++++++----
  drivers/usb/dwc2d/src/main.rs      |   5 ++
  drivers/usb/dwc2d/src/usbdiag.rs   | 135 +++++++++++++++++++++++++++++
- 4 files changed, 278 insertions(+), 15 deletions(-)
+ 4 files changed, 278 insertions(+), 16 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/usbdiag.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 6919922c..d3026a69 100644
+index db98c375..c877e1af 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
-@@ -407,6 +407,42 @@ impl Dwc2 {
+@@ -478,6 +478,42 @@ impl Dwc2 {
          self.read(HPRT0) & HPRT0_ENA != 0
      }
  
@@ -69,7 +69,7 @@ index 6919922c..d3026a69 100644
      /// Whether a device is connected to the root port.
      pub fn root_connected(&self) -> bool {
          self.read(HPRT0) & HPRT0_CONN_STS != 0
-@@ -524,11 +560,15 @@ impl Dwc2 {
+@@ -595,11 +631,15 @@ impl Dwc2 {
              let status = self.read(hcint(ch));
              if status & HCINT_CH_HLTD != 0 && !health::stalled(phase.dev_addr) {
                  self.write(hcint(ch), u32::MAX);
@@ -80,12 +80,12 @@ index 6919922c..d3026a69 100644
                  return Ok(status);
              }
              if start.elapsed() > timeout {
-                 health::timeout(phase.dev_addr);
+                 self.count_timeout(phase.dev_addr);
 +                self.note_timeout(ch);
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
-@@ -734,11 +774,13 @@ impl Dwc2 {
+@@ -805,11 +845,13 @@ impl Dwc2 {
          health::answered(address);
  
          if status & HCINT_STALL != 0 {
@@ -99,16 +99,16 @@ index 6919922c..d3026a69 100644
              return Some(Err(Error::Transfer(status)));
          }
          Some(Ok(self.moved(ch, len)))
-@@ -756,6 +798,7 @@ impl Dwc2 {
+@@ -827,6 +869,7 @@ impl Dwc2 {
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
-                 health::timeout(phase.dev_addr);
+                 self.count_timeout(phase.dev_addr);
 +                self.note_timeout(ch);
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
 diff --git a/drivers/usb/dwc2d/src/enumerate.rs b/drivers/usb/dwc2d/src/enumerate.rs
-index a85fab5b..695adf1f 100644
+index 36ef64fe..117346bc 100644
 --- a/drivers/usb/dwc2d/src/enumerate.rs
 +++ b/drivers/usb/dwc2d/src/enumerate.rs
 @@ -8,6 +8,8 @@ use common::dma::Dma;
@@ -185,10 +185,11 @@ index a85fab5b..695adf1f 100644
          self.request(address, max_packet, speed, 0x23, REQ_CLEAR_FEATURE, C_PORT_CONNECTION, port, 0)?;
  
          self.request(address, max_packet, speed, 0x23, REQ_SET_FEATURE, PORT_RESET, port, 0)?;
-@@ -541,17 +570,32 @@ impl Bus {
+@@ -541,18 +570,32 @@ impl Bus {
          let mut changes = Changes::default();
          let before: Vec<u8> = self.devices.iter().map(|d| d.address).collect();
  
+-        self.hc.clear_root_port_changes();
 -        let root = self.hc.root_connected();
 -        let root_device = self.devices.iter().any(|d| d.parent.is_none());
 -        // A disconnect also disables the port; a device still connected to
@@ -228,7 +229,7 @@ index a85fab5b..695adf1f 100644
              for address in before.iter().copied() {
                  changes.removed.push(address);
              }
-@@ -603,29 +647,65 @@ impl Bus {
+@@ -610,29 +653,65 @@ impl Bus {
      }
  
      fn scan_port(&mut self, hub: Hub, port: u16, removed: &mut Vec<u8>) -> Result<(), Error> {
@@ -300,7 +301,7 @@ index a85fab5b..695adf1f 100644
          Ok(())
      }
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index ce19e726..5f318698 100644
+index e34d20d6..e58cc177 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -33,6 +33,7 @@ mod rtl8152;
@@ -311,15 +312,15 @@ index ce19e726..5f318698 100644
  
  use driver_block::{DiskScheme, ExecutorTrait, FuturesExecutor};
  use driver_network::{NetworkAdapter, NetworkScheme};
-@@ -932,6 +933,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
-             }
-             Source::Hotplug => {
-                 hotplug.fired();
+@@ -953,6 +954,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     port_timer.fired();
+                     port_pending = false;
+                 }
 +                usbdiag::step("scan");
                  let mut cycled = Vec::new();
                  let mut restart_request = false;
                  let t = Instant::now();
-@@ -1117,6 +1119,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -1146,6 +1148,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      let Some(device) = bus.devices.iter().find(|d| d.address == address).cloned() else {
                          continue;
                      };
@@ -327,15 +328,15 @@ index ce19e726..5f318698 100644
                      match probe(&mut bus, &hc, &device, dt_mac, &led_modes, Duration::ZERO) {
                          Some(Found::Net(adapter, _, link)) => net.adapters.push((adapter, link)),
                          Some(Found::Input(k, m)) => {
-@@ -1142,6 +1145,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -1171,6 +1174,8 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                  scheme.tick().expect("dwc2d: network scheme failed");
                  scheme.notify_readers().expect("dwc2d: network scheme failed");
                  wake.part(3, t.elapsed());
 +                usbdiag::write(hc.root_port_status(), hc.gintsts());
 +                usbdiag::step("idle");
-                 hotplug.arm(HOTPLUG_INTERVAL);
-             }
-         }
+                 if regular {
+                     hotplug.arm(HOTPLUG_INTERVAL);
+                 }
 diff --git a/drivers/usb/dwc2d/src/usbdiag.rs b/drivers/usb/dwc2d/src/usbdiag.rs
 new file mode 100644
 index 00000000..a4c39792
