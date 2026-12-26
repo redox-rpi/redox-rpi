@@ -1,0 +1,8 @@
+[package]
+name = "sysupdate"
+description = "Stage the next release's system (kernel, initfs, relibc, base) next to the running one and fill the free boot slot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]

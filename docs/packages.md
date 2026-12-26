@@ -162,6 +162,13 @@ scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure r
     --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
 ```
 
+From v0.12.0 the `--image` run also gets `--system v<version>
+--system-repository "flat <the release's URL>"`: it writes `system.toml`,
+the system version that cards update to with `sysupdate`
+([tools/sysupdate](../tools/sysupdate/README.md#systemtoml), #1518).
+`scripts/check-pkg-repo.py <dir>` then checks that each of its eight
+packages is in the repository with that hash.
+
 `--image` publishes the packages installed in the image and checks that
 each hash in `repo.toml` is the image's, so `pkg update` on a new card
 replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).

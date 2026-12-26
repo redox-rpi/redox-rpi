@@ -5,6 +5,8 @@ The library check (--image) needs a real card image and pkgar, so it is not
 tested here; this covers repo_toml() and check_contents(): the whole repository
 passes, a stale entry (listed, file gone) fails, a missing .toml fails, and a
 .pkgar no entry lists fails. Both the flat and the target-directory layout.
+And check_system(): system.toml whole, a package missing, changed in
+repo.toml, or with a .pkgar that carries another hash.
 """
 
 import importlib.util
@@ -86,6 +88,42 @@ with tempfile.TemporaryDirectory() as tmp:
     root = tmp / "empty"
     root.mkdir()
     check("no repo.toml returns None", m.repo_toml(root) is None)
+
+    # system.toml (#1518): the eight packages, each hash as in repo.toml and
+    # in its .pkgar header.
+    def system_repo(root, drop=None, repo_change=None, pkgar_change=None):
+        root.mkdir(parents=True)
+        names = list(m.SYSTEM_SET)
+        hashes = {n: f"{i:02x}" * 32 for i, n in enumerate(names)}
+        repo = dict(hashes)
+        if repo_change:
+            repo[repo_change] = "ff" * 32
+        lines = ['build_id = "test"', "", "[packages]"]
+        lines += [f'{n} = "{h}"' for n, h in repo.items() if n != drop]
+        (root / "repo.toml").write_text("\n".join(lines) + "\n")
+        for n in names:
+            if n == drop:
+                continue
+            h = "ee" * 32 if n == pkgar_change else repo[n]
+            (root / f"{n}.pkgar").write_bytes(b"\0" * 96 + bytes.fromhex(h) + b"data")
+            (root / f"{n}.toml").write_text(f'name = "{n}"\n')
+        system = ['version = "v9"', "[packages]"] + [f'{n} = "{h}"' for n, h in hashes.items()]
+        (root / "system.toml").write_text("\n".join(system) + "\n")
+        return m.check_system(root / "repo.toml")
+
+    version, probs = system_repo(tmp / "sys-whole")
+    check("whole system.toml has no problems", version == "v9" and probs == [])
+    check("system.toml is not taken for a package", problems_of(tmp / "sys-whole") == [])
+    _, probs = system_repo(tmp / "sys-missing", drop="rpi-boot-stub")
+    check("a system package missing from the repository is reported",
+          len(probs) == 1 and "rpi-boot-stub is not in repo.toml" in probs[0])
+    _, probs = system_repo(tmp / "sys-changed", repo_change="relibc")
+    check("a system package changed in repo.toml is reported",
+          any("relibc" in p and "repo.toml has" in p for p in probs))
+    _, probs = system_repo(tmp / "sys-pkgar", pkgar_change="kernel")
+    check("a .pkgar with another hash is reported",
+          len(probs) == 1 and "kernel.pkgar carries another hash" in probs[0])
+    check("no system.toml: nothing to check", m.check_system(m.repo_toml(tmp / "whole")) is None)
 
 print("all pass" if not failures else f"{failures} FAILED")
 sys.exit(1 if failures else 0)

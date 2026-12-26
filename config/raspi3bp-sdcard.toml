@@ -92,6 +92,10 @@ timesync = "source"
 # set in cmdline.txt or /etc/logsink.conf (tools/logsink, #836,
 # docs/logs.md). No log file on a RAM root.
 logsink = "source"
+# The boot slot's kernel8.img as a package (tools/rpi-boot-stub, #1514):
+# the system update (#1512) copies it into the free boot slot, and
+# make-sdcard.sh --slots writes slot a from it.
+rpi-boot-stub = "source"
 
 # Named 65 so that it starts after 60_data.service (network-boot image),
 # which mounts /scheme/data with the saved time. It sets the clock from the

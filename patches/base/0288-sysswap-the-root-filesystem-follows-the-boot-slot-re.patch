@@ -1,0 +1,776 @@
+From a235ce120c0e0c8e378f1c046a0dce9531ecb5bd Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 25 Dec 2026 00:40:13 +0000
+Subject: [PATCH] sysswap: the root filesystem follows the boot slot
+ (redox-rpi#1516)
+
+Step 5 of the system update (redox-rpi#1512). Runs in the initfs after
+the root filesystem is mounted, before rootcheck and before any program
+starts from the root.
+
+The boot slot's system version comes from the kernel command line
+(SYSTEM_VERSION=), the root's from /usr/lib/redox-rpi/system-version.
+When the slot's version is staged in /var/lib/sysupdate/next, its files
+move into the root and the old ones to /var/lib/sysupdate/prev; when it
+is in prev (the firmware fell back to the old slot), the same swap runs
+backwards. A new card's root takes the slot's version.
+
+Every move is one rename within RedoxFS. A journal written before the
+first move lets the next boot finish a swap that a power cut stopped;
+each step can tell from the files whether it is done. The root's
+version file is written last. SYSSWAP_TEST_STOP=<n> stops before step n,
+for tests that cut the power there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock                          |   7 +
+ Cargo.toml                          |   1 +
+ Makefile                            |   2 +-
+ drivers/storage/sysswap/Cargo.toml  |  11 +
+ drivers/storage/sysswap/src/main.rs | 631 ++++++++++++++++++++++++++++
+ init.initfs.d/52_sysswap.service    |  11 +
+ init.initfs.d/55_rootcheck.service  |   2 +-
+ init.initfs.d/90_initfs.target      |   2 +-
+ 8 files changed, 664 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/storage/sysswap/Cargo.toml
+ create mode 100644 drivers/storage/sysswap/src/main.rs
+ create mode 100644 init.initfs.d/52_sysswap.service
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 8490f72..03c6a56 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2733,6 +2733,13 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "sysswap"
++version = "0.1.0"
++dependencies = [
++ "toml",
++]
++
+ [[package]]
+ name = "termion"
+ version = "4.0.6"
+diff --git a/Cargo.toml b/Cargo.toml
+index eabd2d0..c0f9111 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -75,6 +75,7 @@ members = [
+     "drivers/storage/nbdd",
+     "drivers/storage/nvmed",
+     "drivers/storage/rootcheck",
++    "drivers/storage/sysswap",
+     "drivers/storage/usbscsid",
+     "drivers/storage/virtio-blkd",
+     "drivers/storage/virtio-fsd",
+diff --git a/Makefile b/Makefile
+index b3c6975..644621f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -71,7 +71,7 @@ endif
+ INITFS_STRIP ?= $(TARGET)-strip
+ 
+ ifeq ($(TARGET),aarch64-unknown-redox)
+-	INITFS_BINS += rootcheck
++	INITFS_BINS += rootcheck sysswap
+ endif
+ 
+ # For testing/benchmarking only
+diff --git a/drivers/storage/sysswap/Cargo.toml b/drivers/storage/sysswap/Cargo.toml
+new file mode 100644
+index 0000000..e28efb3
+--- /dev/null
++++ b/drivers/storage/sysswap/Cargo.toml
+@@ -0,0 +1,11 @@
++[package]
++name = "sysswap"
++description = "The root filesystem follows the boot slot (system update)"
++version = "0.1.0"
++edition = "2021"
++
++[lints]
++workspace = true
++
++[dependencies]
++toml.workspace = true
+diff --git a/drivers/storage/sysswap/src/main.rs b/drivers/storage/sysswap/src/main.rs
+new file mode 100644
+index 0000000..53dd11c
+--- /dev/null
++++ b/drivers/storage/sysswap/src/main.rs
+@@ -0,0 +1,631 @@
++//! The root filesystem follows the boot slot (redox-rpi #1516, design in
++//! redox-rpi docs/topics/system-update.md).
++//!
++//! Runs in the initfs after the root filesystem is mounted and before any
++//! program starts from it. The boot slot's system version comes from the
++//! kernel command line (`SYSTEM_VERSION=`), the root's from
++//! `/usr/lib/redox-rpi/system-version`.
++//!
++//! - Equal, or no `SYSTEM_VERSION`: nothing to do.
++//! - The root has no version yet (a new card): it takes the slot's.
++//! - `/var/lib/sysupdate/next` holds the slot's version: its files move into
++//!   the root, the root's old files to `/var/lib/sysupdate/prev`.
++//! - `/var/lib/sysupdate/prev` holds it (the firmware fell back to the old
++//!   slot): the same swap backwards, so `next` holds the new set again.
++//!
++//! A staged set is a directory with
++//! - `system-version`: the version, one line;
++//! - `files`: every path of the system set, relative to the root, one a line;
++//! - `absent`: the paths of `files` this version does not have (optional);
++//! - `root/`: the files themselves, at their paths;
++//! - `root/etc/pkg/packages.toml` (as `pkg --root` writes it) or
++//!   `packages.toml`: pkg's entries of the set's packages, optional. The
++//!   swap puts these entries
++//!   into the root's package list and keeps the old ones, so `pkg` knows
++//!   which version of each package is installed. Other packages' entries,
++//!   those the user installed, stay, and so do the user's packages in the
++//!   `dependents` of a set package.
++//!
++//! Every move is one rename within RedoxFS, which is atomic. Before the first
++//! one a journal names the swap; a boot that finds the journal finishes the
++//! swap first, from wherever a power cut stopped it, and then decides as
++//! above. Each step can tell from the files alone whether it is done, so
++//! finishing twice does no harm. The root's version file is written last:
++//! until then the root counts as the old version.
++//!
++//! Packages the user installed are not in the set and are not touched.
++//!
++//! `SYSSWAP_TEST_STOP=<n>` (tests only) stops before step n of a swap and
++//! waits there, so a test can cut the power at that point.
++
++use std::collections::BTreeSet;
++use std::fs::{self, File};
++use std::io::{self, Write};
++use std::path::{Component, Path, PathBuf};
++use std::time::Duration;
++use std::{env, thread};
++
++const ROOT: &str = "/scheme/file";
++const STATE: &str = "var/lib/sysupdate";
++const VERSION: &str = "usr/lib/redox-rpi/system-version";
++const UNITS: &str = "usr/lib/init.d";
++const PACKAGES: &str = "etc/pkg/packages.toml";
++
++fn main() {
++    let root = Path::new(ROOT);
++    // No root filesystem: rootcheck, which runs next, says so.
++    if !root.join(UNITS).is_dir() {
++        return;
++    }
++    let slot = env::var("SYSTEM_VERSION").ok();
++    let stop = env::var("SYSSWAP_TEST_STOP")
++        .ok()
++        .and_then(|s| s.parse().ok());
++    let mut swap = Swap::new(root, stop);
++    match swap.run(slot.as_deref()) {
++        Ok(Some(line)) => println!("sysswap: {line}"),
++        Ok(None) => {}
++        Err(err) => println!("sysswap: {err}; the system starts as it is"),
++    }
++}
++
++struct Swap {
++    root: PathBuf,
++    /// Mutations done so far in this run, for SYSSWAP_TEST_STOP.
++    steps: u32,
++    stop: Option<u32>,
++}
++
++impl Swap {
++    fn new(root: &Path, stop: Option<u32>) -> Self {
++        Swap {
++            root: root.to_path_buf(),
++            steps: 0,
++            stop,
++        }
++    }
++
++    fn state(&self, name: &str) -> PathBuf {
++        self.root.join(STATE).join(name)
++    }
++
++    /// What one boot does; Some(line) when there is something to say.
++    fn run(&mut self, slot: Option<&str>) -> io::Result<Option<String>> {
++        let mut said = Vec::new();
++        if let Some((from, to)) = self.journal()? {
++            let (version, count) = self.finish(&from, &to)?;
++            said.push(format!(
++                "finished a swap that was cut off: root at system version {version} ({count} files)"
++            ));
++        }
++        let slot = slot.map(str::trim).filter(|s| !s.is_empty());
++        if let Some(slot) = slot {
++            if let Some(line) = self.follow(slot)? {
++                said.push(line);
++            }
++        }
++        Ok((!said.is_empty()).then(|| said.join("; ")))
++    }
++
++    /// Make the root follow the slot's version.
++    fn follow(&mut self, slot: &str) -> io::Result<Option<String>> {
++        let root_version = read_line(&self.root.join(VERSION));
++        if root_version.as_deref() == Some(slot) {
++            return Ok(None);
++        }
++        let staged = |name: &str| read_line(&self.state(name).join("system-version"));
++        let (from, to) = if staged("next").as_deref() == Some(slot) {
++            ("next", "prev")
++        } else if staged("prev").as_deref() == Some(slot) {
++            ("prev", "next")
++        } else if root_version.is_none() {
++            // A new card: the root is the slot's own system.
++            self.write_version(slot)?;
++            return Ok(Some(format!("root takes system version {slot}")));
++        } else {
++            return Ok(Some(format!(
++                "the boot slot has system version {slot}, the root {}, and no staged set has {slot}; the system starts as it is",
++                root_version.unwrap_or_default()
++            )));
++        };
++        let Some(old) = root_version else {
++            return Err(io::Error::other(format!(
++                "the root has no system version, so it cannot be kept for a way back; {from} not moved in"
++            )));
++        };
++        self.prepare(from, to, &old)?;
++        let (version, count) = self.finish(from, to)?;
++        Ok(Some(format!(
++            "root moved from system version {old} to {version} ({count} files, the old ones in {STATE}/{to})"
++        )))
++    }
++
++    /// Everything before the first move: the journal is the last step.
++    /// A power cut in here leaves the root as it was.
++    fn prepare(&mut self, from: &str, to: &str, old: &str) -> io::Result<()> {
++        let (files, _) = self.set(from)?;
++        let to_dir = self.state(to);
++        if to_dir.exists() {
++            self.step("clear the set that is no longer needed")?;
++            fs::remove_dir_all(&to_dir)?;
++        }
++        fs::create_dir_all(&to_dir)?;
++        let absent: Vec<&String> = files
++            .iter()
++            .filter(|p| !exists(&self.root.join(p)))
++            .collect();
++        self.step("write the old set's lists")?;
++        write_atomic(&to_dir.join("files"), &lines(files.iter()))?;
++        write_atomic(&to_dir.join("absent"), &lines(absent.into_iter()))?;
++        if let Some(list) = self.old_packages(from)? {
++            write_atomic(&to_dir.join("packages.toml"), &list)?;
++        }
++        write_atomic(&to_dir.join("system-version"), &format!("{old}\n"))?;
++        self.step("write the journal")?;
++        write_atomic(&self.state("journal"), &format!("{from} {to}\n"))?;
++        Ok(())
++    }
++
++    /// Move the set `from` into the root and the root's files to `to`.
++    /// Safe to run again after any step.
++    fn finish(&mut self, from: &str, to: &str) -> io::Result<(String, usize)> {
++        let from_dir = self.state(from);
++        let to_dir = self.state(to);
++        let version = read_line(&from_dir.join("system-version"))
++            .ok_or_else(|| io::Error::other(format!("{STATE}/{from} has no system-version")))?;
++        let (files, absent) = self.set(from)?;
++        for path in &files {
++            let live = self.root.join(path);
++            let new = from_dir.join("root").join(path);
++            let old = to_dir.join("root").join(path);
++            let leave = absent.contains(path);
++            if !leave && !exists(&new) {
++                // Moved in already.
++                if !exists(&live) {
++                    return Err(io::Error::other(format!("/{path} is in neither the root nor {from}")));
++                }
++                continue;
++            }
++            if exists(&live) {
++                if exists(&old) {
++                    return Err(io::Error::other(format!("/{path} is in both the root and {to}")));
++                }
++                self.step(&format!("move /{path} out"))?;
++                create_parent(&old)?;
++                fs::rename(&live, &old)?;
++            }
++            if !leave {
++                self.step(&format!("move /{path} in"))?;
++                create_parent(&live)?;
++                fs::rename(&new, &live)?;
++            }
++        }
++        if let Some(list) = set_packages(&from_dir) {
++            self.step("update the package list")?;
++            merge_packages(&self.root.join(PACKAGES), &list)?;
++        }
++        self.step("write the root's system version")?;
++        self.write_version(&version)?;
++        self.step("remove the journal")?;
++        match fs::remove_file(self.state("journal")) {
++            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
++            _ => {}
++        }
++        // The version first: a set without it is never chosen again.
++        self.step("remove the moved-in set")?;
++        let _ = fs::remove_file(from_dir.join("system-version"));
++        let _ = fs::remove_dir_all(&from_dir);
++        Ok((version, files.len()))
++    }
++
++    /// The journal's swap, if a swap was cut off.
++    fn journal(&self) -> io::Result<Option<(String, String)>> {
++        let Some(line) = read_line(&self.state("journal")) else {
++            return Ok(None);
++        };
++        match line.split_once(' ') {
++            Some((from, to)) if is_set(from) && is_set(to) && from != to => {
++                Ok(Some((from.to_string(), to.to_string())))
++            }
++            _ => Err(io::Error::other(format!("{STATE}/journal is damaged: {line:?}"))),
++        }
++    }
++
++    /// A staged set's files and the ones it does not have.
++    fn set(&self, name: &str) -> io::Result<(Vec<String>, BTreeSet<String>)> {
++        let dir = self.state(name);
++        let files = read_list(&dir.join("files"))?;
++        let absent: BTreeSet<String> = match read_list(&dir.join("absent")) {
++            Ok(list) => list.into_iter().collect(),
++            Err(err) if err.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
++            Err(err) => return Err(err),
++        };
++        let mut seen = BTreeSet::new();
++        for path in &files {
++            if !is_set_path(path) || !seen.insert(path) {
++                return Err(io::Error::other(format!("{STATE}/{name}/files: bad path {path:?}")));
++            }
++        }
++        if let Some(path) = absent.iter().find(|p| !seen.contains(p)) {
++            return Err(io::Error::other(format!("{STATE}/{name}/absent: {path:?} is not in files")));
++        }
++        Ok((files, absent))
++    }
++
++    /// The root's package entries for the packages of set `from`, and the
++    /// names the root does not have (`remove`), so a swap back restores them.
++    fn old_packages(&self, from: &str) -> io::Result<Option<String>> {
++        let Some(path) = set_packages(&self.state(from)) else {
++            return Ok(None);
++        };
++        let set = read_toml(&path)?;
++        let root = match read_toml(&self.root.join(PACKAGES)) {
++            Ok(table) => table,
++            Err(err) if err.kind() == io::ErrorKind::NotFound => toml::Table::new(),
++            Err(err) => return Err(err),
++        };
++        let installed = |t: &toml::Table| t.get("installed").and_then(|v| v.as_table()).cloned().unwrap_or_default();
++        // The set's packages: those it installs and those it removes.
++        let mut names: BTreeSet<String> = installed(&set).keys().cloned().collect();
++        if let Some(list) = set.get("remove").and_then(|v| v.as_array()) {
++            names.extend(list.iter().filter_map(|v| v.as_str()).map(str::to_string));
++        }
++        let root = installed(&root);
++        let mut keep = toml::Table::new();
++        let mut remove = Vec::new();
++        for name in &names {
++            match root.get(name) {
++                Some(entry) => {
++                    keep.insert(name.clone(), entry.clone());
++                }
++                None => remove.push(toml::Value::String(name.clone())),
++            }
++        }
++        let mut out = toml::Table::new();
++        out.insert("remove".into(), toml::Value::Array(remove));
++        out.insert("installed".into(), toml::Value::Table(keep));
++        Ok(Some(toml::to_string(&out).map_err(io::Error::other)?))
++    }
++
++    fn write_version(&self, version: &str) -> io::Result<()> {
++        let path = self.root.join(VERSION);
++        create_parent(&path)?;
++        write_atomic(&path, &format!("{version}\n"))
++    }
++
++    /// Count a step; with SYSSWAP_TEST_STOP at this step, wait here.
++    fn step(&mut self, what: &str) -> io::Result<()> {
++        if self.stop == Some(self.steps) {
++            println!("sysswap: test stop before step {} ({what})", self.steps);
++            let _ = io::stdout().flush();
++            loop {
++                thread::sleep(Duration::from_secs(3600));
++            }
++        }
++        self.steps += 1;
++        Ok(())
++    }
++}
++
++/// A set's package entries: `packages.toml` (written by sysswap for the set
++/// it moved out), else the list `pkg --root` wrote into the staged root.
++fn set_packages(dir: &Path) -> Option<PathBuf> {
++    [dir.join("packages.toml"), dir.join("root").join(PACKAGES)]
++        .into_iter()
++        .find(|p| p.exists())
++}
++
++fn read_toml(path: &Path) -> io::Result<toml::Table> {
++    fs::read_to_string(path)?
++        .parse()
++        .map_err(|err| io::Error::other(format!("{}: {err}", path.display())))
++}
++
++/// Put a set's package entries into the root's package list and drop the
++/// names in its `remove`; the other entries stay. Doing it twice changes
++/// nothing more.
++fn merge_packages(root: &Path, set: &Path) -> io::Result<()> {
++    let set = read_toml(set)?;
++    let mut list = match read_toml(root) {
++        Ok(table) => table,
++        Err(err) if err.kind() == io::ErrorKind::NotFound => toml::Table::new(),
++        Err(err) => return Err(err),
++    };
++    let installed = list
++        .entry("installed")
++        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
++        .as_table_mut()
++        .ok_or_else(|| io::Error::other(format!("/{PACKAGES}: installed is not a table")))?;
++    let strings = |v: Option<&toml::Value>| -> BTreeSet<String> {
++        v.and_then(|v| v.as_array())
++            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
++            .unwrap_or_default()
++    };
++    let entries = set.get("installed").and_then(|v| v.as_table()).cloned().unwrap_or_default();
++    let mut set_names = strings(set.get("remove"));
++    set_names.extend(entries.keys().cloned());
++    for (name, entry) in entries {
++        let mut entry = entry.clone();
++        // The set knows only its own packages as dependents; the root also
++        // has the user's packages that need this one. Keep those, take the
++        // set's own from the set.
++        let had = strings(installed.get(&name).and_then(|e| e.get("dependents")));
++        if let Some(table) = entry.as_table_mut() {
++            let mut all = strings(table.get("dependents"));
++            all.extend(had.into_iter().filter(|d| !set_names.contains(d)));
++            table.insert("dependents".into(), toml::Value::Array(all.into_iter().map(toml::Value::String).collect()));
++        }
++        installed.insert(name, entry);
++    }
++    if let Some(names) = set.get("remove").and_then(|v| v.as_array()) {
++        for name in names.iter().filter_map(|v| v.as_str()) {
++            installed.remove(name);
++        }
++    }
++    create_parent(root)?;
++    write_atomic(root, &toml::to_string(&list).map_err(io::Error::other)?)
++}
++
++fn is_set(name: &str) -> bool {
++    name == "next" || name == "prev"
++}
++
++/// A path the swap may move: relative, plain, and not the swap's own state.
++fn is_set_path(path: &str) -> bool {
++    let p = Path::new(path);
++    !path.is_empty()
++        && p.components().all(|c| matches!(c, Component::Normal(_)))
++        && !p.starts_with(STATE)
++        && p != Path::new(VERSION)
++}
++
++fn exists(path: &Path) -> bool {
++    fs::symlink_metadata(path).is_ok()
++}
++
++fn create_parent(path: &Path) -> io::Result<()> {
++    match path.parent() {
++        Some(parent) => fs::create_dir_all(parent),
++        None => Ok(()),
++    }
++}
++
++fn read_line(path: &Path) -> Option<String> {
++    let text = fs::read_to_string(path).ok()?;
++    let line = text.lines().next()?.trim();
++    (!line.is_empty()).then(|| line.to_string())
++}
++
++fn read_list(path: &Path) -> io::Result<Vec<String>> {
++    Ok(fs::read_to_string(path)?
++        .lines()
++        .map(str::trim)
++        .filter(|l| !l.is_empty())
++        .map(str::to_string)
++        .collect())
++}
++
++fn lines<'a>(items: impl Iterator<Item = &'a String>) -> String {
++    items.map(|s| format!("{s}\n")).collect()
++}
++
++/// Write a file whole or not at all: a new file, synced, renamed over.
++fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
++    let tmp = path.with_extension("new");
++    let mut file = File::create(&tmp)?;
++    file.write_all(text.as_bytes())?;
++    file.sync_all()?;
++    drop(file);
++    fs::rename(&tmp, path)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::BTreeMap;
++
++    /// A root with an old system (v1) and a staged new one (v2): `usr/bin/a`
++    /// changes, `usr/bin/gone` goes, `usr/lib/new` comes, `usr/bin/user`
++    /// (a user package) stays.
++    fn fixture(dir: &Path) {
++        let _ = fs::remove_dir_all(dir);
++        let put = |p: &str, s: &str| {
++            let p = dir.join(p);
++            create_parent(&p).unwrap();
++            fs::write(p, s).unwrap();
++        };
++        put(UNITS, "");
++        fs::remove_file(dir.join(UNITS)).unwrap();
++        fs::create_dir_all(dir.join(UNITS)).unwrap();
++        put(VERSION, "v1\n");
++        put("usr/bin/a", "a1");
++        put("usr/bin/gone", "gone1");
++        put("usr/bin/user", "mine");
++        let next = format!("{STATE}/next");
++        put(&format!("{next}/system-version"), "v2\n");
++        put(&format!("{next}/files"), "usr/bin/a\nusr/bin/gone\nusr/lib/new\n");
++        put(&format!("{next}/absent"), "usr/bin/gone\n");
++        put(&format!("{next}/root/usr/bin/a"), "a2");
++        put(&format!("{next}/root/usr/lib/new"), "new2");
++    }
++
++    fn with_packages(dir: &Path) {
++        fs::write(
++            dir.join(PACKAGES),
++            "[installed.base]\nblake3 = \"b1\"\ndependents = [\"game\"]\n\n[installed.game]\nblake3 = \"g\"\n",
++        )
++        .unwrap();
++        create_parent(&dir.join(STATE).join("next/root").join(PACKAGES)).unwrap();
++        fs::write(
++            dir.join(STATE).join("next/root").join(PACKAGES),
++            "[installed.base]\nblake3 = \"b2\"\ndependents = [\"rpi-boot-stub\"]\n\n[installed.rpi-boot-stub]\nblake3 = \"r2\"\n",
++        )
++        .unwrap();
++    }
++
++    /// name = blake3 of the root's package list
++    fn packages(dir: &Path) -> BTreeMap<String, String> {
++        let list = read_toml(&dir.join(PACKAGES)).unwrap();
++        list["installed"]
++            .as_table()
++            .unwrap()
++            .iter()
++            .map(|(k, v)| (k.clone(), v["blake3"].as_str().unwrap().to_string()))
++            .collect()
++    }
++
++    fn dependents(list: &toml::Table, name: &str) -> Vec<String> {
++        list["installed"][name]["dependents"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .map(|v| v.as_str().unwrap().to_string())
++            .collect()
++    }
++
++    fn map(items: &[(&str, &str)]) -> BTreeMap<String, String> {
++        items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
++    }
++
++    #[test]
++    fn package_list_follows() {
++        let dir = tmp("pkg");
++        fixture(&dir);
++        create_parent(&dir.join(PACKAGES)).unwrap();
++        with_packages(&dir);
++        let v1 = map(&[("base", "b1"), ("game", "g")]);
++        let v2 = map(&[("base", "b2"), ("game", "g"), ("rpi-boot-stub", "r2")]);
++        Swap::new(&dir, None).run(Some("v2")).unwrap().unwrap();
++        assert_eq!(packages(&dir), v2);
++        let list = read_toml(&dir.join(PACKAGES)).unwrap();
++        assert_eq!(dependents(&list, "base"), ["game", "rpi-boot-stub"], "the user's game still needs base");
++        Swap::new(&dir, None).run(Some("v1")).unwrap().unwrap();
++        assert_eq!(packages(&dir), v1);
++        let list = read_toml(&dir.join(PACKAGES)).unwrap();
++        assert_eq!(dependents(&list, "base"), ["game"], "back: v2's rpi-boot-stub no longer needs base");
++        Swap::new(&dir, None).run(Some("v2")).unwrap().unwrap();
++        assert_eq!(packages(&dir), v2);
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    /// The root's files outside the swap's state, with their content.
++    fn snapshot(dir: &Path) -> BTreeMap<String, String> {
++        let mut out = BTreeMap::new();
++        for p in ["usr/bin/a", "usr/bin/gone", "usr/bin/user", "usr/lib/new", VERSION] {
++            if let Ok(s) = fs::read_to_string(dir.join(p)) {
++                out.insert(p.to_string(), s);
++            }
++        }
++        out
++    }
++
++    fn old() -> BTreeMap<String, String> {
++        [("usr/bin/a", "a1"), ("usr/bin/gone", "gone1"), ("usr/bin/user", "mine"), (VERSION, "v1\n")]
++            .into_iter()
++            .map(|(a, b)| (a.to_string(), b.to_string()))
++            .collect()
++    }
++
++    fn new() -> BTreeMap<String, String> {
++        [("usr/bin/a", "a2"), ("usr/lib/new", "new2"), ("usr/bin/user", "mine"), (VERSION, "v2\n")]
++            .into_iter()
++            .map(|(a, b)| (a.to_string(), b.to_string()))
++            .collect()
++    }
++
++    fn tmp(name: &str) -> PathBuf {
++        env::temp_dir().join(format!("sysswap-test-{}-{name}", std::process::id()))
++    }
++
++    #[test]
++    fn forward_and_back() {
++        let dir = tmp("fb");
++        fixture(&dir);
++        assert!(Swap::new(&dir, None).run(Some("v1")).unwrap().is_none());
++        assert_eq!(snapshot(&dir), old());
++        Swap::new(&dir, None).run(Some("v2")).unwrap().unwrap();
++        assert_eq!(snapshot(&dir), new());
++        assert!(!dir.join(STATE).join("next").exists());
++        Swap::new(&dir, None).run(Some("v1")).unwrap().unwrap();
++        assert_eq!(snapshot(&dir), old());
++        assert!(!dir.join(STATE).join("prev").exists());
++        // and forward again from the set that went back to next
++        Swap::new(&dir, None).run(Some("v2")).unwrap().unwrap();
++        assert_eq!(snapshot(&dir), new());
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    /// Cut the power before every step of the swap; the next boot of either
++    /// slot ends with a consistent root.
++    #[test]
++    fn cut_off_at_every_step() {
++        let dir = tmp("cut");
++        fixture(&dir);
++        create_parent(&dir.join(PACKAGES)).unwrap();
++        with_packages(&dir);
++        let mut total = Swap::new(&dir, None);
++        total.run(Some("v2")).unwrap();
++        let total = total.steps;
++        assert!(total >= 8, "{total} steps");
++        for stop in 0..total {
++            for next_slot in ["v2", "v1"] {
++                fixture(&dir);
++                create_parent(&dir.join(PACKAGES)).unwrap();
++                with_packages(&dir);
++                // A stopped run waits forever: run it in a thread and leave it.
++                let d = dir.clone();
++                let (tx, rx) = std::sync::mpsc::channel();
++                thread::spawn(move || {
++                    let _ = Swap::new(&d, Some(stop)).run(Some("v2"));
++                    let _ = tx.send(());
++                });
++                // Wait until the thread is parked at its stop.
++                let waited = rx.recv_timeout(Duration::from_millis(200));
++                assert!(waited.is_err(), "run did not stop at {stop}");
++                // The next boot, the thread still parked: it does nothing more.
++                Swap::new(&dir, None).run(Some(next_slot)).unwrap();
++                let want = if next_slot == "v2" { new() } else { old() };
++                assert_eq!(snapshot(&dir), want, "stop {stop}, then slot {next_slot}");
++                let want = if next_slot == "v2" {
++                    map(&[("base", "b2"), ("game", "g"), ("rpi-boot-stub", "r2")])
++                } else {
++                    map(&[("base", "b1"), ("game", "g")])
++                };
++                assert_eq!(packages(&dir), want, "packages: stop {stop}, then slot {next_slot}");
++            }
++        }
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn new_card_takes_the_slot_version() {
++        let dir = tmp("new");
++        fixture(&dir);
++        fs::remove_file(dir.join(VERSION)).unwrap();
++        fs::remove_dir_all(dir.join(STATE)).unwrap();
++        let said = Swap::new(&dir, None).run(Some("v7")).unwrap().unwrap();
++        assert!(said.contains("takes system version v7"), "{said}");
++        assert_eq!(read_line(&dir.join(VERSION)).as_deref(), Some("v7"));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn unknown_version_starts_as_is() {
++        let dir = tmp("unk");
++        fixture(&dir);
++        let said = Swap::new(&dir, None).run(Some("v9")).unwrap().unwrap();
++        assert!(said.contains("no staged set has v9"), "{said}");
++        assert_eq!(snapshot(&dir), old());
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn set_paths() {
++        assert!(is_set_path("usr/lib/libc.so"));
++        assert!(!is_set_path("/usr/lib/libc.so"));
++        assert!(!is_set_path("usr/../etc/passwd"));
++        assert!(!is_set_path("var/lib/sysupdate/next/x"));
++        assert!(!is_set_path(VERSION));
++        assert!(!is_set_path(""));
++    }
++}
+diff --git a/init.initfs.d/52_sysswap.service b/init.initfs.d/52_sysswap.service
+new file mode 100644
+index 0000000..cc9d236
+--- /dev/null
++++ b/init.initfs.d/52_sysswap.service
+@@ -0,0 +1,11 @@
++[unit]
++description = "Move the root filesystem to the boot slot's system version"
++requires_weak = ["50_rootfs.service"]
++condition_architecture = ["aarch64"]
++
++[service]
++cmd = "sysswap"
++# SYSTEM_VERSION comes from the boot slot's cmdline.txt, SYSSWAP_TEST_STOP
++# only from tests (redox-rpi #1516)
++inherit_envs = ["SYSTEM_VERSION", "SYSSWAP_TEST_STOP"]
++type = "oneshot"
+diff --git a/init.initfs.d/55_rootcheck.service b/init.initfs.d/55_rootcheck.service
+index ff8abcf..2188973 100644
+--- a/init.initfs.d/55_rootcheck.service
++++ b/init.initfs.d/55_rootcheck.service
+@@ -1,6 +1,6 @@
+ [unit]
+ description = "Check that the root filesystem is there and fits the initfs"
+-requires_weak = ["50_rootfs.service"]
++requires_weak = ["50_rootfs.service", "52_sysswap.service"]
+ condition_architecture = ["aarch64"]
+ 
+ [service]
+diff --git a/init.initfs.d/90_initfs.target b/init.initfs.d/90_initfs.target
+index de61f30..e22aa53 100644
+--- a/init.initfs.d/90_initfs.target
++++ b/init.initfs.d/90_initfs.target
+@@ -1,3 +1,3 @@
+ [unit]
+ description = "initfs finalized"
+-requires_weak = ["50_rootfs.service", "55_rootcheck.service"]
++requires_weak = ["50_rootfs.service", "52_sysswap.service", "55_rootcheck.service"]
+-- 
+2.53.0
+
