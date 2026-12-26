@@ -142,5 +142,56 @@ stops "upstream's recipe" "linked dynamically"; cp "$TMP/good.toml" "$toml"
 patch="$(basename "$(find "$W/patches/userutils" -name '*.patch' | sort | head -1)")"
 echo >> "$CORE/userutils/$patch"; stops "a changed patch file" "not the same"
 
+# #1597: the first build in a clone after an upstream pin change, when an
+# earlier build used an experiment that patched a recipe.toml outside
+# recipes/core (games/freedoom, tests/relibc-tests-bins, ...). That
+# recipe.toml is reset only after the pin checkout, which without the fix
+# stops on it: "local changes would be overwritten by checkout". Needs the
+# redox clone (built above if absent).
+if [ -d "$W/upstream/redox/.git" ]; then
+    redox="$W/upstream/redox"
+    gc() { git -C "$redox" -c user.email=t@example.invalid -c user.name=test -c commit.gpgsign=false "$@"; }
+    real_redox="$(awk '$1 == "redox" { print $2 }' "$W/config/upstream.lock")"
+    # A clean tracked tree, then an upstream recipe outside core at the old
+    # pin and a new pin that changes it, as a real bump does. origin must
+    # resolve both revs, so point it at the clone itself (the build fetches
+    # origin <rev>).
+    git -C "$redox" checkout -q -- .
+    git -C "$redox" remote set-url origin "$redox" 2>/dev/null || git -C "$redox" remote add origin "$redox"
+    mkdir -p "$redox/recipes/apps/pingame"
+    printf '[source]\ngit = "https://example.invalid/pingame.git"\n[build]\ntemplate = "custom"\n' > "$redox/recipes/apps/pingame/recipe.toml"
+    gc add recipes/apps/pingame
+    gc commit -q -m "test #1597: upstream pingame (old pin)"
+    oldrev="$(git -C "$redox" rev-parse HEAD)"
+    printf '[source]\ngit = "https://example.invalid/pingame.git"\nrev = "beef"\n[build]\ntemplate = "custom"\n' > "$redox/recipes/apps/pingame/recipe.toml"
+    gc commit -q -m "test #1597: new pin, pingame changed upstream" -- recipes/apps/pingame/recipe.toml
+    newrev="$(git -C "$redox" rev-parse HEAD)"
+    gc checkout -q "$oldrev"
+    # An experiment that patches that upstream recipe (a patch file and no
+    # recipe.toml of its own, so build-image appends patches = [...] to the
+    # tracked recipe.toml in place).
+    expc="$W/patches/experiments/order-test-c/recipes/apps/pingame"
+    mkdir -p "$expc"
+    echo "pingame patch, never applied" > "$expc/0001-pin-reset.patch"
+    sed -i "s|^redox[[:space:]].*|redox $oldrev|" "$W/config/upstream.lock"
+    if prepare --experiment order-test-c &&
+        grep -qxF apps/pingame "$redox/.redox-rpi-recipes" &&
+        ! git -C "$redox" diff --quiet -- recipes/apps/pingame/recipe.toml; then
+        pass "#1597: the experiment patched the recipe in place"
+    else
+        fail "#1597: the experiment did not patch the tracked recipe.toml"
+    fi
+    # The pin changes: the next build must put the recipe.toml back before the
+    # checkout, not stop on it.
+    sed -i "s|^redox[[:space:]].*|redox $newrev|" "$W/config/upstream.lock"
+    if prepare --experiment order-test-c; then
+        pass "#1597: a pin change after an experiment build goes through"
+    else
+        fail "#1597: a pin change stops on the experiment-patched recipe.toml"
+    fi
+    [ "$(git -C "$redox" rev-parse HEAD)" = "$newrev" ] || fail "#1597: not at the new pin afterwards"
+    sed -i "s|^redox[[:space:]].*|redox $real_redox|" "$W/config/upstream.lock"
+fi
+
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
