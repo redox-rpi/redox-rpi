@@ -551,8 +551,11 @@ BIG_CALL_C = (
     "t(\"read\",2,1024);t(\"write\",2,512);t(\"none\",2,0);t(\"write17\",17,512);"
     "f=socket(1,2,0);int r=getsockopt(f,1,7,&o,&l);printf(\"BIG-CALL done r=%d\\n\",r);return 0;}"
 )
-BIG_CALL_WANT = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+# udsd answers with the length it wrote, 4 (#1580); an older udsd answered 0.
+BIG_CALL_WANT = ["read r=4 changed=8192", "write r=4 changed=0", "none r=-14 changed=0",
                  "write17 r=-14 changed=0", "done r=0"]
+BIG_CALL_WANT_OLD = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+                     "write17 r=-14 changed=0", "done r=0"]
 
 
 def check_big_call(sh, check, tcc):
@@ -562,7 +565,7 @@ def check_big_call(sh, check, tcc):
     out = sh.run(f"echo '{BIG_CALL_C}' > /tmp/regr-big-call.c; "
                  "tcc -o /tmp/regr-big-call /tmp/regr-big-call.c && /tmp/regr-big-call", 60)
     got = [l.strip()[len("BIG-CALL "):] for l in out if l.strip().startswith("BIG-CALL ")]
-    check("big-call", got == BIG_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
+    check("big-call", got in (BIG_CALL_WANT, BIG_CALL_WANT_OLD), "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
 
 def check_old_call(sh, check, tcc):
