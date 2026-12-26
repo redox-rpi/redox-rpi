@@ -10,6 +10,8 @@
 //! net-setup wifi hidden             the same for scripts: asks for both without showing them
 //! net-setup wifi on|off             only switch Wi-Fi
 //! net-setup wifi scan               the networks the Wi-Fi driver sees
+//! net-setup wifi from <file>        network and passphrase from a file (wifi.txt), Wi-Fi on
+//! net-setup wifi from-card          the same from wifi.txt on the boot partition, which is then deleted (boot service)
 //! net-setup apply                   apply the file as it is (after an edit by hand)
 //! ```
 //!
@@ -30,8 +32,15 @@
 //! output ends up in logs (`wifi-config.py`, #1311): it lists no networks,
 //! asks for the name and the passphrase without echo, and prints the length
 //! of both but never the name.
+//!
+//! `net-setup wifi from <file>` reads `ssid=` and `psk=` lines from a file
+//! (#1337; format in `wifi_file.rs`), for example on a USB stick, and leaves
+//! the file. `net-setup wifi from-card` is the boot service
+//! `49_wifi-file.service`: it looks for `wifi.txt` on the boot partition,
+//! takes it, then overwrites and deletes it. Neither prints the name.
 
 use std::fs;
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::process;
 use std::thread;
@@ -42,19 +51,22 @@ use net_setup::{
     settled, status_value, write_config, Network, Section, CONFIG, DHCPD_RELOAD, DHCPD_STATUS, WIFI_RELOAD, WIFI_SCAN,
     WIFI_STATUS,
 };
+use net_setup::wifi_file::{self, Found};
 
 const USAGE: &str = "usage: net-setup
        net-setup dhcp <iface>
        net-setup static <iface> <a.b.c.d/len> [router <ip>] [dns <ip>]
        net-setup off <iface>
        net-setup wifi [hidden|on|off|scan]
+       net-setup wifi from <file>
+       net-setup wifi from-card     (boot service: takes and deletes wifi.txt on the boot partition)
        net-setup apply";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut old = read_config().unwrap_or_else(|e| fail(&format!("{CONFIG}: {e} (run as root)"), 1));
-    let hidden = args.as_slice() == ["wifi", "hidden"];
+    let hidden = matches!(args.as_slice(), ["wifi", "hidden"] | ["wifi", "from", _]);
     let (iface, set, remove): (&str, Vec<(&str, String)>, Vec<&str>) = match args.as_slice() {
         [] => {
             show(&old);
@@ -105,6 +117,16 @@ fn main() {
                 Err(e) => fail(&e, 1),
             }
             return;
+        }
+        ["wifi", "from-card"] => {
+            from_card(&old);
+            return;
+        }
+        ["wifi", "from", path] => {
+            let s = read_wifi_file(path).unwrap_or_else(|e| fail(&format!("{path}: {e}; nothing changed"), 2));
+            println!("net-setup: from {path}: network name {} bytes, passphrase {} bytes", s.ssid.len(), s.psk.len());
+            let set = vec![("wifi", quote("on")), ("ssid", quote(&s.ssid)), ("psk", quote(&s.psk))];
+            ("wlan0", with_dhcp(&old, set), vec![])
         }
         ["wifi", "hidden"] => {
             let Some(ssid) = ask_hidden("net-setup: network name (not shown)") else { fail("no input", 1) };
@@ -250,6 +272,64 @@ fn apply(iface: &str, ipv4: &str, wifi: Option<bool>, hidden: bool) {
         }
         thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// The settings of a file given by path.
+fn read_wifi_file(path: &str) -> Result<wifi_file::Settings, String> {
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    file.take(wifi_file::MAX_LEN + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > wifi_file::MAX_LEN {
+        return Err("too large for a settings file".to_string());
+    }
+    wifi_file::parse(&bytes)
+}
+
+/// The boot service: takes `wifi.txt` from the boot partition into the
+/// setup file, then overwrites and deletes it. Every problem is one line;
+/// the boot goes on. The Wi-Fi driver starts after this service and reads
+/// the new settings itself. dhcpd reads them when it starts; if it runs
+/// already, it is asked to read them again.
+fn from_card(old: &str) {
+    let part = wifi_file::BOOT_PARTITION;
+    let (name, s) = match wifi_file::look(part) {
+        Ok(Found::Nothing) => return,
+        Ok(Found::Leftover) => {
+            match wifi_file::erase(part) {
+                Ok(name) => println!("net-setup: removed the zeroed {name} an earlier boot left"),
+                Err(e) => println!("net-setup: {e}"),
+            }
+            return;
+        }
+        Ok(Found::Settings(name, s)) => (name, s),
+        Err(e) => {
+            println!("net-setup: {e}");
+            process::exit(1);
+        }
+    };
+    let set = with_dhcp(old, vec![("wifi", quote("on")), ("ssid", quote(&s.ssid)), ("psk", quote(&s.psk))]);
+    let new = edit(old, "wlan0", &set, &[]);
+    if new != old {
+        if let Err(e) = write_config(&new) {
+            println!("net-setup: {CONFIG}: {e}; {name} stays on the boot partition");
+            process::exit(1);
+        }
+    }
+    println!(
+        "net-setup: Wi-Fi settings taken from {name} on the boot partition (network name {} bytes, passphrase {} bytes)",
+        s.ssid.len(),
+        s.psk.len()
+    );
+    let env = fs::read_to_string("/scheme/sys/env").unwrap_or_default();
+    if wifi_file::root_in_ram(&env) {
+        println!("net-setup: the root is in RAM (network boot), so {name} stays on the card for the next boot");
+    } else {
+        match wifi_file::erase(part) {
+            Ok(_) => println!("net-setup: {name} overwritten and deleted"),
+            Err(e) => println!("net-setup: {e}; {name} stays and is taken again at the next boot"),
+        }
+    }
+    let _ = fs::read(DHCPD_RELOAD);
 }
 
 /// Reads a `reload` file (the read starts the reload, #1004); false (with
