@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# QEMU check for the packages bash and sed (#1231), on a card without them,
-# the way a user gets them:
+# QEMU check for sh-hint and the packages bash and sed (#1231), on a card
+# that has sh-hint but neither bash nor sed, the way a user meets them:
 #
-# 1. installs bash and sed from the repository: /usr/bin/sh is bash;
-# 2. runs a `#!/bin/sh` script with sed, and wcurl (itself a `#!/bin/sh`
-#    script) downloads a file from the host;
-# 3. clear, reset (ncursesw has them too) and usr/lib/charset.alias (sed has
+# 1. typed `sed` and `bash` at the console print the hint (ion's
+#    COMMAND_NOT_FOUND from sh-hint's /etc/xdg/ion/initrc);
+# 2. wcurl, a `#!/bin/sh` script, prints the hint from /usr/bin/sh, exit 127;
+# 3. installs bash and sed: /usr/bin/sh stays sh-hint's and runs bash, a
+#    `#!/bin/sh` script with sed runs, and wcurl downloads from the host;
+# 4. clear, reset (ncursesw has them too) and usr/lib/charset.alias (sed has
 #    it too) are still the card's files, from coreutils and diffutils;
-# 4. removes bash, readline, ncursesw, terminfo and sed, installs bash and
-#    sed again and checks 1 to 3 once more (the reinstall item of Test 1157).
+# 5. removes bash, readline, ncursesw, terminfo and sed: the hint is back;
+#    installs bash and sed again and checks 3 and 4 once more (the
+#    reinstall item of Test 1157);
+# 6. removes bash alone: the hint is back, typed `bash` too.
 #
 # The card: an image built with --pkg-only bash-sed (and pkg-hold, pkg-repo);
 # the repository: scripts/publish-pkg-repo.sh --flat --out <dir> --image
@@ -48,48 +52,68 @@ steps="$work/www/steps.ion"
 step() { printf '%s\n' "$1" >> "$steps"; }
 pkg_step() { step "pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; echo $1-END"; }
 files() { step "echo $1-FILES; ls -l /usr/bin/clear /usr/bin/reset /usr/lib/charset.alias; echo $1-FILES-END"; }
+wcurl_run() { step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; cat /tmp/w.txt; echo $1-WCURL-END; echo $1-WCURL \$(cat /tmp/hello.txt)"; }
+own_sh() { step "cmp /usr/bin/sh /usr/lib/sh-hint/sh-hint; echo $1-SH-OWN \$?"; }
 use() {
-    step "echo $1-SH \$(readlink /usr/bin/sh)"
+    own_sh "$1"
     step "echo $1-BASH \$(bash --version | head -n 1)"
     step "echo $1-SED \$(sed --version | head -n 1)"
     step "curl -s -o /tmp/t.sh $web/t.sh; chmod +x /tmp/t.sh; echo $1-SCRIPT \$(/tmp/t.sh)"
-    step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; cat /tmp/w.txt; echo $1-WCURL \$(cat /tmp/hello.txt)"
+    wcurl_run "$1"
 }
 step "echo \"flat http://10.0.2.2:$port\" > /etc/pkg.d/40_redox-rpi"
 # The hold list names our repository by its host: the test's is 10.0.2.2.
 step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p 10.0.2.2\" >> /tmp/hold; end"
 step "cp /tmp/hold /etc/pkg/hold"
-step "echo BEFORE \$(ls /usr/bin | grep -c -x -e bash -e sed -e sh)"
+step "echo BEFORE \$(ls /usr/bin | grep -c -x -e bash -e sed)"
+own_sh H0; wcurl_run H0
 files F0
 pkg_step INSTALL "install bash sed"
 files F1; use U1
 pkg_step REMOVE "remove bash readline ncursesw terminfo sed"
-step "echo REMOVED \$(ls /usr/bin | grep -c -x -e bash -e sed -e sh)"
+step "echo REMOVED \$(ls /usr/bin | grep -c -x -e bash -e sed)"
+own_sh H1; wcurl_run H1
 pkg_step AGAIN "install bash sed"
 files F2; use U2
+pkg_step BASHGONE "remove bash"
+own_sh H2; wcurl_run H2
 step "echo STEPS-END"
 
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$copy" --usb-net --timeout "${QEMU_TIMEOUT:-1800}" --run "sleep 30" \
-    --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu.out" 2>&1
+    --run "echo TYPED-1" --run "sed --version" --run "bash" --run "echo TYPED-1-END" \
+    --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" \
+    --run "echo TYPED-2" --run "bash" --run "echo TYPED-2-END" > "$work/qemu.out" 2>&1
 status=$?
 
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g')"
 fail=0
 check() { if grep -qaE "$2" <<< "$out"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 block() { sed -n "/^$1\$/,/^$1-END\$/p" <<< "$out"; }
+has() { if block "$1" | grep -qaE "$3"; then echo "PASS $2"; else echo "FAIL $2"; fail=1; fi; }
+hint="Install it with: pkg install bash sed"
 [ $status -eq 0 ] || { echo "FAIL QEMU run ($status)"; fail=1; }
-check "the card has neither bash nor sed nor sh" "^BEFORE 0$"
-for r in INSTALL AGAIN; do
-    check "pkg install bash sed ($r)" "^$r-STATUS 0$"
-    block "$r" | grep -aqiE "^error|failed|not found" && { echo "FAIL pkg reported an error ($r)"; fail=1; }
+has TYPED-1 "typed sed says how to install it" "^sed is not installed. $hint"
+has TYPED-1 "typed bash says how to install it" "^bash is not installed. $hint"
+has TYPED-2 "typed bash after pkg remove bash says it again" "^bash is not installed. $hint"
+check "the card has neither bash nor sed" "^BEFORE 0$"
+for h in H0 H1 H2; do
+    check "/usr/bin/sh is sh-hint's ($h)" "^$h-SH-OWN 0$"
+    check "wcurl (#!/bin/sh) exits 127 without bash ($h)" "^$h-WCURL-STATUS 127$"
+    has "$h-WCURL" "wcurl names the script and the install ($h)" "cannot run .*wcurl.*|$hint"
+done
+for r in INSTALL AGAIN BASHGONE; do
+    check "pkg $r" "^$r-STATUS 0$"
 done
 check "pkg remove bash ... sed" "^REMOVED 0$"
 for u in U1 U2; do
-    check "/usr/bin/sh is bash ($u)" "^$u-SH (/usr/bin/)?bash$"
+    check "/usr/bin/sh is still sh-hint's ($u)" "^$u-SH-OWN 0$"
     check "bash answers ($u)" "^$u-BASH GNU bash"
     check "sed answers ($u)" "^$u-SED .*sed"
     check "a #!/bin/sh script with sed runs ($u)" "^$u-SCRIPT bar999$"
     check "wcurl downloads ($u)" "^$u-WCURL fetched-by-wcurl$"
+done
+for r in INSTALL AGAIN; do
+    block "$r" | grep -aq "usr/bin/sh" && { echo "FAIL pkg names /usr/bin/sh as a conflict ($r)"; fail=1; }
 done
 # clear, reset and charset.alias: the same size and time as before.
 f0="$(block F0-FILES | grep -a "^-" | awk '{print $5, $6, $7, $8, $NF}')"
@@ -101,7 +125,7 @@ for f in F1 F2; do
         echo "FAIL clear, reset and charset.alias changed ($f)"; echo "$f0"; echo "--"; echo "$now"; fail=1
     fi
 done
-grep -aE "^(INSTALL|AGAIN)-STATUS|ignored|modified locally" <<< "$out" | head -12
+grep -aE "ignored|modified locally|already exists|conflict" <<< "$out" | sort | uniq -c | head -12
 panics="$(grep -acE "panicked|RELIBC PANIC" <<< "$out")"
 [ "$panics" = 0 ] && echo "PASS no panics" || { echo "FAIL $panics panics"; fail=1; }
 exit $fail

@@ -1,0 +1,30 @@
+# Upstream's recipes/terminal/bash without the link /usr/bin/sh -> bash
+# (#1231): /usr/bin/sh belongs to package sh-hint, which is in every image
+# and runs bash as sh once bash is installed. So bash and sh-hint never
+# share a file, and pkg never has to choose between them.
+[source]
+tar = "https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz"
+blake3 = "5bf3ac6c18f3dc3fe3e049a1e10ea5ae5c5b39dac2356cd796730f49b273fd0f"
+
+[build]
+template = "custom"
+dependencies = [
+    "readline",
+]
+script = """
+DYNAMIC_INIT
+export CPPFLAGS+=" -DHAVE_STRCHRNUL"
+COOKBOOK_CONFIGURE_FLAGS+=(
+    bash_cv_func_sigsetjmp=no
+    ac_cv_func_getrlimit=no
+    ac_cv_func_dlopen=no
+    ac_cv_func_dlclose=no
+    bash_cv_getenv_redef=no
+    bash_cv_getcwd_malloc=yes
+    bash_cv_func_strchrnul_works=yes
+    --with-bash-malloc=no
+    --with-installed-readline=yes
+)
+cookbook_configure
+cp -r "${COOKBOOK_RECIPE}/etc" "${COOKBOOK_STAGE}/etc"
+"""

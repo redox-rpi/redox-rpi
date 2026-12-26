@@ -11,8 +11,14 @@ packages, [#1344](https://github.com/redox-rpi/redox-rpi/issues/1344)):
 pkg install bash sed
 ```
 
-- The `bash` package brings `/usr/bin/sh -> bash`. Ion stays the login
-  shell.
+- Every image has package `sh-hint` ([tools/sh-hint](../../../tools/sh-hint/README.md)):
+  its `/usr/bin/sh` runs bash as `sh` once bash is installed, and until then
+  says `Install it with: pkg install bash sed` (exit 127). Typed `sh`,
+  `bash` or `sed` say the same through ion's `COMMAND_NOT_FOUND`.
+- So this experiment's `bash` recipe (`recipes/terminal/bash`) is
+  upstream's without the `/usr/bin/sh -> bash` link: bash and sh-hint share
+  no file, and `pkg` installs and removes bash without asking which
+  package's `sh` to keep. Removing bash brings the hint back.
 - `bash` needs `ncursesw`, `readline` and `terminfo`; `pkg` installs them
   with it. About 9.5 MB with them.
 - `ncursesw` also has `clear` and `reset`, and `sed` has
@@ -27,8 +33,9 @@ packages are built but the image stays without them, and publish them with
 "The release's package set").
 
 **QEMU check:** `qemu-bash-sed-pkg-check.sh <card> <repo>` takes a card
-without bash and sed and a flat repository with them. It installs both,
-checks `/usr/bin/sh`, runs a `#!/bin/sh` script with `sed` and `wcurl`
-against a local web server, checks that `clear`, `reset` and
-`charset.alias` are still the card's, then removes and installs bash and
-sed again and checks the same once more.
+with sh-hint and without bash and sed, and a flat repository with them.
+Typed `sed` and `bash` and the `#!/bin/sh` script wcurl show the hint; it
+installs both, runs a `#!/bin/sh` script with `sed` and `wcurl` against a
+local web server, checks that `/usr/bin/sh` is still sh-hint's and that
+`clear`, `reset` and `charset.alias` are still the card's; removes and
+installs them again; and removes bash alone, after which the hint is back.
