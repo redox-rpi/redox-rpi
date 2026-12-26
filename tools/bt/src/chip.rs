@@ -437,11 +437,32 @@ fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     // that runs a firmware already (no power control) keeps it, rather than
     // getting the file of another chip.
     match firmware_name(subversion, board_type()) {
-        Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
+        Some(name) => match load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say) {
+            Ok(()) => {}
+            // The Zero 2 W keeps its firmware through the power cycle and
+            // does not take a new one while it runs (Pi test 1336: no answer
+            // to Write RAM fc4c). Start it again and keep what runs.
+            Err(err) if before != 0 => return keep_running(err, say),
+            Err(err) => return Err(err),
+        },
         None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
         None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
     }
     finish(hci, say)
+}
+
+/// After loading a firmware again failed: a new start, and the firmware
+/// that still runs, if one does (#1329).
+fn keep_running(err: io::Error, say: Say) -> io::Result<(Hci, u16)> {
+    say(&format!("firmware: loading it again failed ({err}), starting the chip again"));
+    let mut hci = start(say)?;
+    let (build, line) = version(&mut hci)?;
+    say(&line);
+    if build == 0 {
+        return Err(err);
+    }
+    say(&format!("firmware: keeping the running build {build}"));
+    Ok((hci, build))
 }
 
 /// Reset after the firmware download, and its build.
