@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.net>
+Date: Sat, 26 Dec 2026 22:21:57 +0000
+Subject: [PATCH] Deliver input batch by batch: notify windows and move the
+ cursor per batch
+
+Orbital read input events until the queue was empty and only then
+posted EVENT_READ to windows and redrew. A hardware cursor move is a
+call into the display driver per mouse event, so while the mouse moved
+the queue never emptied: keys waited in the windows until the mouse
+stopped, and nothing was redrawn (redox-rpi #1650, Test 1344, #1614).
+Post EVENT_READ after each batch, and move the cursor once per batch to
+its last position.
+---
+ src/core.rs   | 21 ++++++++++++++++-----
+ src/scheme.rs | 19 +++++++++++++++++++
+ 2 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/src/core.rs b/src/core.rs
+index dcc598a..fd0dfac 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -311,6 +311,11 @@ impl Orbital {
+                                 }
+ 
+                                 self.handler.handle_input(events);
++                                // Tell windows about their new events now,
++                                // not only when the input queue is empty:
++                                // while the mouse moves it may never be, and
++                                // keys waited until it stopped (Test 1344).
++                                self.notify_reads()?;
+                             }
+                             ConsumerHandleEvent::Handoff => {}
+                         }
+@@ -720,6 +725,17 @@ impl Orbital {
+ 
+     /// Called after a batch of any events have been handled
+     pub(crate) fn handle_after(&mut self) -> io::Result<()> {
++        self.notify_reads()?;
++
++        #[cfg(feature = "wayland")]
++        self.handle_wayland_events();
++
++        self.handler.redraw();
++        Ok(())
++    }
++
++    /// Posts EVENT_READ to the windows that have unread events.
++    fn notify_reads(&mut self) -> io::Result<()> {
+         for (handle_id, handle) in &self.handles {
+             let crate::core::Handle::Window(window_id) = *handle else {
+                 continue;
+@@ -736,11 +752,6 @@ impl Orbital {
+                 window.notified_read = false;
+             }
+         }
+-
+-        #[cfg(feature = "wayland")]
+-        self.handle_wayland_events();
+-
+-        self.handler.redraw();
+         Ok(())
+     }
+ }
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..16bbcb1 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -80,6 +80,14 @@ pub struct OrbitalScheme {
+     cursors: BTreeMap<CursorKind, Arc<Image>>,
+     cursor_x: i32,
+     cursor_y: i32,
++    /// While a batch of input events is handled (handle_input), cursor
++    /// moves only update cursor_x and cursor_y; the cursor is drawn once,
++    /// at the last position, after the batch. A hardware cursor move is a
++    /// call into the display driver, and one per mouse event kept Orbital
++    /// in its input loop while the mouse moved, so keys and redraws waited
++    /// (redox-rpi Test 1344, #1614).
++    cursor_batch: bool,
++    cursor_pending: Option<CursorKind>,
+     cursor_left: bool,
+     cursor_middle: bool,
+     cursor_right: bool,
+@@ -144,6 +152,8 @@ impl OrbitalScheme {
+             cursors,
+             cursor_x: 0,
+             cursor_y: 0,
++            cursor_batch: false,
++            cursor_pending: None,
+             cursor_left: false,
+             cursor_middle: false,
+             cursor_right: false,
+@@ -211,6 +221,10 @@ impl OrbitalScheme {
+     fn update_cursor(&mut self, x: i32, y: i32, kind: CursorKind) {
+         self.cursor_x = x;
+         self.cursor_y = y;
++        if self.cursor_batch {
++            self.cursor_pending = Some(kind);
++            return;
++        }
+ 
+         let cursor = self.cursors.get(&kind).unwrap();
+ 
+@@ -243,9 +257,14 @@ impl OrbitalScheme {
+ 
+     /// Callback to handle events over the input handle
+     pub fn handle_input(&mut self, events: &[Event]) {
++        self.cursor_batch = true;
+         for &event in events {
+             self.event(event);
+         }
++        self.cursor_batch = false;
++        if let Some(kind) = self.cursor_pending.take() {
++            self.update_cursor(self.cursor_x, self.cursor_y, kind);
++        }
+     }
+ 
+     pub fn get_window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+-- 
+2.53.0
+
