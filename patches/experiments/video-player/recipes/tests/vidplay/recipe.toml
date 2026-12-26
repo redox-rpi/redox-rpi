@@ -1,0 +1,52 @@
+# vidplay (#1261): a small video player on vc4d's overlay plane, with the
+# parts of ffmpeg (upstream's ffmpeg6 source, LGPL) it needs linked in.
+# Its own source is in the experiment's files/.
+[source]
+tar = "https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz"
+blake3 = "4879074c357102f85932673044c57c144b0c188ae58edec2a115965536ee340f"
+
+[build]
+template = "custom"
+compiler = "gcc-no-lto"
+dependencies = ["libdrm", "zlib"]
+script = """
+DYNAMIC_INIT
+ARCH="${TARGET%%-*}"
+COOKBOOK_CONFIGURE_FLAGS=(
+    --enable-cross-compile
+    --target-os=none
+    --arch="${ARCH}"
+    --cpu=cortex-a53
+    --cross-prefix="${TARGET}-"
+    --prefix=/usr
+    --disable-doc
+    --disable-programs
+    --disable-autodetect
+    --enable-pthreads
+    --enable-zlib
+    --disable-network
+    --disable-everything
+    --disable-avfilter
+    --disable-avdevice
+    --disable-swscale
+    --enable-decoder=h264,hevc,mpeg1video,mpeg2video,mpeg4,vp8,vp9
+    --enable-decoder=aac,mp3float,ac3,eac3,alac,opus,vorbis,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be
+    --enable-parser=h264,hevc,mpegvideo,mpeg4video,vp8,vp9,aac,mpegaudio,ac3,opus,vorbis,flac
+    --enable-demuxer=mov,matroska,avi,mpegts,mpegps,h264,hevc
+    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split
+    --enable-protocol=file
+)
+"${COOKBOOK_SOURCE}/configure" "${COOKBOOK_CONFIGURE_FLAGS[@]}"
+"${COOKBOOK_MAKE}" -j"${COOKBOOK_MAKE_JOBS}"
+# The cookbook gets only recipe.toml; the other files stay in the experiment.
+EXP="${COOKBOOK_ROOT}/../../patches/experiments/video-player"
+"${CC}" ${CFLAGS} ${CPPFLAGS} -I. "-I${COOKBOOK_SOURCE}" \\
+    "-I${COOKBOOK_SYSROOT}/include" "-I${COOKBOOK_SYSROOT}/include/libdrm" \\
+    "-I${COOKBOOK_SYSROOT}/usr/include" "-I${COOKBOOK_SYSROOT}/usr/include/libdrm" \\
+    -O2 -Wall -Wno-deprecated-declarations -o vidplay "${EXP}/files/vidplay.c" \\
+    libavformat/libavformat.a libavcodec/libavcodec.a libswresample/libswresample.a libavutil/libavutil.a \\
+    ${LDFLAGS} -ldrm -lz -lm
+mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/vidplay"
+cp -v vidplay "${COOKBOOK_STAGE}/usr/bin/vidplay"
+cp -v "${EXP}"/clips/*.mp4 "${COOKBOOK_STAGE}/usr/share/vidplay/"
+"""
