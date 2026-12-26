@@ -78,8 +78,8 @@ Open it for reading and writing. Only one `control` can be open at a time; anoth
 | `scan <seconds> classic` | the classic devices found, as `bt scan --classic` prints them, then `inquiry: N devices` |
 | `pair` | `device <n> <kind> <name>` per device found, then `choose`. Write `choose <n>`. Then possibly `confirm <six digits>`: write `choose 1` if the device shows the same number, `choose 0` if not. Or `passkey <six digits>`, to be typed on the keyboard. Then `Paired.` |
 | `list` | the paired devices, as `bt list` shows them |
-| `connect <n>` | `connect: device <n> connected`. For headphones the sound starts there, with an `audio: …` line |
-| `disconnect <n>` | `disconnect: device <n> held` |
+| `connect <n>` | `connect: device <n> connected`. For headphones the sound starts there, with an `audio: …` line, and audiod sends the sound there (`audio-output` says `route bt`) |
+| `disconnect <n>` | `disconnect: device <n> held`. For the headphones the sound plays to, audiod goes back to the sound card (`route hw`) |
 | `forget <n>` | none |
 | `audio <n>` / `audio off` | `audio: <SBC settings>…` / `audio: stopped` |
 
@@ -92,7 +92,7 @@ A device is paired only during `pair`: btd never advertises, so nothing can conn
 ## What btd does by itself
 
 - It connects paired devices whenever they show up: after a reboot, after they slept, and after the chip was reset.
-- When paired headphones are connected and nothing plays, it starts the stream to them. Then `/scheme/btaudio` opens, and `audio-output bt` (audiod) plays there. So after a reboot, sound plays in the headphones with no command typed.
+- When paired headphones are connected and nothing plays, it starts the stream to them and tells audiod to play there (`route bt`, as `audio-output bt` does, but the choice `audio-output` keeps stays as it is). So after a reboot, sound plays in the headphones with no command typed. `audio-output hw` (or `jack`, `hdmi`) wins until they connect again.
 - After `audio off`, or after the headphones ended the stream themselves, the stream does not start by itself again until the headphones connect again.
 
 ## Access

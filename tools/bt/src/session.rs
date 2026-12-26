@@ -56,6 +56,11 @@ pub trait Owner {
     /// leaves them alone until `connect`. By address; never shown.
     fn held(&self) -> BTreeSet<[u8; 6]>;
     fn hold(&self, address: [u8; 6], held: bool);
+    /// Where audiod sends the sound (#1639): `bt` when headphones start to
+    /// play, `hw` (the sound card) when they are disconnected on request.
+    /// Like `audio-output bt`, but the kept choice stays as it is, so
+    /// `audio-output hw` wins until the next connect.
+    fn route(&self, to: &str);
 }
 
 /// How often the chip is asked whether it still runs its firmware: switching
@@ -292,6 +297,7 @@ impl<'a, 'r> Session<'a, 'r> {
         self.owner.say(format!("audio: {}, up to {} bytes of frames per packet", avdtp::describe(&stream.config), stream.payload_max));
         self.owner.log(format!("audio: device {number} playing"));
         *self.playing.borrow_mut() = Some((number, stream));
+        self.owner.route("bt");
         Ok(())
     }
 
@@ -319,8 +325,13 @@ impl<'a, 'r> Session<'a, 'r> {
         }
         self.report();
         self.owner.say(format!("connect: device {number} connected"));
-        if device.classic() && rules::classic_offered(device.class) && self.playing.borrow().is_none() {
+        let playing = self.playing.borrow().as_ref().map(|(n, _)| *n);
+        if device.classic() && rules::classic_offered(device.class) && playing.is_none() {
             self.audio_on(number).await?;
+        } else if playing == Some(number) {
+            // Connected and playing already (btd connected them by itself):
+            // Connect still sends the sound there.
+            self.owner.route("bt");
         }
         Ok(())
     }
@@ -333,6 +344,7 @@ impl<'a, 'r> Session<'a, 'r> {
         self.owner.hold(device.address, true);
         if self.playing.borrow().as_ref().is_some_and(|(n, _)| *n == number) {
             self.audio_off().await;
+            self.owner.route("hw");
         }
         if device.classic() {
             self.classic.borrow_mut().held.insert(device.address);
