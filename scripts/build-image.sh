@@ -1244,7 +1244,7 @@ make_vars=(
 prime_toolchain() {
     local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
     local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
-    local file sum have
+    local file sum have from
     while read -r file sum; do
         if [ -f "$dst/$file" ]; then
             have="$(sha256sum < "$dst/$file" | cut -d' ' -f1)"
@@ -1254,17 +1254,32 @@ prime_toolchain() {
             echo "upstream/redox/prefix and every recipe target/ built with it." >&2
             exit 1
         fi
-        if [ ! -f "$src/$file" ] || [ "$(sha256sum < "$src/$file" | cut -d' ' -f1)" != "$sum" ]; then
-            echo "toolchain cache: $src/$file is missing or not the pinned one (config/toolchain.lock, #1624)" >&2
+        # <cache>/by-sha256/<sum> holds every set, so clones on different
+        # pins share one cache (#1634); the per-name path is the first set.
+        from="$cache/by-sha256/$sum"
+        [ -f "$from" ] || from="$src/$file"
+        if [ ! -f "$from" ] || [ "$(sha256sum < "$from" | cut -d' ' -f1)" != "$sum" ]; then
+            echo "toolchain cache: $file ($sum) is not in $cache/by-sha256 or $src (config/toolchain.lock, #1624)" >&2
             exit 1
         fi
         mkdir -p "$dst"
-        cp -p "$src/$file" "$dst/$file.partial"
+        cp -p "$from" "$dst/$file.partial"
         mv "$dst/$file.partial" "$dst/$file"
-        echo "toolchain: $file from $src" >&2
+        echo "toolchain: $file from $from" >&2
     done < <(awk '!/^#/ && NF == 2' "$ROOT/config/toolchain.lock")
 }
 prime_toolchain
+
+# Redox's rustc for aarch64-unknown-redox linked libgcc after everything else
+# (late-link-args -lgcc in its target spec) until its 2026-12-26 build, which
+# dropped it. libgcc_eh.a of that toolchain calls the outline atomics
+# (__aarch64_cas8_acq_rel, ...), which only libgcc.a defines, so programs that
+# use std no longer linked (redoxfs, #1624). Put -lgcc back for every Rust
+# link of the target: redoxer moves RUSTFLAGS into the target's
+# CARGO_TARGET_*_RUSTFLAGS and leaves it out of host builds; the host cargo
+# builds here (cookbook, fstools, installer) get it too, which gcc on Linux
+# links anyway. Until upstream restores it (#1634).
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-lgcc"
 
 # The prefix's sysroot gets a copy of relibc (libc.a, crt*.o, headers) when
 # it is first built, and make never builds it again. Statically linked
