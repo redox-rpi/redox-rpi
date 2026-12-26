@@ -215,11 +215,38 @@ pub fn start(say: Say) -> io::Result<Hci> {
                 say(&format!("reset: answered on try {attempt}"));
                 return Ok(hci);
             }
+            Err(err) if attempt == 1 => {
+                say(&format!("reset: try {attempt}: {err}"));
+                if let Some(hci) = reset_fast(hci, say) {
+                    return Ok(hci);
+                }
+            }
             Err(err) if attempt < 3 => say(&format!("reset: try {attempt}: {err}, again")),
             Err(err) => return Err(err),
         }
         attempt += 1;
     }
+}
+
+/// A chip that still runs at a fast rate: BT_ON alone does not reset the
+/// 3B+ chip while WL_ON stays on (Pi test 1279), so it keeps the firmware
+/// and the rate of its last start. Reset at each fast rate; the one that
+/// answers is set back to the start rate.
+fn reset_fast(mut hci: Hci, say: Say) -> Option<Hci> {
+    for &rate in FAST_BAUDS {
+        fs::write(BAUD, rate.to_string()).ok()?;
+        sleep(Duration::from_millis(10));
+        hci.drain();
+        if hci.command_timeout(RESET, &[], Duration::from_millis(500)).is_ok() {
+            say(&format!("reset: the chip still ran at {rate} baud"));
+            if let Ok(Speed::Changed(_)) = set_speed(&mut hci, START_BAUD) {
+                return Some(hci);
+            }
+            break;
+        }
+    }
+    fs::write(BAUD, START_BAUD.to_string()).ok();
+    None
 }
 
 /// The chip of the board, from the firmware's revision code: for a chip in
@@ -329,6 +356,22 @@ fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
 /// Wi-Fi driver may be using it.
 pub fn power_off() {
     fs::write(POWER, "0").ok();
+}
+
+/// Switches the chip off at the start rate: BT_ON alone does not reset it
+/// (Pi test 1279), so the next start finds it at the rate it was left at.
+/// `answers` says whether the chip can still take a command; one that lost
+/// its power is fresh at the start rate and must get nothing at the fast one.
+pub fn power_down(answers: bool, say: Say) {
+    if answers && baud().is_some_and(|b| b.abs_diff(START_BAUD) > START_BAUD / 50) {
+        match Hci::open(say).and_then(|mut hci| set_speed(&mut hci, START_BAUD)) {
+            Ok(Speed::Changed(_)) => {}
+            Ok(Speed::Refused(status)) => say(&format!("uart: the chip refused {START_BAUD} baud (status {status:02x})")),
+            Err(err) => say(&format!("uart: back to {START_BAUD} baud failed ({err})")),
+        }
+    }
+    fs::write(BAUD, START_BAUD.to_string()).ok();
+    power_off();
 }
 
 /// The core clock the firmware reports now, in Hz (`clocks`).

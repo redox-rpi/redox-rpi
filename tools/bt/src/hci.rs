@@ -118,6 +118,39 @@ impl Hci {
         Ok(hci)
     }
 
+    /// An adapter's `data` ([`crate::transport`]): H4 packets as on the UART.
+    pub fn adapter(name: &str, say: Say) -> io::Result<Self> {
+        Self::open_path(&crate::transport::data_path(name), say)
+    }
+
+    /// The first ready adapter, else the chip's UART itself (no adapter
+    /// is on, or no adapter driver runs): for `bt`'s debug commands.
+    pub fn any(say: Say) -> io::Result<Self> {
+        match crate::transport::choose().filter(|name| crate::transport::is_ready(name)) {
+            Some(name) => Self::adapter(&name, say),
+            None => Self::open(say),
+        }
+    }
+
+    pub fn open_path(path: &str, say: Say) -> io::Result<Self> {
+        let port = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|err| {
+                let hint = match err.raw_os_error() {
+                    Some(libc::EBUSY) => "another program is using the adapter",
+                    Some(libc::ENODEV) => "the adapter is off: bt up",
+                    _ => "is its transport driver running?",
+                };
+                io::Error::new(err.kind(), format!("{path}: {err} ({hint})"))
+            })?;
+        let mut hci = Hci { port, say, pending: Vec::new() };
+        hci.drain();
+        Ok(hci)
+    }
+
     /// The open port, for another HCI host.
     pub fn into_port(self) -> File {
         self.port

@@ -3,9 +3,9 @@
 # and Damien Miller's signature. Upstream's newer redox.patch is not taken:
 # it switches off what Redox cannot do yet (setitimer, setgroups, the PTY
 # owner, the login shell); the fixes for those are in our default relibc,
-# base and ion patches. redox-headers.patch is upstream's redox.patch as of
-# redox e079d707 (2026-10-22): it only fixes headers. We carry it here so a
-# newer redox pin does not bring the newer redox.patch in.
+# base and ion patches. redox-headers.patch is upstream's redox.patch at
+# redox e079d707, which only fixes headers; it is kept here, so a newer
+# redox pin does not bring the other one in (#1365).
 # sshd_config keeps AddressFamily any (IPv6 is in the default patches).
 # build-image.sh copies this recipe and the patches in its folder under
 # their own names into recipes/net/openssh, so the list below names them

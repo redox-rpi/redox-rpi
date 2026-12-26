@@ -61,10 +61,10 @@ index b5702ab9..9c603f70 100644
  /// Default size in bytes for the alternate signal stack.
  pub const SIGSTKSZ: usize = 8096;
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 9829fad8..e1df0622 100644
+index 49407204..aae35be2 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -315,6 +315,7 @@ VARIED_NAMES=\
+@@ -312,6 +312,7 @@ VARIED_NAMES=\
  	signals/sigset-5 \
  	signals/sigset-9 \
  	signals/stackoverflow \
