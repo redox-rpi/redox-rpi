@@ -1,0 +1,38 @@
+# Allow-list for scripts/check-pkg-install.py (#1652): packages or
+# package:program entries expected not to run cleanly right after a fresh
+# `pkg install`, each with a reason. A bare program name matches that program
+# from any package. Keep it short: an entry is a documented exception to the
+# product rule (PMP, "Product rules"), not a place to hide a real fault.
+# Format: name  # reason
+
+# GUI / desktop apps: they need Orbital to run and cannot be probed by a
+# harmless CLI call in a console QEMU image. A desktop-run variant of this
+# check is a follow-up on #1652; until then these are checked only for a
+# clean install, not for running.
+calendar            # needs desktop (Orbital app)
+clock               # needs desktop (Orbital app)
+cosmic-edit         # needs desktop
+cosmic-files        # needs desktop
+ltris               # needs desktop (SDL game)
+netsurf             # needs desktop (browser)
+prboom              # needs desktop (SDL game)
+ri-li               # needs desktop (SDL game)
+rpi-desktop         # needs desktop (the desktop itself)
+rpi-games           # needs desktop (games set)
+sopwith             # needs desktop (SDL game)
+timetable           # needs desktop (Orbital app)
+tuxpaint            # needs desktop
+tuxtype             # needs desktop
+orbital             # needs desktop (display server)
+orbterm             # needs desktop (Orbital terminal)
+orbutils            # needs desktop (Orbital utilities)
+video-player        # needs desktop (vidplay opens an Orbital window)
+volume              # needs desktop (mixer UI)
+audiotop            # needs desktop (audio UI over the desktop)
+desktop-autologin   # needs desktop (session config, no console command)
+desktop-autostart   # needs desktop (session config)
+desktop-runas       # needs desktop (session helper)
+
+# Daemons/services started by init, no harmless one-shot CLI call:
+logsink             # daemon (system log receiver), started by init
+timesync            # daemon (time sync), started by init
