@@ -1,0 +1,128 @@
+From bdedda133236f0f44d6926d4a630d0a3b0d76299 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:19:46 +0000
+Subject: [PATCH] launcher: pick up apps installed or removed while it runs
+
+The launcher read the app directories once at start, so an app installed
+with pkg while the desktop ran showed up only after a restart. Every fifth
+clock tick it now compares the entry names of the app directories
+(/usr/share/ui/apps and the XDG applications directories) and builds the
+bar and the start menu again when they changed.
+
+redox-rpi #1505
+---
+ launcher/src/main.rs | 54 +++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 53 insertions(+), 1 deletion(-)
+
+diff --git a/launcher/src/main.rs b/launcher/src/main.rs
+index 49384a4..d352b43 100644
+--- a/launcher/src/main.rs
++++ b/launcher/src/main.rs
+@@ -225,6 +225,25 @@ fn get_packages() -> Vec<Package> {
+     packages
+ }
+ 
++/// The entry names of every app directory the launcher reads, sorted: a
++/// change means an app was installed or removed (redox-rpi #1505).
++fn apps_stamp() -> Vec<String> {
++    let mut dirs = vec![Path::new(&format!("{}/apps/", UI_PATH)).to_path_buf()];
++    if let Ok(xdg_dirs) = xdg::BaseDirectories::new() {
++        dirs.extend(xdg_dirs.find_data_files("applications"));
++    }
++    let mut names = Vec::new();
++    for dir in dirs {
++        if let Ok(read_dir) = dir.read_dir() {
++            for entry in read_dir.flatten() {
++                names.push(entry.path().display().to_string());
++            }
++        }
++    }
++    names.sort();
++    names
++}
++
+ fn draw_chooser(window: &mut Window, font: &Font, packages: &mut Vec<Package>, selected: i32) {
+     let w = window.width();
+ 
+@@ -258,6 +277,7 @@ fn draw_chooser(window: &mut Window, font: &Font, packages: &mut Vec<Package>, s
+ 
+ struct Bar {
+     children: Vec<(String, Child)>,
++    apps: Vec<String>,
+     packages: Vec<Package>,
+     start: Option<Image>,
+     start_packages: Vec<Package>,
+@@ -272,7 +292,9 @@ struct Bar {
+ }
+ 
+ impl Bar {
+-    fn new(width: u32, height: u32) -> Bar {
++    /// The bar's apps, the start menu and its categories, from the app
++    /// directories.
++    fn menus() -> (Vec<Package>, Vec<Package>, BTreeMap<String, Vec<Package>>) {
+         let all_packages = get_packages();
+ 
+         // Handle packages with categories
+@@ -341,8 +363,15 @@ impl Bar {
+             package
+         });
+ 
++        (root_packages, start_packages, category_packages)
++    }
++
++    fn new(width: u32, height: u32) -> Bar {
++        let apps = apps_stamp();
++        let (root_packages, start_packages, category_packages) = Bar::menus();
+         Bar {
+             children: Vec::new(),
++            apps,
+             packages: root_packages,
+             start: load_icon("/usr/share/icons/places/start-here.png"),
+             start_packages,
+@@ -399,6 +428,23 @@ impl Bar {
+         self.time = format!("{:>02}:{:>02}", h, m)
+     }
+ 
++    /// Apps installed or removed while the launcher runs show up without a
++    /// restart (redox-rpi #1505): when the app directories' entries
++    /// changed, the bar and the start menu are built again.
++    fn reload_if_changed(&mut self) -> bool {
++        let apps = apps_stamp();
++        if apps == self.apps {
++            return false;
++        }
++        self.apps = apps;
++        let (root_packages, start_packages, category_packages) = Bar::menus();
++        self.packages = root_packages;
++        self.start_packages = start_packages;
++        self.category_packages = category_packages;
++        self.selected = -1;
++        true
++    }
++
+     fn draw(&mut self) {
+         self.window.set(BAR_COLOR);
+ 
+@@ -609,6 +655,8 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+         )
+         .expect("launcher: failed to subscribe to timer");
+ 
++    // Clock ticks, once a second; every fifth one looks for new apps.
++    let mut ticks = 0u32;
+     let mut mouse_x = -1;
+     let mut mouse_y = -1;
+     let mut mouse_left = false;
+@@ -664,6 +712,10 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+                     }
+                 }
+ 
++                ticks = ticks.wrapping_add(1);
++                if ticks % 5 == 0 && bar.reload_if_changed() {
++                    info!("launcher: the app list changed, bar and menu updated");
++                }
+                 bar.update_time();
+                 bar.draw();
+ 
+-- 
+2.53.0
+
