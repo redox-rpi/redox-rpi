@@ -17,8 +17,8 @@ null namespace afterwards.
 ---
  .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 41 ++++++++++++--
  drivers/rpi-firmwared/src/hotplug.rs          | 55 +++++++++++++++++++
- drivers/rpi-firmwared/src/main.rs             | 14 ++++-
- 3 files changed, 103 insertions(+), 7 deletions(-)
+ drivers/rpi-firmwared/src/main.rs             | 10 +++-
+ 3 files changed, 100 insertions(+), 6 deletions(-)
  create mode 100644 drivers/rpi-firmwared/src/hotplug.rs
 
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
@@ -174,7 +174,7 @@ index 00000000..e633c222
 +    }
 +}
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 3d219541..2ba64c11 100644
+index 3d219541..c046b2d2 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -55,6 +55,7 @@ use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
@@ -206,18 +206,7 @@ index 3d219541..2ba64c11 100644
              return Err(Error::new(EACCES));
          }
          if path.trim_matches('/') == USB_HUB && flags & O_WRONLY != 0 {
-@@ -433,7 +439,9 @@ impl SchemeSync for FirmwareScheme {
-             match WRITABLE.iter().find(|name| **name == path) {
-                 Some(name) => Handle::Setting(name),
-                 None if path == bluetooth::SETTING => Handle::Setting(bluetooth::SETTING),
--                None if FILES.contains(&path) || bluetooth::FILES.contains(&path) => return Err(Error::new(EROFS)),
-+                None if FILES.contains(&path) || bluetooth::FILES.contains(&path) || hotplug::FILES.contains(&path) => {
-+                    return Err(Error::new(EROFS))
-+                }
-                 None => return Err(Error::new(ENOENT)),
-             }
-         } else {
-@@ -499,7 +507,7 @@ impl SchemeSync for FirmwareScheme {
+@@ -499,7 +505,7 @@ impl SchemeSync for FirmwareScheme {
              return Err(Error::new(ENOTDIR));
          }
          let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
