@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: redox-rpi
+Date: Thu, 24 Dec 2026 14:33:54 +0000
+Subject: [PATCH] launcher: Shut down and Restart with LAUNCHER_POWER_FILE
+
+For a desktop that starts without a login (redox-rpi#1489): with
+LAUNCHER_POWER_FILE set, the start menu offers Shut down and Restart in
+place of the entry that ends the session. Each writes its action
+(poweroff or reboot) to that file and ends the launcher; whoever started
+the session as root carries it out.
+---
+ launcher/src/main.rs | 63 +++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 48 insertions(+), 15 deletions(-)
+
+diff --git a/launcher/src/main.rs b/launcher/src/main.rs
+index 49384a4..5026675 100644
+--- a/launcher/src/main.rs
++++ b/launcher/src/main.rs
+@@ -325,21 +325,43 @@ impl Bar {
+             });
+         }
+ 
+-        start_packages.push({
+-            let mut package = Package::new();
+-            // LAUNCHER_EXIT_LABEL names the entry that ends the launcher
+-            // (and with it the session), for setups where "Logout" does
+-            // not fit; unset or empty keeps "Logout".
+-            package.name = env::var("LAUNCHER_EXIT_LABEL")
+-                .ok()
+-                .filter(|label| !label.is_empty())
+-                .unwrap_or_else(|| "Logout".to_string());
+-            let icon = "/usr/share/icons/actions/system-log-out.png";
+-            package.icon.source = IconSource::Path(icon.into());
+-            package.icon_small.source = IconSource::Path(icon.into());
+-            package.exec = "exit".to_string();
+-            package
+-        });
++        // LAUNCHER_POWER_FILE (redox-rpi#1489): for a desktop that starts
++        // without a login, Shut down and Restart in place of the entry
++        // that ends the session. Each writes its action ("poweroff" or
++        // "reboot") to that file and ends the launcher; whoever started
++        // the session as root then carries it out.
++        let power_file = env::var("LAUNCHER_POWER_FILE")
++            .ok()
++            .filter(|path| !path.is_empty());
++        if power_file.is_some() {
++            for (name, action) in [("Shut down", "poweroff"), ("Restart", "reboot")] {
++                start_packages.push({
++                    let mut package = Package::new();
++                    package.name = name.to_string();
++                    let icon = "/usr/share/icons/actions/system-log-out.png";
++                    package.icon.source = IconSource::Path(icon.into());
++                    package.icon_small.source = IconSource::Path(icon.into());
++                    package.exec = format!("power={}", action);
++                    package
++                });
++            }
++        } else {
++            start_packages.push({
++                let mut package = Package::new();
++                // LAUNCHER_EXIT_LABEL names the entry that ends the launcher
++                // (and with it the session), for setups where "Logout" does
++                // not fit; unset or empty keeps "Logout".
++                package.name = env::var("LAUNCHER_EXIT_LABEL")
++                    .ok()
++                    .filter(|label| !label.is_empty())
++                    .unwrap_or_else(|| "Logout".to_string());
++                let icon = "/usr/share/icons/actions/system-log-out.png";
++                package.icon.source = IconSource::Path(icon.into());
++                package.icon_small.source = IconSource::Path(icon.into());
++                package.exec = "exit".to_string();
++                package
++            });
++        }
+ 
+         Bar {
+             children: Vec::new(),
+@@ -793,6 +815,17 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+                                     if exec.starts_with("category=") {
+                                         let category = &exec[9..];
+                                         category_opt = Some(category.to_string());
++                                    } else if let Some(action) = exec.strip_prefix("power=") {
++                                        match env::var("LAUNCHER_POWER_FILE") {
++                                            Ok(path) => match File::create(&path)
++                                                .and_then(|mut file| file.write_all(action.as_bytes()))
++                                            {
++                                                Ok(()) => break 'events,
++                                                Err(err) => error!("failed to write {}: {}", path, err),
++                                            },
++                                            Err(_) => {}
++                                        }
++                                        break;
+                                     } else if exec == "exit" {
+                                         if category_opt.is_some() {
+                                             category_opt = None;
+-- 
+2.53.0
+

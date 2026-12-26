@@ -16,7 +16,18 @@ if test -f /etc/desktop-idle-blank
     let blank = $(cat /etc/desktop-idle-blank)
 end
 export ORBITAL_IDLE_BLANK=$blank
+# The launcher's Shut down and Restart write their action here (#1489).
+rm -f /tmp/desktop.power
 orbital /usr/bin/desktop-runas user /usr/bin/desktop-autologin-session
-# After Exit inputd shows the VT active before Orbital, at boot VT 1 with
-# the boot log: show the text console's login instead.
+let action = ""
+if test -f /tmp/desktop.power
+    let action = $(cat /tmp/desktop.power)
+end
+if test "$action" = poweroff
+    /usr/bin/poweroff
+else if test "$action" = reboot
+    /usr/bin/reboot
+end
+# Orbital ended some other way: inputd shows the VT active before Orbital,
+# at boot VT 1 with the boot log; show the text console's login instead.
 inputd -A 2

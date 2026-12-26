@@ -23,4 +23,6 @@ description = "redox-rpi: start the desktop at boot, logged in as user, without 
 # launcher, desktop-runas, oomnotice and desktop-quit.
 dependencies = [
     "rpi-desktop",
+    # poweroff and reboot for the launcher's Shut down and Restart (#1489).
+    "reboot",
 ]
