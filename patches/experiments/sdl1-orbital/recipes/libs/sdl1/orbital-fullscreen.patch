@@ -1,0 +1,42 @@
+diff --git a/src/video/orbital/SDL_orbitalvideo.c b/src/video/orbital/SDL_orbitalvideo.c
+index a23a182..1c07f6b 100644
+--- a/src/video/orbital/SDL_orbitalvideo.c
++++ b/src/video/orbital/SDL_orbitalvideo.c
+@@ -158,6 +158,11 @@ int ORBITAL_VideoInit(_THIS, SDL_PixelFormat *vformat)
+     vformat->BitsPerPixel = 32;
+     vformat->BytesPerPixel = 4;
+ 
++    /* The display size, for programs that open the full screen at the
++       current size (SDL_GetVideoInfo, or SDL_SetVideoMode with 0x0). */
++    this->info.current_w = orb_display_width();
++    this->info.current_h = orb_display_height();
++
+     /* We're done! */
+     return(0);
+ }
+@@ -181,14 +186,24 @@ SDL_Surface *ORBITAL_SetVideoMode(_THIS, SDL_Surface *current,
+ 	/* Lock the event thread, in multi-threading environments */
+ 	SDL_Lock_EventThread();
+ 
++    /* Orbital has no full screen mode: a full screen surface is a window
++       without border at the top left corner. */
++    int fullscreen = (flags & SDL_FULLSCREEN) != 0;
++
+     if (this->hidden->window) {
++        orb_window_set_flag(this->hidden->window, ORB_WINDOW_BORDERLESS, fullscreen);
+         orb_window_set_size(this->hidden->window, width, height);
++        if (fullscreen)
++            orb_window_set_pos(this->hidden->window, 0, 0);
+     } else {
+         uint32_t orb_flags = ORB_WINDOW_ASYNC;
+         if (flags & SDL_RESIZABLE)
+             orb_flags |= ORB_WINDOW_RESIZABLE;
++        if (fullscreen)
++            orb_flags |= ORB_WINDOW_BORDERLESS;
+ 
+-        this->hidden->window = orb_window_new_flags(-1, -1, width, height, "SDL", orb_flags);
++        this->hidden->window = orb_window_new_flags(fullscreen ? 0 : -1, fullscreen ? 0 : -1,
++                                                    width, height, "SDL", orb_flags);
+         if (!this->hidden->window) {
+             SDL_SetError("Couldn't create window for requested mode");
+             current = NULL;

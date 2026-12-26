@@ -25,6 +25,66 @@ pub fn spec_name(version: u8) -> &'static str {
 /// the HCI revision (0 while the chip runs from ROM), as Linux's btbcm
 /// prints it.
 pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
+    local_version(hci).map(|(build, _, line)| (build, line))
+}
+
+/// The chip's name for its firmware file, from the subversion of Read Local
+/// Version in ROM (Linux's `bcm_uart_subver_table`).
+pub fn chip_name(subversion: u16) -> Option<&'static str> {
+    match subversion {
+        0x6119 => Some("BCM4345C0"), // Pi 3B+ (CYW43455)
+        0x6606 => Some("BCM4345C5"), // Pi 400 (CYW43456)
+        _ => None,
+    }
+}
+
+/// The rates [`up`] tries after the firmware has started, fastest first
+/// (redox-rpi #1497 step 1). The mini UART divides the core clock by
+/// 8 × (divider + 1), so these come within 0.3 % at 250 and 500 MHz.
+pub const FAST_BAUDS: &[u32] = &[921_600, 460_800];
+
+/// The mini UART's baud rate now, as the driver set it.
+pub fn baud() -> Option<u32> {
+    fs::read_to_string(BAUD).ok()?.trim().parse().ok()
+}
+
+/// What [`set_speed`] did.
+#[derive(Debug, PartialEq)]
+pub enum Speed {
+    /// Both sides run at this rate (the one the divider gives).
+    Changed(u32),
+    /// The chip answered the command with this status and kept its rate.
+    Refused(u8),
+}
+
+/// The parameters of Update UART Baud Rate for `baud`.
+pub fn baud_params(baud: u32) -> [u8; 6] {
+    let b = baud.to_le_bytes();
+    [0, 0, b[0], b[1], b[2], b[3]]
+}
+
+/// Switches the chip, then the mini UART, to `baud`, and checks that the
+/// chip answers at the new rate. An error means the two sides may be at
+/// different rates now: only a new start of the chip helps then.
+pub fn set_speed(hci: &mut Hci, rate: u32) -> io::Result<Speed> {
+    let ret = hci.command_timeout(UPDATE_UART_BAUD, &baud_params(rate), COMMAND_TIMEOUT)?;
+    if let Some(&status) = ret.first().filter(|&&s| s != 0) {
+        return Ok(Speed::Refused(status));
+    }
+    // The chip changes its rate after it has answered (Linux waits for the
+    // answer, then sets the host side).
+    sleep(Duration::from_millis(10));
+    fs::write(BAUD, rate.to_string())?;
+    sleep(Duration::from_millis(10));
+    hci.drain();
+    for _ in 0..3 {
+        local_version(hci)?;
+    }
+    Ok(Speed::Changed(baud().unwrap_or(rate)))
+}
+
+/// Firmware build, subversion and the line of [`version`].
+fn local_version(hci: &mut Hci) -> io::Result<(u16, u16, String)> {
     let v = hci.command(READ_LOCAL_VERSION, &[])?;
     if v.len() < 8 {
         return Err(error(format!("short version answer: {}", hex(&v))));
@@ -40,7 +100,7 @@ pub fn version(hci: &mut Hci) -> io::Result<(u16, String)> {
         if manufacturer == 15 { " (Broadcom)" } else { "" },
         revision & 0x0fff
     );
-    Ok((revision & 0x0fff, line))
+    Ok((revision & 0x0fff, subversion, line))
 }
 
 /// Switches the chip off and on, if this board lets us.
@@ -71,6 +131,8 @@ pub fn power_cycle(say: Say) {
         // chip as it starts and put it out of step (Pi test 1121).
         let flow = fs::read_to_string(FLOW).unwrap_or_default();
         fs::write(FLOW, flow.trim())?;
+        // After power-on the chip talks at its start rate again.
+        fs::write(BAUD, START_BAUD.to_string())?;
         fs::write(POWER, "1")
     });
     match result {
@@ -160,16 +222,100 @@ pub fn start(say: Say) -> io::Result<Hci> {
     }
 }
 
-/// Power cycle, reset, load the firmware, reset. Returns the chip, ready
-/// for use, and its firmware build.
+/// The chip of the board, from the firmware's revision code: for a chip in
+/// autobaud mode, which does not say its version.
+pub fn board_chip() -> Option<&'static str> {
+    let board = fs::read_to_string(BOARD).ok()?;
+    let revision = board.lines().find_map(|l| l.strip_prefix("revision 0x"))?;
+    board_chip_of(u32::from_str_radix(revision.trim(), 16).ok()?)
+}
+
+/// New-style revision codes (bit 23) by board type (bits 4 to 11).
+pub fn board_chip_of(revision: u32) -> Option<&'static str> {
+    if revision & (1 << 23) == 0 {
+        return None;
+    }
+    match (revision >> 4) & 0xff {
+        0x0d => Some("BCM4345C0"), // Pi 3B+
+        0x13 => Some("BCM4345C5"), // Pi 400
+        _ => None,
+    }
+}
+
+/// Power cycle, reset, load the firmware, reset, then the fastest of
+/// [`FAST_BAUDS`] that works. Returns the chip, ready for use, and its
+/// firmware build.
 pub fn up(say: Say) -> io::Result<(Hci, u16)> {
+    up_at(say, FAST_BAUDS)
+}
+
+/// [`up`] with the rates to try, fastest first; none keeps the start rate.
+/// A rate that fails starts the chip again and tries the next one; a rate
+/// the chip refuses keeps the start rate (the command is not there).
+pub fn up_at(say: Say, bauds: &[u32]) -> io::Result<(Hci, u16)> {
+    let (mut hci, build) = up_slow(say)?;
+    for (i, &want) in bauds.iter().enumerate() {
+        match set_speed(&mut hci, want) {
+            Ok(Speed::Changed(got)) => {
+                say(&format!("uart: {got} baud (asked for {want})"));
+                return Ok((hci, build));
+            }
+            Ok(Speed::Refused(status)) => {
+                say(&format!("uart: the chip refused {want} baud (status {status:02x}), staying at {START_BAUD}"));
+                return Ok((hci, build));
+            }
+            Err(err) => {
+                say(&format!("uart: {want} baud failed ({err}), starting the chip again"));
+                drop(hci);
+                return up_at(say, &bauds[i + 1..]);
+            }
+        }
+    }
+    // Without a power cycle (no bt_power) the chip may still run at a rate
+    // of an earlier start: back to the start rate then.
+    if baud().is_some_and(|b| b.abs_diff(START_BAUD) > START_BAUD / 50) {
+        match set_speed(&mut hci, START_BAUD) {
+            Ok(Speed::Changed(_)) => {}
+            Ok(Speed::Refused(status)) => say(&format!("uart: the chip refused {START_BAUD} baud (status {status:02x})")),
+            Err(err) => return Err(err),
+        }
+    }
+    say(&format!("uart: {} baud", baud().unwrap_or(START_BAUD)));
+    Ok((hci, build))
+}
+
+/// Power cycle, reset, load the firmware, reset, all at the start rate.
+fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     let mut hci = start(say)?;
-    let (before, line) = version(&mut hci)?;
+    let (before, subversion, line) = match local_version(&mut hci) {
+        Ok(version) => version,
+        // A chip in autobaud mode takes Reset and the firmware download,
+        // but not Read Local Version until its firmware runs (Linux:
+        // brcm,requires-autobaud-mode; Pi tests 1276 and 1280 on the Pi 400).
+        Err(err) => {
+            let name = board_chip().ok_or(err)?;
+            say(&format!("version: no answer (autobaud mode?), loading the board's {name}"));
+            load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?;
+            return finish(hci, say);
+        }
+    };
     say(&line);
     if before != 0 {
         say(&format!("firmware: already running build {before}, loading it again"));
     }
-    load_firmware(&mut hci, FIRMWARE, say)?;
+    // The subversion names the chip only while it runs from ROM. A chip
+    // that runs a firmware already (no power control) keeps it, rather than
+    // getting the file of another chip.
+    match chip_name(subversion) {
+        Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
+        None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
+        None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
+    }
+    finish(hci, say)
+}
+
+/// Reset after the firmware download, and its build.
+fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
     hci.command(RESET, &[])?;
     let (build, line) = version(&mut hci)?;
     say(&line);
@@ -195,4 +341,31 @@ pub fn reported_core() -> Option<String> {
 /// The core clock the firmware measures now, in Hz (`core_clock`).
 pub fn measured_core() -> Option<String> {
     fs::read_to_string(CORE_CLOCK).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn board_chips() {
+        use super::board_chip_of;
+        assert_eq!(board_chip_of(0x00a020d3), Some("BCM4345C0")); // 3B+
+        assert_eq!(board_chip_of(0x00c03130), Some("BCM4345C5")); // Pi 400
+        assert_eq!(board_chip_of(0x00a02082), None); // 3B
+        assert_eq!(board_chip_of(0x0000000e), None); // old style
+    }
+
+    use super::*;
+
+    #[test]
+    fn update_baud_parameters() {
+        assert_eq!(baud_params(921_600), [0, 0, 0x00, 0x10, 0x0e, 0x00]);
+        assert_eq!(baud_params(115_200), [0, 0, 0x00, 0xc2, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn chip_names() {
+        assert_eq!(chip_name(0x6119), Some("BCM4345C0"));
+        assert_eq!(chip_name(0x6606), Some("BCM4345C5"));
+        assert_eq!(chip_name(0x410c), None);
+    }
 }

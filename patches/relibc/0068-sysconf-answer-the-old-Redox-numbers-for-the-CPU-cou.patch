@@ -1,0 +1,103 @@
+From 0b1e74b85a9cb659ad9ade48514d54623d0b017a Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:17:13 +0000
+Subject: [PATCH] sysconf: answer the old Redox numbers for the CPU counts
+
+relibc moved _SC_NPROCESSORS_CONF and _SC_NPROCESSORS_ONLN to the Linux
+values 83 and 84. Rust's libc crate kept Redox's old 57 and 58 up to
+0.2.191, so Rust's std::thread::available_parallelism() and programs
+built with an older libc crate got EINVAL. sysconf now answers 57 and
+58 too. In the Linux numbering these are the obsolete _SC_PII_OSI and
+_SC_POLL, which relibc does not define (redox-rpi #1446).
+---
+ src/header/unistd/sysconf/redox.rs | 12 +++++++++++
+ tests/Makefile.tests.mk            |  1 +
+ tests/unistd/sysconf_legacy.c      | 34 ++++++++++++++++++++++++++++++
+ 3 files changed, 47 insertions(+)
+ create mode 100644 tests/unistd/sysconf_legacy.c
+
+diff --git a/src/header/unistd/sysconf/redox.rs b/src/header/unistd/sysconf/redox.rs
+index cc5c6ba3..0b56be09 100644
+--- a/src/header/unistd/sysconf/redox.rs
++++ b/src/header/unistd/sysconf/redox.rs
+@@ -12,6 +12,9 @@ use crate::{
+     },
+ };
+ 
++const LEGACY_SC_NPROCESSORS_CONF: c_int = 57;
++const LEGACY_SC_NPROCESSORS_ONLN: c_int = 58;
++
+ pub(super) fn sysconf_impl(name: c_int) -> c_long {
+     //TODO: Real values
+     match name {
+@@ -47,6 +50,15 @@ pub(super) fn sysconf_impl(name: c_int) -> c_long {
+         _SC_AVPHYS_PAGES => get_mem_stat().map(|s| s.f_bfree as c_long).unwrap_or(-1),
+         _SC_SIGQUEUE_MAX => 32,
+         _SC_REALTIME_SIGNALS => 202405,
++        // The numbers Redox used before relibc took the Linux values
++        // (83 and 84). Rust's libc crate kept them up to 0.2.191, so Rust's
++        // std::thread::available_parallelism() and programs built with an
++        // older libc still ask for these and got EINVAL (redox-rpi #1446).
++        // In the Linux numbering 57 and 58 are the obsolete _SC_PII_OSI and
++        // _SC_POLL, which relibc does not define.
++        LEGACY_SC_NPROCESSORS_CONF | LEGACY_SC_NPROCESSORS_ONLN => {
++            get_cpu_count().unwrap_or(None).unwrap_or(1)
++        }
+         _ => {
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 278d2303..4a62684e 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -328,6 +328,7 @@ VARIED_NAMES=\
+ 	unistd/setuid-drop \
+ 	stdio/printf-wide \
+ 	unistd/sysconf \
++	unistd/sysconf_legacy \
+ 	pthread/main \
+ 	pthread/cleanup \
+ 	pthread/exit \
+diff --git a/tests/unistd/sysconf_legacy.c b/tests/unistd/sysconf_legacy.c
+new file mode 100644
+index 00000000..42c3b63d
+--- /dev/null
++++ b/tests/unistd/sysconf_legacy.c
+@@ -0,0 +1,34 @@
++// sysconf answers the CPU counts also under Redox's old numbers 57 and 58.
++// Rust's libc crate used them up to 0.2.191, so Rust's
++// std::thread::available_parallelism() got EINVAL (redox-rpi #1446).
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++static int bad;
++
++static void check(const char *what, int ok) {
++    printf("%s: %s\n", what, ok ? "ok" : "FAIL");
++    bad |= !ok;
++}
++
++int main(void) {
++    errno = 0;
++    long onln = sysconf(_SC_NPROCESSORS_ONLN);
++    check("_SC_NPROCESSORS_ONLN > 0", onln > 0 && errno == 0);
++    long conf = sysconf(_SC_NPROCESSORS_CONF);
++    check("_SC_NPROCESSORS_CONF >= ONLN", conf >= onln);
++
++#ifdef __redox__
++    errno = 0;
++    check("sysconf(58) == _SC_NPROCESSORS_ONLN", sysconf(58) == onln && errno == 0);
++    errno = 0;
++    check("sysconf(57) == _SC_NPROCESSORS_CONF", sysconf(57) == conf && errno == 0);
++#endif
++
++    errno = 0;
++    check("unknown name: -1, EINVAL", sysconf(99999) == -1 && errno == EINVAL);
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+
