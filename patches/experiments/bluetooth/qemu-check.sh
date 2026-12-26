@@ -65,7 +65,7 @@ done
     --run "sleep 3; echo D4; bt scan 1" \
     --run "echo D5; echo scan 99 > /scheme/bt/control" \
     --run "ls /scheme/bt" \
-    --run "echo 'cat /scheme/bt/status; echo scan 1 > /scheme/bt/control' > /tmp/user.ion; chmod 644 /tmp/user.ion" \
+    --run "echo 'echo U1; cat /scheme/bt/status; echo U2; echo scan 1 > /scheme/bt/control; echo U3 \$?' > /tmp/user.ion; chmod 644 /tmp/user.ion" \
     --run "su user < /tmp/user.ion" \
     --run "sleep 64; echo D6; cat /scheme/bt/status" > /dev/null 2>&1
 status=$?
@@ -155,8 +155,10 @@ for d in D1 D2 D3; do
 done
 if [ "$(starts D2)" = $(($(starts D1) + 1)) ]; then echo "PASS: btd starts a chip that was reset"; else echo "FAIL: btd starts a chip that was reset"; failed=1; fi
 if [ "$(starts D3)" = $(($(starts D2) + 1)) ]; then echo "PASS: btd starts a chip that was reset during a scan"; else echo "FAIL: btd starts a chip that was reset during a scan"; failed=1; fi
-check "a normal user cannot read the status" "^cat: /scheme/bt/status: Permission denied"
-check "a normal user cannot use control" "'/scheme/bt/control': Permission denied"
+# #1497 decision 4: any user reads status; the group bluetooth (the image's
+# user is in it) may use control.
+if sed -n '/^U1$/,/^U2$/p' <<< "$log" | grep -q "^chip "; then echo "PASS: a normal user reads the status"; else echo "FAIL: a normal user reads the status"; failed=1; fi
+check "a user in the group bluetooth may use control" "^U3 0$"
 check "a wrong request is refused" "^Invalid argument"
 check "the scan to kill was running" "KILL 0$"
 if sed -n '/^D4$/,/^D5$/p' <<< "$log" | grep -q "^scan: 0 devices"; then echo "PASS: a scan works after one that was killed"; else echo "FAIL: a scan works after one that was killed"; failed=1; fi

@@ -1,13 +1,15 @@
-//! btd: the Bluetooth daemon. It serves `/scheme/bt` for root (redox-rpi
-//! #54) and talks standard HCI to an adapter, `/scheme/hci<n>` (#1497
+//! btd: the Bluetooth daemon. It serves `/scheme/bt` (redox-rpi #54; the
+//! API of #1497 decision 4, written down in `tools/bt/API.md`) and talks standard HCI to an adapter, `/scheme/hci<n>` (#1497
 //! decision 5): the first one that is ready, else the first one, which it
 //! switches on. It knows no chip and no board; `bcm-hcid` is the Pi's
 //! adapter.
 //!
 //! | File | Use |
 //! |---|---|
-//! | `status` | chip state, firmware build, the adapter and its speed, connected devices, adapter starts |
-//! | `control` | one session at a time: write a request, read the answer lines; closing it cancels the request |
+//! | `status` | any user: chip state, firmware build, the adapter and its speed, connected devices, adapter starts, the device the sound plays to, the change counter |
+//! | `devices` | any user: one line per paired device ([`store::api_line`]) |
+//! | `events` | any user: the change counter, once per change; wait with the event queue |
+//! | `control` | root and the group `bluetooth`; one session at a time: write a request, read the answer lines; closing it cancels the request |
 //!
 //! | Request | Answer lines |
 //! |---|---|
@@ -36,7 +38,7 @@
 //! frames to the file, for tests.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +75,7 @@ const BOOT: Duration = Duration::from_secs(120);
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// The longest pause after the chip failed.
 const MAX_PAUSE: u64 = 60;
-const FILES: &[&str] = &["control", "status"];
+const FILES: &[&str] = &["control", "devices", "events", "status"];
 
 /// What both threads share.
 struct Shared {
@@ -93,15 +95,51 @@ struct Shared {
     /// A pairing waits for `choose`, and what came.
     choosing: bool,
     choice: Option<usize>,
+    /// `/scheme/bt/devices`, and the device the sound plays to.
+    devices: String,
+    audio: Option<usize>,
+    /// Counts the changes of status and devices; the open `events` files,
+    /// with the count each has seen and whether it wants read events.
+    changes: u64,
+    watchers: BTreeMap<usize, (u64, bool)>,
 }
 
 impl Shared {
+    /// Fields are only ever added, never renamed (#1497 decision 4).
     fn status(&self) -> String {
+        let audio = self.audio.map_or("none".to_string(), |n| n.to_string());
         format!(
-            "chip {}\nfirmware {}\nadapter {}\nbaud {}\nconnected {}\nstarts {}\n",
-            self.chip, self.build, self.adapter, self.speed, self.connected, self.starts
+            "chip {}\nfirmware {}\nadapter {}\nbaud {}\nconnected {}\nstarts {}\naudio {audio}\nchanges {}\n",
+            self.chip, self.build, self.adapter, self.speed, self.connected, self.starts, self.changes
         )
     }
+
+    /// Something changed: every `events` reader that waits is told.
+    fn changed(&mut self, socket: &Socket) {
+        self.changes += 1;
+        for (&id, _) in self.watchers.iter().filter(|(_, (_, listening))| *listening) {
+            let event = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
+            if let Err(err) = socket.write_response(event, SignalBehavior::Restart) {
+                eprintln!("btd: cannot post an event: {err}");
+            }
+        }
+    }
+}
+
+/// Root, and the members of the group `bluetooth` (by primary group or by
+/// /etc/group), may use `control`.
+fn allowed(ctx: &CallerCtx) -> bool {
+    if ctx.uid == 0 {
+        return true;
+    }
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let (group, passwd) = (read("/etc/group"), read("/etc/passwd"));
+    // /etc/passwd: name;uid;gid;full name;home;shell
+    let name = passwd.lines().map(|l| l.split(';').collect::<Vec<_>>()).find(|f| f.len() >= 3 && f[1].parse() == Ok(ctx.uid)).map(|f| f[0].to_string());
+    // /etc/group: name;x;gid;member,member
+    group.lines().map(|l| l.split(';').collect::<Vec<_>>()).filter(|f| f.len() >= 3 && f[0] == "bluetooth").any(|f| {
+        f[2].parse() == Ok(ctx.gid) || name.as_deref().is_some_and(|name| f.get(3).is_some_and(|m| m.split(',').any(|m| m.trim() == name)))
+    })
 }
 
 /// The thread that talks to the chip.
@@ -122,6 +160,8 @@ struct Chip {
     adapter: Option<String>,
     /// `/scheme/btaudio`: a stream to headphones plays through it.
     audio: Arc<BtAudio>,
+    /// Devices disconnected on request, by address (session::Owner::held).
+    held: RefCell<BTreeSet<[u8; 6]>>,
 }
 
 impl Chip {
@@ -137,6 +177,10 @@ impl Chip {
                 bad_file = true;
                 Vec::new()
             });
+            let held = self.held.borrow().clone();
+            let offline = devices.iter().enumerate();
+            let offline = offline.map(|(i, d)| store::api_line(i + 1, d, if held.contains(&d.address) { "held" } else { "disconnected" }, false));
+            self.devices(offline.collect(), None);
             if self.next.borrow().is_none() && (devices.is_empty() || failures > 0) {
                 let wait = if !devices.is_empty() {
                     Some(Duration::from_secs((5 << failures.min(5)).min(MAX_PAUSE)))
@@ -269,7 +313,10 @@ impl Chip {
 
     fn state(&self, chip: &'static str, build: u16) {
         let mut shared = self.shared.lock().unwrap();
-        (shared.chip, shared.build) = (chip, build);
+        if (shared.chip, shared.build) != (chip, build) {
+            (shared.chip, shared.build) = (chip, build);
+            shared.changed(&self.socket);
+        }
     }
 
     /// Queues the answer for the session, unless it was closed meanwhile.
@@ -400,7 +447,26 @@ impl Owner for Chip {
         println!("btd: {line}");
     }
     fn connected(&self, count: usize) {
-        self.shared.lock().unwrap().connected = count;
+        let mut shared = self.shared.lock().unwrap();
+        if shared.connected != count {
+            shared.connected = count;
+            shared.changed(&self.socket);
+        }
+    }
+    fn devices(&self, lines: Vec<String>, audio: Option<usize>) {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let mut shared = self.shared.lock().unwrap();
+        if shared.devices != text || shared.audio != audio {
+            (shared.devices, shared.audio) = (text, audio);
+            shared.changed(&self.socket);
+        }
+    }
+    fn held(&self) -> BTreeSet<[u8; 6]> {
+        self.held.borrow().clone()
+    }
+    fn hold(&self, address: [u8; 6], held: bool) {
+        let mut set = self.held.borrow_mut();
+        if held { set.insert(address) } else { set.remove(&address) };
     }
 }
 
@@ -412,7 +478,9 @@ fn forget(number: usize) -> io::Result<Vec<String>> {
 
 enum Handle {
     Dir,
-    Status(Vec<u8>),
+    /// A snapshot of `status` or `devices`, taken at open.
+    Text(&'static str, Vec<u8>),
+    Events,
     Control,
 }
 
@@ -444,22 +512,30 @@ impl SchemeSync for BtScheme {
     }
 
     fn openat(&mut self, dirfd: usize, path: &str, flags: usize, _fcntl_flags: u32, ctx: &CallerCtx) -> Result<OpenResult> {
-        if ctx.uid != 0 {
-            return Err(Error::new(EACCES));
-        }
         if !matches!(self.handle(dirfd)?, Handle::Dir) {
             return Err(Error::new(ENOTDIR));
         }
         let stat_only = flags & O_STAT != 0;
         let id = match path.trim_matches('/') {
             "" => self.insert(Handle::Dir),
-            "status" if stat_only || flags & O_ACCMODE == O_RDONLY => {
+            "status" | "devices" | "events" if !stat_only && flags & O_ACCMODE != O_RDONLY => return Err(Error::new(EACCES)),
+            "status" => {
                 let text = self.shared.lock().unwrap().status();
-                self.insert(Handle::Status(text.into_bytes()))
+                self.insert(Handle::Text("/scheme/bt/status", text.into_bytes()))
             }
-            "status" => return Err(Error::new(EACCES)),
+            "devices" => {
+                let text = self.shared.lock().unwrap().devices.clone();
+                self.insert(Handle::Text("/scheme/bt/devices", text.into_bytes()))
+            }
+            "events" => {
+                let id = self.insert(Handle::Events);
+                // The first read gives the count at once.
+                self.shared.lock().unwrap().watchers.insert(id, (u64::MAX, false));
+                id
+            }
             // A look at the file must not take the session.
-            "control" if stat_only => self.insert(Handle::Status(Vec::new())),
+            "control" if stat_only => self.insert(Handle::Text("/scheme/bt/control", Vec::new())),
+            "control" if !allowed(ctx) => return Err(Error::new(EACCES)),
             "control" => {
                 let shared = self.shared.clone();
                 let mut shared = shared.lock().unwrap();
@@ -482,11 +558,27 @@ impl SchemeSync for BtScheme {
     fn read(&mut self, id: usize, buf: &mut [u8], offset: u64, _fcntl_flags: u32, _ctx: &CallerCtx) -> Result<usize> {
         match self.handle(id)? {
             Handle::Dir => Err(Error::new(EISDIR)),
-            Handle::Status(text) => {
+            Handle::Text(_, text) => {
                 let start = usize::try_from(offset).unwrap_or(usize::MAX).min(text.len());
                 let len = buf.len().min(text.len() - start);
                 buf[..len].copy_from_slice(&text[start..start + len]);
                 Ok(len)
+            }
+            // Never waits either: a read gives the count once per change.
+            Handle::Events => {
+                let mut shared = self.shared.lock().unwrap();
+                let changes = shared.changes;
+                let watcher = shared.watchers.get_mut(&id).ok_or(Error::new(EBADF))?;
+                if watcher.0 == changes {
+                    return Err(Error::new(EAGAIN));
+                }
+                let text = format!("{changes}\n");
+                if buf.len() < text.len() {
+                    return Err(Error::new(EINVAL));
+                }
+                watcher.0 = changes;
+                buf[..text.len()].copy_from_slice(text.as_bytes());
+                Ok(text.len())
             }
             // Never waits: that would stop the scheme for everyone.
             Handle::Control => {
@@ -527,6 +619,13 @@ impl SchemeSync for BtScheme {
     }
 
     fn fevent(&mut self, id: usize, flags: EventFlags, _ctx: &CallerCtx) -> Result<EventFlags> {
+        if matches!(self.handle(id)?, Handle::Events) {
+            let mut shared = self.shared.lock().unwrap();
+            let changes = shared.changes;
+            let watcher = shared.watchers.get_mut(&id).ok_or(Error::new(EBADF))?;
+            watcher.1 = flags.contains(EventFlags::EVENT_READ);
+            return Ok(if watcher.1 && watcher.0 != changes { EventFlags::EVENT_READ } else { EventFlags::empty() });
+        }
         if !matches!(self.handle(id)?, Handle::Control) {
             return Ok(EventFlags::empty());
         }
@@ -545,21 +644,24 @@ impl SchemeSync for BtScheme {
 
     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
         (stat.st_mode, stat.st_size) = match self.handle(id)? {
-            Handle::Dir => (MODE_DIR | 0o700, 0),
-            Handle::Status(text) => (MODE_FILE | 0o400, text.len() as u64),
-            Handle::Control => (MODE_FILE | 0o600, 0),
+            Handle::Dir => (MODE_DIR | 0o755, 0),
+            Handle::Text(path, _) if path.ends_with("control") => (MODE_FILE | 0o660, 0),
+            Handle::Text(_, text) => (MODE_FILE | 0o444, text.len() as u64),
+            Handle::Events => (MODE_FILE | 0o444, 0),
+            Handle::Control => (MODE_FILE | 0o660, 0),
         };
         Ok(())
     }
 
     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
-        Ok(if let Handle::Status(text) = self.handle(id)? { text.len() as u64 } else { 0 })
+        Ok(if let Handle::Text(_, text) = self.handle(id)? { text.len() as u64 } else { 0 })
     }
 
     fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
         let path: &[u8] = match self.handle(id)? {
             Handle::Dir => b"/scheme/bt",
-            Handle::Status(_) => b"/scheme/bt/status",
+            Handle::Text(path, _) => path.as_bytes(),
+            Handle::Events => b"/scheme/bt/events",
             Handle::Control => b"/scheme/bt/control",
         };
         let len = buf.len().min(path.len());
@@ -581,6 +683,7 @@ impl SchemeSync for BtScheme {
     fn on_close(&mut self, id: usize) {
         self.handles.remove(&id);
         let mut shared = self.shared.lock().unwrap();
+        shared.watchers.remove(&id);
         if shared.session == Some(id) {
             shared.session = None;
             shared.listening = false;
@@ -606,6 +709,10 @@ fn serve(audio: Arc<BtAudio>) -> io::Result<()> {
         answer: VecDeque::new(),
         choosing: false,
         choice: None,
+        devices: String::new(),
+        audio: None,
+        changes: 0,
+        watchers: BTreeMap::new(),
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (requests, queue) = mpsc::channel();
@@ -622,6 +729,7 @@ fn serve(audio: Arc<BtAudio>) -> io::Result<()> {
         on: false,
         adapter: None,
         audio,
+        held: RefCell::default(),
     };
     thread::spawn(move || chip.run());
     let mut scheme = BtScheme { shared, cancel, requests, bell, handles: BTreeMap::new(), next_id: 1 };

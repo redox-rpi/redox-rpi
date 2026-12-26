@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 20:11:55 +0000
+Date: Fri, 25 Dec 2026 02:28:29 +0000
 Subject: [PATCH] audiod: audio-output bt, the sound to Bluetooth headphones
 
 A new file /scheme/audio/output reads `hw` (the sound card,
@@ -16,33 +16,39 @@ sound goes back to the wired output (HDMI on the Pi 400).
 audiod's namespace gets the pattern `btaudio*`, so it can open the
 scheme btd registers after audiod started (redox-rpi #1497 step 8).
 ---
- audiod/src/main.rs   | 39 +++++++++++++++++++++++++++++++++++++--
- audiod/src/scheme.rs | 44 ++++++++++++++++++++++++++++++++++++++++----
- 2 files changed, 77 insertions(+), 6 deletions(-)
+ audiod/src/main.rs   | 115 +++++++++++++++++++++++++++++++++++++++++--
+ audiod/src/scheme.rs |  58 ++++++++++++++++++++--
+ 2 files changed, 165 insertions(+), 8 deletions(-)
 
 diff --git a/audiod/src/main.rs b/audiod/src/main.rs
-index cd5dfdd..1176ab3 100644
+index cd5dfdd..8e187ba 100644
 --- a/audiod/src/main.rs
 +++ b/audiod/src/main.rs
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,8 @@
+ //! The audio daemon for RedoxOS.
  use std::mem::MaybeUninit;
  use std::ptr::addr_of_mut;
- use std::sync::{Arc, Mutex};
+-use std::sync::{Arc, Mutex};
++use std::sync::{mpsc, Arc, Mutex};
 +use std::time::{Duration, Instant};
  use std::{process, thread};
  
  use anyhow::Context;
-@@ -66,12 +67,29 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+@@ -66,20 +67,124 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
      }
  }
  
-+/// Write one chunk to btaudio, waiting up to a second for room.
++/// How often the open of /scheme/btaudio is tried while `bt` is chosen and
++/// no stream plays.
++const BT_RETRY: Duration = Duration::from_secs(1);
++
++/// Write one chunk to btaudio, waiting up to `BT_ROOM` for room.
 +///
 +/// The file is non-blocking: btd answers at once, with EWOULDBLOCK while its
-+/// ring is full. A blocking write would sit in btd, and when btd is killed in
-+/// that moment the write never comes back, so audiod would hang for good.
++/// ring is full. btd's sink may take up to a second per packet before btd
++/// ends the stream (EPIPE), so the wait is longer than that.
 +fn write_bt(bt: &Fd, chunk: &[u8]) -> Result<usize> {
-+    let deadline = Instant::now() + Duration::from_secs(1);
++    let deadline = Instant::now() + BT_ROOM;
 +    loop {
 +        match bt.write(chunk) {
 +            Err(err) if err.is_wouldblock() && Instant::now() < deadline => {
@@ -53,40 +59,110 @@ index cd5dfdd..1176ab3 100644
 +    }
 +}
 +
++/// The headphones' stream, written by a thread of its own.
++///
++/// When btd is killed while a write to it is under way, that write never
++/// returns. The mixing thread therefore only waits `BT_REPLY` for each
++/// chunk; after that it leaves the link (and its stuck thread) behind and
++/// plays to the sound card, so audiod itself never hangs.
++struct BtLink {
++    chunks: mpsc::SyncSender<AudioChunk>,
++    replies: mpsc::Receiver<Result<usize>>,
++}
++
++/// How long the mixing thread waits for the headphones to take a chunk.
++const BT_REPLY: Duration = Duration::from_secs(4);
++
++/// How long a chunk may wait for room in btd's ring.
++const BT_ROOM: Duration = Duration::from_secs(3);
++
++impl BtLink {
++    /// Open the headphones' stream (btd's /scheme/btaudio), non-blocking.
++    fn open() -> Result<Self> {
++        let fd = Fd::open(
++            "/scheme/btaudio",
++            flag::O_WRONLY | flag::O_NONBLOCK | flag::O_CLOEXEC,
++            0,
++        )?;
++        let (chunks, chunk_rx) = mpsc::sync_channel::<AudioChunk>(1);
++        let (reply_tx, replies) = mpsc::sync_channel(1);
++        thread::spawn(move || {
++            block_sigusr1_in_this_thread();
++            for chunk in chunk_rx {
++                let bytes = unsafe {
++                    core::slice::from_raw_parts(chunk.as_ptr() as *const u8, size_of_val(&chunk))
++                };
++                if reply_tx.send(write_bt(&fd, bytes)).is_err() {
++                    break;
++                }
++            }
++        });
++        Ok(Self { chunks, replies })
++    }
++
++    fn write(&self, chunk: AudioChunk) -> std::result::Result<(), String> {
++        self.chunks.send(chunk).map_err(|_| "writer gone".to_string())?;
++        match self.replies.recv_timeout(BT_REPLY) {
++            Ok(Ok(_)) => Ok(()),
++            Ok(Err(err)) => Err(err.to_string()),
++            Err(_) => Err("no answer from btd".to_string()),
++        }
++    }
++}
++
  fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file: Fd) -> Result<()> {
      block_sigusr1_in_this_thread();
++    let mut bt: Option<BtLink> = None;
      loop {
 -        let buffer = {
-+        let (buffer, bt) = {
++        let (buffer, want_bt, try_bt) = {
              let mut inner = inner_mutex.lock().unwrap();
 -            inner.buffer()
-+            (inner.buffer(), inner.bt.clone())
++            let now = Instant::now();
++            inner.bt_playing = inner.want_bt && bt.is_some();
++            let try_bt = inner.want_bt && bt.is_none() && now >= inner.bt_next_try;
++            if try_bt {
++                inner.bt_next_try = now + BT_RETRY;
++            }
++            (inner.buffer(), inner.want_bt, try_bt)
          };
          // Wake up the scheme thread
          libredox::call::kill(pid, libredox::flag::SIGUSR1 as u32)?;
-@@ -80,6 +98,21 @@ fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file:
-             core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size_of_val(&buffer))
-         };
  
-+        // Bluetooth headphones when chosen (`audio-output bt`). When their
-+        // stream ends (EPIPE) or btd goes, back to the wired output.
-+        if let Some(bt) = bt {
-+            match write_bt(&bt, buffer_u8) {
-+                Ok(_) => continue,
++        // Bluetooth headphones when chosen (`audio-output bt`) and their
++        // stream runs; btd starts it when they connect. Until then, and
++        // after it ends (EPIPE) or btd goes, the wired output plays and the
++        // open is tried again once a second.
++        if !want_bt {
++            bt = None;
++        } else if try_bt {
++            if let Ok(link) = BtLink::open() {
++                eprintln!("audiod: btaudio: playing to the Bluetooth headphones");
++                inner_mutex.lock().unwrap().bt_playing = true;
++                bt = Some(link);
++            }
++        }
++        if let Some(link) = &bt {
++            match link.write(buffer) {
++                Ok(()) => continue,
 +                Err(err) => {
-+                    eprintln!("audiod: btaudio: {err}, back to the wired output");
++                    eprintln!("audiod: btaudio: {err}, the wired output until the headphones are back");
++                    bt = None;
 +                    let mut inner = inner_mutex.lock().unwrap();
-+                    if inner.bt.as_ref().is_some_and(|now| Arc::ptr_eq(now, &bt)) {
-+                        inner.bt = None;
-+                    }
++                    inner.bt_playing = false;
++                    inner.bt_next_try = Instant::now() + BT_RETRY;
 +                }
 +            }
 +        }
 +
+         let buffer_u8 = unsafe {
+             core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size_of_val(&buffer))
+         };
+-
          hw_file.write(buffer_u8)?;
      }
  }
-@@ -111,6 +144,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
+@@ -111,6 +216,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
      let ns = libredox::call::mkns(&[
          IoSlice::new(b"memory"),
          IoSlice::new(b"rand"), // for HashMap
@@ -96,14 +172,16 @@ index cd5dfdd..1176ab3 100644
      .context("failed to make namespace")?;
      libredox::call::setns(ns).context("failed to set namespace")?;
 diff --git a/audiod/src/scheme.rs b/audiod/src/scheme.rs
-index a358032..b84c162 100644
+index a358032..7950b3f 100644
 --- a/audiod/src/scheme.rs
 +++ b/audiod/src/scheme.rs
-@@ -3,10 +3,11 @@ use std::str;
+@@ -1,12 +1,13 @@
+ use std::collections::VecDeque;
+ use std::str;
  use std::sync::{Arc, Mutex};
++use std::time::Instant;
  
  use audiod::{AudioChunk, HANDLE_BUFFER_SIZE, HW_BUFFER_SIZE};
-+use libredox::{flag, Fd};
  use redox_scheme::scheme::SchemeSync;
  use redox_scheme::{CallerCtx, OpenResult};
  use scheme_utils::HandleMap;
@@ -112,7 +190,7 @@ index a358032..b84c162 100644
  use syscall::schemev2::NewFdFlags;
  
  enum Handle {
-@@ -14,12 +15,18 @@ enum Handle {
+@@ -14,12 +15,23 @@ enum Handle {
      // TODO: move volume to audiohw:?
      // TODO: Use SYS_CALL to handle this better?
      Volume,
@@ -125,21 +203,28 @@ index a358032..b84c162 100644
  pub struct AudioSchemeInner {
      handles: HandleMap<Handle>,
      volume: i32,
-+    /// The headphones while they are the output; the mixing thread drops
-+    /// them when a write fails.
-+    pub bt: Option<Arc<Fd>>,
++    /// `audio-output bt`: the headphones are the chosen output. The choice
++    /// stays while they are away; meanwhile the sound card plays.
++    pub want_bt: bool,
++    /// The headphones' stream plays. The mixing thread opens it (once a
++    /// second while `want_bt` and none) and drops it when a write fails.
++    pub bt_playing: bool,
++    /// When the mixing thread may next try to open /scheme/btaudio.
++    pub bt_next_try: Instant,
  }
  
  impl AudioSchemeInner {
-@@ -27,6 +34,7 @@ impl AudioSchemeInner {
+@@ -27,6 +39,9 @@ impl AudioSchemeInner {
          Self {
              handles: HandleMap::new(),
              volume: 50,
-+            bt: None,
++            want_bt: false,
++            bt_playing: false,
++            bt_next_try: Instant::now(),
          }
      }
  
-@@ -96,6 +104,7 @@ impl SchemeSync for AudioScheme {
+@@ -96,6 +111,7 @@ impl SchemeSync for AudioScheme {
                  NewFdFlags::empty(),
              ),
              "volume" => (Handle::Volume, NewFdFlags::POSITIONED),
@@ -147,12 +232,16 @@ index a358032..b84c162 100644
              _ => return Err(Error::new(ENOENT)),
          };
  
-@@ -113,6 +122,13 @@ impl SchemeSync for AudioScheme {
+@@ -113,6 +129,17 @@ impl SchemeSync for AudioScheme {
          _ctx: &CallerCtx,
      ) -> Result<usize> {
          let mut inner = self.inner.lock().unwrap();
 +        if matches!(inner.handles.get(id)?, Handle::Output) {
-+            let text: &[u8] = if inner.bt.is_some() { b"bt\n" } else { b"hw\n" };
++            let text: &[u8] = match (inner.want_bt, inner.bt_playing) {
++                (false, _) => b"hw\n",
++                (true, true) => b"bt\n",
++                (true, false) => b"bt waiting\n",
++            };
 +            let src = usize::try_from(off).ok().and_then(|off| text.get(off..)).unwrap_or(&[]);
 +            let len = src.len().min(buf.len());
 +            buf[..len].copy_from_slice(&src[..len]);
@@ -161,7 +250,7 @@ index a358032..b84c162 100644
  
          //TODO: check flags for readable
          match inner.handles.get_mut(id)? {
-@@ -132,7 +148,7 @@ impl SchemeSync for AudioScheme {
+@@ -132,7 +159,7 @@ impl SchemeSync for AudioScheme {
  
                  Ok(len)
              }
@@ -170,7 +259,7 @@ index a358032..b84c162 100644
          }
      }
  
-@@ -142,9 +158,29 @@ impl SchemeSync for AudioScheme {
+@@ -142,9 +169,32 @@ impl SchemeSync for AudioScheme {
          buf: &[u8],
          offset: u64,
          _flags: u32,
@@ -186,13 +275,16 @@ index a358032..b84c162 100644
 +                return Ok(0);
 +            }
 +            match str::from_utf8(buf).map_err(|_| Error::new(EINVAL))?.trim() {
-+                "hw" => inner.bt = None,
-+                "bt" if inner.bt.is_some() => {}
-+                // ENODEV while no headphones stream.
++                "hw" => {
++                    inner.want_bt = false;
++                    inner.bt_playing = false;
++                }
++                // Also while no headphones stream: the mixing thread
++                // switches over when one comes.
++                "bt" if inner.want_bt => {}
 +                "bt" => {
-+                    let fd = Fd::open("/scheme/btaudio", flag::O_WRONLY | flag::O_NONBLOCK | flag::O_CLOEXEC, 0)
-+                        .map_err(|err| Error::new(err.errno()))?;
-+                    inner.bt = Some(Arc::new(fd));
++                    inner.want_bt = true;
++                    inner.bt_next_try = Instant::now();
 +                }
 +                _ => return Err(Error::new(EINVAL)),
 +            }
@@ -201,7 +293,7 @@ index a358032..b84c162 100644
  
          //TODO: check flags for writable
          match inner.handles.get_mut(id)? {
-@@ -184,7 +220,7 @@ impl SchemeSync for AudioScheme {
+@@ -184,7 +234,7 @@ impl SchemeSync for AudioScheme {
                      Ok(0)
                  }
              }

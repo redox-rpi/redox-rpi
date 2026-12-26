@@ -192,6 +192,13 @@ has them too and Bluetooth can come as packages
   ([`patches/experiments/btaudio`](../btaudio/)); `audio-output bt` then
   plays there, `bt audio off` ends it. The QEMU check plays a tone to
   Bumble's A2DP sink and decodes what it heard with libsbc.
+- **API** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 9, [`tools/bt/API.md`](../../../tools/bt/API.md)): any user reads
+  `/scheme/bt/status`, `devices` and `events`; root and the group
+  `bluetooth` (with `user` in it) use `control`, which adds `connect` and
+  `disconnect` (held until `connect`). btd starts the stream by itself when
+  paired headphones connect. `api-qemu-check.sh` runs the cycle as `user`
+  through the API only.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`
