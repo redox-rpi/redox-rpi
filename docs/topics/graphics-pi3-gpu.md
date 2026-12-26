@@ -155,9 +155,9 @@ The experiments, in this order (`scripts/build-image.sh --experiment …`):
 | `vc4-ioctl` | `v3d21d` | relibc's vc4 ioctls and `vc4tri` (conflicts with the Pi 400's `v3d-ioctl`) |
 | `mesa-vc4` | `vc4-ioctl` | Mesa with `vc4`, `gles-probe`, `gles-tex` |
 | `drm-prime` | – | relibc's PRIME import of another driver's buffer |
-| `vc4-prime` | `mesa-vc4`, `drm-prime` | vc4d as the display driver from the same commit as `v3d21d`, `/etc/vc4d-gpu-direct`, kernel `0049`, `prime-probe` |
+| `vc4-prime` | `mesa-vc4`, `drm-prime` | vc4d as the display driver from the same commit as `v3d21d`, kernel `0049`, `prime-probe` |
 | `orbital`, `desktop` | – | Orbital and the `desktop` command |
-| `vc4-orbital` | `vc4-prime`, `desktop` | Orbital with GL compositing, `gles-demo` |
+| `vc4-orbital` | `vc4-prime`, `desktop` | Orbital with GL compositing, `/etc/vc4d-gpu-direct`, `gles-demo` |
 
 ```bash
 scripts/build-image.sh --experiment v3d-vc4 --experiment v3d21d \
@@ -193,7 +193,10 @@ in the list wins.
 - Mesa asks for a buffer's tiling with an ioctl relibc does not pass on;
   it then takes the buffer as linear, which is what vc4d's buffers are,
   and logs a `TODO: unimplemented DRM ioctl` line.
-- With `/etc/vc4d-gpu-direct` Orbital draws into the buffer the HVS
-  shows, so a frame can be seen half drawn.
+- With `/etc/vc4d-gpu-direct` (experiment `vc4-orbital`) Orbital draws
+  into the buffer the HVS shows, so a frame can be seen half drawn. With
+  GL compositing the GPU draws a frame quickly; Orbital on the CPU was
+  slow enough that pictures caught grey background rows (Test 1325), so
+  only `vc4-orbital` sets the file.
 - `vc4shot`'s register line can describe an older display list than the
   picture it saved (Tests 1002, 1007).

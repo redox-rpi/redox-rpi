@@ -9,7 +9,7 @@ does on the Pi 400 (#670). Test only.
   are links to theirs, so the two stay one source. `0003` lets Orbital fall
   back to an OpenGL ES 2 context: Mesa's vc4 driver has no ES 3, and
   `eglCreateContext` for ES 3 failed with EGL_BAD_MATCH (Test 1004).
-- vc4d runs with `/etc/vc4d-gpu-direct` (experiment `vc4-prime`): flip off
+- vc4d runs with `/etc/vc4d-gpu-direct` (from this experiment): flip off
   and no shadow buffers, so Orbital's display buffer is the contiguous
   buffer the HVS shows and Mesa's vc4 driver renders into it. Without the
   file vc4d keeps its copy path (flip on), as on boards or images without

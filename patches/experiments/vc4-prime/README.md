@@ -17,10 +17,14 @@ Parts:
   has it; vc4d reads the firmware's HDMI settings through it.
 - `kernel/0049`: memory blocks of up to 16 MiB for contiguous buffers (a
   link to `rpi-fb`'s patch, as `vc4d` has it).
-- `/etc/vc4d-gpu-direct`: vc4d scans the clients' buffers out directly and
-  offers no shadow buffers. With flip on it puts screen-sized dumb buffers
-  in normal memory and copies from them, and V3D 2.1 cannot render into
-  normal memory (Test 1000). Without the file vc4d keeps the copy path.
+- vc4d keeps its copy path (flip on): clients draw into normal memory and
+  vc4d copies what changed into the shown buffer, so Orbital on the CPU
+  never shows a half-drawn frame. Experiment `vc4-orbital` adds
+  `/etc/vc4d-gpu-direct` for GL compositing: vc4d then scans the clients'
+  buffers out directly, because V3D 2.1 cannot render into normal memory
+  (Test 1000). `prime-probe --show` renders into screen-sized buffers and
+  needs that file too (add `vc4-orbital`); `prime-probe` without `--show`
+  works either way.
 - `prime-probe` (`tools/prime-probe`): renders into two vc4d buffers
   through EGL dma-buf import and shows them in turn; it compares the
   CPU's view of the buffer with what the GPU drew.
