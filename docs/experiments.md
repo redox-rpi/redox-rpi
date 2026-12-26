@@ -95,6 +95,7 @@ Wi-Fi or compiler.
 | [`netsurf`](../patches/experiments/netsurf/) | P | `orbital` `desktop` `sdl1-orbital` | the NetSurf web browser as a package (#1230) |
 | [`pointer-bench`](../patches/experiments/pointer-bench/) | P | – (built with `cputop`, `orbital` and a display) | measures pointer and window moves |
 | [`orbital-planes`](../patches/experiments/orbital-planes/) | P | `orbital` `desktop` and vc4d (`rpi-fb` with `DISPLAY_DRIVER=vc4d`, or `vc4d`) | a dragged window moves on a vc4d overlay plane, not by compositing |
+| [`orbital-skip`](../patches/experiments/orbital-skip/) | P | `orbital` `desktop` | Orbital draws no background or window hidden behind an opaque window that holds the whole redraw rectangle (#1549) |
 | [`vc4d-trace`](../patches/experiments/vc4d-trace/) | P | vc4d (`rpi-fb` or `vc4d`) | vc4d's trace for `desktop-check.py --trace`; test only |
 
 ### Pi 400 and V3D

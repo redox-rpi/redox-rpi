@@ -1,0 +1,83 @@
+From ed9294398a6734d0d397d71dc07c10eb2ab471be Mon Sep 17 00:00:00 2001
+From: redox-rpi <redox-rpi@invalid>
+Date: Sat, 26 Dec 2026 11:27:46 +0000
+Subject: [PATCH] Skip the background and windows hidden behind an opaque
+ window that holds the whole redraw rectangle
+
+---
+ src/scheme.rs | 23 +++++++++++++++++++++--
+ src/window.rs | 15 +++++++++++++++
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..eab8aac 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -70,6 +70,11 @@ const ALT_GR_MODIFIER: u8 = 1 << 5;
+ const ALT_ANY_MODIFIER: u8 = 1 << 6;
+ const SUPER_MODIFIER: u8 = 1 << 7;
+ 
++/// ORBITAL_SKIP_HIDDEN=0: redraw the background and every window under an
++/// opaque window too.
++static SKIP_HIDDEN: std::sync::LazyLock<bool> =
++    std::sync::LazyLock::new(|| std::env::var("ORBITAL_SKIP_HIDDEN").map_or(true, |v| v != "0"));
++
+ pub struct OrbitalScheme {
+     compositor: Compositor,
+ 
+@@ -631,10 +636,24 @@ impl OrbitalScheme {
+             }
+         }
+ 
++        let skip_hidden = *SKIP_HIDDEN;
+         self.compositor.redraw(|display, rect| {
+-            display.rect(&rect, self.config.background_color.into());
++            // The front-most opaque window that holds the whole rectangle
++            // hides the background and every window behind it: start there
++            // (redox-rpi#1549: a GL client in a window redraws its whole
++            // window every frame, and Orbital filled it with the background
++            // first). ORBITAL_SKIP_HIDDEN=0 draws everything, as before.
++            let order: Vec<(WindowId, bool)> = self.order.iter_back_to_front().collect();
++            let first = if skip_hidden {
++                order.iter().rposition(|(id, _)| self.windows.get(id).is_some_and(|w| w.covers(&rect)))
++            } else {
++                None
++            };
++            if first.is_none() {
++                display.rect(&rect, self.config.background_color.into());
++            }
+ 
+-            for (id, focused) in self.order.iter_back_to_front() {
++            for &(id, focused) in &order[first.unwrap_or(0)..] {
+                 if let Some(window) = self.windows.get(&id) {
+                     window.draw_title(
+                         display,
+diff --git a/src/window.rs b/src/window.rs
+index bbf524e..6fafe6e 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -126,6 +126,21 @@ impl Window {
+         }
+     }
+ 
++    /// Whether the window hides everything behind it inside `rect` (screen
++    /// coordinates): it is opaque, shown, and its content area holds all
++    /// of `rect`. Its content is drawn there, or black where its image is
++    /// smaller.
++    pub fn covers(&self, rect: &Rect) -> bool {
++        if self.transparent || self.hidden {
++            return false;
++        }
++        let me = self.rect();
++        me.left() <= rect.left()
++            && me.top() <= rect.top()
++            && me.right() >= rect.right()
++            && me.bottom() >= rect.bottom()
++    }
++
+     pub fn image_rect(&self) -> Rect {
+         if self.hidden {
+             Rect::new(0, 0, 0, 0)
+-- 
+2.53.0
+
