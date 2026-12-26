@@ -19,7 +19,8 @@ scripts/make-sdcard.sh --direct <harddrive.img> --card-root --data-size 64
 much room the card has.
 
 `base/0001` adds a block to base's `Makefile` that runs after the initfs's
-units and programs are in place. It removes `45_growfs.service`, `growfs` and
+units and programs are in place and before the initfs ID of rootcheck is taken.
+It removes `45_growfs.service`, `growfs` and
 `redoxfs-resize`, and takes the unit's name out of `requires_weak` in
 `50_rootfs.service`: init reports a unit it cannot find. The build stops if a
 unit still names growfs.

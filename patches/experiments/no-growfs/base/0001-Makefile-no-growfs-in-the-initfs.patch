@@ -1,6 +1,6 @@
-From cfba427f4bc23e26dfe943563af6ebe55a9b6253 Mon Sep 17 00:00:00 2001
+From a6ea5a1b1e10fd3a79804c54cc54d468627c6ccd Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
-Date: Sat, 19 Dec 2026 15:10:11 +0000
+Date: Sat, 26 Dec 2026 20:45:24 +0000
 Subject: [PATCH] Makefile: no growfs in the initfs (experiment no-growfs)
 
 Leave 45_growfs.service, growfs and redoxfs-resize out of the initfs, and
@@ -13,10 +13,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 9 insertions(+)
 
 diff --git a/Makefile b/Makefile
-index 32f58d3..e3de6b5 100644
+index b3c69751..cfd55e96 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -216,6 +216,15 @@ endif
+@@ -220,6 +220,15 @@ endif
  	@[ -z "$(PI_ROOT_UNITS)" ] || { \
  		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
  	}
@@ -29,9 +29,9 @@ index 32f58d3..e3de6b5 100644
 +	sed -i 's/, "45_growfs.service"//' "$(BUILD_DIR)/initfs/lib/init.d/50_rootfs.service"
 +	! grep -r growfs "$(BUILD_DIR)/initfs/lib/init.d"
 +endif
- # Build initfs
- 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
- 		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
+ # rootcheck compares this ID of the initfs with the one in the root filesystem
+ 	@mkdir -pv "$(BUILD_DIR)/initfs/etc" "$(DESTDIR)/usr/lib/boot"
+ 	cd "$(BUILD_DIR)/initfs" && rm -f etc/initfs-id && \
 -- 
 2.53.0
 
