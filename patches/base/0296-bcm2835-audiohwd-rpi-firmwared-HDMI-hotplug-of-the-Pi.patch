@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
-Date: Sat, 26 Dec 2026 14:50:18 +0000
+Date: Sat, 26 Dec 2026 15:12:51 +0000
 Subject: [PATCH] bcm2835-audiohwd, rpi-firmwared: HDMI hotplug of the Pi 3B
  and 3B+ from the firmware GPIO expander (redox-rpi #868)
 
@@ -9,17 +9,35 @@ expander (Linux: hpd-gpios = <&expgpio 4 GPIO_ACTIVE_LOW>), so the HDMI
 core hotplug bit stays 0 with a display connected. rpi-firmwared serves
 the line as /scheme/rpi-firmware/hdmi_hotplug (expander pin 4, GPIO 132,
 active low). bcm2835-audiohwd counts it as hotplug next to the core bit
-and reports hotplug_core and hotplug_firmware in its stats.
+and reports hotplug_core and hotplug_firmware in its stats. It keeps
+rpi-firmwared's root open from set-up and opens the file relative to it,
+since the driver runs in the null namespace afterwards.
 ---
- .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 22 ++++++++--
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 39 +++++++++++++++--
  drivers/rpi-firmwared/src/main.rs             | 43 ++++++++++++++++++-
- 2 files changed, 60 insertions(+), 5 deletions(-)
+ 2 files changed, 77 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
-index 7a81a123..0b91b6c9 100644
+index 7a81a123..ba829a26 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
-@@ -440,7 +440,8 @@ impl HdmiOut {
+@@ -15,10 +15,15 @@
+ //! by the clock instead, so `audiod` and the scheme still run.
+ 
+ use std::fmt::Write as _;
++use std::fs::File;
++use std::io::Read as _;
++use std::os::fd::{AsRawFd, FromRawFd, RawFd};
++use std::sync::OnceLock;
+ use std::process;
+ use std::time::{Duration, Instant};
+ 
+ use fdt::Fdt;
++use libredox::flag::{O_CLOEXEC, O_RDONLY};
+ use syscall::error::{Error, Result, EINVAL, ENODEV, EWOULDBLOCK};
+ 
+ use crate::dma::{self, DmaRing, CHANNEL_HDMI, SLOTS, SLOT_WORDS};
+@@ -440,7 +445,8 @@ impl HdmiOut {
                  // #841: the startup sound skips when nothing can be heard. A
                  // display counts when the core sees hotplug or the firmware
                  // sends video (the 3B+ core never sees hotplug).
@@ -29,7 +47,7 @@ index 7a81a123..0b91b6c9 100644
                      let _ = writeln!(text, "output hdmi");
                  } else {
                      let _ = writeln!(text, "output none (hdmi: no display)");
-@@ -462,7 +463,11 @@ impl HdmiOut {
+@@ -462,7 +468,11 @@ impl HdmiOut {
                  let _ = writeln!(text, "ram_packet_config 0x{:08x}", hdmi.core(r.ram_packet_config));
                  let _ = writeln!(text, "ram_packet_status 0x{:08x}", hdmi.core(r.ram_packet_status));
                  let _ = writeln!(text, "infoframe_active {}", yes(hdmi.infoframe_active()));
@@ -42,15 +60,27 @@ index 7a81a123..0b91b6c9 100644
                  if let Some(video) = hdmi.video_on() {
                      let _ = writeln!(text, "video_now {}", yes(video));
                  }
-@@ -598,6 +603,17 @@ fn bus_addr(fdt: &Fdt, compatible: &[&str], n: usize, fallback: usize) -> usize
+@@ -598,6 +608,29 @@ fn bus_addr(fdt: &Fdt, compatible: &[&str], n: usize, fallback: usize) -> usize
          .unwrap_or(fallback)
  }
  
++/// rpi-firmwared's root, opened at the first [`firmware_hotplug`] (during
++/// set-up, before the driver enters the null namespace), so the line can
++/// be read again later with `openat`.
++static FIRMWARE_ROOT: OnceLock<Option<File>> = OnceLock::new();
++
 +/// The HDMI hotplug line from rpi-firmwared, on boards where it hangs on
 +/// the firmware's GPIO expander instead of the HDMI core (Pi 3B and 3B+,
 +/// redox-rpi #868); `None` on other boards or without rpi-firmwared.
++/// rpi-firmwared answers at open, so every call opens the file again.
 +fn firmware_hotplug() -> Option<bool> {
-+    match std::fs::read_to_string("/scheme/rpi-firmware/hdmi_hotplug").ok()?.trim() {
++    let root = FIRMWARE_ROOT.get_or_init(|| File::open("/scheme/rpi-firmware").ok()).as_ref()?;
++    let fd = libredox::call::openat(root.as_raw_fd() as usize, "hdmi_hotplug", O_RDONLY | O_CLOEXEC, 0).ok()?;
++    // SAFETY: `openat` returned a new descriptor that nothing else owns.
++    let mut file = unsafe { File::from_raw_fd(fd as RawFd) };
++    let mut text = String::new();
++    file.read_to_string(&mut text).ok()?;
++    match text.trim() {
 +        "1" => Some(true),
 +        "0" => Some(false),
 +        _ => None,
@@ -60,7 +90,7 @@ index 7a81a123..0b91b6c9 100644
  /// The pixel clock from rpi-firmwared (`clocks`: name, current and maximum
  /// rate per line).
  fn pixel_clock() -> std::result::Result<u64, String> {
-@@ -860,7 +876,7 @@ fn prepare(
+@@ -860,7 +893,7 @@ fn prepare(
          Err(err) => return (clock_only(err), None),
      };
      let setup = Setup {
