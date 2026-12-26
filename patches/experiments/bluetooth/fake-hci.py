@@ -98,6 +98,11 @@ def answer(opcode, params, state):
         return complete(opcode, b"\x00" + ADDR)
     if opcode == 0x0C14:
         return complete(opcode, b"\x00" + b"BCM4345C0".ljust(248, b"\x00"))
+    if opcode == 0x2002:  # LE buffers of their own: 251 bytes x 8
+        return complete(opcode, b"\x00" + struct.pack("<HB", 251, 8))
+    if opcode in (0x0C45, 0x0C56, 0x0C24, 0x0C1A):  # classic setup (#1497 step 2b)
+        log.write(f"classic {opcode:04x} {params.hex()}\n")
+        return complete(opcode, b"\x00")
     if opcode in (0x0C01, 0x0C6D, 0x200B):
         return complete(opcode, b"\x00")
     if opcode == 0x200C:

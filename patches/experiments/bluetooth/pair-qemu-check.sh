@@ -96,6 +96,8 @@ never() { if [ "$(part "$2" "$3" | wc -l)" -lt 2 ] || grep -qE "$4" <<< "$(part 
 [ $status -eq 0 ] || fail "QEMU run ($status)"
 [ $second -eq 0 ] || fail "second QEMU run ($second)"
 check "nothing is paired at first" A1 A2 "^A1 0$"
+# #1497 step 2b: btd sets classic up after TrouBLE, next to it.
+if grep -qE "btd: classic: .*; ACL buffers [0-9]+x[0-9]+, LE buffers" <<< "$log"; then pass "btd sets classic up next to TrouBLE"; else fail "btd sets classic up next to TrouBLE"; fi
 never "and the list is empty" A1 A2 "^1 "
 check "bt pair lists the devices" A2 A3 "^  2 keyboard Test keyboard$"
 check "bt pair shows the passkey" A2 A3 "Type [0-9]{6} on the keyboard, then Enter\.$"

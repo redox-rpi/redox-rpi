@@ -8,20 +8,22 @@
 //! bt loopback [KiB]     HCI local loopback of 1024 KiB (or as given):
 //!                       lost and wrong packets, the rate
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
+//! bt scan --classic [s] the same as bt inquiry
 //! bt pair               pair a keyboard, mouse or game controller
 //! bt list               the paired devices
 //! bt forget <number>    delete a paired device and its key
-//! bt inquiry [seconds]  classic inquiry (default 5 s)
+//! bt inquiry [seconds]  classic inquiry (default 5 s), through btd if it runs
 //! bt cmd 1001 [bytes]   send an HCI command (hex), print what comes back
 //! bt diag               pins, UART lines, core clock, and HCI Reset with
 //!                       each flow control setting of the driver
 //! ```
 //!
 //! `pair`, `list` and `forget` need btd. Everything else but `scan` talks to
-//! the chip itself and is for debugging; it fails with "another program is
-//! using the chip" while btd works.
+//! the adapter (`/scheme/hci<n>`, the first ready one) itself and is for
+//! debugging; it fails with "another program is using the adapter" while
+//! btd works. `up` asks the adapter's transport (`bcm-hcid`) to start the
+//! chip; `diag` switches the adapter off and uses the UART itself.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -32,6 +34,8 @@ use std::time::{Duration, Instant};
 
 use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
+use bt::request;
+use bt::transport;
 use bt::scan::le_scan;
 
 /// btd's scheme file for requests.
@@ -45,19 +49,37 @@ fn say(line: &str) {
 }
 
 fn info() -> io::Result<()> {
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("{}", version(&mut hci)?.1);
     let addr = hci.command(READ_BD_ADDR, &[])?;
     println!("address: {}", address(&addr[..addr.len().min(6)]));
     let name = hci.command(READ_LOCAL_NAME, &[])?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     println!("name: {}", printable(&name[..end]));
-    println!("uart: {} baud, flow {}", baud().map_or("?".into(), |b| b.to_string()), fs::read_to_string(FLOW).unwrap_or_default().trim());
+    match transport::choose() {
+        Some(name) => {
+            let ctl = transport::read_ctl(&name).unwrap_or_default();
+            let get = |key: &str| ctl.get(key).cloned().unwrap_or_else(|| "?".into());
+            println!("adapter: {name}, {}, speed {}", get("transport"), get("speed"));
+        }
+        None => println!("uart: {} baud, flow {}", baud().map_or("?".into(), |b| b.to_string()), fs::read_to_string(FLOW).unwrap_or_default().trim()),
+    }
     Ok(())
 }
 
-/// `bt up [baud]`.
+/// `bt up [baud]`: through the adapter's transport if one runs, else
+/// here.
 fn up_command(arg: Option<&String>) -> io::Result<()> {
+    if let Some(name) = transport::choose() {
+        let command = match arg.map(|a| a.parse::<u32>()) {
+            None => "reset".to_string(),
+            Some(Ok(rate)) if (9600..=4_000_000).contains(&rate) => format!("reset {rate}"),
+            Some(_) => return Err(error(format!("not a baud rate: {}", arg.unwrap()))),
+        };
+        let result = transport::command(&name, &command);
+        print!("{}", fs::read_to_string(transport::log_path(&name)).unwrap_or_default());
+        return result.map(|()| println!("up"));
+    }
     let result = match arg.map(|a| a.parse::<u32>()) {
         None => up(say),
         Some(Ok(START_BAUD)) => up_at(say, &[]),
@@ -74,7 +96,7 @@ fn loopback(arg: Option<&String>) -> io::Result<()> {
         Some(a) => a.parse::<usize>().ok().filter(|k| (1..=65536).contains(k)).ok_or_else(|| error(format!("not a size in KiB: {a}")))?,
     };
     let lost_before = uart_lost();
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     let r = bt::loopback::run(&mut hci, kib * 1024)?;
     let lost = uart_lost().zip(lost_before).map_or("?".into(), |(after, before)| after.saturating_sub(before).to_string());
     println!(
@@ -197,7 +219,7 @@ fn scan(seconds: u64) -> io::Result<()> {
         return ask_btd(control, &format!("scan {seconds}\n"), print_line);
     }
     // No btd: ask the chip itself.
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("scan: LE for {seconds} s");
     let found = le_scan(&mut hci, seconds, || false)?;
     for line in found.lines() {
@@ -207,35 +229,15 @@ fn scan(seconds: u64) -> io::Result<()> {
 }
 
 fn inquiry(seconds: u64) -> io::Result<()> {
-    let mut hci = Hci::open(say)?;
-    // The length is in units of 1.28 s.
-    let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
-    hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
-    println!("inquiry: {} s", u64::from(units) * 128 / 100);
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_millis(u64::from(units) * 1280 + 2000);
-    while let Some((code, p)) = hci.event(deadline)? {
-        match code {
-            EVENT_INQUIRY_COMPLETE => break,
-            // Arrays: n addresses, n page scan modes, n * 2 reserved,
-            // n classes of device, n clock offsets.
-            EVENT_INQUIRY_RESULT => {
-                let n = p.first().copied().unwrap_or(0) as usize;
-                if p.len() < 1 + n * 14 {
-                    continue;
-                }
-                for i in 0..n {
-                    let class = &p[1 + n * 9 + i * 3..][..3];
-                    seen.insert(address(&p[1 + i * 6..][..6]), format!("{:06x}", u32::from_le_bytes([class[0], class[1], class[2], 0])));
-                }
-            }
-            _ => {}
-        }
+    if let Some(control) = btd()? {
+        println!("inquiry: {seconds} s, through btd");
+        return ask_btd(control, &format!("inquiry {}\n", seconds.min(request::MAX_SCAN)), print_line);
     }
-    for (addr, class) in &seen {
-        println!("bredr {addr} class {class}");
-    }
-    println!("inquiry: {} devices", seen.len());
+    let mut hci = Hci::any(say)?;
+    println!("inquiry: {seconds} s");
+    let found = bt::classic::inquiry_direct(&mut hci, seconds)?;
+    found.values().for_each(|device| println!("{}", bt::classic::line(device)));
+    println!("inquiry: {} devices", found.len());
     Ok(())
 }
 
@@ -243,7 +245,7 @@ fn raw(args: &[String]) -> io::Result<()> {
     let parse = |s: &String| u16::from_str_radix(s, 16).map_err(|_| error(format!("not hex: {s}")));
     let opcode = parse(&args[0])?;
     let params = args[1..].iter().map(|s| parse(s).map(|v| v as u8)).collect::<io::Result<Vec<u8>>>()?;
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("{}", hex(&hci.command_timeout(opcode, &params, COMMAND_TIMEOUT)?));
     Ok(())
 }
@@ -411,6 +413,11 @@ fn baud_sweep() -> io::Result<Vec<u32>> {
 /// clock, printing every byte that comes back (bytes that are no HCI event
 /// point at a wrong baud rate).
 fn diag() -> io::Result<()> {
+    // The UART is the adapter's while the chip is on.
+    if let Some(name) = transport::choose().filter(|name| transport::is_ready(name)) {
+        transport::command(&name, "power off")?;
+        println!("{name} switched off for the diagnosis");
+    }
     for pin in DIAG_PINS {
         let mode = fs::read_to_string(format!("/scheme/gpio/{pin}/mode")).unwrap_or_else(|e| format!("({e})"));
         let value = fs::read_to_string(format!("/scheme/gpio/{pin}/value")).unwrap_or_else(|e| format!("({e})"));
@@ -498,7 +505,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -514,6 +521,7 @@ fn main() {
             Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),
             None => usage(),
         },
+        Some("scan") if args.get(1).map(String::as_str) == Some("--classic") => inquiry(seconds(args.get(2))),
         Some("scan") => scan(seconds(args.get(1))),
         Some("inquiry") => inquiry(seconds(args.get(1))),
         Some("cmd") if args.len() >= 2 => raw(&args[1..]),
