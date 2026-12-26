@@ -3,8 +3,8 @@
 name or passphrase.
 
 Usage:
-    patches/experiments/wifi/wifi-config.py <host> <port> <file>
-    patches/experiments/wifi/wifi-config.py --serial <tty> <serial log> <file>
+    patches/experiments/wifi/wifi-config.py [--apply] <host> <port> <file>
+    patches/experiments/wifi/wifi-config.py [--apply] --serial <tty> <serial log> <file>
 
 <file> is in the format of /etc/net/wifi (`ssid=…`, `psk=…`, one per line)
 and stays on the build host, outside the repository (for the Pi tests:
@@ -17,12 +17,23 @@ no value lands in the shell history; the terminal echoes what it is sent,
 and that output is read and thrown away. The file is then made mode 600.
 
 Over the serial console (--serial) a root shell must be at its prompt. The
-script runs `wifi-set` on the Pi, which reads both values with the echo
-switched off and writes them with `wifi = "on"` into /etc/net/config.toml
-(the driver takes them at the next boot), and sends each value only after its prompt has appeared in
-the serial log: the logger keeps reading the console, this script only
-writes to the tty and reads the log file. Without the prompt it sends
-nothing. At the end it checks that neither value reached the log.
+script runs `net-setup wifi hidden` on the Pi (#1311), which reads both
+values with the echo switched off, writes them with `wifi = "on"` into
+/etc/net/config.toml and makes the Wi-Fi driver and dhcpd read them, so the
+Pi joins without a reboot. The script sends each value only after its
+prompt has appeared in the serial log: the logger keeps reading the
+console, this script only writes to the tty and reads the log file. Without
+the prompt it sends nothing. At the end it checks that neither value
+reached the log. Images before v0.11.0 have no such option: use the script
+of their version.
+
+With --apply over devshd it then runs `net-setup apply` on the Pi, which
+makes the Wi-Fi driver and dhcpd read the settings again. The output of
+net-setup (it names the network) goes to a file on the Pi that is removed
+again; only one line comes back. Over the serial console --apply changes
+nothing. Both ways the script ends with `net-setup apply: applied` (Wi-Fi
+driver and dhcpd), `partly` (one of them is not running, e.g. no Wi-Fi
+driver in QEMU) or `failed`.
 """
 
 import os
@@ -35,10 +46,28 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../scripts"))
 
 TARGET = "/etc/net/wifi"
 SET_TARGET = "/etc/net/config.toml"
-SSID_PROMPT = b"wifi-set: network name (not shown): "
-PSK_PROMPT = b"wifi-set: passphrase (not shown, empty for an open network): "
-WRITTEN = re.compile(rb"wifi-set: \S+ written: network name (\d+) bytes, passphrase (\d+) bytes")
+SSID_PROMPT = b"net-setup: network name (not shown): "
+PSK_PROMPT = b"net-setup: passphrase (not shown, empty for an open network): "
+TAKEN = re.compile(rb"net-setup: network name (\d+) bytes, passphrase (\d+) bytes")
+# net-setup prints the new state after `Now:`; without the Wi-Fi driver and
+# dhcpd there is none, only the two lines that say so.
+DONE = re.compile(rb"(?:^|[\r\n])Now:|is not running.*is not running", re.S)
+# The driver's state after it, first word only: `joined`, `joining`, `off`, …
+WIFI_STATE = re.compile(rb"[\r\n]  Wi-Fi  (\w+)")
+# net-setup waits up to 45 s for the join.
+JOIN_WAIT = 60
 WAIT = 20
+APPLY_CMD = (
+    "net-setup apply > /tmp/wifi-apply.out ^> /tmp/wifi-apply.out; "
+    'if matches "$(cat /tmp/wifi-apply.out)" "is not running"; echo APPLY partly; '
+    'else if matches "$(cat /tmp/wifi-apply.out)" " applied"; echo APPLY applied; '
+    "else; echo APPLY failed; end; rm -f /tmp/wifi-apply.out"
+)
+# At a line start; devsh puts a NUL in front of each line. The echo of the
+# command line has the words after "echo ", so it never matches.
+# The Pi's console ends this line with "\r\r\n" (Test 968), so any number
+# of carriage returns may come before the line end.
+APPLY_RESULT = re.compile(rb"(?:^|[\n\x00])APPLY (applied|partly|failed)\r*$", re.M)
 
 
 # Key names taken for the network name and the passphrase, compared in
@@ -93,7 +122,7 @@ def read_settings(text):
     return values
 
 
-def over_devsh(host, port, values):
+def over_devsh(host, port, values, apply=False):
     from devsh import SHELL_PROMPT, STEP_TIMEOUT, read_until  # noqa: E402
 
     lines = {k: v.hex() for k, v in values.items()}
@@ -117,13 +146,28 @@ def over_devsh(host, port, values):
     read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
     sock.sendall(f"wc -c {TARGET}\r".encode())
     out = read_until(sock, SHELL_PROMPT, STEP_TIMEOUT)
+    applied = None
+    if apply:
+        sock.sendall(APPLY_CMD.encode() + b"\r")
+        # devsh output comes as text, the serial log as bytes
+        found = re.search(APPLY_RESULT.pattern.decode(), read_until(sock, SHELL_PROMPT, 60), re.M)
+        applied = found.group(1) if found else "no answer"
     sock.sendall(b"exit\r")
     sock.close()
     written = re.search(rf"(\d+)\s+{re.escape(TARGET)}", out)
     expected = sum(len(f"{k}_hex={v}\n") for k, v in lines.items())
     names = ", ".join(f"{k} {len(v)} bytes" for k, v in values.items())
     print(f"{TARGET}: {names}; {written.group(1) if written else '?'} of {expected} bytes written")
-    return 0 if written and int(written.group(1)) == expected else 1
+    ok = bool(written) and int(written.group(1)) == expected
+    return report_apply(applied, ok)
+
+
+def report_apply(applied, ok):
+    """Prints the --apply result; the exit status for main()."""
+    if applied is not None:
+        print(f"net-setup apply: {applied}")
+        ok = ok and applied in ("applied", "partly")
+    return 0 if ok else 1
 
 
 class Log:
@@ -160,36 +204,45 @@ def over_serial(tty, log_path, values):
     log = Log(log_path)
     fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
     try:
-        send(fd, b"wifi-set\r")
+        send(fd, b"net-setup wifi hidden\r")
         _, found = log.wait_for(SSID_PROMPT)
         if not found:
-            print("wifi-set did not ask for the network name; nothing sent")
+            print("net-setup did not ask for the network name; nothing sent (an image before v0.11.0?)")
             return 1
         send(fd, values["ssid"] + b"\r")
         _, found = log.wait_for(PSK_PROMPT)
         if not found:
-            print("wifi-set did not ask for the passphrase; passphrase not sent")
+            print("net-setup did not ask for the passphrase; passphrase not sent")
             send(fd, b"\x03")
             return 1
         send(fd, values.get("psk", b"") + b"\r")
-        text, found = log.wait_for(WRITTEN)
+        text, found = log.wait_for(TAKEN)
+        applied = "failed"
+        if found:
+            text, done = log.wait_for(DONE, JOIN_WAIT)
+            if done:
+                applied = "partly" if b"is not running" in text else "applied"
+                text, state = log.wait_for(WIFI_STATE, 2)
+                print(f"Wi-Fi: {state.group(1).decode() if state else 'unknown'}")
     finally:
         os.close(fd)
     leaked = any(v in text for v in values.values())
     sizes = (len(values["ssid"]), len(values.get("psk", b"")))
     if not found:
-        print(f"{SET_TARGET}: no confirmation from wifi-set; values in the log: {'YES' if leaked else 'no'}")
+        print(f"{SET_TARGET}: no confirmation from net-setup; values in the log: {'YES' if leaked else 'no'}")
         return 1
     got = (int(found.group(1)), int(found.group(2)))
     print(
         f"{SET_TARGET}: network name {got[0]} of {sizes[0]} bytes, passphrase {got[1]} of {sizes[1]} bytes; "
         f"values in the log: {'YES' if leaked else 'no'}"
     )
-    return 0 if got == sizes and not leaked else 1
+    return report_apply(applied, got == sizes and not leaked)
 
 
 def main():
     args = sys.argv[1:]
+    apply = "--apply" in args
+    args = [a for a in args if a != "--apply"]
     if len(args) == 4 and args[0] == "--serial":
         _, tty, log_path, path = args
     elif len(args) == 3:
@@ -201,7 +254,7 @@ def main():
         values = read_settings(f.read())
     if args[0] == "--serial":
         return over_serial(tty, log_path, values)
-    return over_devsh(host, int(port), values)
+    return over_devsh(host, int(port), values, apply)
 
 
 if __name__ == "__main__":

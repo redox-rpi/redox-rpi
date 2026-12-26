@@ -28,6 +28,15 @@
 # experiments have patches, and reported like an experiment, named
 # `a+b+c`. A set with a parked experiment counts as parked.
 #
+# The full experiment set of each image built by the nightly is checked the
+# same way (#1524): the --experiment options of config/stable-image.conf,
+# config/stable-image-pi400.conf and each row of config/visit-images.conf,
+# plus the test experiments every non-release image also gets
+# (config/test-experiments.conf). Each set's needs are resolved and the whole
+# stack is applied together, so a fuzz that shows only in a real image's
+# combination (and in no single experiment or hand-listed combo) fails here.
+# These are reported like a combo, named `image:<config or visit-<row>>`.
+#
 # Experiments that are knowingly broken are listed in
 # patches/experiments/parked.txt, one per line: the name, then the reason.
 # They never fail the check.
@@ -39,6 +48,12 @@
 # warning: it is not the pull request's doing.
 
 set -euo pipefail
+
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 work="$ROOT/build/check-patches"
@@ -63,7 +78,13 @@ bootloader https://gitlab.redox-os.org/redox-os/bootloader.git
 redoxfs    https://gitlab.redox-os.org/redox-os/redoxfs.git
 pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
-netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
+redox-scheme https://gitlab.redox-os.org/redox-os/redox-scheme.git
+netutils   https://gitlab.redox-os.org/redox-os/netutils.git
+ion        https://gitlab.redox-os.org/redox-os/ion.git
+coreutils  https://gitlab.redox-os.org/redox-os/coreutils.git
+uutils     https://github.com/uutils/coreutils
+userutils  https://gitlab.redox-os.org/redox-os/userutils.git
+extrautils https://gitlab.redox-os.org/redox-os/extrautils.git"
 
 # Experiments that apply only after others: the experiment's file "needs"
 # (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.
@@ -75,6 +96,40 @@ needs() {
 # from this tree, so --base checks them on the base too.
 combos() {
     sed 's/#.*//' "$ROOT/config/experiment-combos.conf" 2>/dev/null | grep -v '^[[:space:]]*$' || true
+}
+
+# The experiment names in a build-image.sh option list: the token after each
+# --experiment, and the tail of each --experiment=NAME.
+exps_of() {
+    local prev="" tok
+    for tok in "$@"; do
+        case "$tok" in
+            --experiment=*) printf '%s\n' "${tok#--experiment=}" ;;
+            *) [ "$prev" = --experiment ] && printf '%s\n' "$tok" ;;
+        esac
+        prev="$tok"
+    done
+}
+
+# The full experiment set of each nightly image, one line per image
+# "<label> <experiment>...": the --experiment options of the stable 3B+ and
+# Pi 400 configs and of each visit-images.conf row, plus the test experiments
+# every non-release image also gets. Always from this tree's config, so
+# --base checks the same sets on the base (#1524).
+image_sets() {
+    local test_exps f label rest set_exps
+    test_exps="$(sed 's/#.*//' "$ROOT/config/test-experiments.conf" 2>/dev/null | awk 'NF { print $1 }' | tr '\n' ' ' || true)"
+    for f in stable-image stable-image-pi400; do
+        [ -f "$ROOT/config/$f.conf" ] || continue
+        set_exps="$(exps_of $(sed 's/#.*//' "$ROOT/config/$f.conf") | tr '\n' ' ')"
+        [ -n "$set_exps$test_exps" ] && printf '%s %s%s\n' "$f" "$set_exps" "$test_exps"
+    done
+    [ -f "$ROOT/config/visit-images.conf" ] || return 0
+    while read -r label rest; do
+        case "$label" in ''|deadline) continue ;; esac
+        set_exps="$(exps_of $rest | tr '\n' ' ')"
+        [ -n "$set_exps" ] && printf 'visit-%s %s%s\n' "$label" "$set_exps" "$test_exps"
+    done < <(sed 's/#.*//' "$ROOT/config/visit-images.conf")
 }
 
 # The reason a patch set is parked: of the experiment, or of the first
@@ -119,7 +174,10 @@ source_dir() {
     if [ ! -e "$src/.fetched" ]; then
         rm -rf "$src"
         git init -q "$src"
-        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}"
+        git -C "$src" fetch -q --depth 1 "$url" "${rev:-HEAD}" || {
+            echo "fetching $name ${rev:-HEAD} from $url failed or stalled (#1079)" >&2
+            exit 1
+        }
         git -C "$src" checkout -q FETCH_HEAD
         touch "$src/.fetched"
         echo .fetched >> "$src/.git/info/exclude"
@@ -130,7 +188,7 @@ source_dir() {
 # Check one tree. $1 the tree, $2 the results file: one line
 # "<component> <experiment or -> ok|fail <rev> <first failing patch or count>".
 check_tree() {
-    local root="$1" out="$2" name url rev src short defaults bad base_tree dir exp patches files dep
+    local root="$1" out="$2" name url rev src short defaults bad base_tree dir exp patches files dep label set_exps touching
     : > "$out"
     while read -r name url; do
         if [ "$latest" = 1 ]; then
@@ -168,7 +226,10 @@ check_tree() {
             exp="$(basename "$(dirname "$dir")")"
             git -C "$src" read-tree --reset -u "$base_tree"
             files=()
-            for dep in $(needs "$root" "$exp"); do
+            # $exp with the experiments it needs, resolved transitively and in
+            # build order (#1476); the experiment's own patches are added after.
+            for dep in $(ROOT="$root" "$ROOT/scripts/experiment-needs.sh" "$exp"); do
+                [ "$dep" = "$exp" ] && continue
                 files+=("$root"/patches/experiments/"$dep"/"$name"/*.patch)
             done
             files+=("${patches[@]}")
@@ -183,7 +244,7 @@ check_tree() {
         # change this component.
         while read -r combo; do
             files=()
-            local touching=0
+            touching=0
             for exp in $combo; do
                 patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
                 [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
@@ -197,6 +258,26 @@ check_tree() {
                 echo "$name ${combo// /+} fail $short $bad" >> "$out"
             fi
         done < <(combos)
+
+        # Each nightly image's full experiment set, with needs resolved,
+        # applied together like a combo (#1524): names its needs first, so a
+        # member that applies only on top of another is covered.
+        while read -r label set_exps; do
+            files=()
+            touching=0
+            for exp in $(ROOT="$root" "$ROOT/scripts/experiment-needs.sh" $set_exps); do
+                patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
+                [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
+                files+=("${patches[@]}")
+            done
+            [ "$touching" -ge 2 ] || continue
+            git -C "$src" read-tree --reset -u "$base_tree"
+            if bad="$(apply "${files[@]}")"; then
+                echo "$name image:$label ok $short -" >> "$out"
+            else
+                echo "$name image:$label fail $short $bad" >> "$out"
+            fi
+        done < <(image_sets)
     done <<< "$repos"
 }
 

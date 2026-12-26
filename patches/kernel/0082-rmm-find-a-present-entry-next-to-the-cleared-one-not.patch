@@ -1,0 +1,51 @@
+From eecddd23ebecc3c92f1840e8d7f098aa154cd148 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 12 Dec 2026 19:46:19 +0000
+Subject: [PATCH] rmm: find a present entry next to the cleared one, not from
+ entry 0
+
+unmap_phys_inner checks after every cleared entry whether the table
+above still has a present entry. It scanned from entry 0, so a range
+unmapped in order read about half a table per page: several ms for an
+exec that frees a few MiB with interrupts masked (redox-rpi #1116).
+Search outwards from the cleared entry instead; for a range unmapped
+in either direction the neighbour is found after one or two reads.
+---
+ rmm/src/page/mapper.rs | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/rmm/src/page/mapper.rs b/rmm/src/page/mapper.rs
+index 99eb592..a7ad686 100644
+--- a/rmm/src/page/mapper.rs
++++ b/rmm/src/page/mapper.rs
+@@ -297,11 +297,22 @@ unsafe fn unmap_phys_inner<A: Arch>(
+         let res = unmap_phys_inner(virt, &mut subtable, unmap_parents, allocator)?;
+ 
+         if unmap_parents {
+-            // TODO: Use a counter? This would reduce the remaining number of available bits, but could be
+-            // faster (benchmark is needed).
+-            let is_still_populated = (0..A::PAGE_ENTRIES)
+-                .map(|j| subtable.entry(j).expect("must be within bounds"))
+-                .any(|e| e.present());
++            // Look for a present entry nearest to the one just cleared, going
++            // outwards in both directions. A range is unmapped page by page in
++            // order, so the neighbour is almost always present and the search
++            // ends after one or two reads. A scan from entry 0 read on average
++            // half the table for every page: about 256 reads per page, several
++            // milliseconds for a few MiB.
++            // The entry for virt itself is only cleared at the lowest level or
++            // when the table below it was freed; above that it is still
++            // present, so it is checked first.
++            let cleared = subtable.index_of(virt).expect("virt must be within the subtable");
++            let present = |j: usize| subtable.entry(j).expect("must be within bounds").present();
++            let is_still_populated = present(cleared)
++                || (1..A::PAGE_ENTRIES).any(|d| {
++                    (cleared + d < A::PAGE_ENTRIES && present(cleared + d))
++                        || (d <= cleared && present(cleared - d))
++                });
+ 
+             if !is_still_populated {
+                 allocator.free_one(subtable.phys());
+-- 
+2.53.0
+

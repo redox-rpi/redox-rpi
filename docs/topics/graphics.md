@@ -24,6 +24,12 @@ returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
 composite its screen on the GPU into vc4d's buffers.
+Vulkan on the Pi 400 through Mesa's `v3dv` is planned in
+[graphics-vulkan.md](graphics-vulkan.md).
+
+On the Pi 3 family the V3D 2.1 renders too: `v3d21d`, Mesa's `vc4`
+driver (OpenGL ES 2.0) and Orbital compositing on the GPU, described in
+[graphics-pi3-gpu.md](graphics-pi3-gpu.md).
 
 ### Modes and monitors
 
@@ -88,6 +94,10 @@ address 0x37).
   ([#563](https://github.com/redox-rpi/redox-rpi/issues/563)).
 - Button and key lag while Orbital holds a window read
   ([#456](https://github.com/redox-rpi/redox-rpi/pull/456)).
+- iced apps (COSMIC Files, [`iced-demo`](../../tools/iced-demo/README.md))
+  draw on the CPU with tiny-skia: wgpu has no GPU backend here until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664). See
+  [Things to check for a port](../packages.md#things-to-check-for-a-port).
 - `orbterm` draws about 4 ms per output line (no glyph cache); a faster
   terminal is upstream work.
 
@@ -124,7 +134,7 @@ From the firmware's framebuffer to the GPU. "Before" is the estimate of
 | 2a | DMA blits: the copy to the screen by the DMA controller | 2–4 weeks | experiment `rpi-fb` |
 | – | Desktop: Orbital, keyboard, mouse, terminal, apps | – | experiments `orbital`, `orbital-apps`, `desktop` |
 | 2b | Own display driver `vc4d`: HVS planes and cursor, flips on the vertical blank, EDID over DDC, mode registers ([#188](https://github.com/redox-rpi/redox-rpi/issues/188)) | 2–3 months | experiment `vc4d`, on HVS4 and HVS5 |
-| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: no code |
+| 3 | 3D: on the Pi 3 the V3D 2.x (OpenGL ES 2.0, Mesa `vc4`); on the Pi 4 and 400 the V3D 4.2 (Mesa `v3d`) | 6+ months | Pi 400: G2 to G4 below; Pi 3: [graphics-pi3-gpu.md](graphics-pi3-gpu.md) |
 
 Steps 1 and 2a went fast because Redox had a template for every part and
 the firmware does the HDMI work (see Effort below).
@@ -290,7 +300,7 @@ The work started on branch [`graphics-fb`](https://github.com/redox-rpi/redox-rp
 
 - **Boot stub framebuffer (small step, done in QEMU):** `rpi-boot-stub`
   asks the firmware for a 32-bit framebuffer of the display size it chose
-  (same pixel order and alpha mode as U-Boot) and passes it in the
+  (pixel order "BGR", alpha ignored; #1313) and passes it in the
   `FRAMEBUFFER_*` variables. `vesad`, `fbcond` and the kernel's boot
   messages use it unchanged, so direct boot (#15) has a screen.
   `RPI_FB=1280x720` in `cmdline.txt` picks another size, `RPI_FB=off`

@@ -47,8 +47,8 @@
 
 ## In progress
 
-- Bluetooth, [#54](https://github.com/redox-rpi/redox-rpi/issues/54)
-  (outlook for v0.9.0), see below.
+- Bluetooth, [#54](https://github.com/redox-rpi/redox-rpi/issues/54),
+  see below.
 - `cputop` ([#58](https://github.com/redox-rpi/redox-rpi/issues/58)): CPU
   time per core and per thread over an interval, to find what keeps a core
   busy; the per-thread wakeups are in State.
@@ -78,44 +78,26 @@
 
 ## Bluetooth
 
-The Bluetooth half of the Pi 3B+ Wi-Fi/Bluetooth chip (CYW43455,
-Bluetooth part BCM4345C0) sits on a UART at GPIO 30–33. The serial console
-keeps the PL011 (`dtoverlay=disable-bt`), so Bluetooth gets the mini UART
-(ALT5, RTS/CTS), as with Linux's `miniuart-bt` overlay. BT_ON is pin 0 of
-the firmware's GPIO expander.
+[#54](https://github.com/redox-rpi/redox-rpi/issues/54), epic
+[#1027](https://github.com/redox-rpi/redox-rpi/issues/1027), experiment
+[`bluetooth`](../../patches/experiments/bluetooth/README.md): the Bluetooth
+half of the Pi 3B+ Wi-Fi/Bluetooth chip (CYW43455) over the mini UART.
 
-Branch `bluetooth`, experiment `bluetooth` (GPIO is default since PR #87):
+- `rpi-firmwared` has `bt_power` (BT_ON) and `core_clock` (the measured core
+  clock, which the baud rate follows), in every image (base patch `0275`).
+  While `bt_power` is on, the governor `ondemand` keeps the maximum clock;
+  the line `held` in `/scheme/rpi-firmware/governor` shows it.
+- Driver `bcm2835-btuartd` serves `/scheme/btuart`. Its source is in base
+  (`0276`), but base neither builds nor starts it; the package `bluetooth`
+  does. So Bluetooth needs no image of its own.
+- Tool `bt`: firmware upload, chip info, LE scan, classic inquiry, raw HCI
+  commands.
+- The chip needs BT_ON and the Wi-Fi half's WL_ON, and its flow control
+  lines asserted low.
 
-- `rpi-firmwared` `bt_power` (BT_ON), `wifi_power` (WL_ON), `core_clock`.
-- Driver `bcm2835-btuartd`: `/scheme/btuart` (`data`, `baud`, `clock`).
-- Tool `bt`:
-  - `up`: power cycle, firmware `BCM4345C0.hcd` upload, reset.
-  - `info`
-  - `scan` (LE)
-  - `inquiry` (classic)
-  - `cmd`
-- Firmware downloaded at build time (package `bt-firmware`).
-
-QEMU is tested against a fake HCI controller on the mini UART. On the Pi
-(row 109), the chip needs WL_ON on, and since step 8 it answers HCI Reset
-when the baud divider assumes a 400 MHz core clock, while the firmware
-reports 250 MHz. So `rpi-firmwared` gets `core_clock` (the measured rate),
-and a clock written to `/scheme/btuart/clock` by hand stays through
-`bt up`. Step 9 confirmed the measured 400 MHz and also showed the chip
-wants the flow control lines asserted low (`auto-low`, now the start
-setting) and that the receive thread lost bytes between sleeps. Step 10:
-`bt info` answers (BCM4345C0, build 0) with no bytes lost; `bt up` sent
-its Reset too soon after power-on. Step 11 waited longer and retried, but
-the chip stayed silent, and so did `bt info` after it: `bt up` never
-switched WL_ON on, only `bt diag` did. Step 12 switches WL_ON on first and
-**passes**: firmware loaded (323 records in 5.9 s, build 382, Bluetooth
-5.0), address `43:45:C0:00:1F:AC`, LE scan 22 devices, no bytes lost.
-Draft PR [#136](https://github.com/redox-rpi/redox-rpi/pull/136) brings the
-experiment to main (base `0071`–`0081`).
-
-Not yet: a Bluetooth stack (L2CAP, pairing, GATT), Zero 2 W (BCM43436),
-higher baud rates. The mini UART's baud rate follows the core clock, so
-throttling garbles it.
+It has no Bluetooth stack (L2CAP, pairing, GATT, HID), runs at 115200 baud
+and covers the 3B+; the Pi 400 has the code but is not tested yet
+([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)).
 
 ## Later
 

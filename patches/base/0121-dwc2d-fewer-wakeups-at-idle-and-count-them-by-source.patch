@@ -1,4 +1,4 @@
-From dc7475a1f4fa5174e4b49f2647bc3c30411d6567 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: dwc2d <dwc2d@localhost>
 Date: Thu, 5 Nov 2026 02:51:02 +0000
 Subject: [PATCH] dwc2d: fewer wakeups at idle, and count them by source (#126)
@@ -12,6 +12,7 @@ Subject: [PATCH] dwc2d: fewer wakeups at idle, and count them by source (#126)
 - /tmp/dwc2d-wakeups, every 10 s: the event loop's wakeups by source
   (irq, scheme, time, hotplug), the time spent on each, and the parts of
   a hotplug rescan.
+
 ---
  drivers/usb/dwc2d/src/main.rs    | 25 +++++++++++++-
  drivers/usb/dwc2d/src/wakeups.rs | 58 ++++++++++++++++++++++++++++++++
@@ -19,7 +20,7 @@ Subject: [PATCH] dwc2d: fewer wakeups at idle, and count them by source (#126)
  create mode 100644 drivers/usb/dwc2d/src/wakeups.rs
 
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 1095983..abf965a 100644
+index 10959835..abf965ad 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -17,6 +17,7 @@ use fdt::Fdt;
@@ -98,7 +99,7 @@ index 1095983..abf965a 100644
  }
 diff --git a/drivers/usb/dwc2d/src/wakeups.rs b/drivers/usb/dwc2d/src/wakeups.rs
 new file mode 100644
-index 0000000..2841d11
+index 00000000..2841d11d
 --- /dev/null
 +++ b/drivers/usb/dwc2d/src/wakeups.rs
 @@ -0,0 +1,58 @@
@@ -161,5 +162,5 @@ index 0000000..2841d11
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

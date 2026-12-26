@@ -1,0 +1,9 @@
+# The desktop and the games are packages on this card, not part of it
+# (#1134): the login text says how to get them.
+[[files]]
+path = "/etc/motd"
+data = """
+Desktop: `pkg install rpi-desktop`, then type `desktop`.
+Games for it: `pkg install sopwith` (7 MB) or `pkg install ri-li` (140 MB).
+
+"""

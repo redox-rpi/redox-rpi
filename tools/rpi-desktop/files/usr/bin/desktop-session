@@ -1,0 +1,11 @@
+#!/usr/bin/ion
+export LAUNCHER_EXIT_LABEL=Exit
+# A notice when a program is ended because memory ran out (#791). &!
+# disowns it: `wait` below waits only for the launcher, whose Exit ends
+# the session; oomnotice never ends by itself (#1253). desktop-quit ends it.
+oomnotice &!
+launcher &
+sleep 1
+orbterm /usr/bin/desktop-welcome &!
+wait
+/usr/bin/desktop-quit

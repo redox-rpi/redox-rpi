@@ -5,6 +5,9 @@ on the Pi, publish it in the redox-rpi package repository, and install it
 on a Pi with `pkg install`. For the lab: building and publishing happen on
 the build host (see [build-host.md](build-host.md)).
 
+**Not in the lab?** [own-package.md](own-package.md) shows the same on your
+own PC, with your own key and repository, for a normal release card.
+
 ## What you need
 
 - A clone of redox-rpi of your own on the build host. Never build in a
@@ -28,7 +31,6 @@ patches/experiments/myprog/
   recipes/other/myprog/
     recipe.toml
     redox.patch                  only if the program needs changes for Redox
-    91_myprog.service            optional: start at boot
 ```
 
 `recipe.toml`:
@@ -43,13 +45,17 @@ rev = "<full commit hash>"
 template = "custom"
 dependencies = ["relibc"]
 script = """
-"${COOKBOOK_CARGO}" install --locked --path . --root "${COOKBOOK_STAGE}/usr" -j "${COOKBOOK_MAKE_JOBS}"
+COOKBOOK_CARGO_PATH=. cookbook_cargo
 mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
-cp "${COOKBOOK_RECIPE}/91_myprog.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
+cp "${COOKBOOK_SOURCE}/91_myprog.service" "${COOKBOOK_STAGE}/usr/lib/init.d/"
 """
 ```
 
-- For a workspace, set `--path` to the member crate.
+- For a workspace, set `COOKBOOK_CARGO_PATH` to the member crate's folder.
+- A service file (optional, starts the program at boot, [below](#3-service-file))
+  belongs into the program's own repository. `build-image.sh` copies only
+  `recipe.toml` and the `*.patch` files from the recipe folder. Without a
+  service file, leave out the last two lines of the script.
 - Examples: `patches/experiments/assistant/recipes/rinfer/` (a git source
   with patches) and `tools/mdnsd/` (a program from this repository with a
   service file).
@@ -127,7 +133,7 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   repository (patch `patches/pkgutils/0001`):
 
   ```
-  flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0
+  flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0
   ```
 
   `pkg` then fetches `<url>/<file>` and the key from the same place, and
@@ -138,6 +144,169 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   `/etc/pkg.d` order counts; `pkg` warns about the later one. A package
   comes from the first repository in that order that has it, so the flat
   line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
+
+### The release's package set
+
+The package release holds every package of the release card, and the
+packages a card installs later: the desktop and the games
+([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
+v0.10.0 the release build gives the desktop experiments with `--pkg-only`
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
+`tuxpaint`): their
+packages are built, but the card has neither them nor their files. Right
+after the build, from the same build:
+
+```
+scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+```
+
+`--image` publishes the packages installed in the image and checks that
+each hash in `repo.toml` is the image's, so `pkg update` on a new card
+replaces nothing ([#1135](https://github.com/redox-rpi/redox-rpi/issues/1135)).
+`--closure` adds a package with everything it depends on. On the card:
+
+```
+pkg install rpi-desktop sopwith
+desktop
+```
+
+Each game is one package that brings its launcher entry
+(`/usr/share/ui/apps/<number>_<name>`) and installs alone
+([#1265](https://github.com/redox-rpi/redox-rpi/issues/1265)):
+
+| Package | Content | Size with its libraries |
+|---|---|---|
+| `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
+| `ri-li` | Ri-li | 140 MB |
+| `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
+| `rpi-games` | no files, depends on both games | 144 MB |
+
+A new game follows the same pattern: its recipe writes the launcher entry,
+and no second package or image config owns that file. Moving a file from one
+package to another under the same name loses it on `pkg update`: `pkg` leaves
+out a file that exists already, and the old owner's update then removes it.
+Give the file a new name in its new package.
+
+RedoxFS compresses the files, so they take less than these sizes. Free on
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU:
+
+| Installed with `rpi-desktop` | Right after the install | After a reboot |
+|---|---|---|
+| `sopwith` | 93 MB | 110 MB |
+| `ri-li` | 15 MB | 70 MB |
+| `tuxtype` | 3 MB | 58 MB |
+
+`pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
+reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
+Do one of the two before the next game: after Tux Typing nothing else fits
+otherwise. With the desktop, Sopwith and Ri-li together about 8 MB are free
+right after the install and 66 MB without the downloads.
+
+`pkg update` also writes all new files next to the old ones. An update that
+needs more space than is free stops with "No space left on device" and
+leaves the installed packages as they were. The root partition is to grow
+with the card from v0.11.0
+([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
+### OpenSSH
+
+`pkg install openssh` brings the OpenSSH client (`ssh`, `scp`, `sftp`,
+`ssh-keygen`) and the server `sshd`, with the libraries they need (libedit,
+libldns, openssl3, terminfo, zlib, zstd). The user `sshd` and
+`/var/empty`, which the server's privilege separation needs, are on every
+image.
+
+Host keys, once after the install (takes up to a few minutes, mostly for
+the RSA key):
+
+```
+ssh-keygen -A
+```
+
+Root logs in with a key only (`PermitRootLogin prohibit-password`, the
+OpenSSH default). Put the public key of the machine you connect from into
+root's `authorized_keys`:
+
+```
+mkdir -p /home/root/.ssh
+echo 'ssh-ed25519 AAAA... you@laptop' > /home/root/.ssh/authorized_keys
+```
+
+Other users with a password can log in with it.
+
+Start the server by hand, with its absolute path (sshd starts itself
+again for each connection):
+
+```
+/usr/bin/sshd -E /tmp/sshd.log
+```
+
+It listens on port 22. From another machine: `ssh root@<address of the Pi>`;
+`scp` and `sftp` work the same way. The login shell is Ion, so stderr is
+redirected with `^>`, not `2>`.
+
+To start it at boot, write a unit `/usr/lib/init.d/92_sshd.service`:
+
+```toml
+[unit]
+description = "OpenSSH server on TCP port 22"
+requires_weak = ["10_net.target"]
+
+[service]
+cmd = "/usr/bin/sshd"
+args = ["-D", "-e"]
+type = "oneshot_async"
+```
+
+- The host keys, `authorized_keys` and the unit live on the root
+  partition. A network-boot image has its root in memory, so there they
+  are gone after a reset. The `sshd` experiment keeps the keys on the SD
+  card's data partition instead.
+- No `chroot` on Redox: the server's pre-authentication part runs as user
+  `sshd` in `/var/empty`, but sees the whole file system.
+
+### An image you built yourself
+
+`pkg install rpi-desktop` on a plain build says `Package
+PackageName("rpi-desktop") not found`. A plain build only knows
+`static.redox-os.org`, which does not have our packages, and its `pkg` is
+the upstream one, which cannot read a `flat` line. So adding the line to
+`/etc/pkg.d` by hand is not enough.
+
+The experiments `pkg-hold` and `pkg-repo` bring both, and `--release`
+makes them name the GitHub release. From the tag whose packages you want:
+
+```
+git checkout v0.10.0
+scripts/build-image.sh --release-netboot --release v0.10.0 \
+    --experiment rpi-fb --experiment desktop-via-pkg --experiment sound \
+    --experiment wifi --experiment pkg-hold --experiment pkg-repo
+scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/harddrive.img \
+    --card-root --root-free 1024 --out my-card.img
+```
+
+- The tag and the name after `--release` belong together: the packages of
+  v0.10.0 are built for the system of v0.10.0.
+- `rpi-fb` (display) and `sound` are what the desktop and the games need.
+- `--root-free 1024` leaves 1 GB for packages. Without it the card has 128 MB
+  free like the release card: the desktop and the games fit, but not after
+  a `pkg update` in the same session, whose downloads stay until the next
+  start ([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)).
+- **`pkg update` replaces your own builds** with the release's packages when
+  their hashes differ, also the kernel and the drivers. To keep yours, write
+  the package's name alone into `/etc/pkg/hold`: `relibc` instead of
+  `relibc github.com`. `pkg` then says `relibc is held` and leaves it.
+- Without `--release`, `pkg-repo` names the build server of the lab
+  instead and needs its address.
+- With changes of your own, commit them first, and do not pass the card on
+  as a redox-rpi release: its banner says `v0.10.0`.
+
+To check the card: `cat /etc/pkg.d/40_redox-rpi` shows the `flat` line, and
+`pkg search rpi` lists `rpi-desktop` and `rpi-games`. Tried in QEMU on
+2026-12-20 with these commands: both packages install.
 
 ## Things to check for a port
 
@@ -150,5 +319,15 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
 - **mDNS:** port 5353 belongs to `mdnsd`. Announce services through
   `mdnsd`'s arguments instead of a second responder.
 - **IPv6:** needs the `ipv6` experiment (#27).
+- **GUI apps with iced: use tiny-skia, not wgpu, until
+  [#664](https://github.com/redox-rpi/redox-rpi/issues/664).** Redox on
+  the Pi has no GPU backend for wgpu, so an iced app that uses wgpu
+  panics at start (`No wgpu backend feature that is implemented for the
+  target platform`). Build iced with `default-features = false` and
+  `features = ["tiny-skia", "winit", ...]`, as
+  [`tools/iced-demo`](../tools/iced-demo/README.md) and COSMIC Files do.
+  With both renderers compiled in, start the app with
+  `ICED_BACKEND=tiny-skia`: iced then skips wgpu, and the app works (the
+  default order tries wgpu first, and wgpu panics instead of failing over).
 - **Files:** write data below `/scheme/data` or `/var`. `/` is in RAM
   on network-boot and direct-boot images.

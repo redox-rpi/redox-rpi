@@ -34,12 +34,17 @@ card without U-Boot and played sound over HDMI;
 [v0.7.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.7.0)
 shows local time, starts the network from one config file, and ends a
 program that runs out of memory instead of the whole system; v0.7.1 put
-the root filesystem on the card. The current release is
-[v0.8.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.8.0):
-Wi-Fi on the Pi 3B+ and Zero 2 W (off by default, `net-setup` switches it
-on), one card for both boards with the root filesystem on the card and a
-data partition that grows to the whole card, less memory after boot, and
-several keyboards, mice and gamepads at once. See [docs/status.md](docs/status.md),
+the root filesystem on the card; v0.8.0 brought Wi-Fi, one card for both
+boards and several keyboards, mice and gamepads at once; v0.9.0 brought
+Wi-Fi changes without a reboot, IPv6, the keyboard layout from
+`cmdline.txt` (US by default), Ethernet on the Pi 3 Model B (beta), and
+our own package repository on GitHub. The current release is
+[v0.10.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.10.0):
+a card of half the size, with the desktop, the games and the NetSurf web
+browser (beta) as packages, memory that is given back, sleeps that wake on
+time, and a `tz` tool for the time zone. New on `main`: USB sticks with FAT
+are mounted when plugged in ([docs/usb-sticks.md](docs/usb-sticks.md)). See
+[docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
@@ -57,6 +62,26 @@ scripts/qemu-raspi3b.sh --daily --kernel upstream/kernel/build/aarch64/kernel
 
 **For developers:** boot a Pi over the network from your own build server,
 no SD card swapping after each build: [docs/netboot.md](docs/netboot.md).
+
+## Installing packages
+
+A release card installs software with `pkg` (as root, with the network
+up): `pkg install <name>`. Our own builds come from our package repository
+on [redox-rpi/pkg](https://github.com/redox-rpi/pkg/releases), one release
+per version; everything else comes from the Redox repository. How it works:
+[wiki: Packages](https://github.com/redox-rpi/redox-rpi/wiki/Packages).
+
+From v0.10.0 the desktop and the games are not on the card; they come
+with `pkg`:
+
+```
+pkg install rpi-desktop
+desktop
+```
+
+Each game is a package of its own, with its entry in the launcher:
+`pkg install sopwith` (7 MB with SDL2) or `pkg install ri-li` (140 MB with
+its libraries); `rpi-games` installs both.
 
 ## Repository layout
 

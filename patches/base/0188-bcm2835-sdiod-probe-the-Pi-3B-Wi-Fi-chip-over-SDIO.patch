@@ -1,7 +1,7 @@
-From e8a437d15c8e5bac0049b4bec844d53db8cb348e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:53:56 +0100
-Subject: [PATCH 188/204] bcm2835-sdiod: probe the Pi 3B+ Wi-Fi chip over SDIO
+Subject: [PATCH] bcm2835-sdiod: probe the Pi 3B+ Wi-Fi chip over SDIO
 
 GPIO 34-39 to the Arasan controller (the SD card stays on sdhost),
 power-cycle through rpi-firmwared's wifi_power, SDIO card init (CMD5,
@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/net/bcm2835-sdiod/src/main.rs
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b3bc215..7c69905 100644
+index 2ce361b2..79e59b34 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -47,6 +47,7 @@ members = [
+@@ -48,6 +48,7 @@ members = [
      "drivers/input/ps2d",
      "drivers/input/usbhidd",
  
@@ -34,7 +34,7 @@ index b3bc215..7c69905 100644
      "drivers/net/ixgbed",
 diff --git a/drivers/net/bcm2835-sdiod/Cargo.toml b/drivers/net/bcm2835-sdiod/Cargo.toml
 new file mode 100644
-index 0000000..edd284a
+index 00000000..edd284ae
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/Cargo.toml
 @@ -0,0 +1,12 @@
@@ -52,7 +52,7 @@ index 0000000..edd284a
 +workspace = true
 diff --git a/drivers/net/bcm2835-sdiod/src/host.rs b/drivers/net/bcm2835-sdiod/src/host.rs
 new file mode 100644
-index 0000000..dd82689
+index 00000000..dd826896
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/host.rs
 @@ -0,0 +1,279 @@
@@ -337,7 +337,7 @@ index 0000000..dd82689
 +}
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
 new file mode 100644
-index 0000000..0ec3b87
+index 00000000..0ec3b870
 --- /dev/null
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -0,0 +1,346 @@
@@ -688,5 +688,5 @@ index 0000000..0ec3b87
 +    }
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

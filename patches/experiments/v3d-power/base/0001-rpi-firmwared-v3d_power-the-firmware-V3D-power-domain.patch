@@ -1,4 +1,4 @@
-From a2322046815d730973d7e35321392fe1be968905 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 18:00:00 +0000
 Subject: [PATCH] rpi-firmwared: v3d_power, the firmware V3D power domain
@@ -8,13 +8,14 @@ The firmware leaves the BCM2711 V3D power domain off at boot (Pi test
 (RPI_POWER_DOMAIN_V3D = 10, SET_DOMAIN_STATE 0x38030). The new file
 /scheme/rpi-firmware/v3d_power reads on or off (GET_DOMAIN_STATE) and
 switches the domain when on or off is written. Only on BCM2711 boards.
+
 ---
  drivers/rpi-firmwared/src/main.rs | 39 +++++++++++++++++++++++++++++--
  drivers/rpi-firmwared/src/mbox.rs |  5 ++++
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index bdbd6ac..1d7a65c 100644
+index 359bce36..19c459a8 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -32,6 +32,11 @@
@@ -26,10 +27,10 @@ index bdbd6ac..1d7a65c 100644
 +//!   raspberrypi-power does with SET_DOMAIN_STATE before v3d probes.
 +//!   The firmware leaves it off at boot. Other boards do not have this
 +//!   file.
+ //! - `bt_power`, `bt_power_config`, `core_clock`: see `bluetooth.rs`.
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
- //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -65,9 +70,9 @@ use mbox::*;
+@@ -71,9 +76,9 @@ use mbox::*;
  const MBOX_BUS_ADDR: usize = 0x7e00_b880;
  const PAGE_SIZE: usize = 4096;
  
@@ -41,7 +42,7 @@ index bdbd6ac..1d7a65c 100644
  
  const THROTTLE_POLL: Duration = Duration::from_secs(5);
  
-@@ -141,6 +146,10 @@ impl FirmwareScheme {
+@@ -150,6 +155,10 @@ impl FirmwareScheme {
                  };
                  writeln!(text, "{state}").unwrap();
              }
@@ -52,7 +53,7 @@ index bdbd6ac..1d7a65c 100644
              _ => return Err(Error::new(ENOENT)),
          }
          Ok(text)
-@@ -222,6 +231,18 @@ impl FirmwareScheme {
+@@ -255,6 +264,18 @@ impl FirmwareScheme {
                  println!("rpi-firmwared: VL805 at PCI 0x{address:08x} reset, firmware loaded");
                  Ok(())
              }
@@ -71,8 +72,8 @@ index bdbd6ac..1d7a65c 100644
              _ => Err(Error::new(EROFS)),
          }
      }
-@@ -237,6 +258,20 @@ fn wifi_power_gpio(mbox: &mut Mailbox) -> Option<u32> {
-     (revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d).then_some(129)
+@@ -276,6 +297,20 @@ fn wifi_power_pin(revision: u32) -> Option<u32> {
+     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x0d | 0x13)).then_some(129)
  }
  
 +/// The V3D power domain's state (GET_DOMAIN_STATE); None where the
@@ -93,7 +94,7 @@ index bdbd6ac..1d7a65c 100644
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 70340fc..d8d59ab 100644
+index 70340fc1..d8d59abc 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -49,6 +49,11 @@ pub const TAG_GET_GPIO_STATE: u32 = 0x0003_0041;
@@ -108,3 +109,6 @@ index 70340fc..d8d59ab 100644
  
  /// Clock id of the ARM cores.
  pub const CLOCK_ARM: u32 = 3;
+-- 
+2.54.0 (Apple Git-157)
+

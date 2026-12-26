@@ -31,6 +31,8 @@
 # --root-free), partition 3 data, small and last: on the first boot growfs
 # (base patch 0155, #24) extends it and its RedoxFS to the end of the card,
 # so the image stays small and the whole card is used.
+# With --data-size 0 there is no data partition and the root grows instead:
+# the release card from v0.11.0 on (#1252).
 #
 # Needs: curl, sfdisk, partx, mtools, cargo (builds tools/redoxfs-file).
 # Run scripts/build-uboot.sh first, and for network boot
@@ -39,25 +41,53 @@
 # Usage:
 #   scripts/make-sdcard.sh [--tftp-dir <dir>] [--dir <name>] [--out <file>]
 #                          [--boot-size <MiB>] [--data-size <MiB>]
+#                          [--board pi4]
 #   scripts/make-sdcard.sh --local <harddrive.img> [--out <file>]
 #   scripts/make-sdcard.sh --direct <harddrive.img> [--out <file>] [--data-size <MiB>]
 #                          [--card-root]
 #   all three also take [--family <name>]
-#   --local also takes [--live] and [--board pi4]
+#   --local also takes [--live], [--board pi4] and [--boot-version <name>]
 #
+#   --keymap <name>    keyboard layout at boot, written as KEYMAP=<name> into
+#                      cmdline.txt (#36): de for German. Default: none,
+#                      the layout is US. Release cards use the default;
+#                      internal cards (lab, test, homenode, visit) pass
+#                      --keymap de
+#   --serial <level>   serial console, written as SERIAL=<level> into
+#                      cmdline.txt (#619): verbose (as without it), quiet
+#                      (errors, warnings and a few milestone lines with ms
+#                      since power-on) or off (errors and warnings only, no
+#                      login on the serial port). Default: none, verbose.
+#                      Which value a release card uses is the maintainer's
+#                      choice; lab, test and internal cards leave it out
 #   --card-root        with --direct: the root filesystem on the card
 #                      (partition 2) instead of in RAM, the data partition
 #                      last (partition 3, /scheme/disk.mmc/0p2), where it
 #                      grows to the end of the card on the first boot. The
 #                      data partition starts at 64 MiB unless --data-size
-#                      says otherwise
+#                      says otherwise. With --data-size 0 there is none: the
+#                      root is last and grows to the end of the card (#1252;
+#                      only for an image without 60_data.service, such as
+#                      release-netboot)
 #   --root-free <MiB>  with --card-root: free space in the root filesystem
 #                      (default 128); the root partition is its files plus
-#                      this, and does not grow later
+#                      this. It grows later only with --data-size 0
 #   --live             with --local: the live bootloader (bootloader-live.efi)
 #                      as BOOTAA64.EFI, which copies the root filesystem into
 #                      RAM, as network boot does; for boards without an SD
 #                      card driver in Redox (Pi 400, #299)
+#   --manifest <toml>  the build manifest of the image, when its hash is no
+#                      longer the one in build/manifests/ (after
+#                      redoxfs-file uuid)
+#   --boot-version <name>
+#                      with --local: kernel and initfs come from the server,
+#                      everything else is on the card (#1320). boot.scr is
+#                      the one of --dir (netboot.sh --retry), which loads
+#                      <dir>/<name>/; the name is in redox-boot.txt on
+#                      partition 1. When the server is missing, the card
+#                      starts its own kernel (redox-bootloader.efi). The root
+#                      is the last partition, so growfs grows it to the end
+#                      of the card
 #   --board pi4        a card for the Pi 4 family (Pi 400, Pi 4B, CM4): the
 #                      BCM2711 firmware files and config/config-pi4.txt
 #                      instead of the Pi 3 ones (test version, #299)
@@ -102,8 +132,12 @@ image=
 direct=
 family=
 live=
+boot_version=
+manifest=
 card_root=
 board=pi3
+keymap=
+serial=
 while [ $# -gt 0 ]; do
     case "$1" in
         --tftp-dir) tftp="$2"; shift 2 ;;
@@ -116,8 +150,17 @@ while [ $# -gt 0 ]; do
         --direct) direct="$2"; shift 2 ;;
         --family) family="$2"; shift 2 ;;
         --live) live=yes; shift ;;
+        --boot-version) boot_version="$2"; shift 2 ;;
+        --manifest) manifest="$2"; shift 2 ;;
         --card-root) card_root=yes; shift ;;
         --board) board="$2"; shift 2 ;;
+        --keymap) keymap="$2"; shift 2 ;;
+        --serial)
+            case "$2" in
+                verbose|quiet|off) serial="$2" ;;
+                *) echo "--serial: verbose, quiet or off, not '$2'" >&2; exit 1 ;;
+            esac
+            shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -126,10 +169,14 @@ case "$board" in
     pi3) config_txt="$ROOT/config/config.txt" ;;
     pi4)
         config_txt="$ROOT/config/config-pi4.txt"
-        [ -n "$image" ] && [ -z "$direct" ] || { echo "--board pi4 needs --local (test version, #299)" >&2; exit 1; }
         FIRMWARE_FILES=("${PI4_FIRMWARE_FILES[@]}") ;;
     *) echo "unknown board: $board" >&2; exit 1 ;;
 esac
+[ -z "$manifest" ] || [ -f "$manifest" ] || { echo "$manifest missing" >&2; exit 1; }
+if [ -n "$boot_version" ]; then
+    [ -n "$image" ] && [ -z "$live" ] || { echo "--boot-version needs --local, without --live" >&2; exit 1; }
+    [[ "$boot_version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "--boot-version: letters, digits and . _ + - only" >&2; exit 1; }
+fi
 if [ -n "$live" ]; then
     [ -n "$image" ] || { echo "--live needs --local" >&2; exit 1; }
     live_efi="$(find "$ROOT/upstream/redox/recipes/core/bootloader/target" -path '*stage/usr/lib/boot/bootloader-live.efi' | head -1)"
@@ -140,9 +187,8 @@ if [ -n "$card_root" ]; then
     [ -n "$direct" ] || { echo "--card-root needs --direct" >&2; exit 1; }
     # Small: growfs extends it to the end of the card on the first boot.
     [ -n "$data_mib" ] || data_mib=64
-    # growfs grows the last partition: without the data partition that would
-    # be the root partition, which keeps --root-free.
-    [ "$data_mib" -gt 0 ] || { echo "--card-root needs the data partition (--data-size > 0)" >&2; exit 1; }
+    # growfs grows the last partition. With --data-size 0 that is the root:
+    # it gets the whole card, and there is no /scheme/data (#1252).
 fi
 [ -n "$data_mib" ] || data_mib=960
 
@@ -151,7 +197,7 @@ bootscr="$tftp/$dir/boot.scr"
 if [ -n "$direct" ]; then
     [ -z "$image" ] || { echo "--local and --direct do not go together" >&2; exit 1; }
     fw="$ROOT/build/fw-direct"
-    "$ROOT/scripts/fw-direct-boot.sh" --image "$direct" --out "$fw" ${card_root:+--card-root}
+    "$ROOT/scripts/fw-direct-boot.sh" --image "$direct" --out "$fw" --board "$board" ${card_root:+--card-root}
     if [ -n "$card_root" ]; then
         # The root filesystem from fw-direct-boot.sh's copy of the image,
         # whose banner says "direct".
@@ -167,6 +213,17 @@ if [ -n "$direct" ]; then
         tool="$ROOT/tools/redoxfs-file/target/release/redoxfs-file"
         [ -x "$tool" ] || cargo build --release --manifest-path "$ROOT/tools/redoxfs-file/Cargo.toml"
         unit=/usr/lib/init.d/60_data.service
+        if "$tool" "$fw/harddrive.img" get "$unit" "$fw/60_data.service" >/dev/null 2>&1; then
+            has_unit=yes
+        else
+            has_unit=
+        fi
+        # Without a data partition there is no unit either: the tools then keep
+        # their settings in /etc and /var, as with an SD image (--sdcard).
+        if [ "$data_mib" = 0 ] && [ -n "$has_unit" ]; then
+            echo "--data-size 0: the image has $unit, use a release-netboot image" >&2
+            exit 1
+        fi
         cat > "$fw/60_data.service" <<'UNIT'
 [unit]
 description = "Data partition on the SD card"
@@ -177,7 +234,7 @@ cmd = "/scheme/initfs/bin/redoxfs"
 args = ["/scheme/disk.mmc/0p2", "data"]
 type = "oneshot"
 UNIT
-        "$tool" "$fw/harddrive.img" put "$unit" "$fw/60_data.service" >/dev/null
+        [ "$data_mib" = 0 ] || "$tool" "$fw/harddrive.img" put "$unit" "$fw/60_data.service" >/dev/null
         rm -f "$fw/60_data.service"
         # The root filesystem in its own file, shrunk to what its files use
         # (redoxfs-resize min), then grown by --root-free.
@@ -220,6 +277,7 @@ elif [ -n "$image" ]; then
     data_mib=$(((root_sectors + 2047) / 2048))
     [ "$out" != "$ROOT/build/sdcard-netboot.img" ] || out="$ROOT/build/sdcard-redox.img"
     bootscr="$tftp/$dir/boot-local.scr"
+    [ -z "$boot_version" ] || bootscr="$tftp/$dir/boot.scr"
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
 else
     [ -f "$bootscr" ] || { echo "$bootscr missing, run scripts/netboot.sh --server <ip> --dir $dir" >&2; exit 1; }
@@ -244,9 +302,9 @@ truncate -s "$((BOOT_MIB + data_mib + root_mib))M" "$out"
 {
     echo "start=2048, size=$(((BOOT_MIB - 1) * 2048)), type=$fat_type, bootable"
     if [ -n "$card_root" ]; then
-        # Root, then data last: growfs grows the last partition.
+        # Root, then data last if there is one: growfs grows the last partition.
         echo "start=$((BOOT_MIB * 2048)), size=$((root_mib * 2048)), type=da"
-        echo "start=$(((BOOT_MIB + root_mib) * 2048)), type=da"
+        [ "$data_mib" = 0 ] || echo "start=$(((BOOT_MIB + root_mib) * 2048)), type=da"
     elif [ "$data_mib" -gt 0 ]; then
         echo "start=$((BOOT_MIB * 2048)), type=da"
     fi
@@ -264,10 +322,14 @@ for file in "${FIRMWARE_FILES[@]}"; do
 done
 if [ -n "$direct" ]; then
     # The firmware starts the stub and loads the initramfs right after it.
+    # The Pi 4 firmware would load a 64-bit kernel at 0x200000; the stub is
+    # linked for 0x80000 (tools/rpi-boot-stub/link.ld, #1372).
+    load=
+    [ "$board" = pi3 ] || load='\nkernel_address=0x80000'
     sed -e 's/^# Start U-Boot on the ARM cores/# Start rpi-boot-stub (kernel8.img, issue #15) on the ARM cores/' \
-        -e 's/^kernel=u-boot.bin$/kernel=kernel8.img\ninitramfs initramfs followkernel/' \
-        "$ROOT/config/config.txt" > "$out.config"
-    grep -q '^kernel=kernel8.img$' "$out.config" || { echo "config/config.txt has no kernel=u-boot.bin line" >&2; exit 1; }
+        -e "s/^kernel=u-boot.bin\$/kernel=kernel8.img$load\\ninitramfs initramfs followkernel/" \
+        "$config_txt" > "$out.config"
+    grep -q '^kernel=kernel8.img$' "$out.config" || { echo "$config_txt has no kernel=u-boot.bin line" >&2; exit 1; }
     mcopy -i "$fat" "$out.config" ::config.txt
     rm -f "$out.config"
 else
@@ -295,25 +357,37 @@ if [ -n "$direct" ]; then
     mcopy -i "$fat" "$fw/initramfs" ::initramfs
 elif [ -n "$image" ]; then
     mcopy -i "$fat" "$uboot" ::u-boot.bin
-    efi="$out.efi"
-    rm -rf "$efi"
-    mcopy -s -i "$image@@$((efi_start * 512))" ::EFI "$efi"
-    [ -z "$live" ] || cp "$live_efi" "$efi/BOOT/BOOTAA64.EFI"
-    mcopy -s -i "$fat" "$efi" ::EFI
-    rm -rf "$efi"
+    if [ -n "$boot_version" ]; then
+        echo "redox_version=$boot_version" > "$out.version"
+        mcopy -i "$fat" "$out.version" ::redox-boot.txt
+        rm -f "$out.version"
+        # Without the server boot.scr starts the kernel on the card with it.
+        mcopy -i "$image@@$((efi_start * 512))" ::EFI/BOOT/BOOTAA64.EFI "$out.efi"
+        mcopy -i "$fat" "$out.efi" ::redox-bootloader.efi
+        rm -f "$out.efi"
+    else
+        efi="$out.efi"
+        rm -rf "$efi"
+        mcopy -s -i "$image@@$((efi_start * 512))" ::EFI "$efi"
+        [ -z "$live" ] || cp "$live_efi" "$efi/BOOT/BOOTAA64.EFI"
+        mcopy -s -i "$fat" "$efi" ::EFI
+        rm -rf "$efi"
+    fi
     mcopy -i "$fat" "$bootscr" ::boot.scr
 else
     mcopy -i "$fat" "$uboot" ::u-boot.bin
     mcopy -i "$fat" "$bootscr" ::boot.scr
 fi
-# Keyboard layout at boot (#36): German by default. inputd takes KEYMAP= from
-# the command line, which the firmware reads from cmdline.txt; another name
-# there (inputd --keymaps lists them) changes it, and without the word the
-# layout is us. A direct-boot card with its root on the card has its root
-# partition in this file too.
-cmdline="KEYMAP=de"
+# Keyboard layout at boot (#36): --keymap <name> writes KEYMAP=<name>, which
+# inputd takes from the command line; the firmware reads it from cmdline.txt.
+# Without it the layout is US (release cards). Another name there (inputd
+# --keymaps lists them) changes it after flashing. A direct-boot card with
+# its root on the card has its root partition in this file too.
+cmdline="${keymap:+KEYMAP=$keymap}"
+# Serial console level (#619), next to it in the same file.
+cmdline="${cmdline}${serial:+${cmdline:+ }SERIAL=$serial}"
 if [ -n "$direct" ] && [ -f "$fw/cmdline.txt" ]; then
-    cmdline="$(cat "$fw/cmdline.txt") $cmdline"
+    cmdline="$(cat "$fw/cmdline.txt")${cmdline:+ $cmdline}"
 fi
 echo "$cmdline" > "$out.cmdline"
 mcopy -i "$fat" "$out.cmdline" ::cmdline.txt
@@ -347,7 +421,7 @@ fi
 
 # The build manifest goes with the image it describes (docs/versioning.md).
 if [ -n "$image$direct" ]; then
-    manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$image$direct" | cut -d' ' -f1)\"" \
+    [ -n "$manifest" ] || manifest="$(grep -l "\"harddrive.img\" = \"$(sha256sum < "$image$direct" | cut -d' ' -f1)\"" \
         "$ROOT"/build/manifests/*.toml 2>/dev/null | head -1 || true)"
     if [ -n "$manifest" ]; then
         cp "$manifest" "$out.manifest.toml"

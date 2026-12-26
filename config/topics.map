@@ -35,6 +35,7 @@ patches/kernel/*                        stability
 patches/relibc/*                        relibc,stability
 patches/redoxfs/*                       sdcard
 patches/coreutils/*                     quality
+patches/extrautils/*                    quality
 patches/bootloader/*                    boot
 patches/fdt/*                           boot
 
@@ -45,6 +46,7 @@ patches/experiments/hwinfo/*            firmware
 patches/experiments/gpio/*              firmware
 patches/experiments/i2c/*               firmware
 patches/experiments/spi/*               firmware
+patches/experiments/bluetooth/*         firmware
 patches/experiments/ctx-leak-fix/*      stability,sdcard
 patches/experiments/dwc2*               usb
 patches/experiments/usb-*               usb
@@ -80,10 +82,19 @@ patches/experiments/prebuilt-programs/* relibc,stability
 patches/experiments/rpi-fb/*            graphics
 patches/experiments/vc4d/*              graphics
 patches/experiments/pointer-bench/*     graphics
+patches/experiments/vc4d-trace/*        graphics
 tools/pointer-bench/*                   graphics
 tools/desktop-runas/*                   graphics
+tools/desktop-autologin/*               graphics
+tools/rpi-games/*                       graphics
+tools/iced-demo/*                       graphics
+patches/experiments/iced-demo/*         graphics
+tools/wgpu-probe/*                      graphics
+patches/experiments/wgpu-probe/*        graphics
 patches/experiments/orbital/*           graphics
+patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics
+tools/orbital-boot/*                    graphics
 patches/experiments/relibc-tests/*      relibc
 patches/experiments/sig*                relibc,stability
 patches/experiments/ldso-*              stability
@@ -103,6 +114,8 @@ scripts/check-topics.py                 ci
 scripts/pr-order.py                     ci
 scripts/pi-test.py                      ci,quality
 scripts/quality-kpis.py                 quality
+scripts/clippy-redox.py                 quality
+config/clippy-redox*                    quality
 scripts/devsh.py                        ci
 scripts/qemu-*                          ci,quality
 scripts/regression-*                    ci
@@ -126,12 +139,16 @@ tools/devshd/*                          ci
 tools/log-triage/*                      ci
 tools/sigregs/*                         relibc,stability
 tools/chaos/*                           stability
+tools/oomnotice/*                       stability,graphics
 tools/timerd/*                          time
 tools/timesync/*                        time
 tools/wifi-firmware/*                   network,zero2w
+tools/bt/*                              firmware
+tools/bt-firmware/*                     firmware
 tools/net-setup/*                       network,zero2w
 tools/redoxfs-file/*                    sdcard
 tools/reboot/*                          boot
+tools/usbmountd/*                       usb
 tools/tcc-bench/*                       tcc
 .github/workflows/relibc.yml            relibc,ci
 .github/workflows/*                     ci

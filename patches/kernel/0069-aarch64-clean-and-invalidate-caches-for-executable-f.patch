@@ -1,4 +1,4 @@
-From 4c8462954a359b304561f74a6a1a9494c3d59bc9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 31 Oct 2026 16:43:01 +0000
 Subject: [PATCH] aarch64: clean and invalidate caches for executable file maps
@@ -14,14 +14,14 @@ frames are left alone: exec fills a new program through such faults and
 syncs the whole address space at the switch, so a sync per fault only
 cost time (QEMU loop 18 % slower instead of 3 %).
 ---
- src/context/memory.rs | 59 ++++++++++++++++++++++++++++++++++++++-----
- 1 file changed, 53 insertions(+), 6 deletions(-)
+ src/context/memory.rs | 67 +++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 61 insertions(+), 6 deletions(-)
 
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 6ffa19b..48c63c7 100644
+index a00aabbc..5dae6d36 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
-@@ -847,15 +847,33 @@ pub fn clean_dcache_to_pou(mapper: &PageMapper, span: PageSpan) {
+@@ -926,15 +926,33 @@ pub fn clean_dcache_to_pou(mapper: &PageMapper, span: PageSpan) {
          let Some((phys, _)) = mapper.translate(page) else {
              continue;
          };
@@ -61,7 +61,7 @@ index 6ffa19b..48c63c7 100644
  /// Invalidate all instruction caches of the inner shareable domain. The
  /// Cortex-A53's instruction cache is VIPT and may alias, so invalidating by
  /// address through the linear mapping is not enough.
-@@ -1680,6 +1698,12 @@ impl Grant {
+@@ -1723,6 +1741,12 @@ impl Grant {
                      flusher.queue(frame, None, TlbShootdownActions::NEW_MAPPING);
                  }
              }
@@ -74,63 +74,86 @@ index 6ffa19b..48c63c7 100644
          }
  
          Ok(Self {
-@@ -2687,6 +2711,10 @@ fn correct_inner<'l>(
-     // TODO: Readahead backwards, i.e. MAP_GROWSDOWN.
+@@ -2741,6 +2765,10 @@ impl<'a> PageFaultCtx<'a> {
+         // TODO: Readahead backwards, i.e. MAP_GROWSDOWN.
  
-     let mut allow_writable = true;
-+    // The frame got its contents as data on this fault: copied by the kernel
-+    // or supplied by a scheme (redox-rpi #3).
-+    #[cfg(target_arch = "aarch64")]
-+    let mut filled_as_data = false;
+         let mut allow_writable = true;
++        // The frame got its contents as data on this fault: copied by the kernel
++        // or supplied by a scheme (redox-rpi #3).
++        #[cfg(target_arch = "aarch64")]
++        let mut filled_as_data = false;
  
-     let frame = match grant_info.provider {
-         Provider::Allocated { .. } | Provider::AllocatedShared { .. }
-@@ -2701,6 +2729,10 @@ fn correct_inner<'l>(
-                         let result = cow(frame, info, RefKind::Cow)?;
-                         if let Some(old_frame) = result.old_frame {
-                             flusher.queue(old_frame, None, TlbShootdownActions::FREE);
-+                            #[cfg(target_arch = "aarch64")]
-+                            {
-+                                filled_as_data = true;
-+                            }
-                         }
-                         result.new_frame
-                     }
-@@ -2820,6 +2852,10 @@ fn correct_inner<'l>(
-                             if let Some(old_frame) = old_frame {
+         let frame = match grant_info.provider {
+             Provider::Allocated { .. } | Provider::AllocatedShared { .. }
+@@ -2755,6 +2783,10 @@ impl<'a> PageFaultCtx<'a> {
+                             let result = cow(frame, info, RefKind::Cow)?;
+                             if let Some(old_frame) = result.old_frame {
                                  flusher.queue(old_frame, None, TlbShootdownActions::FREE);
-                                 flusher.flush();
 +                                #[cfg(target_arch = "aarch64")]
 +                                {
 +                                    filled_as_data = true;
 +                                }
                              }
+                             result.new_frame
+                         }
+@@ -2838,6 +2870,13 @@ impl<'a> PageFaultCtx<'a> {
+         };
  
-                             let mut guard = RwLockUpgradableGuard::upgrade(guard);
-@@ -2906,12 +2942,23 @@ fn correct_inner<'l>(
-             flusher = Flusher::with_cpu_set(&addr_space_lock.used_by, &addr_space_lock.tlb_ack);
- 
-             info!("Got frame {:?} from external fmap", frame);
-+            #[cfg(target_arch = "aarch64")]
-+            {
-+                filled_as_data = true;
-+            }
- 
-             frame
+         let new_flags = grant_flags.write(grant_flags.has_write() && allow_writable);
++        // Fresh zeroed frames need nothing: code written into them later is
++        // either loaded by exec (synced at the switch), made executable by
++        // mprotect, or maintained by the program that writes it.
++        #[cfg(target_arch = "aarch64")]
++        if filled_as_data && new_flags.has_execute() {
++            sync_icache_frame(frame);
++        }
+         let res = self.map_frame(&mut addr_space, frame, new_flags)?;
+         drop(flusher);
+         Ok(Some(res))
+@@ -2891,6 +2930,9 @@ impl<'a> PageFaultCtx<'a> {
          }
-     };
  
-     let new_flags = grant_flags.write(grant_flags.has_write() && allow_writable);
-+    // Fresh zeroed frames need nothing: code written into them later is
-+    // either loaded by exec (synced at the switch), made executable by
-+    // mprotect, or maintained by the program that writes it.
-+    #[cfg(target_arch = "aarch64")]
-+    if filled_as_data && new_flags.has_execute() {
-+        sync_icache_frame(frame);
-+    }
-     let Some(flush) = (unsafe {
-         addr_space
-             .table
+         let src_page = src_base.next_by(self.faulting_page.offset_from(grant_base));
++        // The frame got its contents as data on this fault (redox-rpi #3).
++        #[cfg(target_arch = "aarch64")]
++        let mut filled_as_data = false;
+ 
+         let frame = match guard.grants.contains(src_page) {
+             Some(_) => {
+@@ -2939,6 +2981,10 @@ impl<'a> PageFaultCtx<'a> {
+                             );
+                             foreign_flusher.queue(old_frame, None, TlbShootdownActions::FREE);
+                             foreign_flusher.flush();
++                            #[cfg(target_arch = "aarch64")]
++                            {
++                                filled_as_data = true;
++                            }
+                         }
+ 
+                         new_frame
+@@ -2963,6 +3009,10 @@ impl<'a> PageFaultCtx<'a> {
+             }
+         };
+ 
++        #[cfg(target_arch = "aarch64")]
++        if filled_as_data && grant_flags.has_execute() {
++            sync_icache_frame(frame);
++        }
+         self.map_frame(&mut addr_space, frame, grant_flags)
+             .map(Some)
+     }
+@@ -3041,6 +3091,11 @@ impl<'a> PageFaultCtx<'a> {
+             return Ok(None);
+         };
+ 
++        // The scheme filled the frame as data (redox-rpi #3).
++        #[cfg(target_arch = "aarch64")]
++        if grant_flags.has_execute() {
++            sync_icache_frame(frame);
++        }
+         self.map_frame(&mut addr_space, frame, grant_flags)
+             .map(Some)
+     }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
