@@ -139,10 +139,10 @@ index deb52f24..fefc099e 100644
  
      let mut total_bytes_read = 0;
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index 7807bb5b..0b22a3de 100644
+index 22da05ee..c895ebb2 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
-@@ -1172,6 +1172,11 @@ impl FdTblInner {
+@@ -1173,6 +1173,11 @@ impl FdTblInner {
          self.upper_fdtbl.len()
      }
  
@@ -155,5 +155,5 @@ index 7807bb5b..0b22a3de 100644
          index & !syscall::UPPER_FDTBL_TAG
      }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

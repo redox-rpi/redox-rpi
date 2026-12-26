@@ -332,5 +332,5 @@ index 0c86c5f4..f29cc056 100644
      #[cfg(all(feature = "numa", target_arch = "x86_64"))]
      ("numa", Rd(numa::resource)),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

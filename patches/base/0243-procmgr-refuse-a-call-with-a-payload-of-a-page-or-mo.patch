@@ -1,4 +1,4 @@
-From 412ae52bd4068ace24f5edbe3761b249d0e19455 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 15 Dec 2026 08:52:46 +0000
 Subject: [PATCH] procmgr: refuse a call with a payload of a page or more
@@ -12,10 +12,10 @@ much, so answer EINVAL (redox-rpi #1193).
  1 file changed, 8 insertions(+)
 
 diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
-index e2f03d9..2540c9c 100644
+index 29ceac79..adeabca2 100644
 --- a/bootstrap/src/procmgr.rs
 +++ b/bootstrap/src/procmgr.rs
-@@ -1219,6 +1219,14 @@ impl<'a> ProcScheme<'a> {
+@@ -1225,6 +1225,14 @@ impl<'a> ProcScheme<'a> {
      ) -> Poll<Response> {
          let id = op.fd();
          let (payload, metadata) = op.payload_and_metadata();
@@ -30,3 +30,6 @@ index e2f03d9..2540c9c 100644
          match self.handles[id] {
              Handle::Init => Response::ready_err(EBADF, op),
              Handle::Thread(ref thr_weak) => {
+-- 
+2.53.0
+

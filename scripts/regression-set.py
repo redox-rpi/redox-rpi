@@ -7,6 +7,7 @@ Usage:
                               [--tcp-host <ip>] [--tcp-mib 4]
                               [--dead-dns <ip>] [--lan-name <name>]
                               [--outside-name <name>] [--desktop]
+                              [--chaos-minutes N] [--chaos-seed S]
                               [--report <file>] [--only <check>]...
 
 Runs, through devshd, checks for regressions we already had, each named
@@ -106,9 +107,12 @@ Checks, in this order:
                 a short name with a local domain set (criterion 4); with an
                 IPv6 name server from the router also "Name does not
                 resolve" from that server, after at least 5 s of waiting
-                for the silent one and within the same limits (#1061); after
-                the name server is set back, an unknown name gives "Name
-                does not resolve" again
+                for the silent one (#1061) -- there the resolver first waits
+                the silent server out (~6 s), so the limits grow by
+                DNS_DEAD_NS6_EXTRA_S per crossing (once for the fully
+                qualified name, twice for the short one); after the name
+                server is set back, an unknown name gives "Name does not
+                resolve" again
   service-sleep #1218: sleeptest (experiment service-sleep, a test
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
@@ -188,6 +192,16 @@ Checks, in this order:
                 caller reboots before anything else (regression-qemu.sh
                 ends QEMU; a Pi row reboots). Keys and audible sound stay a
                 person step (rc test)
+  chaos         #677, #673, only with --chaos-minutes N (or --only chaos,
+                then 15), after tcp in a new devsh session: tools/chaos
+                (experiment chaos, a test experiment) with --mem-reserve 0
+                and the kinds CHAOS_KINDS, in batches of CHAOS_BATCH rounds
+                until N minutes are used. Pass: every round ok and devsh
+                answers after every batch. A memory round that the kernel
+                ends with SIGKILL (its out-of-memory kill, kernel 0056) is
+                ok: that is the expected end without a reserve. Each failed
+                round's repeat command is in the detail. Skip without
+                /usr/bin/chaos
   end           #673: devsh still answers in a new session; the detail
                 gives `free` before the first check and now (not judged:
                 the RAM root keeps the files the checks wrote)
@@ -253,6 +267,9 @@ ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
 KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge")  # tools/kerncheck; one per fixed kernel panic
+CHAOS_KINDS = "memory,procs,threads,fds,signals"
+CHAOS_BATCH = 5  # rounds per chaos run; each round has chaos's 60 s deadline
+CHAOS_ROUND = re.compile(r"round (\d+) (ok|FAIL kind=(\S+): ([^;]*?)(?:, health check failed)? \(\d+ ms\); repeat: (.*))")
 OOM_MODES = ("", "-t 4", "pipe")
 OOM_TIMEOUT = 300  # s per oomtest mode (5-10 s on the 3B+)
 OOM_USED_KB = 2048  # more used memory after the oomtest runs than before (Test 598: 148 KB)
@@ -622,6 +639,18 @@ DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
 DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
+DNS_DEAD_NS6_EXTRA_S = 10  # criterion 4, extra budget per silent-server crossing
+                     # when an IPv6 name server from a router advertisement
+                     # (resolv/nameserver6) is present: the resolver waits the
+                     # silent server out (1 + 2 + 3 s, ~6-7 s under QEMU load)
+                     # before that second server answers. The fully qualified
+                     # lookup crosses the silent server once, the short name
+                     # twice (local domain, then bare). The 10/15 s limits were
+                     # set for a single server (#1061) and went red on an IPv6
+                     # LAN: 12.8 s / 25.5 s measured 2026-12-12. The upper
+                     # bound only guards against the silent server holding the
+                     # lookup (a hang hits lookup()'s 60 s cap); the >= 5 s
+                     # lower bound in failed_fast still proves it waited.
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -810,8 +839,14 @@ def check_dns(sh, check, args):
             # second server answered, after the silent one was asked first.
             return says(out, "Try again") or (
                 bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
-        fqdn = failed_fast(out1, s1) and s1 <= DNS_DEAD_FQDN_S
-        short = failed_fast(out2, s2) and s2 <= DNS_DEAD_SHORT_S
+        # With an IPv6 name server present the resolver waits the silent
+        # server out before that server answers, so allow for it: the fully
+        # qualified lookup crosses the silent server once, the short name
+        # twice (local domain, then bare).
+        fqdn_limit = DNS_DEAD_FQDN_S + (DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
+        short_limit = DNS_DEAD_SHORT_S + (2 * DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
+        fqdn = failed_fast(out1, s1) and s1 <= fqdn_limit
+        short = failed_fast(out2, s2) and s2 <= short_limit
         answer = lambda out: ("Try again" if says(out, "Try again") else
                               "Name does not resolve" if says(out, "Name does not resolve") else
                               "; ".join(out[:2])[:60])
@@ -826,8 +861,8 @@ def check_dns(sh, check, args):
               f"silent name server {args.dead_dns}"
               + (" (IPv6 name server from the router answers after it)" if ns6 else "")
               + f": fully qualified {s1:.1f} s " + answer(out1)
-              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s " + answer(out2)
-              + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
+              + f" (limit {fqdn_limit} s), short name {s2:.1f} s " + answer(out2)
+              + f" (limit {short_limit} s); set back: "
               + ("resolves again" if says(out3, "Name does not resolve") else "; ".join(out3[:2])[:80])
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
 
@@ -1085,6 +1120,61 @@ def check_gamepad_console(sh, check, args):
     check("gamepad-console", ok, detail)
 
 
+def chaos_batch(sh, seed):
+    """(rounds, failed round lines) of one chaos run, or None when devsh
+    gave no end of the run."""
+    out = sh.run(f"chaos --mem-reserve 0 --kind {CHAOS_KINDS} --rounds {CHAOS_BATCH} --seed {seed} --quiet; "
+                 "echo CHAOS-RC $?", timeout=CHAOS_BATCH * 75 + 60)
+    if not any(l.startswith("CHAOS-RC ") for l in out):
+        return None
+    rounds, failed = 0, []
+    for line in out:
+        m = CHAOS_ROUND.search(line)
+        if not m:
+            if "health check fails before the first round" in line:
+                failed.append(f"seed {seed}: health check failed before the first round")
+            continue
+        rounds += 1
+        if m.group(2) == "ok":
+            continue
+        kind, why, repeat = m.group(3), m.group(4), m.group(5)
+        health = "health check failed" in line
+        if kind == "memory" and why == "killed by signal 9" and not health:
+            continue  # the kernel's out-of-memory kill: expected without a reserve
+        failed.append(f"{kind}: {why}" + (", health check failed" if health else "") + f" ({repeat.strip()})")
+    return rounds, failed
+
+
+def check_chaos(check, args):
+    sh = pi_test.Shell(args.host, args.port)
+    try:
+        if not has(sh, "/usr/bin/chaos"):
+            check("chaos", None, "no /usr/bin/chaos (experiment chaos)")
+            return
+        minutes = args.chaos_minutes or 15
+        seed = args.chaos_seed if args.chaos_seed is not None else int(time.time()) & 0xFFFFFFFF
+        deadline, batch, rounds, failed, lost = time.time() + 60 * minutes, 0, 0, [], False
+        while time.time() < deadline:
+            res = chaos_batch(sh, seed + batch)
+            batch += 1
+            if res is None:
+                lost = True
+                break
+            rounds += res[0]
+            failed += res[1]
+            if not any(l.strip() == "CHAOS-ALIVE" for l in sh.run("echo CHAOS-ALIVE", timeout=60)):
+                lost = True
+                break
+    finally:
+        sh.close()
+    detail = (f"{rounds} rounds in {batch} runs of {CHAOS_BATCH} ({CHAOS_KINDS}, --mem-reserve 0), "
+              f"seeds {seed:#x} to {seed + batch - 1:#x}; ")
+    if lost:
+        detail += f"devsh lost in the run with seed {seed + batch - 1:#x}; "
+    detail += (f"{len(failed)} failed: " + "; ".join(failed[:4])) if failed else "no round failed"
+    check("chaos", not failed and not lost and rounds > 0, detail, raw=failed)
+
+
 def free_kb(sh):
     """(total, used, free) in KB from `free`, or None."""
     m = FREE_RE.search("\n".join(sh.run("free", timeout=30)))
@@ -1227,6 +1317,20 @@ def check_usr_bin(sh, check, args):
     r = subprocess.run([sys.executable, script, "--image", args.image],
                        capture_output=True, text=True)
     out = r.stdout.splitlines()
+    # check-usr-bin.py: 0 = every program starts, 1 = a program cannot start,
+    # 2 = the image could not be mounted (no redoxfs/fstools in this clone).
+    # A missing redoxfs is an environment gap, not a broken program (#1575):
+    # skip with a clear host-side rerun hint instead of failing the set.
+    if r.returncode == 2:
+        redoxfs = os.path.join(HERE, "..", "upstream", "redox",
+                               "build", "fstools", "bin", "redoxfs")
+        check("usr-bin", None,
+              "could not mount the image's RedoxFS (no fstools/redoxfs in this "
+              "clone): build an image here (it builds the fstools), or rerun "
+              "host-side with REDOXFS=<path>/redoxfs, e.g. "
+              f"REDOXFS={os.path.normpath(redoxfs)} - not a program failure",
+              raw=out or r.stderr.splitlines())
+        return
     summary = next((l for l in out if l.startswith("usr-bin:")), "").replace("usr-bin: ", "", 1)
     verdict = next((l for l in out if l.startswith("FAIL:")), "")
     detail = (summary + ("; " + verdict if verdict else "")).strip() or \
@@ -1319,6 +1423,8 @@ def main():
     ap.add_argument("--outside-name", help="a name outside the LAN for REQ-NET-7 criterion 2")
     ap.add_argument("--desktop", action="store_true",
                     help="also run sopwith: starts the desktop, which then runs until the next reboot")
+    ap.add_argument("--chaos-minutes", type=int, help="run the chaos check for this many minutes (#677)")
+    ap.add_argument("--chaos-seed", type=lambda s: int(s, 0), help="first chaos seed (default: the time)")
     ap.add_argument("--report")
     ap.add_argument("--raw-dir", help="where the raw output of failed checks goes (default: "
                     "<report>.raw with --report, else a new folder in the temp directory)")
@@ -1366,6 +1472,8 @@ def main():
     def want(name):
         if name == "sopwith":  # opt-in: it leaves Orbital running
             return args.desktop or bool(args.only and name in args.only)
+        if name == "chaos":  # opt-in: it takes minutes
+            return bool(args.chaos_minutes) or bool(args.only and name in args.only)
         return not args.only or name in args.only
 
     t0 = time.time()
@@ -1422,6 +1530,12 @@ def main():
                           raw=TRANSCRIPT + traceback.format_exc().splitlines())
     finally:
         sh.close()
+    # In its own session (nothing follows tcp in one), before sopwith.
+    if want("chaos"):
+        try:
+            check_chaos(check, args)
+        except Exception as e:
+            check("chaos", False, f"error: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
     # Last, in its own session (nothing follows tcp in one): it leaves
     # Orbital running, so the caller reboots afterwards.
     if want("sopwith"):

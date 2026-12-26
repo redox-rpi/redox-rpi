@@ -1,4 +1,4 @@
-From 06166b572769cf57ed94287be04faaaeeb9f9641 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 06:36:55 +0000
 Subject: [PATCH] scheduler: wake a due sleeper during direct switches, after a
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 56 insertions(+), 2 deletions(-)
 
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index ff0896d..04b492f 100644
+index 361b5697..d8387b61 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
 @@ -123,6 +123,26 @@ pub fn tick(token: &mut CleanLockToken) {
@@ -122,7 +122,7 @@ index ff0896d..04b492f 100644
      };
  
      // select_next_context has unlocked the run queue: an idle CPU can steal now.
-@@ -1051,6 +1099,12 @@ fn select_next_context(
+@@ -1052,6 +1100,12 @@ fn select_next_context(
                  .switch_internals
                  .stealable
                  .store(contexts_data.is_stealable(), Ordering::Relaxed);
@@ -135,3 +135,6 @@ index ff0896d..04b492f 100644
              NextContextResult::None
          }
      } else {
+-- 
+2.53.0
+

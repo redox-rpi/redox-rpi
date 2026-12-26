@@ -1,4 +1,4 @@
-From 0af782b7d917f45fd45766694658268d1235cac4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 02:52:42 +0000
 Subject: [PATCH] pthread: detach of a thread that has already ended frees it
@@ -19,10 +19,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 29 insertions(+), 2 deletions(-)
 
 diff --git a/src/pthread/mod.rs b/src/pthread/mod.rs
-index 22e5d5fa..ba6b4899 100644
+index ab96548c..15ded209 100644
 --- a/src/pthread/mod.rs
 +++ b/src/pthread/mod.rs
-@@ -69,6 +69,9 @@ pub unsafe fn terminate_from_main_thread() {
+@@ -70,6 +70,9 @@ pub unsafe fn terminate_from_main_thread() {
  bitflags::bitflags! {
      pub struct PthreadFlags: usize {
          const DETACHED = 1;
@@ -32,7 +32,7 @@ index 22e5d5fa..ba6b4899 100644
      }
  }
  
-@@ -288,9 +291,27 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
+@@ -290,9 +293,27 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
  }
  
  pub unsafe fn detach(thread: &Pthread) -> Result<(), Errno> {
@@ -61,7 +61,7 @@ index 22e5d5fa..ba6b4899 100644
      Ok(())
  }
  
-@@ -319,7 +340,13 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
+@@ -321,7 +342,13 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
      let stack_size = this.stack_size;
  
      // dealloc_thread() or waitval.post() might unmaps the tcb so extract the thread_fd now

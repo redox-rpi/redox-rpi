@@ -14,11 +14,15 @@ pub const POWER: &str = "/scheme/rpi-firmware/bt_power";
 pub const CLOCKS: &str = "/scheme/rpi-firmware/clocks";
 pub const CORE_CLOCK: &str = "/scheme/rpi-firmware/core_clock";
 pub const FLOW: &str = "/scheme/btuart/flow";
+pub const BAUD: &str = "/scheme/btuart/baud";
 pub const STATUS: &str = "/scheme/btuart/status";
 pub const LPO: &str = "/scheme/btuart/lpo";
 pub const POWER_CONFIG: &str = "/scheme/rpi-firmware/bt_power_config";
 pub const WL_POWER: &str = "/scheme/rpi-firmware/wifi_power";
-pub const FIRMWARE: &str = "/usr/lib/firmware/brcm/BCM4345C0.hcd";
+/// The firmware's board revision (`revision 0x…`).
+pub const BOARD: &str = "/scheme/rpi-firmware/board";
+/// Where the firmware files are (package `bt-firmware`).
+pub const FIRMWARE_DIR: &str = "/usr/lib/firmware/brcm";
 /// How long the chip gets after BT_ON before the first command.
 pub const POWER_ON_WAIT: Duration = Duration::from_millis(1000);
 
@@ -28,6 +32,8 @@ pub const PACKET_SCO: u8 = 0x03;
 pub const PACKET_EVENT: u8 = 0x04;
 
 pub const EVENT_INQUIRY_COMPLETE: u8 = 0x01;
+pub const EVENT_CONNECTION_COMPLETE: u8 = 0x03;
+pub const EVENT_NUMBER_OF_COMPLETED_PACKETS: u8 = 0x13;
 pub const EVENT_INQUIRY_RESULT: u8 = 0x02;
 pub const EVENT_COMMAND_COMPLETE: u8 = 0x0e;
 pub const EVENT_COMMAND_STATUS: u8 = 0x0f;
@@ -40,12 +46,19 @@ pub const RESET: u16 = 0x0c03;
 pub const READ_LOCAL_NAME: u16 = 0x0c14;
 pub const WRITE_LE_HOST_SUPPORTED: u16 = 0x0c6d;
 pub const READ_LOCAL_VERSION: u16 = 0x1001;
+pub const READ_BUFFER_SIZE: u16 = 0x1005;
+pub const WRITE_LOOPBACK_MODE: u16 = 0x1802;
 pub const READ_BD_ADDR: u16 = 0x1009;
 pub const LE_SET_SCAN_PARAMETERS: u16 = 0x200b;
 pub const LE_SET_SCAN_ENABLE: u16 = 0x200c;
 /// Broadcom vendor commands.
 pub const DOWNLOAD_MINIDRIVER: u16 = 0xfc2e;
 pub const LAUNCH_RAM: u16 = 0xfc4e;
+/// Broadcom Update UART Baud Rate: two zero bytes, then the rate (Linux's
+/// btbcm `BCM_UPDATE_UART_BAUD_RATE`).
+pub const UPDATE_UART_BAUD: u16 = 0xfc18;
+/// The chip's rate after power-on and after the firmware has started.
+pub const START_BAUD: u32 = 115_200;
 
 /// The default event mask (spec), plus LE Meta (bit 61).
 pub const EVENT_MASK: u64 = 0x2000_1fff_ffff_ffff;
@@ -105,6 +118,39 @@ impl Hci {
         Ok(hci)
     }
 
+    /// An adapter's `data` ([`crate::transport`]): H4 packets as on the UART.
+    pub fn adapter(name: &str, say: Say) -> io::Result<Self> {
+        Self::open_path(&crate::transport::data_path(name), say)
+    }
+
+    /// The first ready adapter, else the chip's UART itself (no adapter
+    /// is on, or no adapter driver runs): for `bt`'s debug commands.
+    pub fn any(say: Say) -> io::Result<Self> {
+        match crate::transport::choose().filter(|name| crate::transport::is_ready(name)) {
+            Some(name) => Self::adapter(&name, say),
+            None => Self::open(say),
+        }
+    }
+
+    pub fn open_path(path: &str, say: Say) -> io::Result<Self> {
+        let port = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|err| {
+                let hint = match err.raw_os_error() {
+                    Some(libc::EBUSY) => "another program is using the adapter",
+                    Some(libc::ENODEV) => "the adapter is off: bt up",
+                    _ => "is its transport driver running?",
+                };
+                io::Error::new(err.kind(), format!("{path}: {err} ({hint})"))
+            })?;
+        let mut hci = Hci { port, say, pending: Vec::new() };
+        hci.drain();
+        Ok(hci)
+    }
+
     /// The open port, for another HCI host.
     pub fn into_port(self) -> File {
         self.port
@@ -142,6 +188,34 @@ impl Hci {
         let mut packet = vec![PACKET_COMMAND, opcode as u8, (opcode >> 8) as u8, params.len() as u8];
         packet.extend_from_slice(params);
         self.port.write_all(&packet)
+    }
+
+    /// Sends one ACL data packet: `handle` as the first automatically
+    /// flushable fragment.
+    pub fn send_acl(&mut self, handle: u16, data: &[u8]) -> io::Result<()> {
+        let mut packet = Vec::with_capacity(5 + data.len());
+        packet.push(PACKET_ACL);
+        packet.extend_from_slice(&((handle & 0x0fff) | 0x2000).to_le_bytes());
+        packet.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        packet.extend_from_slice(data);
+        self.port.write_all(&packet)
+    }
+
+    /// The next whole packet of any kind (type byte included); None at the
+    /// deadline.
+    pub fn packet(&mut self, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
+        let mut buf = [0; 2048];
+        loop {
+            if let Some(packet) = take_packet(&mut self.pending) {
+                return Ok(Some(packet));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let len = self.read(&mut buf, left)?;
+            self.pending.extend_from_slice(&buf[..len]);
+        }
     }
 
     /// The next event (code and parameters), skipping data packets and

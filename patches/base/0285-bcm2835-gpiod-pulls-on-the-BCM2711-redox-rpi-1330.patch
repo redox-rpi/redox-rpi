@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 15:45:35 +0000
+Subject: [PATCH] bcm2835-gpiod: pulls on the BCM2711 (redox-rpi #1330)
+
+The BCM2711 has no GPPUD and GPPUDCLK; its pulls are two bits per pin
+in GPIO_PUP_PDN_CNTRL_REG0 to 3 (0xe4). Writes to the old registers did
+nothing there, so a pull set through /scheme/gpio was lost on the Pi
+400. The driver takes the new registers when the devicetree names
+brcm,bcm2711-gpio.
+---
+ drivers/bcm2835-gpiod/src/gpio.rs | 52 +++++++++++++++++++++++++------
+ drivers/bcm2835-gpiod/src/main.rs |  5 +--
+ 2 files changed, 46 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
+index bd7fd137..ca1072ee 100644
+--- a/drivers/bcm2835-gpiod/src/gpio.rs
++++ b/drivers/bcm2835-gpiod/src/gpio.rs
+@@ -1,5 +1,6 @@
+ //! The GPIO registers of the BCM2835 and BCM2837 (BCM2835 ARM Peripherals,
+-//! chapter 6).
++//! chapter 6), and of the BCM2711 (BCM2711 ARM Peripherals, chapter 5),
++//! which sets the pulls differently.
+ 
+ use std::time::{Duration, Instant};
+ 
+@@ -11,6 +12,9 @@ const GPCLR0: usize = 0x28;
+ const GPLEV0: usize = 0x34;
+ const GPPUD: usize = 0x94;
+ const GPPUDCLK0: usize = 0x98;
++/// BCM2711: two bits per pin, 16 pins per register (00 none, 01 up, 10
++/// down). It has no GPPUD and GPPUDCLK.
++const GPIO_PUP_PDN_CNTRL_REG0: usize = 0xe4;
+ 
+ #[derive(Clone, Copy, PartialEq, Debug)]
+ pub enum Mode {
+@@ -93,13 +97,15 @@ impl Pull {
+     }
+ }
+ 
+-/// Bytes of the register block the driver uses (GPPUDCLK1 at 0x9c is the
+-/// last); `new` needs this much mapped, `read` and `write` check
+-/// against it (#1086).
+-const REGS_LEN: usize = 0xa0;
++/// Bytes of the register block the driver uses (GPIO_PUP_PDN_CNTRL_REG3
++/// at 0xf0 is the last); `new` needs this much mapped, `read` and `write`
++/// check against it (#1086).
++const REGS_LEN: usize = 0xf4;
+ 
+ pub struct Gpio {
+     regs: *mut u32,
++    /// The BCM2711's pull registers instead of the BCM2835's (#1330).
++    bcm2711: bool,
+ }
+ 
+ impl Gpio {
+@@ -108,9 +114,9 @@ impl Gpio {
+     /// # Safety
+     ///
+     /// `regs` must point at the register block, mapped as device memory
+-    /// for at least REGS_LEN (0xa0) bytes, for as long as this value lives.
+-    pub unsafe fn new(regs: *mut u32) -> Self {
+-        Self { regs }
++    /// for at least REGS_LEN (0xf4) bytes, for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32, bcm2711: bool) -> Self {
++        Self { regs, bcm2711 }
+     }
+ 
+     fn read(&self, offset: usize) -> u32 {
+@@ -165,8 +171,20 @@ impl Gpio {
+     }
+ 
+     /// The BCM2835 sequence: control signal, wait, clock it into the pin,
+-    /// wait, remove both. The waits must be at least 150 cycles.
++    /// wait, remove both. The waits must be at least 150 cycles. The
++    /// BCM2711 has one field per pin instead.
+     pub fn set_pull(&self, pin: u32, pull: Pull) {
++        if self.bcm2711 {
++            let (reg, shift) = pull_field(pin);
++            let code = match pull {
++                Pull::None => 0b00,
++                Pull::Up => 0b01,
++                Pull::Down => 0b10,
++            };
++            let value = self.read(reg) & !(0b11 << shift) | (code << shift);
++            self.write(reg, value);
++            return;
++        }
+         let (reg, bit) = Self::bank(GPPUDCLK0, pin);
+         self.write(GPPUD, pull as u32);
+         settle();
+@@ -177,6 +195,12 @@ impl Gpio {
+     }
+ }
+ 
++/// Register and bit shift of a pin's pull field on the BCM2711.
++fn pull_field(pin: u32) -> (usize, u32) {
++    debug_assert!(pin < PINS, "bcm2835-gpiod: pin {pin}");
++    (GPIO_PUP_PDN_CNTRL_REG0 + (pin as usize / 16) * 4, (pin % 16) * 2)
++}
++
+ /// The 150 cycles the pull control signal needs to settle (BCM2835 ARM
+ /// Peripherals, GPPUDCLK), as 10 µs. A spin, not a sleep: in QEMU a 10 µs
+ /// `nanosleep` did not come back.
+@@ -191,6 +215,16 @@ fn settle() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn bcm2711_pull_fields() {
++        assert_eq!(pull_field(0), (0xe4, 0));
++        assert_eq!(pull_field(15), (0xe4, 30));
++        assert_eq!(pull_field(30), (0xe8, 28));
++        assert_eq!(pull_field(33), (0xe8 + 4, 2));
++        assert_eq!(pull_field(53), (0xf0, 10));
++        assert!(pull_field(53).0 < REGS_LEN);
++    }
++
+     #[test]
+     fn mode_codes_round_trip() {
+         for name in ["in", "out", "alt0", "alt1", "alt2", "alt3", "alt4", "alt5"] {
+diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
+index 613fc21f..2033d36e 100644
+--- a/drivers/bcm2835-gpiod/src/main.rs
++++ b/drivers/bcm2835-gpiod/src/main.rs
+@@ -287,6 +287,7 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         process::exit(0);
+     };
+     let phys = gpio_phys(&fdt);
++    let bcm2711 = fdt.find_compatible(&["brcm,bcm2711-gpio"]).is_some();
+     // SAFETY: `phys` is the GPIO block (0xb4 bytes) from the devicetree. physmap maps it
+     // as device memory, never RAM the kernel hands out; this daemon is its
+     // only user and never unmaps it, so the mapping lives as long as the
+@@ -298,11 +299,11 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     let mut scheme = GpioScheme {
+         // SAFETY: `regs` is the page mapped above, which holds the whole
+         // block and stays mapped.
+-        gpio: unsafe { Gpio::new(regs) },
++        gpio: unsafe { Gpio::new(regs, bcm2711) },
+         pulls: [None; PINS as usize],
+         handles: HandleMap::new(),
+     };
+-    println!("bcm2835-gpiod: {PINS} pins at 0x{phys:08x}");
++    println!("bcm2835-gpiod: {PINS} pins at 0x{phys:08x}{}", if bcm2711 { " (BCM2711 pulls)" } else { "" });
+ 
+     let socket = Socket::create().expect("bcm2835-gpiod: failed to create the gpio scheme");
+     let handler = Blocking::new(Box::new(socket), 16);
+-- 
+2.53.0
+

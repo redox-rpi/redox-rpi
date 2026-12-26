@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 02:45:24 +0000
+Subject: [PATCH] float.h: long double values from the compiler, not the x87
+ ones
+
+float.h had the 80-bit x87 long double values (LDBL_MANT_DIG 64, ...)
+on every architecture. aarch64 and riscv64 have a 128-bit IEEE long
+double (LDBL_MANT_DIG 113). openlibm's long double functions are built
+against this header, so on aarch64 rintl and modfl returned their
+argument unchanged and sinl, cosl and tanl returned wrong values. The
+LDBL_ macros now come from the compiler's predefined __LDBL_*__ macros,
+which GCC and clang set for the target; x86_64 keeps the same values
+(redox-rpi #1394).
+---
+ src/header/float/cbindgen.toml | 31 ++++++++++++++----------
+ tests/Makefile.tests.mk        |  1 +
+ tests/math_ldbl.c              | 44 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 63 insertions(+), 13 deletions(-)
+ create mode 100644 tests/math_ldbl.c
+
+diff --git a/src/header/float/cbindgen.toml b/src/header/float/cbindgen.toml
+index a6924a26..155a7ea9 100644
+--- a/src/header/float/cbindgen.toml
++++ b/src/header/float/cbindgen.toml
+@@ -41,21 +41,26 @@ after_includes = """
+ #define DBL_MAX_10_EXP 308
+ 
+ #define LDBL_HAS_SUBNORM 1
+-// TODO: Real values once relibc fully support c_longdouble
+-#define LDBL_DIG DBL_DIG
+-#define LDBL_DECIMAL_DIG DECIMAL_DIG
+-#define LDBL_MIN_10_EXP DBL_MIN_10_EXP
+-#define LDBL_MAX_10_EXP DBL_MAX_10_EXP
+ 
+-// TODO: Support more architectures than x86_64 here:
+-#define LDBL_TRUE_MIN 3.6451995318824746025e-4951L
+-#define LDBL_MIN     3.3621031431120935063e-4932L
+-#define LDBL_MAX     1.1897314953572317650e+4932L
+-#define LDBL_EPSILON 1.0842021724855044340e-19L
++// long double differs per architecture: the 80-bit x87 format on x86 and
++// x86_64, the 128-bit IEEE format on aarch64 and riscv64. GCC and clang
++// describe the target's format with these predefined macros. openlibm's
++// long double functions are built against this header, so wrong values
++// here (the x87 ones on aarch64) gave wrong results from rintl, modfl,
++// sinl, cosl and tanl (redox-rpi #1394).
++#define LDBL_DIG __LDBL_DIG__
++#define LDBL_DECIMAL_DIG __LDBL_DECIMAL_DIG__
++#define LDBL_MIN_10_EXP __LDBL_MIN_10_EXP__
++#define LDBL_MAX_10_EXP __LDBL_MAX_10_EXP__
+ 
+-#define LDBL_MANT_DIG 64
+-#define LDBL_MIN_EXP (-16381)
+-#define LDBL_MAX_EXP 16384
++#define LDBL_TRUE_MIN __LDBL_DENORM_MIN__
++#define LDBL_MIN     __LDBL_MIN__
++#define LDBL_MAX     __LDBL_MAX__
++#define LDBL_EPSILON __LDBL_EPSILON__
++
++#define LDBL_MANT_DIG __LDBL_MANT_DIG__
++#define LDBL_MIN_EXP __LDBL_MIN_EXP__
++#define LDBL_MAX_EXP __LDBL_MAX_EXP__
+ 
+ #endif // _RELIBC_BITS_FLOAT_H
+ """
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 3f91ac88..b2b1ba1f 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -238,6 +238,7 @@ VARIED_NAMES=\
+ 	includes \
+ 	kill-waitpid \
+ 	link/dl-iterate-phdr \
++	math_ldbl \
+ 	limits \
+ 	limits_cpp \
+ 	locale/setlocale-env \
+diff --git a/tests/math_ldbl.c b/tests/math_ldbl.c
+new file mode 100644
+index 00000000..99e04603
+--- /dev/null
++++ b/tests/math_ldbl.c
+@@ -0,0 +1,44 @@
++// float.h describes the target's long double, and the long double math
++// built against it gives right results. relibc had the x87 values on every
++// architecture, so on aarch64 (128-bit long double) rintl, modfl, sinl,
++// cosl and tanl were wrong (redox-rpi #1394).
++#include <float.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static int bad;
++
++static void check(const char *what, int ok) {
++    printf("%s: %s\n", what, ok ? "ok" : "FAIL");
++    bad |= !ok;
++}
++
++static int near(long double got, long double want) {
++    return fabsl(got - want) <= 1e-15L * fabsl(want);
++}
++
++int main(void) {
++    check("LDBL_MANT_DIG matches the compiler", LDBL_MANT_DIG == __LDBL_MANT_DIG__);
++    check("LDBL_EPSILON is 2^(1 - LDBL_MANT_DIG)",
++          LDBL_EPSILON == ldexpl(1.0L, 1 - LDBL_MANT_DIG));
++    check("LDBL_MAX_EXP matches the compiler", LDBL_MAX_EXP == __LDBL_MAX_EXP__);
++
++    volatile long double a = 90.01L, b = -12.34L, half = 90.5L;
++    check("rintl(90.01) == 90", rintl(a) == 90.0L);
++    check("rintl(-12.34) == -12", rintl(b) == -12.0L);
++    check("rintl(90.5) == 90 (to even)", rintl(half) == 90.0L);
++
++    long double ip;
++    long double fr = modfl(half, &ip);
++    check("modfl(90.5) == 0.5, 90", fr == 0.5L && ip == 90.0L);
++    fr = modfl(b, &ip);
++    check("modfl(-12.34) == -0.34, -12", near(fr, -0.34L) && ip == -12.0L);
++
++    // Reference values from glibc (x87 long double), checked to 1e-15.
++    check("cosl(90.01)", near(cosl(a), -0.45699103027236705424L));
++    check("sinl(-12.34)", near(sinl(b), 0.22444221895185523491L));
++    check("tanl(90.01)", near(tanl(a), -1.9463649037641296392L));
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

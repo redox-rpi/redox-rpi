@@ -607,5 +607,5 @@ index 60974779..349793cc 100644
          "bcm2835-sdiod: event {} ({}), status {}, reason {}, flags 0x{:x}",
          event::name(e.kind),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
