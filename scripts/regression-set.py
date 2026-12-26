@@ -105,14 +105,14 @@ Checks, in this order:
                 dns-silent with --dead-dns as name server: "Try again"
                 within 10 s for a fully qualified name and within 15 s for
                 a short name with a local domain set (criterion 4); with an
-                IPv6 name server from the router also "Name does not
-                resolve" from that server, after at least 5 s of waiting
-                for the silent one (#1061) -- there the resolver first waits
-                the silent server out (~6 s), so the limits grow by
-                DNS_DEAD_NS6_EXTRA_S per crossing (once for the fully
-                qualified name, twice for the short one); after the name
-                server is set back, an unknown name gives "Name does not
-                resolve" again
+                IPv6 name server from the router, that server's "Name does
+                not resolve" instead. The resolver asks all name servers at
+                once (#1568), so the short name, looked up second, must
+                answer within DNS_UNKNOWN_S; the fully qualified name keeps
+                its 10 s (on a LAN the silent address is on-link, and its
+                ARP holds up neighbor discovery for the IPv6 server, #1571).
+                After the name server is set back, an unknown name gives
+                "Name does not resolve" again
   service-sleep #1218: sleeptest (experiment service-sleep, a test
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
@@ -637,7 +637,7 @@ def check_ion(sh, check, name, script, tcc, done, passed):
 
 DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN name
 DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
-                     # well under 1 s, a silent-server retry >= 5 s (DNS_DEAD_WAIT_S).
+                     # well under 1 s, a silent-server retry about 6 s.
                      # 1 s went red at random in QEMU (#1277); cause open -- not
                      # relibc #1264 (an A/B with/without #1266 showed no
                      # difference, nor did the two highest-load rounds), so the
@@ -646,19 +646,6 @@ DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
                      # >= 5 s retry failure.
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
-DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
-DNS_DEAD_NS6_EXTRA_S = 10  # criterion 4, extra budget per silent-server crossing
-                     # when an IPv6 name server from a router advertisement
-                     # (resolv/nameserver6) is present: the resolver waits the
-                     # silent server out (1 + 2 + 3 s, ~6-7 s under QEMU load)
-                     # before that second server answers. The fully qualified
-                     # lookup crosses the silent server once, the short name
-                     # twice (local domain, then bare). The 10/15 s limits were
-                     # set for a single server (#1061) and went red on an IPv6
-                     # LAN: 12.8 s / 25.5 s measured 2026-12-12. The upper
-                     # bound only guards against the silent server holding the
-                     # lookup (a hang hits lookup()'s 60 s cap); the >= 5 s
-                     # lower bound in failed_fast still proves it waited.
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -825,10 +812,10 @@ def check_dns(sh, check, args):
     #    or 15 s (short, with a local domain set)
     if args.dead_dns:
         # On a LAN with IPv6, a router advertisement can give a second name
-        # server (resolv/nameserver6, read-only) that the resolver asks after
-        # the silent one. Its answer ("Name does not resolve") within the
-        # limit passes too: the silent server must not hold the lookup
-        # (#1061).
+        # server (resolv/nameserver6, read-only) that the resolver asks
+        # together with the silent one (#1568). Then that server's answer
+        # ("Name does not resolve") is expected, and the silent server must
+        # not hold the lookup (#1061).
         ns6 = [l.strip() for l in sh.run("cat /scheme/netcfg/resolv/nameserver6") if ":" in l]
         sh.run(f"echo {args.dead_dns} > /scheme/netcfg/resolv/nameserver")
         if not orig_dom:
@@ -840,21 +827,21 @@ def check_dns(sh, check, args):
             sh.run(f"echo {orig} > /scheme/netcfg/resolv/nameserver")
             if not orig_dom:
                 sh.run("echo > /scheme/netcfg/resolv/domain")
-        def failed_fast(out, secs):
-            # "Name does not resolve" is a server's answer (no server: "Try
-            # again"). It counts only with an IPv6 name server present and
-            # after the wait for the silent one (5 s of its 6 s): then that
-            # second server answered, after the silent one was asked first.
-            return says(out, "Try again") or (
-                bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
-        # With an IPv6 name server present the resolver waits the silent
-        # server out before that server answers, so allow for it: the fully
-        # qualified lookup crosses the silent server once, the short name
-        # twice (local domain, then bare).
-        fqdn_limit = DNS_DEAD_FQDN_S + (DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
-        short_limit = DNS_DEAD_SHORT_S + (2 * DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
-        fqdn = failed_fast(out1, s1) and s1 <= fqdn_limit
-        short = failed_fast(out2, s2) and s2 <= short_limit
+        def failed_right(out):
+            # Without a second server: "Try again" (no server answered).
+            # With an IPv6 name server from the router: its answer, "Name
+            # does not resolve" (#1568: it is asked at the same time as the
+            # silent one).
+            if ns6:
+                return says(out, "Name does not resolve")
+            return says(out, "Try again")
+        # The silent server must not hold a lookup when another server
+        # answers: the short name, the second lookup, within DNS_UNKNOWN_S.
+        # The first keeps DNS_DEAD_FQDN_S (#1571 on a LAN).
+        fqdn_limit = DNS_DEAD_FQDN_S
+        short_limit = DNS_UNKNOWN_S if ns6 else DNS_DEAD_SHORT_S
+        fqdn = failed_right(out1) and s1 <= fqdn_limit
+        short = failed_right(out2) and s2 <= short_limit
         answer = lambda out: ("Try again" if says(out, "Try again") else
                               "Name does not resolve" if says(out, "Name does not resolve") else
                               "; ".join(out[:2])[:60])
@@ -867,7 +854,7 @@ def check_dns(sh, check, args):
         back = says(out3, "Name does not resolve") and restored
         check("dns-silent", fqdn and short and back,
               f"silent name server {args.dead_dns}"
-              + (" (IPv6 name server from the router answers after it)" if ns6 else "")
+              + (" (IPv6 name server from the router answers beside it)" if ns6 else "")
               + f": fully qualified {s1:.1f} s " + answer(out1)
               + f" (limit {fqdn_limit} s), short name {s2:.1f} s " + answer(out2)
               + f" (limit {short_limit} s); set back: "
