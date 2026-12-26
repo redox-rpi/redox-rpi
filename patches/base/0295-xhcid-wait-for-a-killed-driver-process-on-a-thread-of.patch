@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:00:00 +0000
+Subject: [PATCH] xhcid: wait for a killed driver process on a thread of its
+ own (redox-rpi#922)
+
+On a disconnect xhcid killed the port's driver and called try_wait at
+once. The process had not run since the kill, so xhcid always logged
+"still running" (Test 829, 664) and never reaped the child. Wait for it
+on a short thread instead: it reaps the process and logs when it ended.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/usb/xhcid/src/xhci/device.rs
++++ b/drivers/usb/xhcid/src/xhci/device.rs
+@@ -262,34 +262,27 @@
+                 info!("killing driver process {} for port {}", child.id(), port_id);
+                 match child.kill() {
+                     Ok(()) => {
+-                        info!("killed driver process {} for port {}", child.id(), port_id);
+-                        match child.try_wait() {
+-                            Ok(status_opt) => match status_opt {
+-                                Some(status) => {
+-                                    debug!(
+-                                        "driver process {} for port {} exited with status {}",
+-                                        child.id(),
+-                                        port_id,
+-                                        status
+-                                    );
+-                                }
+-                                None => {
+-                                    //TODO: kill harder
+-                                    warn!(
+-                                        "driver process {} for port {} still running",
+-                                        child.id(),
+-                                        port_id
+-                                    );
+-                                }
+-                            },
+-                            Err(err) => {
+-                                warn!(
++                        // The kill takes effect when the process next runs, so it
++                        // has rarely ended yet. Wait for it on a thread of its own:
++                        // that reaps it and logs when it really ended.
++                        let pid = child.id();
++                        let spawned = thread::Builder::new()
++                            .name(format!("reap {}", pid))
++                            .spawn(move || match child.wait() {
++                                Ok(status) => info!(
++                                    "driver process {} for port {} ended: {}",
++                                    pid, port_id, status
++                                ),
++                                Err(err) => warn!(
+                                     "failed to wait for the driver process {} for port {}: {}",
+-                                    child.id(),
+-                                    port_id,
+-                                    err
+-                                );
+-                            }
++                                    pid, port_id, err
++                                ),
++                            });
++                        if let Err(err) = spawned {
++                            warn!(
++                                "no thread to wait for the driver process {} for port {}: {}",
++                                pid, port_id, err
++                            );
+                         }
+                     }
+                     Err(err) => {
+-- 
+2.43.0
+

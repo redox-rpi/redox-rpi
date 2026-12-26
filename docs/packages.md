@@ -152,7 +152,9 @@ packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
 (`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
-`tuxpaint`), and from v0.11.0 Bluetooth too (`--pkg-only bluetooth`,
+`tuxpaint`, and `bash-sed` for bash and sed,
+[#1231](https://github.com/redox-rpi/redox-rpi/issues/1231)), and from v0.11.0
+Bluetooth too (`--pkg-only bluetooth`,
 [#1594](https://github.com/redox-rpi/redox-rpi/issues/1594)): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
@@ -160,7 +162,8 @@ after the build, from the same build:
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
 scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
-    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bluetooth
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bash --closure sed \\
+    --closure bluetooth
 ```
 
 `--image` publishes the packages installed in the image and checks that
