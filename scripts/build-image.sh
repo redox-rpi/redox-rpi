@@ -590,6 +590,7 @@ fi
 # asks for both in every image, #1500); otherwise the image takes the upstream
 # binary, without our patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
+# installer is the host tool, built by build_host_installer (#1620).
 asks_for_source() {
     local exp
     local -a confs=("$CONFIG" "$ROOT/config/raspi3bp-sdcard.toml")
@@ -598,7 +599,7 @@ asks_for_source() {
 }
 recipes=(bootloader base relibc)
 while read -r name; do
-    case " ${recipes[*]} redox kernel fdt redox-scheme experiments recipes u-boot " in *" $name "*) continue ;; esac
+    case " ${recipes[*]} redox kernel fdt redox-scheme installer experiments recipes u-boot " in *" $name "*) continue ;; esac
     case "$name" in pkgutils|netutils)
         [ -n "$(patch_files "$name")" ] && asks_for_source "$name" || continue ;;
     esac
@@ -1427,6 +1428,70 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# The host installer writes the image's list of installed packages
+# (etc/pkg/packages.toml) with its own copy of redox-pkg. make fstools builds
+# it from crates.io, unpinned, and only when build/fstools is missing, so a
+# clone kept the installer of its first build, and the image's packages had
+# no version in `pkg list` (#1620). Build it here instead: the installer at
+# its pin in upstream.lock, with [patch.crates-io] for redox-pkg, pkgar,
+# pkgar-core and pkgar-keys onto pkgutils at its pin plus patches/pkgutils/
+# (not the experiments' patches, so every image gets the same installer). A
+# stamp of both pins, the patch set and the binary builds it again when one
+# changes. Default features, as make fstools (FUSE mount; FSTOOLS_NO_MOUNT is
+# not used here). make fstools still builds redoxfs, and never touches an
+# existing build/fstools.
+build_host_installer() {
+    local inst_rev pkg_rev sum stamp patch src
+    local dir="$REDOX/build/host-installer" bin="$REDOX/build/fstools/bin/redox_installer"
+    inst_rev="$(pin installer)"
+    pkg_rev="$(pin pkgutils)"
+    local -a patches=("$ROOT"/patches/pkgutils/*.patch)
+    # "2": bump when this function builds differently, so the stamp changes.
+    sum="$({ echo "2 $inst_rev $pkg_rev"; for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done; } |
+        sha256sum | cut -d' ' -f1)"
+    stamp="$REDOX/build/fstools.redox-rpi"
+    if [ -x "$bin" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" ]; then
+        return 0
+    fi
+    [ -d "$REDOX/build/fstools" ] || make fstools "${make_vars[@]}"
+    echo "building the host installer $inst_rev with pkgutils $pkg_rev and patches/pkgutils (#1620)" >&2
+    rm -rf "$dir" "$stamp"
+    mkdir -p "$dir"
+    for src in "pkgutils $pkg_rev" "installer $inst_rev"; do
+        set -- $src
+        git init -q "$dir/$1"
+        git -C "$dir/$1" fetch -q --depth 1 "https://gitlab.redox-os.org/redox-os/$1.git" "$2" &&
+            git -C "$dir/$1" checkout -q FETCH_HEAD || {
+            echo "fetching $1 $2 for the host installer failed" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    for patch in "${patches[@]}"; do
+        git -C "$dir/pkgutils" -c user.name=redox-rpi -c user.email=build@redox-rpi am -q "$patch" || {
+            echo "host installer: $(basename "$patch") does not apply to pkgutils $pkg_rev" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    # The installer's Cargo.toml ends with its [patch.crates-io] (ring).
+    grep -q '^\[patch.crates-io\]' "$dir/installer/Cargo.toml" ||
+        echo '[patch.crates-io]' >> "$dir/installer/Cargo.toml"
+    sed -i '/^\[patch.crates-io\]/a\
+redox-pkg = { path = "'"$dir"'/pkgutils/pkg-lib" }\
+pkgar = { path = "'"$dir"'/pkgutils/pkgar" }\
+pkgar-core = { path = "'"$dir"'/pkgutils/pkgar-core" }\
+pkgar-keys = { path = "'"$dir"'/pkgutils/pkgar-keys" }' "$dir/installer/Cargo.toml"
+    (
+        cd "$dir/installer" &&
+        env -u RUSTUP_TOOLCHAIN -u CC -u TARGET cargo update -q -p redox-pkg -p pkgar -p pkgar-core -p pkgar-keys &&
+        CARGO_TARGET_DIR="$REDOX/build/host-installer-target" env -u RUSTUP_TOOLCHAIN -u CC -u TARGET \
+            cargo install -q --root "$REDOX/build/fstools" --path . --locked --force
+    ) || { echo "building the host installer failed" >&2; exit 1; }
+    echo "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" > "$stamp"
+}
+if [ "${1:-all}" = all ]; then
+    build_host_installer
+fi
+
 # The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
 # binary is built by the cook below (make fstools), not before the restore,
 # so on a fresh clone it does not exist yet and the first build fails in
