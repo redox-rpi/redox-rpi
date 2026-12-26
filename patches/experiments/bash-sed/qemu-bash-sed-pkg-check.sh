@@ -150,14 +150,15 @@ for u in U1 U2; do
 done
 for r in INSTALL AGAIN; do
     block "$r" | grep -aq "usr/bin/sh" && { echo "FAIL pkg names /usr/bin/sh as a conflict ($r)"; fail=1; }
-    # Each file has one owner (#1618): pkgutils since #1596 lists a file two
-    # packages own as "Some transactions are ignored ... (modified locally)".
-    if block "$r" | grep -aqE "transactions are ignored|modified locally"; then
-        echo "FAIL pkg ignores files two packages own ($r)"; block "$r" | grep -aE -- "-> |ignored"; fail=1
-    else
-        echo "PASS no file with two owners ($r)"
-    fi
 done
+# Each file has one owner (#1618): pkgutils since #1596 lists a file two
+# packages own as "Some transactions are ignored ... (modified locally)", on
+# install and on remove.
+if grep -aqE "transactions are ignored|modified locally" <<< "$out"; then
+    echo "FAIL pkg ignores files two packages own"; grep -aE -- "-> .*modified locally" <<< "$out" | sort -u; fail=1
+else
+    echo "PASS no file with two owners (every pkg step)"
+fi
 # clear, reset and charset.alias: the same size and time as before.
 f0="$(block F0-FILES | grep -a "^-" | awk '{print $5, $6, $7, $8, $NF}')"
 for f in F1 F2; do
