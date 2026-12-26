@@ -3,7 +3,7 @@
 # gives the same code. Change them only on purpose, then refresh the patches.
 #
 # name        commit
-redox         e079d707b82e3581ad910843c26d5b2d595f2de8
+redox         3c9b9cd92e35d5f8ff71b3ae5ab0c4b97cd6687b
 kernel        6b7804d78110303cb58d7c983f32744abd1be1a6
 relibc        2ba4bb12f01003464f0feba4e4a045bd98764505
 base          63f882cb4d6d63fb696467ce57d06e7abc051ff3
