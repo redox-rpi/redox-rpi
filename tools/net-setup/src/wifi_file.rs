@@ -209,7 +209,8 @@ fn names(fs: &Fs) -> io::Result<(Option<(String, u64)>, Vec<String>)> {
 pub enum Found {
     /// No settings file.
     Nothing,
-    /// Only the zeros a power cut left behind; removed now.
+    /// What a power cut during the erase left behind (it starts with
+    /// zeros); removed now.
     Leftover,
     /// Settings, from the file of that name.
     Settings(String, Settings),
@@ -227,7 +228,11 @@ pub fn look(path: &str) -> Result<Found, String> {
     }
     let mut bytes = Vec::new();
     fs.root_dir().open_file(&name).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(|e| format!("{name}: {e}"))?;
-    if !bytes.is_empty() && bytes.iter().all(|b| *b == 0) {
+    // `erase` writes zeros from the start, so a power cut in the middle of
+    // a file longer than one block leaves zeros, then the rest of the text.
+    // No settings file starts with a zero byte (UTF-16 needs its BOM), so a
+    // leading zero means such a remnant: erase it, do not keep it (#1337).
+    if bytes.first() == Some(&0) {
         return Ok(Found::Leftover);
     }
     parse(&bytes).map(|s| Found::Settings(name.clone(), s)).map_err(|e| format!("{name}: {e}; nothing changed"))
@@ -468,9 +473,16 @@ mod tests {
     /// A power cut at each write of `erase`; the next boot must finish the
     /// job and leave the boot files whole.
     fn power_cut_on(kind: fatfs::FatType, size: u64) {
-        let files: &[(&str, &[u8])] = &[("wifi.txt", b"ssid=Example
-psk=abcdefgh
-"), ("._wifi.txt", b"mac resource")];
+        power_cut_with(kind, size, b"ssid=Example\npsk=abcdefgh\n", 0);
+    }
+
+    /// The same with `wifi.txt` holding `text`; the passphrase is `abcdefgh`.
+    /// FAT frees a file's clusters one FAT write at a time, so a cut while a
+    /// file of several clusters is deleted may leave up to `may_leak` of
+    /// them used by no file (lost space, as fsck says; nothing of the
+    /// text). Never more free clusters than without a cut: none freed twice.
+    fn power_cut_with(kind: fatfs::FatType, size: u64, text: &[u8], may_leak: u32) {
+        let files: &[(&str, &[u8])] = &[("wifi.txt", text), ("._wifi.txt", b"mac resource")];
         let reference = image(kind, size, files);
         erase(reference.to_str().unwrap()).unwrap();
         let want_free = free(reference.to_str().unwrap());
@@ -491,7 +503,9 @@ psk=abcdefgh
             assert_eq!(content(path, "._wifi.txt"), None, "cut after {n} writes");
             let raw = std::fs::read(path).unwrap();
             assert!(!raw.windows(8).any(|w| w == b"abcdefgh"), "cut after {n} writes: passphrase left");
-            assert_eq!(free(path), want_free, "cut after {n} writes: clusters lost or freed twice");
+            let have = free(path);
+            assert!(have <= want_free, "cut after {n} writes: clusters freed twice");
+            assert!(want_free - have <= may_leak, "cut after {n} writes: {} clusters lost", want_free - have);
             assert_eq!(content(path, "kernel8.img"), Some(vec![0x5a; 70_000]));
             assert_eq!(content(path, "initramfs"), Some(vec![0xa5; 30_000]));
             last = Some(img);
@@ -509,6 +523,19 @@ psk=abcdefgh
         power_cut_on(fatfs::FatType::Fat16, 16 << 20);
     }
 
+    /// A file of several blocks, the passphrase in the last one: a cut
+    /// between the blocks of the erase leaves zeros and then the
+    /// passphrase, which the next boot must erase too (Quality, #1337).
+    #[test]
+    fn power_cut_long_file() {
+        let mut text = b"# Wi-Fi for the Pi, written by hand.\n".repeat(60);
+        text.extend_from_slice(b"ssid=Example\npsk=abcdefgh\n");
+        assert!(text.len() > 3 * 512);
+        let clusters = text.len().div_ceil(512) as u32;
+        power_cut_with(fatfs::FatType::Fat16, 16 << 20, &text, clusters);
+        power_cut_with(fatfs::FatType::Fat32, 40 << 20, &text, clusters);
+    }
+
     #[test]
     fn bad_file_stays() {
         let img = image(fatfs::FatType::Fat16, 16 << 20, &[("wifi.txt", b"ssid=Example\npsk=short\n")]);
@@ -522,6 +549,15 @@ psk=abcdefgh
     fn leftover_and_choice() {
         let img = image(fatfs::FatType::Fat16, 16 << 20, &[("wifi.txt", &[0; 30])]);
         assert_eq!(look(img.to_str().unwrap()), Ok(Found::Leftover));
+        // Zeros, then text: the rest of a cut erase.
+        let mut part = vec![0; 512];
+        part.extend_from_slice(b"psk=abcdefgh\n");
+        let img = image(fatfs::FatType::Fat16, 16 << 20, &[("wifi.txt", &part)]);
+        assert_eq!(look(img.to_str().unwrap()), Ok(Found::Leftover));
+        // UTF-16 holds zero bytes too, but starts with its BOM.
+        let utf16: Vec<u8> = [0xfeff_u16].into_iter().chain("ssid=Example\npsk=abcdefgh\n".encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        let img = image(fatfs::FatType::Fat16, 16 << 20, &[("wifi.txt", &utf16)]);
+        assert!(matches!(look(img.to_str().unwrap()), Ok(Found::Settings(_, s)) if s.ssid == "Example"));
         let img = image(fatfs::FatType::Fat16, 16 << 20, &[("wifi.txt.txt", b"ssid=Second\n"), ("wifi.txt", b"ssid=First\n")]);
         assert!(matches!(look(img.to_str().unwrap()), Ok(Found::Settings(n, s)) if n == "wifi.txt" && s.ssid == "First"));
         let img = image(fatfs::FatType::Fat16, 16 << 20, &[("other.txt", b"ssid=First\n")]);

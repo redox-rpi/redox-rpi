@@ -90,8 +90,12 @@ length of name and passphrase, never the text.
 - macOS's `._wifi.txt` next to it is deleted too, never read.
 - After a network boot the root is in RAM and would forget the settings,
   so the file stays on the card.
-- A power cut while the file is erased leaves either the file or its
-  zeros; the next boot finishes the job. Overwriting is no strong
+- A power cut while the file is erased leaves the file, or a file that
+  starts with zeros (for a file of several blocks, perhaps with the rest of
+  the text after them); the next boot finishes the job. A file that starts
+  with a zero byte is never taken as settings. A cut while a long file is
+  deleted may leave a few clusters used by no file (lost space, as `fsck`
+  calls it). Overwriting is no strong
   protection on an SD card, which may keep the old block elsewhere.
 - If the boot partition is open for writing elsewhere (`fatfsd` started
   by hand), the settings are taken and the file stays, with a line.
