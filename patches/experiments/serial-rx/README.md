@@ -58,7 +58,8 @@ Log in as root on the serial console, then on the build host:
 patches/experiments/serial-rx/serial-input-test.sh 20
 ```
 
-It writes `echo S01<200 characters>` to `/dev/ttyUSB0` in one piece, 20
+It writes `echo S01<200 characters>` to the test Pi's console
+(`REDOX_PI_SERIAL` from lab.env, a `/dev/serial/by-path/` name) in one piece, 20
 times, and looks for the complete output line in
 `~/redox-rpi/logs/serial.log`. Done when 20 of 20 are complete.
 

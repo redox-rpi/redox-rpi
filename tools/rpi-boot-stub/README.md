@@ -16,6 +16,12 @@ the stub at EL2 with the MMU off and `x0` pointing to the devicetree. The
 stub does what the Redox bootloader does on aarch64 before the jump:
 
 1. EL2 (or EL3) to EL1, the same register values as the bootloader.
+   The peripherals (UART, mailbox, system timer) are at the ARM address
+   that `/soc` `ranges` gives for bus address `0x7E000000`: `0x3F000000` on
+   the BCM2837 (Pi 3, 3B+, Zero 2 W), `0xFE000000` on the BCM2711 (Pi 4,
+   Pi 400), so one stub serves both
+   ([#1372](https://github.com/redox-rpi/redox-rpi/issues/1372)). Without
+   that entry it takes the BCM2837 one.
 2. The devicetree: copied into the stub image (page-aligned, reserved
    with the image), its size padded with zeros to a multiple of 8. The
    kernel reads it as `u32` words, `hwdesc_size / 4` of them. The firmware's
@@ -30,6 +36,13 @@ stub does what the Redox bootloader does on aarch64 before the jump:
    initfs, then, at the next 4 KiB boundary, an optional RedoxFS image. With
    one, it becomes the live disk (`DISK_LIVE_ADDR`, `DISK_LIVE_SIZE`,
    `REDOXFS_UUID` in the environment), as with `bootloader-live.efi`.
+   Without one, the root filesystem stays on the card: `cmdline.txt` then
+   names it with `REDOXFS_UUID=` and `REDOXFS_BLOCK=` (step 5), and
+   `redoxfs` in the initfs finds it through `bcm2835-sdhostd`
+   (`scripts/make-sdcard.sh --direct --card-root`,
+   [#786](https://github.com/redox-rpi/redox-rpi/issues/786)). The live
+   disk takes its whole size in RAM, 222 MiB with the release image: half
+   of a Zero 2 W.
 5. The command line from `/chosen` `bootargs` (`cmdline.txt` on a Pi):
    words `NAME=value` with an upper-case `NAME` go into the environment,
    the firmware's own lower-case Linux options do not. The word `quiet`
@@ -39,11 +52,19 @@ stub does what the Redox bootloader does on aarch64 before the jump:
    console still gets everything. No card of ours writes `quiet`, but a
    `cmdline.txt` copied from Raspberry Pi OS (`quiet splash`) has it, so
    such a card boots quietly once the experiment's patches are default.
+   `SERIAL=quiet` or `SERIAL=off`
+   ([#619](https://github.com/redox-rpi/redox-rpi/issues/619)) keeps the
+   stub's own lines off the serial console; a panic still prints. With
+   `quiet` the stub prints one line, `[  2950 ms] redox: boot stub,
+   starting the kernel`, in the firmware's format. The stub always adds
+   `BOOT_TIME_US` (the firmware's system timer, us since power-on) and
+   `BOOT_CNTPCT` (the ARM counter at the same moment, both hex), so the
+   kernel's milestones count from power-on too.
 6. A framebuffer from the firmware through the mailbox property interface
    ([#33](https://github.com/redox-rpi/redox-rpi/issues/33), `src/fb.rs`):
    the size the firmware chose for the display (from the monitor's EDID, or
-   its fallback without one), 32 bits per pixel, the same pixel order and
-   alpha mode (ignored) as U-Boot. It goes into `FRAMEBUFFER_ADDR`, `_VIRT`, `_WIDTH`, `_HEIGHT`
+   its fallback without one), 32 bits per pixel, pixel order "BGR" (blue in
+   the lowest byte, as Redox draws), alpha ignored. It goes into `FRAMEBUFFER_ADDR`, `_VIRT`, `_WIDTH`, `_HEIGHT`
    and `_STRIDE` like the bootloader's, so `vesad`, `fbcond` and the
    kernel's boot messages use it unchanged. `RPI_FB=1280x720` in
    `cmdline.txt` asks for another size, `RPI_FB=off` for none. Without an
@@ -61,7 +82,11 @@ It prints its steps on the PL011 UART (`rpi-boot-stub: …`).
 ```sh
 rustup target add aarch64-unknown-none
 scripts/fw-direct-boot.sh --image <harddrive.img> --test
+scripts/fw-direct-boot.sh --board pi4 --image <pi400 harddrive.img> --test
 ```
+
+`--board pi4` boots QEMU `raspi4b` with the Pi 4 devicetree; the image must
+be built with `--experiment pi400`.
 
 `scripts/fw-direct-boot.sh` takes the kernel, the initfs and the RedoxFS
 partition from an image of `scripts/build-image.sh`, writes
@@ -80,8 +105,6 @@ and `-dtb`.
 - Framebuffer (2026-10-29, QEMU): 640x480 by default (QEMU's display
   size), 1280x720 with `RPI_FB=1280x720`; `vesad` and `fbcond` show the
   boot log and the login prompt on it. `RPI_FB=off` boots without one
-  (`vesad: No boot framebuffer`). QEMU shows red and blue swapped, on the
-  U-Boot path too: its model reads the pixel order the other way round
-  from the real firmware.
+  (`vesad: No boot framebuffer`).
 - Not done yet: the Ethernet MAC address without U-Boot (see #15), a
   `make-sdcard.sh` mode.

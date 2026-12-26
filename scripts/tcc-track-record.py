@@ -9,12 +9,14 @@ tcc.jsonl in redox-rpi/pi-tests, as network.jsonl):
 
   {"date", "build", "source": "nightly", "kind": "tcc-night", "tinycc",
    "fat_boot", "gcc", "resim_pass", "pi_pass", "size_g", "size_t",
-   "fl_g_s", "fl_t_s", "pi_back"}
+   "fl_g_s", "fl_t_s", "pi_back", "host_error"}
 
 pi_back is false when the Pi part could not bring the Pi back to Redox
 (scripts/update-stable.sh then opens or updates an issue for the Pi test
 agent); null without a Pi run. Without host.json (the host part failed in
-its setup) the record has resim_pass false and null sizes.
+its setup) the record has resim_pass false and null sizes, and host_error
+holds the short reason (--host-error, e.g. "no vc4emul at ...", #1335);
+host_error is null when host.json was written.
 
 --host is scripts/tcc-track.sh's host.json. --pi is the Pi part's result
 (scripts/tcc-track-pi.py): {"pi_pass": bool,
@@ -45,10 +47,15 @@ def main():
     ap.add_argument("--pi")
     ap.add_argument("--build", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--host-error",
+                    help="short reason the host part failed in its setup, "
+                         "recorded as host_error when there is no host.json")
     args = ap.parse_args()
     # No host.json: the host part failed before its checks (setup); the
-    # night still gets a record, with resim_pass false.
-    host = load(args.host) or {"resim_pass": False}
+    # night still gets a record, with resim_pass false and the reason in
+    # host_error when --host-error was given.
+    host_raw = load(args.host)
+    host = host_raw or {"resim_pass": False}
     pi = load(args.pi) or {}
     rec = {"date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
            "build": args.build, "source": "nightly", "kind": "tcc-night",
@@ -57,7 +64,8 @@ def main():
            "pi_pass": pi.get("pi_pass") if isinstance(pi.get("pi_pass"), bool) else None,
            "size_g": host.get("size_g"), "size_t": host.get("size_t"),
            "fl_g_s": pi.get("fl_g_s"), "fl_t_s": pi.get("fl_t_s"),
-           "pi_back": pi.get("pi_back") if isinstance(pi.get("pi_back"), bool) else None}
+           "pi_back": pi.get("pi_back") if isinstance(pi.get("pi_back"), bool) else None,
+           "host_error": (args.host_error or None) if host_raw is None else None}
     line = json.dumps(rec)
     with open(args.out, "a") as f:
         f.write(line + "\n")

@@ -22,11 +22,14 @@
 #   --uboot ours      our U-Boot from scripts/build-uboot.sh (default if built),
 #                     with the mainline devicetree adjusted like the config.txt
 #                     overlays on a real Pi (PL011 console, SD on Arasan)
-#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox
+#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox (the mirror now
+#                     returns 403; use "ours", the default, built by
+#                     scripts/build-uboot.sh)
 #   --direct <dir>    no U-Boot: kernel8.img and initramfs from
 #                     scripts/fw-direct-boot.sh in <dir> (issue #15), loaded
 #                     the way the Pi firmware does; --image is then only the
-#                     SD card, e.g. build/sdcard-direct.img
+#                     SD card, e.g. build/sdcard-direct.img; a cmdline.txt in
+#                     <dir> (from a --card-root card) goes to the kernel too
 #   --usb-net         attach QEMU's USB network card (CDC Ethernet), with
 #                     user networking: guest 10.0.2.15, host 10.0.2.2;
 #                     host port 12323 forwards to devshd in the guest,
@@ -46,10 +49,18 @@
 #                     QEMU's hub is full speed, and dwc2d has no split bulk
 #                     transfers. Needs read-write access to the device node
 #                     (udev rule, see patches/experiments/rtl8152/README.md)
+#   --mini-uart <spec>
+#                     connect the mini UART (where the Pi's Bluetooth chip
+#                     sits) to this QEMU character device instead of
+#                     nothing, e.g. tcp:127.0.0.1:12399 for a fake
+#                     controller (patches/experiments/bluetooth/)
 #   --device <spec>   add this QEMU device (repeatable), e.g.
 #                     ds1338,bus=i2c-bus.1,address=0x68 for a clock on I2C
 #                     bus 1 (QEMU has no DS3231; the DS1338 has the same
 #                     time registers)
+#   --append <words>  kernel command line words, as cmdline.txt on a Pi:
+#                     QEMU puts them into the devicetree's /chosen bootargs,
+#                     e.g. KEYMAP=de (#36)
 #   --monitor <path>  QEMU monitor on this Unix socket, e.g. for typing on the
 #                     USB keyboard with `sendkey`
 #   --qmp <path>      QMP on this Unix socket, e.g. for absolute pointer
@@ -100,7 +111,9 @@ usb_net=no
 usb_host=""
 usb_net_socket=""
 monitor=(-monitor none)
+mini_uart=""
 devices=()
+append=()
 qmp=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -118,7 +131,9 @@ while [ $# -gt 0 ]; do
         --usb-net) usb_net=yes; shift ;;
         --usb-net-socket) usb_net=yes; usb_net_socket="$2"; shift 2 ;;
         --usb-host) usb_host="$2"; shift 2 ;;
+        --mini-uart) mini_uart="$2"; shift 2 ;;
         --device) devices+=(-device "$2"); shift 2 ;;
+        --append) append=("-append" "$2"); shift 2 ;;
         --monitor) monitor=(-monitor "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
         --qmp) qmp=(-qmp "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
@@ -135,7 +150,10 @@ sha256() {
 
 our_uboot="$ROOT/build/u-boot/u-boot.bin"
 if [ -z "$uboot" ]; then
-    if [ -f "$our_uboot" ]; then uboot=ours; else uboot=redox; fi
+    # Default to our own U-Boot. A missing build/u-boot/u-boot.bin then gives a
+    # clear "run scripts/build-uboot.sh" message below, rather than silently
+    # falling back to the prebuilt download, which now returns 403 (#1386).
+    uboot=ours
 fi
 case "$uboot" in
     ours|direct)
@@ -148,20 +166,29 @@ case "$uboot" in
         fdtput -t s qemu-3bp.dtb /soc/mmc@7e202000 status disabled
         if [ "$uboot" = direct ]; then
             firmware=(-kernel "$direct/kernel8.img" -initrd "$direct/initramfs" -dtb qemu-3bp.dtb)
+            # A card-root card names its root in cmdline.txt (REDOXFS_UUID),
+            # which the Pi firmware passes in the devicetree.
+            [ ! -f "$direct/cmdline.txt" ] || firmware+=(-append "$(cat "$direct/cmdline.txt")")
         else
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi
-        # The second serial port is the mini UART, which stays unused.
+        # The second serial port is the mini UART, unused without --mini-uart.
         extra_serial=(-serial null)
         ;;
     redox)
-        [ -f u-boot-rpi-3-b-plus.bin ] || curl -fsSLO "$UBOOT_URL"
+        if [ ! -f u-boot-rpi-3-b-plus.bin ] && ! curl -fsSLO "$UBOOT_URL"; then
+            echo "downloading the prebuilt U-Boot failed: $UBOOT_URL" >&2
+            echo "(the Redox mirror returns 403). Build our own with scripts/build-uboot.sh and use --uboot ours (the default)." >&2
+            exit 1
+        fi
         firmware=(-kernel u-boot-rpi-3-b-plus.bin)
         extra_serial=()
         ;;
     *) echo "unknown U-Boot: $uboot" >&2; exit 1 ;;
 esac
 echo "U-Boot: $uboot"
+# The mini UART is the second serial port of the raspi machines.
+[ -z "$mini_uart" ] || extra_serial=(-serial "$mini_uart")
 
 own_build="$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img"
 if [ -n "$image" ] && [ "$daily" = yes ]; then
@@ -240,7 +267,7 @@ qemu=(qemu-system-aarch64
     "${firmware[@]}"
     -drive file=run.img,if=sd,format=raw
     -display none "${monitor[@]}" ${qmp[@]+"${qmp[@]}"}
-    ${devices[@]+"${devices[@]}"}
+    ${devices[@]+"${devices[@]}"} ${append[@]+"${append[@]}"}
     -usb)
 if [ -n "$usb_host" ]; then
     if [ "$usb_net" = yes ]; then

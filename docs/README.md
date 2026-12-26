@@ -10,6 +10,8 @@ the pieces fit together, how to build and test, and what we found on the way.
 | [Getting started](getting-started.md) | From the download to the first login: what you need, writing the SD card, serial console or screen, first boot, first commands, reporting problems |
 | [User guide](user-guide.md) | Using the image: logging in, the Ion shell, schemes, network, time, `pkg`, reboot, logs |
 | [Time](time.md) | The clock at boot, `timesync`, setting the time by hand, time zones, timers (`timerd`), the DS3231 clock module |
+| [USB sticks](usb-sticks.md) | Plug in, `/scheme/usb0`, eject, which formats work, who may do what |
+| [System log](logs.md) | `/var/log/boot.log` on the card, the previous boot after a hang, sending the log to a syslog server (`LOG_SERVER`) |
 | [Smart home](smarthome.md) | MQTT with `mqtt-pub` and `mqtt-sub`, the Pi in Home Assistant with `ha-bridge` |
 | [Architecture](architecture.md) | The boot chain from power-on to the shell, every component and where it comes from |
 | [Status and findings](status.md) | What works, what does not, bugs found and fixed |
@@ -22,9 +24,13 @@ the pieces fit together, how to build and test, and what we found on the way.
 | [Testing](testing.md) | Booting Redox in QEMU (macOS and Linux), automated boot test, CI |
 | [Network boot](netboot.md) | For developers: booting a real Pi from your own build server over the network, the SD card for it |
 | [Build host](build-host.md) | Setting up the Linux build machine, building the kernel on macOS |
+| [Your own package](own-package.md) | Building a small program on your own PC and installing it on a release card with `pkg install`, without our lab |
+| [Packages](packages.md) | Building a program from another repository as a package, publishing it in the redox-rpi package repository, `pkg install` on the Pi |
 | [Hardware](hardware.md) | Boards, serial console wiring, `config.txt`, Ethernet/USB topology |
 | [Firmware properties](rpi-firmware.md) | `/scheme/rpi-firmware`: temperature, clocks, throttling and board data from the Pi firmware |
 | [Versioning](versioning.md) | Pinned upstream revisions, experiments, build IDs and manifests |
+| [Experiments](experiments.md) | All experiments: what each changes, what it needs, which are in the release, which are default now |
+| [Standard images](standard-images.md) | Which experiments are packages, which should become one, which stay in the image, and which may go (#1344) |
 | [Test plan](test-plan.md) | Who has the test Pi now and which test comes next |
 | [Test reports](test-reports.md) | Results of the standard tests on a real Pi, per build |
 | [Open tasks](tasks.md) | Small tasks for contributors and their AI agents; workflow in [CONTRIBUTING.md](../CONTRIBUTING.md) |

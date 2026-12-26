@@ -18,7 +18,32 @@ whole core on polling the keyboard.
   `orbdata` (3 MB of fonts, icons and backgrounds), taken as binary
   packages from `static.redox-os.org` like the rest of the image. Orbital
   runs on VT 3 with `orblogin` and then the launcher; the switch to the
-  text console on VT 2 is turned off. The serial console keeps its login.
+  text console on VT 2 is turned off (`30_console_switch`, upstream's
+  config file). The start file comes from the package `orbital-boot` ([`tools/orbital-boot/`](../../../tools/orbital-boot/),
+  #1487), so `pkg update` can fix them. The serial console keeps its login.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
+  56620bba; the upstream recipe has no rev and today's master needs
+  libxkbcommon.
+- [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
+  (`orblogin`, the launcher) built from source, pinned, with
+  [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
+  upstream's `orblogin` kept its login picture (1024x768) decoded at full
+  size, a clone of it and the copy scaled to cover the window (1920x1440
+  at 1920x1080 in zoom mode) for as long as the login window was open.
+  It now decodes the picture when the window size changes, scales only
+  the visible part straight into a window-sized picture (bilinear) and
+  drops the original. The whole scaled copy is never made: freed memory
+  is not given back to the system, so the peak is what stays (a first
+  version that scaled, cropped and then freed was 3.8 MB larger, pi-tests
+  Test 677). This matters on the Zero 2 W (250 MB for Redox).
+  [`0003`](recipes/gui/orbutils/0003-launcher-show-the-clock-in-local-time.patch)
+  (#941): the launcher's panel clock showed UTC (the time modulo one
+  day), while `date` shows the time zone of `/etc/localtime`. It now
+  uses relibc's `localtime_r`, with UTC as the fallback.
+  [`0004`](recipes/gui/orbutils/0004-launcher-name-the-Logout-entry-from-LAUNCHER_EXIT_LA.patch)
+  (#943): the menu's last entry, which ends the launcher and with it the
+  session, takes its name from `LAUNCHER_EXIT_LABEL` (unset: "Logout").
+  Experiment `desktop` sets it to "Exit".
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):
@@ -63,7 +88,7 @@ into the bootloader's editor, helper `build/fbgui.py` on the build server
   `inputd -A 4`): 160 to 280 frames of 512x512 in 5 s, all blitted by DMA,
   so 30 to 57 frames per second, set by QEMU's slow DMA model; not a Pi
   number. Back on Orbital with `inputd -A 3`.
-- QEMU shows red and blue swapped (its pixel order quirk, as before).
+- Red and blue are swapped (not QEMU's error but ours, #1313).
 - `v0.3.0-dev-195-g671b427+xdf3e` (terminal and keyboard round):
   - **Keyboard:** `dwc2d`'s keyboard events reach Orbital and the focused
     window without changes: `echo Hi` (with Shift) typed into `orbterm`
@@ -73,7 +98,7 @@ into the bootloader's editor, helper `build/fbgui.py` on the build server
     Super works as Orbital's Super key; `dwc2d` sends right Super as a
     different code, which Orbital ignores.
   - **Terminal:** the launcher's Super-T starts `cosmic-term`, which is
-    not in the image; `config.toml` links `/usr/bin/cosmic-term` to
+    not in the image; package `orbital-boot` links `/usr/bin/cosmic-term` to
     `orbterm` (not yet seen working in QEMU: no run reached a ready
     desktop in time). `orbterm` started from the serial shell works.
   - **Terminal speed:** `ls -R /usr` (679 lines) takes 5.6 s in `orbterm`

@@ -2,12 +2,22 @@ name: Topic pages
 
 # Warns when a pull request or a push to main changes files of a topic
 # (config/topics.map) without touching that topic's docs/topics/ page.
-# Only a warning: the job stays green either way.
+# On pushes to main and once a week it also lists closed issues and merged
+# PRs still under In progress or Next (scripts/check-topic-issues.py).
+# Only warnings: the job stays green either way.
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
 
 jobs:
   topics:
@@ -31,3 +41,9 @@ jobs:
           scripts/check-topics.py --range
           --base ${{ github.event.before }}
           --head ${{ github.event.after }}
+
+      - name: Closed issues still on topic pages
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-topic-issues.py

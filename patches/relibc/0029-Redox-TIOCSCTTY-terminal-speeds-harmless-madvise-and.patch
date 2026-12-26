@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 28 Nov 2026 21:22:37 +0000
+Subject: [PATCH] Redox: terminal speeds, harmless madvise and TCP options
+ (#828)
+
+- cfsetispeed/cfsetospeed accept every valid speed: Redox terminals have
+  no line speed. They failed with EINVAL, and sshd logged it per login.
+- madvise with NORMAL, RANDOM, SEQUENTIAL, WILLNEED or DONTDUMP succeeds
+  without a log line (OpenSSH asks DONTDUMP for each key buffer).
+- getsockopt/setsockopt at level IPPROTO_TCP go to the network stack with
+  the level as third metadata word, as IPPROTO_IP options do.
+
+Our own ioctl TIOCSCTTY was dropped with the base move (#790 step 3):
+upstream's (4de0dda0) works with the newer procmgr and ptyd.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/termios/mod.rs    | 20 ++++++++++++++------
+ src/platform/redox/mod.rs    | 13 +++++++++++++
+ src/platform/redox/socket.rs | 23 ++++++++++++++++++++---
+ 3 files changed, 47 insertions(+), 9 deletions(-)
+
+diff --git a/src/header/termios/mod.rs b/src/header/termios/mod.rs
+index 5b2b324f..8172de8f 100644
+--- a/src/header/termios/mod.rs
++++ b/src/header/termios/mod.rs
+@@ -212,15 +212,19 @@ pub unsafe extern "C" fn cfgetospeed(termios_p: *const termios) -> speed_t {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+-        // TODO redox impl
+         #[cfg(target_os = "linux")]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ispeed = speed };
+             0
+         }
++        // Redox terminals (ptys, the console) have no line speed and its
++        // termios no speed field: accept any valid speed (#828).
++        #[cfg(target_os = "redox")]
++        B0..=B38400 | B57600..=B4000000 => {
++            let _ = termios_p;
++            0
++        }
+         _ => {
+-            // used to suppress unused_variables lint, remove when redox implemented
+-            let _not_used_yet_redox = termios_p;
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+         }
+@@ -237,15 +241,19 @@ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) ->
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfsetospeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+-        // TODO redox impl
+         #[cfg(target_os = "linux")]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ospeed = speed };
+             0
+         }
++        // Redox terminals (ptys, the console) have no line speed and its
++        // termios no speed field: accept any valid speed (#828).
++        #[cfg(target_os = "redox")]
++        B0..=B38400 | B57600..=B4000000 => {
++            let _ = termios_p;
++            0
++        }
+         _ => {
+-            // used to suppress unused_variables lint, remove when redox implemented
+-            let _not_used_yet_redox = termios_p;
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+         }
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index e959e685..ab065dc5 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -1032,6 +1032,19 @@ impl Pal for Sys {
+     }
+ 
+     unsafe fn madvise(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
++        // Advice that only says how the memory will be used, or that it is
++        // not wanted in a core dump (Redox writes none), needs nothing done
++        // (OpenSSH asks MADV_DONTDUMP for every key buffer, #828).
++        // MADV_DONTNEED promises zeroed pages and is not done yet.
++        use crate::header::sys_mman::{
++            MADV_DONTDUMP, MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED,
++        };
++        if matches!(
++            flags,
++            MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL | MADV_WILLNEED | MADV_DONTDUMP
++        ) {
++            return Ok(());
++        }
+         todo_skip!(
+             0,
+             "madvise({:p}, 0x{:x}, 0x{:x}): not implemented",
+diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
+index 2093f2cb..4cad01c6 100644
+--- a/src/platform/redox/socket.rs
++++ b/src/platform/redox/socket.rs
+@@ -22,7 +22,7 @@ use crate::{
+             EPIPE, EPROTONOSUPPORT,
+         },
+         fcntl,
+-        netinet_in::{IPPROTO_IP, in_addr, in_port_t, sockaddr_in},
++        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, sockaddr_in},
+         signal::SIGPIPE,
+         sys_select::timeval,
+         sys_socket::{
+@@ -747,6 +747,23 @@ impl PalSocket for Sys {
+             }
+         }
+ 
++        // TCP options such as TCP_NODELAY go to the network stack, with the
++        // level as third metadata word, as for setsockopt (#828).
++        if level == IPPROTO_TCP as c_int {
++            let metadata = [
++                SocketCall::GetSockOpt as u64,
++                option_name as u64,
++                IPPROTO_TCP as u64,
++            ];
++            let true_len = redox_rt::sys::sys_call_ro(
++                socket as usize,
++                option_value,
++                CallFlags::empty(),
++                &metadata,
++            )? as socklen_t;
++            return Ok(true_len);
++        }
++
+         todo_skip!(
+             0,
+             "getsockopt({}, {}, {}, {:#x?})",
+@@ -1065,11 +1082,11 @@ impl PalSocket for Sys {
+         }
+         // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
+         // the level as third metadata word so they do not mix with SO_*.
+-        if level == IPPROTO_IP as c_int {
++        if level == IPPROTO_IP as c_int || level == IPPROTO_TCP as c_int {
+             let metadata = [
+                 SocketCall::SetSockOpt as u64,
+                 option_name as u64,
+-                IPPROTO_IP as u64,
++                level as u64,
+             ];
+             redox_rt::sys::sys_call_wo(
+                 socket as usize,
+-- 
+2.54.0 (Apple Git-157)
+

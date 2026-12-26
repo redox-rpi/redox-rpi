@@ -1,4 +1,4 @@
-From 58c8949fcb5ccfc44a94d7bb02bc1ce2a423dd4d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 9 Nov 2026 07:28:03 +0000
 Subject: [PATCH] netstack: watchdog that names the call a stuck main loop is
@@ -19,50 +19,50 @@ received frames, so a watchdog that does not run shows too.
 ---
  netstack/src/link/ethernet.rs |  13 +-
  netstack/src/main.rs          |  23 +++-
- netstack/src/watch.rs         | 218 ++++++++++++++++++++++++++++++++++
- 3 files changed, 251 insertions(+), 3 deletions(-)
+ netstack/src/watch.rs         | 244 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 277 insertions(+), 3 deletions(-)
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 78dcde0..737cf24 100644
+index 10851fe3..36658a99 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -114,7 +114,11 @@ impl EthernetLink {
+@@ -291,7 +291,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
--        if let Err(_) = self.network_file.write_all(&self.output_buffer) {
+-        if let Err(err) = self.network_file.write_all(&self.output_buffer) {
 +        let written = {
 +            let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceWrite);
 +            self.network_file.write_all(&self.output_buffer)
 +        };
-+        if let Err(_) = written {
-             error!(
-                 "Dropped outboud packet on {} (failed to write to network file)",
-                 self.name
-@@ -399,7 +403,11 @@ impl LinkDevice for EthernetLink {
++        if let Err(err) = written {
+             if let Some(more) = self.write_failed.note(Instant::now()) {
+                 error!("Dropped outbound packet on {} (write to the driver: {err}){more}", self.name)
+             }
+@@ -788,7 +792,11 @@ impl LinkDevice for EthernetLink {
  
-         let mut input_buffer = std::mem::replace(&mut self.input_buffer, Vec::new());
+         let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
--            if let Err(e) = self.network_file.read(&mut input_buffer) {
+-            let len = match self.network_file.read(&mut input_buffer) {
 +            let read = {
 +                let _watch = crate::watch::Guard::new(crate::watch::Stage::DeviceRead);
 +                self.network_file.read(&mut input_buffer)
 +            };
-+            if let Err(e) = read {
-                 if e.kind() != ErrorKind::WouldBlock {
-                     error!("Failed to read ethernet device on link {}", self.name);
-                 } else {
-@@ -409,6 +417,7 @@ impl LinkDevice for EthernetLink {
-                 self.input_buffer = input_buffer;
-                 return None;
-             }
++            let len = match read {
+                 // End of file: the driver closed its scheme.
+                 Ok(0) => {
+                     warn!("link {}: the network device ended; dropping it", self.name);
+@@ -811,6 +819,7 @@ impl LinkDevice for EthernetLink {
+                     return None;
+                 }
+             };
 +            crate::watch::frame_in();
-             let packet = EthernetFrame::new_unchecked(&input_buffer[..]);
+             let packet = EthernetFrame::new_unchecked(&input_buffer[..len]);
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index e7f02c0..60583d3 100644
+index 2d7b629f..a6a1fcb3 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -71,9 +71,9 @@ index e7f02c0..60583d3 100644
  mod scheme;
 +mod watch;
  
- /// How often netstack looks for adapters that came up after it started.
- const ADAPTER_SCAN: std::time::Duration = std::time::Duration::from_secs(2);
-@@ -128,6 +129,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+ /// How often netstack looks for adapters that came up after it started,
+ /// or went away.
+@@ -142,6 +143,12 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
      // and with parallel init dhcpd may start right after this (test 69).
      daemon.ready();
  
@@ -86,11 +86,11 @@ index e7f02c0..60583d3 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -152,7 +159,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -177,7 +184,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
          .into_iter()
          .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
      {
--        match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
+-        let _ = match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
 +        use watch::Stage;
 +        let source = event_res.map_err(|e| anyhow!("event result is error: {:?}", e))?;
 +        let stage = match &source {
@@ -104,11 +104,11 @@ index e7f02c0..60583d3 100644
 +        };
 +        watch::event(stage);
 +        watch::set(stage);
-+        match source {
++        let _ = match source {
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
-                 while let Ok(adapter) = new_adapters.try_recv() {
-@@ -175,6 +195,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+                 for name in smolnetd.gone_devices() {
+@@ -224,6 +244,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));
@@ -118,10 +118,10 @@ index e7f02c0..60583d3 100644
  }
 diff --git a/netstack/src/watch.rs b/netstack/src/watch.rs
 new file mode 100644
-index 0000000..e2abd7a
+index 00000000..e9c688fb
 --- /dev/null
 +++ b/netstack/src/watch.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,244 @@
 +//! Watchdog for a main loop that stops (redox-rpi #92).
 +//!
 +//! netstack runs on one thread, so one call that never returns stops the
@@ -135,6 +135,9 @@ index 0000000..e2abd7a
 +//! that do not come (Pi test 213 showed nothing, because the first version
 +//! did not report this). Every 10 min it also writes a heartbeat with the
 +//! event counts; if those stop, the watchdog thread itself is not running.
++//!
++//! It writes in pieces of at most 8 bytes and yields after each (see
++//! `Console`), so a line does not hold one CPU for 8 ms (redox-rpi #1116).
 +
 +use std::fs::File;
 +use std::io::Write;
@@ -250,11 +253,34 @@ index 0000000..e2abd7a
 +    }
 +}
 +
++/// The longest piece `Console` writes at once.
++const PIECE: usize = 8;
++
++/// The serial console, written in pieces with a yield after each. The kernel
++/// writes to the UART byte by byte and waits for each one (about 87 us at
++/// 115200 baud) without giving the CPU up: a heartbeat of about 90 bytes held
++/// one CPU for about 8 ms, and threads whose sleep ended on that CPU woke that
++/// late (redox-rpi #1116). A yield lets them run between the pieces.
++struct Console(File);
++
++impl Write for Console {
++    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++        let n = self.0.write(&buf[..buf.len().min(PIECE)])?;
++        thread::yield_now();
++        Ok(n)
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        self.0.flush()
++    }
++}
++
 +/// Starts the watchdog thread. `debug` is the serial console, opened before
 +/// netstack leaves its namespace.
-+pub fn spawn(mut debug: File) {
++pub fn spawn(debug: File) {
 +    now_ms();
 +    thread::spawn(move || {
++        let mut debug = Console(debug);
 +        // Start of the stall that was last reported, and when.
 +        let mut reported: Option<(u64, u64)> = None;
 +        let mut heartbeat = 0u64;

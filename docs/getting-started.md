@@ -20,8 +20,9 @@ the Pi.
   - a **serial cable**: a 3.3 V USB-to-UART adapter (CP2102, FT232 or
     CH340). Not a 5 V one, that damages the Pi.
 - An **Ethernet cable** to your router, for the network and the clock.
-  Wi-Fi does not work yet. The Zero 2 W has no Ethernet port: it needs a
-  USB Ethernet adapter or hub with an RTL8152/RTL8153 chip.
+  Or Wi-Fi, switched on with `net-setup` after the first login. The
+  Zero 2 W has no Ethernet port: for a cable it needs a USB Ethernet
+  adapter or hub with an RTL8152/RTL8153 chip.
 - For **sound**: a monitor or TV **with speakers** on HDMI. The 3.5 mm
   jack of the Pi 3B+ is silent in v0.6.0
   ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)).
@@ -32,10 +33,10 @@ the Pi.
 ## 1. Download the image
 
 Open the [releases page](https://github.com/redox-rpi/redox-rpi/releases)
-and download from the newest release (now v0.6.0):
+and download from the newest release (now v0.10.0):
 
-- `redox-rpi-v0.6.0-pi3bplus.img.xz`, the SD card image (about 50 MB,
-  1.3 GB unpacked), and
+- `redox-rpi-v0.10.0-pi3bplus.img.xz`, the SD card image (about 31 MB,
+  388 MB unpacked), and
 - `SHA256SUMS`, to check the download.
 
 The same card works in the Pi 3B+ and the Zero 2 W. On the project's test
@@ -50,7 +51,7 @@ sha256sum -c --ignore-missing SHA256SUMS      # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS  # macOS
 ```
 
-It should print `redox-rpi-v0.6.0-pi3bplus.img.xz: OK`.
+It should print `redox-rpi-v0.10.0-pi3bplus.img.xz: OK`.
 
 ## 2. Write it to the SD card
 
@@ -63,7 +64,7 @@ Raspberry Pi OS and do nothing here. balenaEtcher works the same way.
 card. Writing to the wrong device erases that disk:
 
 ```sh
-xz -dc redox-rpi-v0.6.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
+xz -dc redox-rpi-v0.10.0-pi3bplus.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
 ```
 
 On macOS the card is `/dev/rdiskN` (see `diskutil list`; unmount it first
@@ -116,11 +117,11 @@ From power-on to the login prompt takes about half a minute.
 On the HDMI screen, `Super` + `F1` (the Windows key) shows the boot
 messages and `Super` + `F2` goes back to the login.
 
-**The system runs from memory.** The card is read once at power-on.
-Changes to the system (a new password, files in `/home`, installed
-packages) are gone after a reboot. Files you want to keep go to the
-card's data partition, `/scheme/data`. On the Zero 2 W (512 MB) the system
-takes 256 MiB, so less memory is left for programs.
+**The system runs from the card.** Changes to it (a new password, files in
+`/home`, installed packages) are kept after a reboot. Only `/tmp` is
+emptied at every start. On the first start the system partition grows to the
+whole card, and the board restarts once by itself. (Up to v0.10.0 it had
+about 128 MB free, and the rest of the card was at `/scheme/data`.)
 
 ## 5. Log in
 
@@ -131,7 +132,11 @@ takes 256 MiB, so less memory is left for programs.
 
 Type the user name at `redox login:` and press Enter, then the password.
 The keyboard layout is **US**: on a German keyboard, `y` and `z` are
-swapped and `-` is on the `ß` key.
+swapped and `-` is on the `ß` key. To switch to German as `root`,
+`inputd -K de` changes it at once and `echo de > /etc/keymap` keeps it
+after a reboot (`inputd --keymaps` lists the layouts). `KEYMAP=de` in
+`cmdline.txt` on the card's boot partition wins over `/etc/keymap`, for
+example when the keyboard does not let you log in.
 
 Change the root password right away if the Pi is in a shared network:
 `passwd`.
@@ -171,6 +176,19 @@ pkg install <name>
 pkg list                 # installed packages
 ```
 
+The release card has no desktop and no games. They come from our own
+package release on GitHub (about 160 MB):
+
+```sh
+pkg search rpi                       # lists rpi-desktop and rpi-games
+pkg install rpi-desktop rpi-games
+desktop
+```
+
+A card you built yourself finds these two packages only if it was built
+with the package repository: see
+[An image you built yourself](packages.md#an-image-you-built-yourself).
+
 Be prepared for disappointment: many prebuilt programs for this kind of
 Pi (bash, nano, vim, curl) do not start yet
 ([known issues](known-issues.md)). The editor in the image is `kibi`
@@ -189,12 +207,12 @@ the Pi has no switch of its own and stays powered. To cut the power,
 unplug it (or switch the plug off); this is safe once the screen has gone
 dark. To start it again, plug it back in.
 
-The system itself runs from memory, so only files being written to
-`/scheme/data` can be damaged if you pull the power without `poweroff`.
+If you pull the power without `poweroff`, files that are being written at
+that moment can be lost or damaged.
 
 ## Logging in over the network
 
-The SD card image has **no remote login**: no SSH yet (planned for v0.7.0).
+The SD card image has **no remote login**: no SSH.
 The network-boot image for developers has `devshd`, an unencrypted remote
 shell on port 2323 (`nc <pi-address> 2323`); it is only meant for a home
 network. Setting that up needs your own build machine:
@@ -205,7 +223,7 @@ network. Setting that up needs your own build machine:
 | What you see | What to do |
 |---|---|
 | Nothing at all on the screen | Check the card was written completely; try the serial console, which shows the earliest messages. Colour square and nothing else: the card has no boot files, write it again. |
-| A setting or file is gone after a reboot | Expected: the system runs from memory. Keep files in `/scheme/data`. |
+| A file is gone after a reboot | `/tmp` is emptied at every start; keep files in `/home`. |
 | No sound | Sound goes only to HDMI, so the screen needs speakers; the jack is silent ([#617](https://github.com/redox-rpi/redox-rpi/issues/617)). |
 | The keyboard does nothing | Plug it in before power-on, then power off and on again. Or log in on the serial console. |
 | The serial console shows nothing or garbage | Swap TX and RX; check 115200 baud and that GND is connected. |
@@ -236,15 +254,16 @@ or macOS, with `qemu-system-aarch64` and `mtools` installed:
 
 ```sh
 git clone https://github.com/redox-rpi/redox-rpi.git && cd redox-rpi
-xz -dk ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img.xz
-mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img@@1M ::kernel8.img ::initramfs fw/
-scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.6.0-pi3bplus.img
+xz -dk ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img.xz
+mkdir fw && mcopy -i ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img@@1M ::kernel8.img ::initramfs ::cmdline.txt fw/
+scripts/qemu-raspi3b.sh --direct fw --image ~/Downloads/redox-rpi-v0.10.0-pi3bplus.img
 ```
 
-The `mcopy` line takes the kernel and the system from the card's first
-partition, as the Pi firmware does. Add `--usb-net` for a network. Checked
-with the v0.6.0 card on Linux: the login prompt came after about
-6 seconds.
+The `mcopy` line takes the kernel, the system and the kernel command line
+(which names the root partition) from the card's first partition, as the
+Pi firmware does. Add `--usb-net` for a network. Checked
+with the v0.8.0 card on Linux: the login prompt came after about
+20 seconds.
 
 Log in as above, and quit QEMU with **Ctrl-A**, then **X**. More in
 [testing.md](testing.md).
@@ -256,5 +275,8 @@ Log in as above, and quit QEMU with **Ctrl-A**, then **X**. More in
 - [Time](time.md) and [smart home](smarthome.md): newer features, on
   branches until they are tested.
 - [Known issues](known-issues.md) and the [roadmap](../ROADMAP.md).
+- Build your own card with your own Rust program:
+  [Build your own SD card](https://github.com/redox-rpi/redox-rpi/wiki/Build-your-own-SD-card)
+  in the wiki.
 - Want to help? [CONTRIBUTING.md](../CONTRIBUTING.md) and the
   [open issues](https://github.com/redox-rpi/redox-rpi/issues).

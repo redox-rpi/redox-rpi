@@ -19,15 +19,22 @@ driver, a USB Ethernet adapter plugged in later) was never used.
 | `0052` | dhcpd keeps running: it reads `ifaces` every 2 s and gets a lease on each new interface (5 s per reply, 3 tries, again after 30 s). It takes only replies with its transaction ID and MAC. One default route: the first wired interface with a lease, else Wi-Fi; the name server comes from the same lease. `dhcpd -i eth0` is the old one-shot mode. |
 | `0053` | `testnetd`, a fake adapter for tests (in `/usr/lib/drivers`). |
 
-Not yet: lease renewal, removing an interface whose adapter goes away, and
-a second default route as fallback when the preferred link drops.
+Later patches: dhcpd follows the link state (base `0131`, #764): link down
+undoes the lease and the default route moves to the next interface. Base
+`0158` (#118) renews leases at T1 (option 58, else half the lease time),
+asks again every 30 s without an answer, and drops a lease that ends or
+gets a NAK, then starts over with a Discover. A lease without a time is
+never renewed. `scripts/test-dhcpd-renew.sh` tests it in QEMU.
 
 ## testnetd
 
 `/usr/lib/drivers/testnetd [scheme]` registers `network.test0` (or the
 scheme given, e.g. `network.wlan_test0` to get `wlan0`). Behind it is one
 host, 10.0.9.1, that answers ARP, ping and DHCP (it offers 10.0.9.2/24,
-router and DNS 10.0.9.1). `/tmp/testnetd.log` holds its counters:
+router and DNS 10.0.9.1). `/tmp/testnetd.lease` sets its lease time in
+seconds (default 3600); `/tmp/testnetd.dhcp` with `off` makes its DHCP
+server quiet, with `nak` it refuses every Request. `/tmp/testnetd.log`
+holds its counters:
 
 - `dhcp`: DHCP messages for its own MAC (02:00:00:00:09:02)
 - `dhcp_foreign`: DHCP messages for another MAC; must stay 0, else another

@@ -1,0 +1,184 @@
+From 9c78a7b20b1846ad14ca94ad6b3450c20d4da50f Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:00:12 +0000
+Subject: [PATCH] initnsmgr: patterns in a forked namespace stand for the
+ schemes there are now (redox-rpi#25)
+
+login gives each session its own namespace: `schemes = ["*"]` for root,
+and a list with patterns such as `display*` for a user. The fork copied
+the schemes that matched at that moment, so a session never saw a scheme
+that was registered later: a USB stick plugged in after login was
+missing in /scheme until the next login, also for root.
+
+A pattern now stays a pattern and looks into the namespace it was forked
+from. Names without a pattern are copied as before. Unlinking a scheme
+in the fork hides it there and leaves the parent alone, also as before.
+`?` stands for one character: `usb?` is usb0 to usb9, not usb.pci-....
+---
+ bootstrap/src/initnsmgr.rs | 92 +++++++++++++++++++++++++++++---------
+ 1 file changed, 70 insertions(+), 22 deletions(-)
+
+diff --git a/bootstrap/src/initnsmgr.rs b/bootstrap/src/initnsmgr.rs
+index 93b316df..dbf3e4a3 100644
+--- a/bootstrap/src/initnsmgr.rs
++++ b/bootstrap/src/initnsmgr.rs
+@@ -20,14 +20,34 @@ use syscall::error::*;
+ use syscall::schemev2::NewFdFlags;
+ use syscall::{CallFlags, FobtainFdFlags, Stat};
+ 
+-#[derive(Debug, Clone)]
++#[derive(Debug, Clone, Default)]
+ struct Namespace {
+     schemes: HashMap<String, Arc<FdGuard>>,
++    /// Patterns from the fork, and the namespace they look into. They stand
++    /// for the schemes that match now, not for those at the time of the fork:
++    /// a login session sees a USB stick that is plugged in later, and a
++    /// scheme that was started again.
++    patterns: Vec<String>,
++    parent: Option<Rc<RefCell<Namespace>>>,
++    /// Schemes of the parent that were unlinked here.
++    hidden: Vec<String>,
++}
++
++/// `*` at the end stands for any rest, `?` for one character.
++fn matches(pattern: &str, name: &str) -> bool {
++    let (pattern, open) = match pattern.strip_suffix('*') {
++        Some(prefix) => (prefix, true),
++        None => (pattern, false),
++    };
++    let mut name = name.chars();
++    pattern.chars().all(|p| name.next().is_some_and(|c| p == '?' || p == c))
++        && (open || name.next().is_none())
+ }
+ 
+ impl Namespace {
+-    fn fork(&self, buf: &[u8]) -> Result<Self> {
+-        let mut schemes = HashMap::new();
++    fn fork(this: &Rc<RefCell<Self>>, buf: &[u8]) -> Result<Self> {
++        let parent = this.borrow();
++        let mut new = Self::default();
+         let mut cursor = 0;
+         while cursor < buf.len() {
+             let len = read_num::<usize>(&buf[cursor..])?;
+@@ -35,28 +55,56 @@ impl Namespace {
+             let name = String::from_utf8(Vec::from(&buf[cursor..cursor + len]))
+                 .map_err(|_| Error::new(EINVAL))?;
+             cursor += len;
+-            if name.ends_with('*') {
+-                let prefix = &name[..name.len() - 1];
+-                for (registered_name, fd) in &self.schemes {
+-                    if registered_name.starts_with(prefix) {
+-                        schemes.insert(registered_name.clone(), fd.clone());
+-                    }
+-                }
++            if name.ends_with('*') || name.contains('?') {
++                new.patterns.push(name);
+             } else {
+-                let Some(fd) = self.schemes.get(&name) else {
++                let Some(fd) = parent.get_scheme_fd(&name) else {
+                     warn!("Scheme {} not found in namespace", name);
+                     continue;
+                 };
+-                schemes.insert(name, fd.clone());
++                new.schemes.insert(name, fd);
+             }
+         }
+-        Ok(Self { schemes })
++        if !new.patterns.is_empty() {
++            new.parent = Some(this.clone());
++        }
++        Ok(new)
+     }
+-    fn get_scheme_fd(&self, scheme: &str) -> Option<&Arc<FdGuard>> {
+-        self.schemes.get(scheme)
++    /// Whether the parent's scheme `name` belongs to this namespace.
++    fn inherits(&self, name: &str) -> bool {
++        self.patterns.iter().any(|p| matches(p, name)) && !self.hidden.iter().any(|h| h == name)
+     }
++    fn get_scheme_fd(&self, scheme: &str) -> Option<Arc<FdGuard>> {
++        if let Some(fd) = self.schemes.get(scheme) {
++            return Some(fd.clone());
++        }
++        let parent = self.parent.as_ref().filter(|_| self.inherits(scheme))?;
++        parent.borrow().get_scheme_fd(scheme)
++    }
++    fn names(&self) -> Vec<String> {
++        let mut names: Vec<String> = self.schemes.keys().cloned().collect();
++        if let Some(parent) = &self.parent {
++            let inherited = parent.borrow().names();
++            names.extend(
++                inherited
++                    .into_iter()
++                    .filter(|name| !self.schemes.contains_key(name) && self.inherits(name)),
++            );
++        }
++        names
++    }
++    fn insert(&mut self, name: String, fd: Arc<FdGuard>) {
++        self.hidden.retain(|h| *h != name);
++        self.schemes.insert(name, fd);
++    }
++    /// Removes a scheme from this namespace only, as before for a copy.
+     fn remove_scheme(&mut self, scheme: &str) -> Option<()> {
+-        self.schemes.remove(scheme).map(|_| ())
++        self.get_scheme_fd(scheme)?;
++        self.schemes.remove(scheme);
++        if self.inherits(scheme) {
++            self.hidden.push(scheme.to_string());
++        }
++        Some(())
+     }
+ }
+ 
+@@ -81,7 +129,7 @@ struct SchemeRegister {
+ impl SchemeRegister {
+     fn register(&self, fd: FdGuard) -> Result<()> {
+         let mut ns = self.target_namespace.borrow_mut();
+-        if let Some(old) = ns.schemes.get(&self.scheme_name) {
++        if let Some(old) = ns.get_scheme_fd(&self.scheme_name) {
+             // A scheme whose process ended keeps its name: nothing tells the
+             // namespace manager. The kernel then answers calls through the old
+             // capability with ENODEV. For F_GET_SCHEMEID it looks the scheme up
+@@ -97,7 +145,7 @@ impl SchemeRegister {
+                 }
+             }
+         }
+-        ns.schemes.insert(self.scheme_name.clone(), Arc::new(fd));
++        ns.insert(self.scheme_name.clone(), Arc::new(fd));
+         Ok(())
+     }
+ }
+@@ -129,7 +177,7 @@ impl<'sock> NamespaceScheme<'sock> {
+         Self {
+             socket,
+             handles: HashMap::new(),
+-            root_namespace: Namespace { schemes },
++            root_namespace: Namespace { schemes, ..Default::default() },
+             next_id: 0,
+             scheme_creation_cap: Rc::new(scheme_creation_cap),
+         }
+@@ -227,7 +275,7 @@ impl<'sock> NamespaceScheme<'sock> {
+ 
+     fn fork_namespace(&mut self, namespace: Rc<RefCell<Namespace>>, names: &[u8]) -> Result<usize> {
+         let new_id = self.next_id;
+-        let new_namespace = namespace.borrow().fork(names).inspect_err(|&e| {
++        let new_namespace = Namespace::fork(&namespace, names).inspect_err(|&e| {
+             error!("Failed to fork namespace {}: {}", new_id, e);
+         })?;
+         self.add_namespace(
+@@ -472,10 +520,10 @@ impl<'sock> SchemeSync for NamespaceScheme<'sock> {
+             return Err(Error::new(EACCES));
+         }
+ 
+-        let ns = ns_access.namespace.borrow();
++        let names = ns_access.namespace.borrow().names();
+ 
+         let opaque_offset = opaque_offset as usize;
+-        for (i, (name, _)) in ns.schemes.iter().enumerate().skip(opaque_offset) {
++        for (i, name) in names.iter().enumerate().skip(opaque_offset) {
+             if name.is_empty() {
+                 continue;
+             }
+-- 
+2.53.0
+

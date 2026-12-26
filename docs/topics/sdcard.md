@@ -45,11 +45,13 @@
   [#57](https://gitlab.redox-os.org/redox-os/redoxfs/-/work_items/57)); the
   user reports it to Redox (pointers for that, also for the rename bug #57:
   [docs/upstream/redoxfs.md](../upstream/redoxfs.md)).
-
-## Next
-
-- [#6](https://github.com/redox-rpi/redox-rpi/issues/6) and [#31](https://github.com/redox-rpi/redox-rpi/issues/31): branch `sdhost-ctxleak` goes to main
-  through a pull request. #24 (Zero 2 W) waits for a later release.
+- Release card without a data partition
+  ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252), PR
+  [#1289](https://github.com/redox-rpi/redox-rpi/pull/1289)):
+  `make-sdcard.sh --card-root --data-size 0` puts the root last, and `growfs`
+  grows it to the whole card on the first boot, with one restart. Pi test
+  1136 part A (3B+, 2026-12-21): 243 → 60842 MiB, login 31 s after power-on.
+  Cards with the default options keep their data partition.
 
 ## Later
 

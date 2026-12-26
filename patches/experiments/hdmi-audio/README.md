@@ -1,13 +1,21 @@
 # Experiment: hdmi-audio
 
+**In `sound` since #617:** the HDMI code of this experiment's base patches
+`0001`-`0004` is the HDMI output of the one sound driver
+`bcm2835-audiohwd` (base `0171`), which the experiment `sound` starts on
+every board. The name `hdmi-audio` is still accepted and does nothing;
+`qemu-check.sh` stays here and checks an image built with `sound`. How to
+switch between the jack and HDMI is in
+[docs/topics/audio.md](../../../docs/topics/audio.md).
+
 Sound over HDMI on the Pi 3B+ and Zero 2 W, issue
 [#423](https://github.com/redox-rpi/redox-rpi/issues/423). The Zero 2 W has
-no headphone jack, so HDMI is its only sound output. The plan is in the
-issue; the background is in [docs/topics/audio.md](../../../docs/topics/audio.md).
+no headphone jack, so HDMI is its only sound output. What the former
+patches did, now in `drivers/audio/bcm2835-audiohwd/src/hdmi.rs` and
+`hdmi_out.rs`:
 
-- **Base `0001`, `bcm2835-hdmiaudiod`.** A new driver in the initfs. It
-  replaces `bcm2835-pwmaudiod` in `40_drivers.target`, so with this
-  experiment the jack is silent. It programs only the audio part of the
+- **Base `0001`, the HDMI driver.** A new driver in
+  `/usr/bin`, with the Pi root programs of base 0156. It programs only the audio part of the
   VC4 HDMI block, as Linux `vc4_hdmi.c` does. The firmware keeps the
   picture.
   - **MAI FIFO** (HD block `0x7e808000`): it holds 2 channels of PCM at
@@ -52,7 +60,7 @@ issue; the background is in [docs/topics/audio.md](../../../docs/topics/audio.md
     `config.txt` makes the firmware drive HDMI0 (Test 494). A port whose
     DVP reset is held or whose clock is stopped is never read, because its
     registers can hang the bus. QEMU raspi4b aborts any read of the DVP
-    block, so a child process (`bcm2835-hdmiaudiod --probe-dvp`) reads it
+    block, so a child process (`bcm2835-audiohwd --probe-dvp`) reads it
     first; when the child dies, the driver plays to the clock.
   - **Registers** from Linux `vc5_hdmi_hdmi0_fields`/`_hdmi1_fields`:
     - MAI per port in the shared HD block (`0x7ef20000`)
@@ -75,9 +83,6 @@ issue; the background is in [docs/topics/audio.md](../../../docs/topics/audio.md
     - `video_now`
     - `mai_thr`, `mai_fmt`, `channel_map`
     - the DVP and PHY registers, where the 3B+ has the PLLH and HSM lines
-  - **Applying with `pi400`:** `0001` applies with fuzz 1 on top of it,
-    because `pi400` adds `40_bcmgenetd.service` next to the line `0001`
-    changes in `40_drivers.target`.
 
 `qemu-check.sh` checks the start, `audiod` on top and the scheme in QEMU.
 It can't check the HDMI path, since QEMU has none.
@@ -105,6 +110,17 @@ It can't check the HDMI path, since QEMU has none.
 4. **Pi 400, listening** (person): a monitor with speakers. Chime, `tone`,
    `volume`, Sopwith.
 
-`0001` adds `bcm2835-hdmiaudiod` in the second aarch64 `INITFS_BINS` line
-of the base `Makefile`, which no experiment changes, so it applies together
-with `rpi-fb` (that one changes the first line; #423).
+- **Base `0003`, `output` in `stats`** (#841): `output hdmi` while a
+  display is connected, else `output none (hdmi: no display)`, or
+  `output none (<why>)` when the driver plays to the clock. The startup
+  sound plays only when it can be heard. A display counts when the core's
+  hotplug bit is set or the firmware sends video (`VID_CTL` bit 31, now
+  read on VC4 too, at `0x38` of the HD block): on the 3B+ the hotplug bit
+  stays 0 with a display connected, because its HPD line goes to the
+  firmware's GPIO expander (Test 757).
+- **Base `0004`, follow a pixel clock change** (#886, #543 step 4): once
+  a second the driver reads the pixel clock again (PLLH on VC4, the PHY on
+  vc5) and, when it changes, writes CTS for the new clock, so a mode
+  switch after boot (rpi-fbd or the desktop to the monitor's mode, a
+  monitor plugged in later) keeps the sound at its rate. `stats` shows
+  `pixel_changes`.
