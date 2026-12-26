@@ -346,6 +346,20 @@ controller writes to inputd through its own producer and gets its own
 controller id. btd logs each controller's report descriptor; a controller
 that maps wrongly gets a quirk from that line.
 
+LE controllers (HID over GATT, step 5):
+
+```bash
+BUMBLE=<bumble source> patches/experiments/bluetooth/le-hid-qemu-check.sh [image]
+```
+
+`xboxpad` in `partner.py` is an LE controller with an Xbox Series report map
+and PnP ID. Once an LE link is encrypted, btd (`tools/bt/src/hogp.rs`) reads
+the report map and the PnP ID, turns on the notifications of every input
+report and hands them to the same parser. A report map without a gamepad
+(keyboards, mice) is left alone. The check also sends eight reports back to
+back: TrouBLE's notification queue is 8 (a feature in `tools/bt/Cargo.toml`),
+and all eight must arrive.
+
 ## QEMU
 
 ```bash

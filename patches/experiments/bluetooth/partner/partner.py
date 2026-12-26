@@ -20,6 +20,9 @@ The chip listens on TCP, as H4 (the UART framing).
              L2CAP channels (step 4) on PSM 0x0019 (AVDTP's, nothing behind it
              yet) and 0x1001 (sends back what comes), SDP on 0x0001 with an
              A2DP Sink record (step 5)
+  xboxpad    an LE game controller (#1551 step 5): an Xbox Series controller's
+             report map (report 1, 16 bytes, notify) and its PnP ID 045E:0B13
+             in Device Information, no passkey, named "Test xboxpad"
   classicpad a classic game controller (#1551): an Xbox One S's class of
              device, HID record (its real report descriptor) and PnP record,
              Just Works, named "Test classicpad"
@@ -34,8 +37,9 @@ deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
 connections, as when Wi-Fi is switched), `sdp` (the headphones read the
 other side's Audio Source records and stay connected), `press` (the
-controller sends a few reports: A, then the right stick left and LT, then
-nothing held), `wake` (the controller drops its link, then connects to the
+controllers send a few reports: A, then the right stick left and LT, then
+nothing held; `burst`: the LE controller notifies A pressed and let go
+four times, eight reports back to back), `wake` (the controller drops its link, then connects to the
 host by itself and opens its HID channels, as one that wakes up). Prints one line per event, no keys.
 """
 import argparse
@@ -71,6 +75,8 @@ HID = 0x1812
 KEYBOARD_MAP = bytes.fromhex(
     "05010906a101850105071 9e029e71500250175019508810295017508810195067508150025650507190029658100c0".replace(" ", "")
 )
+# The Xbox Series controller's report map over LE (045E:0B13).
+XBOX_SERIES_MAP = bytes.fromhex("05010905a10185010901a10009300931150027ffff0000950275108102c00901a10009320935150027ffff0000950275108102c0050209c5150026ff039501750a810215002500750695018103050209c4150026ff039501750a81021500250075069501810305010939150125083500463b016614007504950181427504950115002500350045006500810305091901290f150025017501950f810215002500750195018103050c0ab2001500250195017501810215002500750795018103050f09218503a102099715002501750495019102150025007504950191030970150025647508950491020950660110550e150026ff0075089501910209a7150026ff0075089501910265005500097c150026ff00750895019102c0c0")
 GAMEPAD_MAP = bytes.fromhex(
     "05010905a1018502 0509190129081500250175019508 8102 05010930 0931 150026ff00 7508 9502 8102 c0".replace(" ", "")
 )
@@ -302,7 +308,32 @@ async def start_classic_pad(link, index, args):
     return device
 
 
+async def burst(devices):
+    """Eight reports with no pause: all must reach the program."""
+    for device in devices:
+        report = getattr(device, "report", None)
+        if report is None or not device.connections:
+            continue
+        for i in range(8):
+            await device.notify_subscribers(report, xbox_report(buttons=0x0001 if i % 2 == 0 else 0)[1:])
+        say("xboxpad: burst")
+
+
 async def press(devices):
+    for device in devices:
+        report = getattr(device, "report", None)
+        if report is None or not device.connections:
+            continue
+        # The same reports, notified without the report ID.
+        for value in (
+            xbox_report(),
+            xbox_report(buttons=0x0001),
+            xbox_report(sticks=(0x8000, 0x8000, 0, 0x8000), triggers=(0x3FF, 0)),
+            xbox_report(),
+        ):
+            await device.notify_subscribers(report, value[1:])
+            await asyncio.sleep(0.3)
+        say("xboxpad: pressed")
     for device in devices:
         pad = getattr(device, "pad", None)
         if pad is None or pad.interrupt_channel is None:
@@ -453,16 +484,24 @@ async def start_device(link, index, kind, args):
         "nopasskey": (0x03C1, 1, KEYBOARD_MAP),
         "gamepad": (0x03C4, 2, GAMEPAD_MAP),
         "both": (0x03C4, 2, GAMEPAD_MAP + KEYBOARD_MAP),
+        "xboxpad": (0x03C4, 1, XBOX_SERIES_MAP),
     }[kind]
     read = Characteristic.Properties.READ
     secret = Characteristic.READABLE | Characteristic.READ_REQUIRES_ENCRYPTION
     uuid = UUID.from_16_bits
     reference = Descriptor(uuid(0x2908), Descriptor.READABLE, bytes([report_id, 1]))
-    device.add_services([Service(uuid(HID), [
+    report = Characteristic(uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(16 if kind == "xboxpad" else 8), [reference])
+    services = [Service(uuid(HID), [
         Characteristic(uuid(0x2A4A), read, Characteristic.READABLE, bytes([0x11, 1, 0, 3])),
         Characteristic(uuid(0x2A4B), read, secret, report_map),
-        Characteristic(uuid(0x2A4D), read | Characteristic.Properties.NOTIFY, secret, bytes(8), [reference]),
-    ])])
+        report,
+    ])]
+    if kind == "xboxpad":
+        # Device Information: PnP ID, USB vendor 045E, product 0B13, version 0509.
+        pnp = bytes([2, 0x5E, 0x04, 0x13, 0x0B, 0x09, 0x05])
+        services.append(Service(uuid(0x180A), [Characteristic(uuid(0x2A50), read, Characteristic.READABLE, pnp)]))
+        device.report = report
+    device.add_services(services)
     device.advertising_data = bytes(AdvertisingData([
         (AdvertisingData.FLAGS, bytes([0x05])),
         (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, HID.to_bytes(2, "little")),
@@ -509,6 +548,36 @@ async def advertise(device):
     await device.start_advertising(auto_restart=True, advertising_interval_min=200, advertising_interval_max=200)
 
 
+# `hold <kind> <control> <seconds>`: one controller holds one control, then
+# lets go (#1551, games): a stick direction (left, right, up, down) or a
+# button (a, b, x, y). The game check drives LTris and PrBoom with it.
+HOLD = {
+    "left": dict(sticks=(0, 0x8000, 0x8000, 0x8000)),
+    "right": dict(sticks=(0xFFFF, 0x8000, 0x8000, 0x8000)),
+    "up": dict(sticks=(0x8000, 0, 0x8000, 0x8000)),
+    "down": dict(sticks=(0x8000, 0xFFFF, 0x8000, 0x8000)),
+    "a": dict(buttons=0x0001),
+    "b": dict(buttons=0x0002),
+    "x": dict(buttons=0x0008),
+    "y": dict(buttons=0x0010),
+}
+
+
+async def hold(devices, kind, control, seconds):
+    for device in devices:
+        report = getattr(device, "report", None)
+        pad = getattr(device, "pad", None)
+        if device.name != f"Test {kind}" or not device.connections:
+            continue
+        for value, wait in ((xbox_report(**HOLD[control]), seconds), (xbox_report(), 0)):
+            if report is not None:
+                await device.notify_subscribers(report, value[1:])
+            elif pad is not None and pad.interrupt_channel is not None:
+                pad.send_interrupt_data(value)
+            await asyncio.sleep(wait)
+        say(f"{kind}: held {control} {seconds} s")
+
+
 async def obey(path, chip, devices):
     while True:
         await asyncio.sleep(0.1)
@@ -524,6 +593,12 @@ async def obey(path, chip, devices):
             continue
         if word == "press":
             await press(devices)
+            continue
+        if word == "burst":
+            await burst(devices)
+            continue
+        if word == "hold" and len(rest) == 3 and rest[1] in HOLD:
+            await hold(devices, rest[0], rest[1], float(rest[2]))
             continue
         if word == "wake":
             await wake(chip, devices)
