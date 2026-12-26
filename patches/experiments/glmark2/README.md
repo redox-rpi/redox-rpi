@@ -26,6 +26,15 @@ glmark2-es2-null --off-screen -b texture -b shading:shading=phong
 glmark2-es2-null --list-scenes
 ```
 
+`--validate` needs `--off-screen=1`: with more off-screen buffers (the
+default is 3), glmark2 moves to the next buffer before it reads the
+check pixel, so most scenes report Failure on every renderer (Tests 1302
+and 1312; softpipe in QEMU gives Success with `--off-screen=1`).
+
+```
+glmark2-es2-null --off-screen=1 --validate
+```
+
 Data (models, textures, shaders) is in `/usr/share/glmark2`, about 9 MB.
 
 `glmark2-es2-redox` shows the scenes in an Orbital window, through Mesa's
