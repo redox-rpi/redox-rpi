@@ -2,6 +2,8 @@
 # (#1231): /usr/bin/sh belongs to package sh-hint, which is in every image
 # and runs bash as sh once bash is installed. So bash and sh-hint never
 # share a file, and pkg never has to choose between them.
+# Built from source (the binary package has the link), so also
+# CFLAGS_FOR_BUILD below.
 [source]
 tar = "https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz"
 blake3 = "5bf3ac6c18f3dc3fe3e049a1e10ea5ae5c5b39dac2356cd796730f49b273fd0f"
@@ -14,6 +16,10 @@ dependencies = [
 script = """
 DYNAMIC_INIT
 export CPPFLAGS+=" -DHAVE_STRCHRNUL"
+# The helpers bash builds and runs on the build host (mkbuiltins, ...): a
+# host gcc 15 compiles C23 by default, where bash's `typedef ... bool` is an
+# error.
+export CFLAGS_FOR_BUILD="-std=gnu17"
 COOKBOOK_CONFIGURE_FLAGS+=(
     bash_cv_func_sigsetjmp=no
     ac_cv_func_getrlimit=no
