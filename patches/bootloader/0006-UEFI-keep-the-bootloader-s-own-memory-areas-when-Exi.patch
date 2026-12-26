@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 01:50:25 +0100
+Subject: [PATCH] UEFI: keep the bootloader's own memory areas when
+ ExitBootServices is retried
+
+608869c retries ExitBootServices when the memory map key is stale. Before
+each retry it cleared the whole AREAS table and filled it from the new
+firmware memory map only. That dropped the areas the bootloader added
+itself: the kernel, its page tables and stack, the live disk, the
+environment. In the firmware's map these are EfiLoaderData, which counts
+as free memory, so the kernel was handed its own pages as free.
+
+On a Raspberry Pi 3B+ (U-Boot's UEFI) the kernel then printed nothing
+after KernelArgs. The same kernel boots with the bootloader before
+608869c.
+
+Now the areas added before the firmware's map are saved, and a retry
+goes back to them before it adds the new map.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1367.
+---
+ src/main.rs               | 29 ++++++++++++++++++++++++++---
+ src/os/uefi/memory_map.rs |  7 +++++--
+ 2 files changed, 31 insertions(+), 5 deletions(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 8798153..9f4b1ad 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -58,11 +58,32 @@ pub fn area_add(area: OsMemoryEntry) {
+     }
+ }
+ 
+-// Wipe the table. The kernel walks every slot and treats `Null` as empty.
+-pub fn areas_clear() {
++// The areas the bootloader added itself (kernel, page tables, stack, live
++// disk, environment, ...), saved before the firmware's memory map is added.
++static mut AREAS_OWN: [OsMemoryEntry; 1024] = [OsMemoryEntry {
++    base: 0,
++    size: 0,
++    kind: OsMemoryKind::Null,
++}; 1024];
++static mut AREAS_OWN_LEN: usize = 0;
++
++// Remember the areas added so far as the bootloader's own. Call this right
++// before the firmware's memory map is added.
++pub fn areas_save_own() {
++    #[allow(static_mut_refs)]
++    unsafe {
++        AREAS_OWN[..AREAS_LEN].copy_from_slice(&AREAS[..AREAS_LEN]);
++        AREAS_OWN_LEN = AREAS_LEN;
++    }
++}
++
++// Go back to the bootloader's own areas, to add a new firmware memory map.
++// The kernel walks every slot and treats `Null` as empty. Wiping the
++// bootloader's own areas too would hand the kernel, its page tables and the
++// live disk to the kernel as free memory (firmware map: EfiLoaderData).
++pub fn areas_restore_own() {
+     #[allow(static_mut_refs)]
+     unsafe {
+-        AREAS_LEN = 0;
+         for area in &mut AREAS[..] {
+             *area = OsMemoryEntry {
+                 base: 0,
+@@ -70,6 +91,8 @@ pub fn areas_clear() {
+                 kind: OsMemoryKind::Null,
+             };
+         }
++        AREAS[..AREAS_OWN_LEN].copy_from_slice(&AREAS_OWN[..AREAS_OWN_LEN]);
++        AREAS_LEN = AREAS_OWN_LEN;
+     }
+ }
+ 
+diff --git a/src/os/uefi/memory_map.rs b/src/os/uefi/memory_map.rs
+index 77930eb..58bb5a7 100644
+--- a/src/os/uefi/memory_map.rs
++++ b/src/os/uefi/memory_map.rs
+@@ -4,7 +4,7 @@ use core::{mem, ptr};
+ use uefi::memory::{MemoryDescriptor, MemoryType};
+ use uefi::status::Status;
+ 
+-use crate::{area_add, areas_clear};
++use crate::{area_add, areas_restore_own, areas_save_own};
+ 
+ #[cfg(target_arch = "aarch64")]
+ use crate::os::{OsMemoryAttribute, OsMemoryAttributeRange};
+@@ -73,7 +73,7 @@ impl MemoryMapIter {
+         self.descriptor_size = descriptor_size;
+         self.descriptor_version = descriptor_version;
+ 
+-        areas_clear();
++        areas_restore_own();
+         self.i = 0;
+         while let Some(entry) = self.next() {
+             area_add(entry);
+@@ -255,6 +255,9 @@ impl Iterator for MemoryMapIter {
+ pub unsafe fn memory_map() -> MemoryMapIter {
+     let mut iter = MemoryMapIter::new();
+ 
++    // A retry of ExitBootServices replaces the firmware's areas, not ours.
++    areas_save_own();
++
+     // Using next to avoid consuming iterator
+     while let Some(entry) = iter.next() {
+         area_add(entry);
+-- 
+2.53.0
+
