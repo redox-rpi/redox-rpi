@@ -148,6 +148,14 @@ Checks, in this order:
                 line holds A with X, Y and RZ set (skip without
                 gamepad-test, experiment gamepad-test, or when it reports
                 no controllers handle or no --console: #455)
+  glmark2       #1549: glmark2-es2-null (experiment glmark2) on the GPU:
+                six short scenes at 320x240 (build, texture, phong shading,
+                loop, conditionals, function; the last three need shader
+                branches), each with FPS, a score, and no Mesa line saying
+                the GPU refused a job ("Draw call returned", "wait failed").
+                Skip without glmark2-es2-null or when Mesa runs on
+                softpipe or llvmpipe (QEMU: no GPU); a run that names no
+                renderer (glmark2 or Mesa did not start) fails
   kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
                 test experiment) makes a call that once panicked the kernel
                 and must exit 0 (the call failed with the expected error):
@@ -1120,6 +1128,51 @@ def check_gamepad_console(sh, check, args):
     check("gamepad-console", ok, detail)
 
 
+GLMARK2_SCENES = [
+    "build:use-vbo=true",
+    "texture:texture-filter=linear",
+    "shading:shading=phong",
+    "loop:vertex-steps=5:fragment-steps=5:fragment-loop=true",
+    "conditionals:vertex-steps=5:fragment-steps=5",
+    "function:fragment-steps=5",
+]
+# What Mesa prints when the kernel side (v3d21d, v3dd) refuses a job or a
+# wait: the scene runs on but draws nothing (Tests 1312, 1313).
+GLMARK2_REFUSED = ("Draw call returned", "wait failed", "Expect corruption")
+
+
+def glmark2_run(sh, scenes, size, timeout):
+    args = " ".join(f"-b {b}:duration=2.0" for b in scenes)
+    return sh.run(f"glmark2-es2-null --off-screen -s {size} {args} &> /tmp/regr-gm.out; echo GM-RC $?; "
+                  "cat /tmp/regr-gm.out", timeout)
+
+
+def check_glmark2(sh, check):
+    if not has(sh, "/usr/bin/glmark2-es2-null"):
+        check("glmark2", None, "no glmark2-es2-null (experiment glmark2)")
+        return
+    # A short first run names the renderer: on softpipe (QEMU has no GPU)
+    # the scenes would take minutes and say nothing about the GPU path.
+    probe = glmark2_run(sh, ["build:use-vbo=true"], "64x64", 120)
+    renderer = next((l.split(":", 1)[1].strip() for l in probe if "GL_RENDERER" in l), "")
+    if not renderer:  # glmark2 or Mesa did not start: a failure, never a skip (Test 1319)
+        check("glmark2", False, "did not start: " + "; ".join(l.strip() for l in probe[-3:])[:120], raw=probe)
+        return
+    if any(w in renderer.lower() for w in ("softpipe", "llvmpipe")):
+        check("glmark2", None, f"no GPU: renderer {renderer}")
+        return
+    out = glmark2_run(sh, GLMARK2_SCENES, "320x240", 300)
+    fps = [l for l in out if "FPS:" in l]
+    score = next((l.split(":", 1)[1].strip() for l in out if "glmark2 Score" in l), "")
+    refused = [l.strip() for l in out if any(r in l for r in GLMARK2_REFUSED)]
+    rc = next((l.split()[-1] for l in out if l.startswith("GM-RC")), "?")
+    ok = rc == "0" and len(fps) == len(GLMARK2_SCENES) and score.isdigit() and int(score) > 0 and not refused
+    detail = f"{renderer}: score {score or 'none'}, {len(fps)} of {len(GLMARK2_SCENES)} scenes with FPS, exit {rc}"
+    if refused:
+        detail += f", {len(refused)} refused-job lines: {refused[0][:80]}"
+    check("glmark2", ok, detail, raw=None if ok else out[-40:])
+
+
 def chaos_batch(sh, seed):
     """(rounds, failed round lines) of one chaos run, or None when devsh
     gave no end of the run."""
@@ -1514,6 +1567,7 @@ def main():
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
+            ("glmark2", lambda: check_glmark2(sh, check)),
             ("kerncheck", lambda: check_kerncheck(sh, check)),
             ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave
