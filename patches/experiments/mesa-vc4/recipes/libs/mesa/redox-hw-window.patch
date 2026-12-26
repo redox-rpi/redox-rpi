@@ -13,18 +13,21 @@ index ceb6ea0..d3852db 100644
  
  #ifdef HAVE_X11_PLATFORM
 diff --git a/src/egl/drivers/dri2/platform_redox.c b/src/egl/drivers/dri2/platform_redox.c
-index e619d3e..eb52177 100644
+index e619d3e..67d595c 100644
 --- a/src/egl/drivers/dri2/platform_redox.c
 +++ b/src/egl/drivers/dri2/platform_redox.c
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,10 @@
  #include <xf86drm.h>
  #include <sys/stat.h>
  #include <sys/types.h>
 +#include <time.h>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
  
  #include <orbital.h>
  
-@@ -46,9 +47,11 @@ static __DRIimage *
+@@ -46,9 +50,11 @@ static __DRIimage *
  redox_alloc_image(struct dri2_egl_display *dri2_dpy,
                    struct dri2_egl_surface *dri2_surf)
  {
@@ -37,7 +40,7 @@ index e619d3e..eb52177 100644
  }
  
  static void
-@@ -61,6 +64,10 @@ redox_free_images(struct dri2_egl_surface *dri2_surf)
+@@ -61,6 +67,10 @@ redox_free_images(struct dri2_egl_surface *dri2_surf)
         dri2_dpy->image->destroyImage(dri2_surf->front);
         dri2_surf->front = NULL;
      }
@@ -48,7 +51,7 @@ index e619d3e..eb52177 100644
  
      free(dri2_surf->swrast_device_buffer);
      dri2_surf->swrast_device_buffer = NULL;
-@@ -216,6 +223,9 @@ dri2_redox_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
+@@ -216,6 +226,9 @@ dri2_redox_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
         goto cleanup_orbital;
      }
  
@@ -58,7 +61,7 @@ index e619d3e..eb52177 100644
      if (!dri2_create_drawable(dri2_dpy, config, dri2_surf, dri2_surf)) {
          goto cleanup_orbital;
      }
-@@ -316,6 +326,131 @@ redox_swrast_get_drawable_info(__DRIdrawable *draw, int *x, int *y, int *w, int
+@@ -316,6 +329,157 @@ redox_swrast_get_drawable_info(__DRIdrawable *draw, int *x, int *y, int *w, int
      *h = cur_h;
  }
  
@@ -74,8 +77,12 @@ index e619d3e..eb52177 100644
 +/* Measuring the window path (redox-rpi#1549): REDOX_EGL_STATS=1 prints,
 + * every 200 swaps, the mean time of each step on stderr.
 + * REDOX_EGL_COPY=skip leaves the copy out (the window shows nothing new),
-+ * =memcpy copies the rows as they are (alpha as GL left it), and the
-+ * default sets alpha to 255 while it copies. */
++ * =memcpy copies the rows with memcpy, =alpha sets alpha to 255 while it
++ * copies, and the default (wide) copies with 64-byte NEON loads. The
++ * source is GPU memory, uncached, where each load is a bus transaction of
++ * its own: Pi test 1329 measured 16.7 ms per 800x600 frame with alpha,
++ * 8.4 ms with memcpy. Alpha is not needed: Orbital does not blend a
++ * window without the transparent flag. */
 +static struct {
 +    int init, on, mode;
 +    uint64_t n, map, copy, unmap, sync, frame, last;
@@ -98,10 +105,14 @@ index e619d3e..eb52177 100644
 +    const char *on = getenv("REDOX_EGL_STATS");
 +    redox_stats.on = on && *on && strcmp(on, "0") != 0;
 +    const char *mode = getenv("REDOX_EGL_COPY");
-+    redox_stats.mode = !mode ? 2 : !strcmp(mode, "skip") ? 0 : !strcmp(mode, "memcpy") ? 1 : 2;
-+    if (redox_stats.on)
-+        fprintf(stderr, "redox: window copy mode %s\n",
-+                redox_stats.mode == 0 ? "skip" : redox_stats.mode == 1 ? "memcpy" : "alpha");
++    redox_stats.mode = !mode ? 3
++                       : !strcmp(mode, "skip") ? 0
++                       : !strcmp(mode, "memcpy") ? 1
++                       : !strcmp(mode, "alpha") ? 2 : 3;
++    if (redox_stats.on) {
++        static const char *const names[] = {"skip", "memcpy", "alpha", "wide"};
++        fprintf(stderr, "redox: window copy mode %s\n", names[redox_stats.mode]);
++    }
 +}
 +
 +/* After orb_window_sync: one swap done. */
@@ -123,6 +134,25 @@ index e619d3e..eb52177 100644
 +        redox_stats.n = redox_stats.map = redox_stats.copy = redox_stats.unmap = 0;
 +        redox_stats.sync = redox_stats.frame = 0;
 +    }
++}
++
++static void
++redox_copy_row_wide(char *dst, const char *src, size_t bytes)
++{
++    size_t i = 0;
++#if defined(__aarch64__)
++    for (; i + 64 <= bytes; i += 64) {
++        const uint8_t *s = (const uint8_t *)src + i;
++        uint8x16_t a = vld1q_u8(s), b = vld1q_u8(s + 16);
++        uint8x16_t c = vld1q_u8(s + 32), d = vld1q_u8(s + 48);
++        uint8_t *o = (uint8_t *)dst + i;
++        vst1q_u8(o, a);
++        vst1q_u8(o + 16, b);
++        vst1q_u8(o + 32, c);
++        vst1q_u8(o + 48, d);
++    }
++#endif
++    memcpy(dst + i, src + i, bytes - i);
 +}
 +
 +/* Hardware path: the frame is in the window's back image (or its front
@@ -161,12 +191,11 @@ index e619d3e..eb52177 100644
 +        _eglLog(_EGL_WARNING, "redox: mapImage of the window's buffer failed");
 +        return;
 +    }
-+    /* Alpha forced to 255: an Orbital window without the transparent
-+     * flag is opaque, but Orbital blends its pixels by their alpha, and
-+     * GL leaves whatever alpha the scene wrote (Pi test 1325: the windows
-+     * behind showed through). */
 +    uint64_t t1 = redox_stats.on ? redox_now_us() : 0;
-+    if (redox_stats.mode == 1) {
++    if (redox_stats.mode == 3) {
++        for (int y = 0; y < h; y++)
++            redox_copy_row_wide(dst + y * dst_stride, src + y * stride, (size_t)w * 4);
++    } else if (redox_stats.mode == 1) {
 +        for (int y = 0; y < h; y++)
 +            memcpy(dst + y * dst_stride, src + y * stride, w * 4);
 +    } else {
@@ -190,7 +219,7 @@ index e619d3e..eb52177 100644
  static EGLBoolean
  redox_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
  {
-@@ -337,8 +472,13 @@ redox_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
+@@ -337,8 +501,13 @@ redox_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
          dri2_flush_drawable_for_swapbuffers(disp, draw);
      }
  
@@ -204,7 +233,7 @@ index e619d3e..eb52177 100644
      }
  
      return EGL_TRUE;
-@@ -364,6 +504,9 @@ redox_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
+@@ -364,6 +533,9 @@ redox_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
          dri2_flush_drawable_for_swapbuffers(disp, draw);
      }
  
@@ -214,7 +243,7 @@ index e619d3e..eb52177 100644
      if (!orb_window) {
          return EGL_TRUE;
      }
-@@ -460,6 +603,90 @@ static const __DRIextension *redox_swrast_loader_extensions[] = {
+@@ -460,6 +632,90 @@ static const __DRIextension *redox_swrast_loader_extensions[] = {
      NULL,
  };
  
@@ -305,7 +334,7 @@ index e619d3e..eb52177 100644
  static bool
  redox_probe_device_sw(_EGLDisplay *disp)
  {
-@@ -574,7 +801,14 @@ dri2_initialize_redox(_EGLDisplay *disp)
+@@ -574,7 +830,14 @@ dri2_initialize_redox(_EGLDisplay *disp)
  
      disp->DriverData = (void *)dri2_dpy;
  
