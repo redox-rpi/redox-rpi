@@ -1,0 +1,37 @@
+From cfba427f4bc23e26dfe943563af6ebe55a9b6253 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 15:10:11 +0000
+Subject: [PATCH] Makefile: no growfs in the initfs (experiment no-growfs)
+
+Leave 45_growfs.service, growfs and redoxfs-resize out of the initfs, and
+the unit's name out of 50_rootfs.service. The SD card keeps its partition
+sizes, and the first boot does not restart.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index 32f58d3..e3de6b5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -216,6 +216,15 @@ endif
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+ 		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+ 	}
++# redox-rpi experiment no-growfs: the card's partitions keep their size.
++# 50_rootfs names the unit in requires_weak, and init reports a unit it
++# cannot find, so the name goes as well; the build stops if one is left.
++ifeq ($(TARGET),aarch64-unknown-redox)
++	rm -fv "$(BUILD_DIR)/initfs/lib/init.d/45_growfs.service" \
++		"$(BUILD_DIR)/initfs/bin/growfs" "$(BUILD_DIR)/initfs/bin/redoxfs-resize"
++	sed -i 's/, "45_growfs.service"//' "$(BUILD_DIR)/initfs/lib/init.d/50_rootfs.service"
++	! grep -r growfs "$(BUILD_DIR)/initfs/lib/init.d"
++endif
+ # Build initfs
+ 	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
+ 		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
+-- 
+2.53.0
+
