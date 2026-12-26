@@ -7,4 +7,4 @@
 # ncursesw, readline and terminfo.
 [packages]
 bash = "source"
-sed = {}
+sed = "source"
