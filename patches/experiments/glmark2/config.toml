@@ -1,0 +1,5 @@
+# Experiment glmark2 (#1549): the glmark2-es2 benchmark, off-screen
+# through Mesa's surfaceless EGL platform.
+
+[packages]
+glmark2 = "source"
