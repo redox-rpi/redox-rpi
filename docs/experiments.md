@@ -68,6 +68,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
 | [`desktop-autologin`](../patches/experiments/desktop-autologin/) | P | `desktop` | the desktop at boot, logged in as `user` without a login window (Pi 400 daily card) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
+| [`devshd-check`](../patches/experiments/devshd-check/) | P | a card image (e.g. `--sdcard`) | adds devshd (TCP 2323) so `check-pkg-install.py` can drive a big-root card over devsh (#1652); test only, never a release card |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
