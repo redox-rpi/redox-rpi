@@ -14,7 +14,7 @@
 # The games are checked by comparing screendumps (images/game-pad-*.ppm);
 # look at them too.
 #
-# The image needs --experiment bluetooth --experiment gamepad-test
+# The image is a card (--sdcard) and needs --experiment bluetooth --experiment gamepad-test
 # --experiment pkg-repo. The package set needs sdl1 with the Redox joystick
 # driver (#1429) and the games of #1409, as /srv/tftp/pkg/pi400-min has.
 #
@@ -39,6 +39,14 @@ log="$ROOT/images/qemu-test.log"
 it="$ROOT/images/game-pad-partner.log"
 shots="$ROOT/images/game-pad"
 rm -f "$log" "$shots"-*.ppm
+# A card image (--sdcard, 1 GiB: the games need the room). Kernel, initramfs
+# and cmdline.txt come from its own boot partition.
+copy="$work/card.img"
+cp "$image" "$copy"
+read -r fat_start fat_sectors < <(partx -g -o START,SECTORS -n 1 "$copy")
+dd if="$copy" of="$work/fat" bs=512 skip="$fat_start" count="$fat_sectors" status=none
+mkdir "$work/fw"
+mcopy -s -n -i "$work/fat" ::/ "$work/fw/" > /dev/null || { echo "cannot read the boot partition of $image" >&2; exit 2; }
 
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$repo" > "$work/http1.log" 2>&1 &
 http1=$!
@@ -124,7 +132,7 @@ step "echo STATE; ps | grep -E 'ltris|prboom'; free; echo STATE-END"
     done
 ) &
 watch=$!
-"$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --usb-net --mini-uart "tcp:127.0.0.1:$bt_port" \
+"$ROOT/scripts/qemu-raspi3b.sh" --direct "$work/fw" --image "$copy" --usb-net --mini-uart "tcp:127.0.0.1:$bt_port" \
     --timeout "${QEMU_TIMEOUT:-3600}" --monitor "$mon" --run "sleep 30" \
     --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu.out" 2>&1
 echo "qemu status $?"
