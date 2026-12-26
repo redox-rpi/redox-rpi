@@ -9,10 +9,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use embassy_futures::join::join;
 use embassy_futures::select::{select, Either};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
+use crate::classic::{self, Classic};
 use crate::hci::{self, printable};
 use crate::host::{Chip, Pool};
 use crate::rules;
@@ -225,23 +227,40 @@ async fn end(conn: Connection<'_, Pool>) {
     .await;
 }
 
-/// Lets the user choose one of the input devices nearby.
-pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &dyn Owner) -> Result<Candidate, String> {
+/// A device the user chose: LE, or classic from the inquiry.
+pub enum Chosen {
+    Le(Candidate),
+    Classic(classic::Found),
+}
+
+/// The inquiry runs while the LE scan does; it is shorter (5 units of 1.28 s).
+const INQUIRY_SECONDS: u64 = 6;
+
+/// Lets the user choose one of the input devices nearby, or classic audio
+/// devices (#1497 step 3).
+pub async fn choose<'r>(stack: &Stack<'r, Chip<'r>, Pool>, seen: &Seen, owner: &dyn Owner, classic: &RefCell<Classic>) -> Result<Chosen, String> {
     seen.clear();
-    scan(stack, SCAN, || false).await?;
-    let mut found: Vec<Candidate> = seen.found.take().into_iter().filter(Candidate::input).collect();
-    // The nearest first: that is most likely the one in the user's hand.
-    found.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.name.cmp(&b.name)));
-    if found.is_empty() {
-        return Err("no keyboard, mouse or game controller found; put the device in pairing mode first".into());
+    let (scanned, inquired) = join(scan(stack, SCAN, || false), classic::inquiry(classic, INQUIRY_SECONDS)).await;
+    scanned?;
+    let mut found: Vec<(i8, String, Chosen)> =
+        seen.found.take().into_iter().filter(Candidate::input).map(|c| (c.rssi, format!("{} {}", c.kind(), c.name), Chosen::Le(c))).collect();
+    // A chip that refuses the inquiry still pairs LE devices.
+    for device in inquired.map(|found| found.into_values()).into_iter().flatten().filter(|d| rules::classic_offered(d.class)) {
+        let name = printable(device.name.as_deref().unwrap_or("").as_bytes());
+        found.push((device.rssi.unwrap_or(i8::MIN), format!("{} {name}", rules::class_name(device.class)), Chosen::Classic(device)));
     }
-    for (i, candidate) in found.iter().enumerate() {
-        owner.say(format!("device {} {} {}", i + 1, candidate.kind(), candidate.name));
+    // The nearest first: that is most likely the one in the user's hand.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    if found.is_empty() {
+        return Err("no keyboard, mouse, game controller or headphones found; put the device in pairing mode first".into());
+    }
+    for (i, (_, line, _)) in found.iter().enumerate() {
+        owner.say(format!("device {} {line}", i + 1));
     }
     owner.say("choose".into());
     let choice = std::future::poll_fn(|_| owner.choice().map_or(std::task::Poll::Pending, std::task::Poll::Ready));
     let number = with_timeout(CHOICE_TIMEOUT, choice).await.map_err(|_| "no device was chosen")?;
-    number.checked_sub(1).and_then(|i| found.into_iter().nth(i)).ok_or("there is no device with this number".into())
+    number.checked_sub(1).and_then(|i| found.into_iter().nth(i)).map(|(_, _, chosen)| chosen).ok_or("there is no device with this number".into())
 }
 
 /// Pairs the chosen device and checks what it may be. Returns it with its
@@ -263,6 +282,7 @@ pub async fn pair<'a, 'r>(stack: &'a Stack<'r, Chip<'r>, Pool>, chosen: &Candida
             irk: bond.identity.irk.map(|irk| irk.to_le_bytes()),
             passkey,
             appearance: chosen.appearance,
+            class: 0,
             name: chosen.name.clone(),
         })
     }

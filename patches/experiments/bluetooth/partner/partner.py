@@ -15,6 +15,8 @@ The chip listens on TCP, as H4 (the UART framing).
   nopasskey  a keyboard that claims it cannot
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
+  headset    classic headphones (#1497 step 3): found by an inquiry, Secure
+             Simple Pairing without a display (Just Works), named "Test headset"
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -33,12 +35,21 @@ import sys
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
 
-from bumble import ll  # noqa: E402
+from bumble import ll, lmp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
 from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
-from bumble.hci import Address, HCI_Command_Complete_Event, HCI_StatusReturnParameters, LeFeatureMask  # noqa: E402
+from bumble.hci import (  # noqa: E402
+    Address,
+    HCI_Command_Complete_Event,
+    HCI_Encryption_Change_Event,
+    HCI_Extended_Inquiry_Result_Event,
+    HCI_Inquiry_Complete_Event,
+    HCI_Link_Key_Request_Event,
+    HCI_StatusReturnParameters,
+    LeFeatureMask,
+)
 from bumble.keys import JsonKeyStore  # noqa: E402
 from bumble.link import LocalLink  # noqa: E402
 from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
@@ -80,11 +91,56 @@ class Chip(Controller):
             say("firmware started")
         self.answer(command, 0)
 
+    # Classic, as the chip on the Pi does it where Bumble's own chip does not
+    # (#1497 step 3).
+    headsets = []
+
+    def on_hci_inquiry_command(self, command):
+        """Bumble's chip has no inquiry: the headsets that are discoverable
+        answer with their name (extended inquiry result)."""
+        self._send_hci_command_status(0, command.op_code)
+        loop = asyncio.get_running_loop()
+        found = [h for h in self.headsets if h.chip.classic_scan_enable & 1]
+        for i, headset in enumerate(found):
+            name = headset.name.encode()
+            eir = (bytes([len(name) + 1, 0x09]) + name).ljust(240, b"\0")
+            loop.call_later(0.2 * (i + 1), self.send_hci_packet, HCI_Extended_Inquiry_Result_Event(
+                num_responses=1, bd_addr=headset.chip.public_address, page_scan_repetition_mode=1, reserved=0,
+                class_of_device=HEADSET_CLASS, clock_offset=0, rssi=-60, extended_inquiry_response=eir))
+        loop.call_later(1.0, self.send_hci_packet, HCI_Inquiry_Complete_Event(status=0))
+        say(f"inquiry: {len(found)} found")
+
+    def on_hci_authentication_requested_command(self, command):
+        """A chip asks the host for the stored key first; Bumble's own goes
+        straight to a new pairing."""
+        connection = self.find_classic_connection_by_handle(command.connection_handle)
+        if connection is None:
+            return super().on_hci_authentication_requested_command(command)
+        self._send_hci_command_status(0, command.op_code)
+        connection.ssp_state.is_initiator = True
+        self.send_hci_packet(HCI_Link_Key_Request_Event(bd_addr=connection.peer_address))
+
+    def on_hci_link_key_request_reply_command(self, command):
+        say("chip: stored key given")
+        return super().on_hci_link_key_request_reply_command(command)
+
+    def on_hci_set_connection_encryption_command(self, command):
+        connection = self.find_classic_connection_by_handle(command.connection_handle)
+        self._send_hci_command_status(0 if connection else 2, command.op_code)
+        if connection:
+            self.send_hci_packet(HCI_Encryption_Change_Event(
+                status=0, connection_handle=command.connection_handle, encryption_enabled=command.encryption_enable))
+            say("chip: classic link encrypted")
+
     def on_hci_reset_command(self, command):
         """Bumble's chip goes on scanning and keeps its connections."""
         for connection in self.le_connections.values():
             connection.send_ll_control_pdu(ll.TerminateInd(8))
         self.le_connections.clear()
+        # The classic links end too: the headset is told.
+        for address in list(self.classic_connections):
+            self.send_lmp_packet(address, lmp.LmpDetach(8))
+        self.classic_connections.clear()
         self.le_scan_enable = False
         self.pending_le_connection = None
         return super().on_hci_reset_command(command)
@@ -107,6 +163,10 @@ class Person(PairingDelegate):
         say(f"{self.kind}: pairing asked for")
         return True
 
+    async def confirm(self, auto=False):
+        say(f"{self.kind}: pairing asked for")
+        return True
+
     async def get_number(self):
         for _ in range(300):
             if self.passkey and os.path.exists(self.passkey):
@@ -119,7 +179,37 @@ class Person(PairingDelegate):
         return None
 
 
+HEADSET_CLASS = 0x240418  # audio, headphones
+
+
+async def start_headset(link, index, args):
+    """Classic only: connectable and discoverable, keeps its link key."""
+    kind = "headset"
+    chip = Controller(kind, link=link, public_address=f"F0:F1:F2:F3:F4:{0xF0 + index:02X}")
+    config = DeviceConfiguration(name="Test headset", classic_enabled=True, class_of_device=HEADSET_CLASS)
+    device = Device.from_config_with_hci(config, chip, chip)
+    if args.keys:
+        device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
+    io = PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
+    device.pairing_config_factory = lambda connection: PairingConfig(sc=True, mitm=False, bonding=True, delegate=Person(kind, None, io))
+
+    def connected(connection):
+        say(f"{kind}: connected")
+        connection.on("disconnection", lambda reason: say(f"{kind}: disconnected {reason}"))
+        connection.on("classic_pairing", lambda: say(f"{kind}: paired"))
+        connection.on("classic_pairing_failure", lambda status: say(f"{kind}: pairing failed {status}"))
+
+    device.on("connection", connected)
+    await device.power_on()
+    await device.set_discoverable(True)
+    await device.set_connectable(True)
+    device.chip = chip
+    return device
+
+
 async def start_device(link, index, kind, args):
+    if kind == "headset":
+        return await start_headset(link, index, args)
     chip = Controller(kind, link=link)
     chip.le_features = LeFeatureMask.LE_ENCRYPTION
     name = "Test " + kind
@@ -222,11 +312,19 @@ async def obey(path, chip, devices):
         # A device advertises again by itself after a connection.
         await asyncio.sleep(0.1)
         for device in devices:
-            await device.stop_advertising()
+            if device.classic_enabled:
+                await device.set_connectable(False)
+                await device.set_discoverable(False)
+            else:
+                await device.stop_advertising()
         if word == "sleep":
             await asyncio.sleep(float(rest[0]))
         for device in devices:
-            await advertise(device)
+            if device.classic_enabled:
+                await device.set_connectable(True)
+                await device.set_discoverable(True)
+            else:
+                await advertise(device)
 
 
 async def main():
@@ -250,6 +348,7 @@ async def main():
     # A program that connects again finds the same chip.
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
         chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
+        chip.headsets = [d for d in devices if d.classic_enabled]
         if args.running:
             chip.hci_revision = 0x1158
         say(f"ready, {len(devices)} devices")

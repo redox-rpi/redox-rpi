@@ -23,7 +23,7 @@ use trouble_host::prelude::*;
 use crate::classic::{self, Classic};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
-use crate::pair::{self, Seen};
+use crate::pair::{self, Chosen, Seen};
 use crate::request::Request;
 use crate::store::{self, Device};
 
@@ -95,6 +95,9 @@ struct Session<'a, 'r> {
     /// The devices that need the longer one of [`THEIR_TURN`].
     slow: RefCell<BTreeSet<Id>>,
     next: RefCell<Option<Request>>,
+    /// The classic devices that were connected at the last look.
+    classic_up: RefCell<BTreeSet<[u8; 6]>>,
+    count: Cell<usize>,
 }
 
 /// Runs until no device is paired and nobody asks for anything. An error is
@@ -116,6 +119,8 @@ pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner
         failed: RefCell::default(),
         slow: RefCell::default(),
         next: RefCell::default(),
+        classic_up: RefCell::default(),
+        count: Cell::new(0),
     };
     session.tidy();
     let mut runner = stack.runner();
@@ -145,7 +150,6 @@ impl<'a, 'r> Session<'a, 'r> {
     /// Takes the events of the connections, for as long as the session runs.
     async fn hold(&self) {
         poll_fn(|cx| {
-            let before = self.links.borrow().len();
             self.links.borrow_mut().retain(|(id, conn)| loop {
                 match pin!(conn.next()).poll(cx) {
                     Poll::Ready(ConnectionEvent::Disconnected { .. }) => {
@@ -156,10 +160,19 @@ impl<'a, 'r> Session<'a, 'r> {
                     Poll::Pending => return true,
                 }
             });
-            let now = self.links.borrow().len();
-            if now != before {
-                self.owner.connected(now);
+            // Classic links come and go by the events that classic::serve takes.
+            let up: BTreeSet<[u8; 6]> = {
+                let classic = self.classic.borrow();
+                classic.links.keys().filter(|a| classic.keys.contains_key(*a) && classic.encrypted(a)).copied().collect()
+            };
+            let old = self.classic_up.replace(up.clone());
+            for address in old.difference(&up) {
+                self.log((store::BREDR, *address), "disconnected");
             }
+            for address in up.difference(&old) {
+                self.log((store::BREDR, *address), "connected");
+            }
+            self.report();
             Poll::Pending
         })
         .await
@@ -172,7 +185,19 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     fn linked(&self, device: &Device) -> bool {
+        if device.classic() {
+            let classic = self.classic.borrow();
+            return classic.keys.contains_key(&device.address) && classic.encrypted(&device.address);
+        }
         self.links.borrow().iter().any(|(link, _)| *link == id(device))
+    }
+
+    /// Tells btd how many devices are connected, if that changed.
+    fn report(&self) {
+        let count = self.links.borrow().len() + self.classic_up.borrow().len();
+        if self.count.replace(count) != count {
+            self.owner.connected(count);
+        }
     }
 
     /// Somebody wants something.
@@ -192,6 +217,11 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn work(&self) {
+        // classic::serve never ends.
+        select(self.requests_and_devices(), classic::serve(self.classic)).await;
+    }
+
+    async fn requests_and_devices(&self) {
         let setup = classic::setup(self.classic).await;
         let (le, acl) = {
             let router = &self.classic.borrow().router;
@@ -219,6 +249,10 @@ impl<'a, 'r> Session<'a, 'r> {
             let missing = self.missing();
             if missing.is_empty() {
                 self.until(self.pause(), || self.asked() || !self.missing().is_empty()).await;
+                continue;
+            }
+            if let Some(device) = missing.iter().find(|d| d.classic()) {
+                self.connect_classic(device).await;
                 continue;
             }
             if let Some((device, address)) = self.look_for(&missing).await {
@@ -302,22 +336,62 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     fn link(&self, device: &Device, conn: Connection<'a, Pool>) {
-        let mut links = self.links.borrow_mut();
-        links.push((id(device), conn));
-        self.owner.connected(links.len());
+        self.links.borrow_mut().push((id(device), conn));
+        self.report();
         self.log(id(device), "connected");
+    }
+
+    /// Connects a paired classic device with its stored key: pages it, or
+    /// takes the link it made itself. [`hold`](Self::hold) logs it.
+    async fn connect_classic(&self, device: &Device) {
+        let tries = self.failed.borrow().get(&id(device)).map_or(0, |f| f.times);
+        let attempt = async {
+            // R1: what most devices use; the inquiry's mode is not stored.
+            classic::connect(self.classic, device.address, 1).await?;
+            // Many devices authenticate themselves at once.
+            Timer::after(THEIR_TURN[0]).await;
+            classic::secure(self.classic, device.address, std::time::Duration::from_secs(ENCRYPT_TIMEOUT.as_secs())).await
+        };
+        let result = match select(attempt, self.until(Duration::from_secs(3600), || self.asked())).await {
+            Either::First(result) => result,
+            Either::Second(()) => return,
+        };
+        match result {
+            Ok(()) => {
+                self.failed.borrow_mut().remove(&id(device));
+            }
+            Err(err) => {
+                if tries == 0 {
+                    self.log(id(device), &format!("not connected: {err}"));
+                }
+                // Paging takes the radio for seconds; Wi-Fi shares it.
+                let pause = Duration::from_secs((2 << tries.min(5)).min(MAX_PAUSE));
+                self.failed.borrow_mut().insert(id(device), Failed { times: tries.saturating_add(1), until: Instant::now() + pause });
+            }
+        }
     }
 
     /// Makes TrouBLE's pairings and the connections match the list.
     fn tidy(&self) {
         let devices = self.devices.borrow();
+        let keys: BTreeMap<[u8; 6], [u8; 16]> = devices.iter().filter(|d| d.classic()).map(|d| (d.address, d.ltk)).collect();
+        let gone: Vec<[u8; 6]> = {
+            let mut classic = self.classic.borrow_mut();
+            let pairing = classic.pairing.as_ref().map(|p| p.address);
+            let gone = classic.links.keys().filter(|a| !keys.contains_key(*a) && Some(**a) != pairing).copied().collect();
+            classic.keys = keys;
+            gone
+        };
+        for address in &gone {
+            classic::disconnect(self.classic, address);
+        }
         let known: Vec<Identity> = self.stack.with_bond_information(|bonds| bonds.iter().map(|b| b.identity).collect());
         for identity in &known {
             if !devices.iter().any(|d| id(d) == id_of(identity)) {
                 let _ = self.stack.remove_bond_information(*identity);
             }
         }
-        for device in devices.iter().filter(|d| !known.iter().any(|identity| id(d) == id_of(identity))) {
+        for device in devices.iter().filter(|d| !d.classic() && !known.iter().any(|identity| id(d) == id_of(identity))) {
             let _ = self.stack.add_bond_information(bond(device));
         }
         self.failed.borrow_mut().retain(|failed, _| devices.iter().any(|d| id(d) == *failed));
@@ -329,7 +403,8 @@ impl<'a, 'r> Session<'a, 'r> {
             }
             keep
         });
-        self.owner.connected(links.len());
+        drop(links);
+        self.report();
     }
 
     /// Takes the list from its file, which is always right.
@@ -395,7 +470,10 @@ impl<'a, 'r> Session<'a, 'r> {
         if self.devices.borrow().len() >= store::MAX_DEVICES {
             return Err(format!("{} devices are paired already; forget one first", store::MAX_DEVICES));
         }
-        let chosen = pair::choose(self.stack, self.seen, self.owner).await?;
+        let chosen = match pair::choose(self.stack, self.seen, self.owner, self.classic).await? {
+            Chosen::Le(chosen) => chosen,
+            Chosen::Classic(found) => return self.pair_classic(found).await,
+        };
         // A device that is in the list and wants to be paired again: with the
         // old key it would only be encrypted.
         let old = self.stack.with_bond_information(|bonds| bonds.iter().map(|b| b.identity).find(|i| i.match_address(&chosen.address)));
@@ -411,6 +489,41 @@ impl<'a, 'r> Session<'a, 'r> {
         self.save(devices)?;
         self.log(id(&device), "paired");
         self.link(&device, conn);
+        Ok(())
+    }
+
+    /// Pairs a classic device (#1497 step 3): Secure Simple Pairing, Just
+    /// Works for headphones, numbers compared by the user for a device with
+    /// a display. Stores the link key; the link stays.
+    async fn pair_classic(&self, found: classic::Found) -> Result<(), String> {
+        // Paired already: the pairing makes a new key, on a new link.
+        if self.classic.borrow().links.contains_key(&found.address) {
+            self.classic.borrow_mut().keys.remove(&found.address);
+            classic::disconnect(self.classic, &found.address);
+            self.until(Duration::from_secs(2), || !self.classic.borrow().links.contains_key(&found.address)).await;
+        }
+        let owner = self.owner;
+        let compare = move |value: u32| async move {
+            owner.say(format!("confirm {value:06}"));
+            owner.say("choose".into());
+            let choice = poll_fn(|_| owner.choice().map_or(Poll::Pending, Poll::Ready));
+            matches!(with_timeout(Duration::from_secs(60), choice).await, Ok(1))
+        };
+        let paired = classic::pair(self.classic, found.address, found.scan_mode, compare).await?;
+        let device = Device {
+            kind: store::BREDR,
+            address: found.address,
+            ltk: paired.key,
+            irk: None,
+            passkey: paired.compared,
+            appearance: 0,
+            class: found.class,
+            name: crate::hci::printable(found.name.as_deref().unwrap_or("").as_bytes()),
+        };
+        let mut devices = self.owner.load().map_err(|err| err.to_string())?;
+        store::add(&mut devices, device.clone());
+        self.save(devices)?;
+        self.log(id(&device), "paired");
         Ok(())
     }
 }
