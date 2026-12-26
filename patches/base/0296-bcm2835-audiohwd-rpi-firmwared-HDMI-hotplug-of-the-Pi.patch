@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 14:50:18 +0000
+Subject: [PATCH] bcm2835-audiohwd, rpi-firmwared: HDMI hotplug of the Pi 3B
+ and 3B+ from the firmware GPIO expander (redox-rpi #868)
+
+On the Pi 3B and 3B+ the HDMI HPD line hangs on the firmware GPIO
+expander (Linux: hpd-gpios = <&expgpio 4 GPIO_ACTIVE_LOW>), so the HDMI
+core hotplug bit stays 0 with a display connected. rpi-firmwared serves
+the line as /scheme/rpi-firmware/hdmi_hotplug (expander pin 4, GPIO 132,
+active low). bcm2835-audiohwd counts it as hotplug next to the core bit
+and reports hotplug_core and hotplug_firmware in its stats.
+---
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 22 ++++++++--
+ drivers/rpi-firmwared/src/main.rs             | 43 ++++++++++++++++++-
+ 2 files changed, 60 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+index 7a81a123..0b91b6c9 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+@@ -440,7 +440,8 @@ impl HdmiOut {
+                 // #841: the startup sound skips when nothing can be heard. A
+                 // display counts when the core sees hotplug or the firmware
+                 // sends video (the 3B+ core never sees hotplug).
+-                if hdmi.state().hotplug || hdmi.video_on() == Some(true) {
++                let hotplug_now = hdmi.state().hotplug || firmware_hotplug() == Some(true);
++                if hotplug_now || hdmi.video_on() == Some(true) {
+                     let _ = writeln!(text, "output hdmi");
+                 } else {
+                     let _ = writeln!(text, "output none (hdmi: no display)");
+@@ -462,7 +463,11 @@ impl HdmiOut {
+                 let _ = writeln!(text, "ram_packet_config 0x{:08x}", hdmi.core(r.ram_packet_config));
+                 let _ = writeln!(text, "ram_packet_status 0x{:08x}", hdmi.core(r.ram_packet_status));
+                 let _ = writeln!(text, "infoframe_active {}", yes(hdmi.infoframe_active()));
+-                let _ = writeln!(text, "hotplug_now {}", yes(hdmi.state().hotplug));
++                let _ = writeln!(text, "hotplug_now {}", yes(hotplug_now));
++                let _ = writeln!(text, "hotplug_core {}", yes(hdmi.state().hotplug));
++                if let Some(firmware) = firmware_hotplug() {
++                    let _ = writeln!(text, "hotplug_firmware {}", yes(firmware));
++                }
+                 if let Some(video) = hdmi.video_on() {
+                     let _ = writeln!(text, "video_now {}", yes(video));
+                 }
+@@ -598,6 +603,17 @@ fn bus_addr(fdt: &Fdt, compatible: &[&str], n: usize, fallback: usize) -> usize
+         .unwrap_or(fallback)
+ }
+ 
++/// The HDMI hotplug line from rpi-firmwared, on boards where it hangs on
++/// the firmware's GPIO expander instead of the HDMI core (Pi 3B and 3B+,
++/// redox-rpi #868); `None` on other boards or without rpi-firmwared.
++fn firmware_hotplug() -> Option<bool> {
++    match std::fs::read_to_string("/scheme/rpi-firmware/hdmi_hotplug").ok()?.trim() {
++        "1" => Some(true),
++        "0" => Some(false),
++        _ => None,
++    }
++}
++
+ /// The pixel clock from rpi-firmwared (`clocks`: name, current and maximum
+ /// rate per line).
+ fn pixel_clock() -> std::result::Result<u64, String> {
+@@ -860,7 +876,7 @@ fn prepare(
+         Err(err) => return (clock_only(err), None),
+     };
+     let setup = Setup {
+-        hotplug: state.hotplug,
++        hotplug: state.hotplug || firmware_hotplug() == Some(true),
+         hdmi_mode: state.hdmi_mode(),
+         forced_hdmi_mode: false,
+         scheduler: state.scheduler,
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 3d219541..cc7dd496 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -27,6 +27,11 @@
+ //!   Wi-Fi chip, `1` (on) or `0` (off); writing sets it. Like the power LED
+ //!   it hangs on the firmware's GPIO expander. Other boards do not have
+ //!   this file.
++//! - `/scheme/rpi-firmware/hdmi_hotplug`: `1` while a display is plugged
++//!   into the HDMI port of the Pi 3B or 3B+, else `0`. Their HPD line hangs
++//!   on the firmware's GPIO expander, not on the HDMI core, so the core's
++//!   hotplug bit stays 0 (redox-rpi #868). Other boards do not have this
++//!   file.
+ //! - `bt_power`, `bt_power_config`, `core_clock`: see `bluetooth.rs`.
+ //!
+ //! At start it sets the ARM clock to its maximum; then the governor
+@@ -66,7 +71,7 @@ use mbox::*;
+ const MBOX_BUS_ADDR: usize = 0x7e00_b880;
+ const PAGE_SIZE: usize = 4096;
+ 
+-const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
++const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "hdmi_hotplug", "power_led", "temperature", "throttled", "wifi_power"];
+ /// Files that can be written: settings.
+ const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
+ 
+@@ -145,6 +150,15 @@ impl FirmwareScheme {
+                 };
+                 writeln!(text, "{state}").unwrap();
+             }
++            "hdmi_hotplug" => {
++                let gpio = hdmi_hpd_gpio(mbox).ok_or(Error::new(ENOENT))?;
++                let state = match mbox.property(TAG_GET_GPIO_STATE, &[gpio, 0], 2).map_err(log)?[..] {
++                    [0, state] => state,
++                    _ => return Err(log(format!("HDMI hotplug: firmware refused GPIO {gpio}"))),
++                };
++                // Active low: a display pulls the line low.
++                writeln!(text, "{}", u8::from(state == 0)).unwrap();
++            }
+             _ => return Err(Error::new(ENOENT)),
+         }
+         Ok(text)
+@@ -259,6 +273,22 @@ fn wifi_power_pin(revision: u32) -> Option<u32> {
+     (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x0d | 0x13)).then_some(129)
+ }
+ 
++/// The firmware GPIO of the HDMI hotplug line: pin 4 of the GPIO expander
++/// (128 + 4) on the Pi 3B and 3B+ (`hpd-gpios = <&expgpio 4
++/// GPIO_ACTIVE_LOW>` in Linux's devicetree).
++fn hdmi_hpd_gpio(mbox: &mut Mailbox) -> Option<u32> {
++    let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).ok()?[..] else {
++        return None;
++    };
++    hdmi_hpd_pin(revision)
++}
++
++/// [`hdmi_hpd_gpio`] for a board revision code: new-style code (bit 23),
++/// type 0x08 (Pi 3 Model B) or 0x0d (Pi 3 Model B+).
++fn hdmi_hpd_pin(revision: u32) -> Option<u32> {
++    (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(132)
++}
++
+ /// Sets the ARM clock to its maximum and says from what to what.
+ fn arm_clock_max(mbox: &mut Mailbox) {
+     let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
+@@ -627,7 +657,16 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::wifi_power_pin;
++    use super::{hdmi_hpd_pin, wifi_power_pin};
++
++    #[test]
++    fn hdmi_hpd_boards() {
++        assert_eq!(hdmi_hpd_pin(0xa020d3), Some(132)); // 3B+
++        assert_eq!(hdmi_hpd_pin(0xa02082), Some(132)); // 3B
++        assert_eq!(hdmi_hpd_pin(0xc03131), None); // Pi 400: HPD on the SoC
++        assert_eq!(hdmi_hpd_pin(0x902120), None); // Zero 2 W
++        assert_eq!(hdmi_hpd_pin(0x0010), None); // old-style code
++    }
+ 
+     #[test]
+     fn wifi_power_boards() {
