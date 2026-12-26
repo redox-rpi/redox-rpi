@@ -6,11 +6,14 @@
 # that.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
-rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
+rev = "2e3a4157a664b76a94a97677fa49ba335d556a1a"
 patches = ["orbital-gl.patch"]
 
 [build]
 template = "cargo"
+# Without the default feature wayland (smithay, libxkbcommon), as in
+# experiment orbital (#1574).
+cargoflags = ["--no-default-features"]
 dependencies = [
     "libdrm",
     "mesa",

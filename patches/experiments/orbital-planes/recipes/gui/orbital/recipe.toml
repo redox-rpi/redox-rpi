@@ -7,6 +7,9 @@
 # 0001 and 0002 are experiment desktop's patches (#805, Orbital ends with
 # its session; #974, Orbital switches to the VT inputd gave it). This
 # recipe replaces desktop's, so it carries them too.
+# Stays on 56620bba: drag-plane.patch does not apply on 2e3a4157, the
+# commit of experiments orbital and desktop since #1574. Refresh it when
+# the experiment is needed again.
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
 rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
