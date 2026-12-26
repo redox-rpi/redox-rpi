@@ -56,5 +56,5 @@ index dd14fb05..5ece9c65 100644
          let this = Self { fd, ptr, size };
          let buf = this.as_mut_slice();
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

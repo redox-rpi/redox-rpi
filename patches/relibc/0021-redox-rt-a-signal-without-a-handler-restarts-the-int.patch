@@ -57,7 +57,7 @@ index b84c2d75..ebda54b8 100644
              #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
              {
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index eb7531e6..af6bc7ac 100644
+index 77e4d84c..efbf64e7 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
 @@ -39,7 +39,11 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
@@ -73,5 +73,5 @@ index eb7531e6..af6bc7ac 100644
              }
              if restart && unsafe { (*rt_sigarea.arch.get()).last_sig_was_restart } {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

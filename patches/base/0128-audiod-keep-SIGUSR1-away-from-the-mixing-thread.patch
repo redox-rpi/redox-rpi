@@ -19,10 +19,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 21 insertions(+)
 
 diff --git a/audiod/src/main.rs b/audiod/src/main.rs
-index 9d253999..cd5dfdd9 100644
+index 714e2200..85e7b7ac 100644
 --- a/audiod/src/main.rs
 +++ b/audiod/src/main.rs
-@@ -19,11 +19,31 @@ mod scheme;
+@@ -20,11 +20,31 @@ mod scheme;
  
  extern "C" fn sigusr_handler(_sig: usize) {}
  
@@ -49,19 +49,19 @@ index 9d253999..cd5dfdd9 100644
      dead_code,
      reason = "temporarily unused until crackling fixed when using ring"
  )]
- fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: Fd) -> Result<()> {
+ fn uring_thread(scheme: AudioScheme, pid: usize, shm_fd: Fd) -> Result<()> {
 +    block_sigusr1_in_this_thread();
      let mut ring = redox_rings::user::Producer::<AudioChunk>::from_fd(shm_fd, false, None)?;
      loop {
-         let buffer = {
-@@ -47,6 +67,7 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+         let buffer = { scheme.inner.lock().unwrap().buffer() };
+@@ -45,6 +65,7 @@ fn uring_thread(scheme: AudioScheme, pid: usize, shm_fd: Fd) -> Result<()> {
  }
  
- fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file: Fd) -> Result<()> {
+ fn scheme_thread(scheme: AudioScheme, pid: usize, hw_file: Fd) -> Result<()> {
 +    block_sigusr1_in_this_thread();
-     loop {
-         let buffer = {
-             let mut inner = inner_mutex.lock().unwrap();
+     // samples left before silence
+     let mut trailing_silence: usize = 0;
+ 
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

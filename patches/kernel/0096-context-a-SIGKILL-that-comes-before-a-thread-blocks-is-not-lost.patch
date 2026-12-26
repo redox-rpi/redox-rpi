@@ -1,4 +1,4 @@
-From f6c606e50f1eb928e799745bcf2adceb04dbdf2d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 12:55:59 +0000
 Subject: [PATCH] context: a SIGKILL that comes before a thread blocks is not
@@ -30,7 +30,7 @@ There the kill takes effect when the scheme has answered (redox-rpi #1201).
  5 files changed, 37 insertions(+), 5 deletions(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index 7fe5d1b..4ad0bc0 100644
+index f1b0ff5d..2572b155 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
 @@ -297,6 +297,30 @@ impl Context {
@@ -65,10 +65,10 @@ index 7fe5d1b..4ad0bc0 100644
          if self.status.is_runnable() {
              self.status = Status::HardBlocked { reason };
 diff --git a/src/scheme/proc.rs b/src/scheme/proc.rs
-index 705895b..0fe49ed 100644
+index f13f876c..6e7bb85a 100644
 --- a/src/scheme/proc.rs
 +++ b/src/scheme/proc.rs
-@@ -1296,6 +1296,8 @@ impl ContextHandle {
+@@ -1301,6 +1301,8 @@ impl ContextHandle {
  
                          match guard.status {
                              Status::Dead { .. } => return Err(Error::new(EOWNERDEAD)),
@@ -78,10 +78,10 @@ index 705895b..0fe49ed 100644
                              // context: the page fault stops it once the page is there.
                              Status::HardBlocked {
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index b7822b7..54a39a3 100644
+index 1a1827c2..e1c0a789 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
-@@ -244,7 +244,7 @@ impl UserInner {
+@@ -255,7 +255,7 @@ impl UserInner {
                  // Munmap is left out: an exiting thread unmaps scheme memory
                  // while it tears down its address space, and that must reach
                  // the scheme.
@@ -90,7 +90,7 @@ index b7822b7..54a39a3 100644
                      return Err(Error::new(EINTR));
                  }
                  context.block("UserInner::call");
-@@ -320,7 +320,9 @@ impl UserInner {
+@@ -332,7 +332,9 @@ impl UserInner {
  
                              context::current()
                                  .write(token.token())
@@ -101,7 +101,7 @@ index b7822b7..54a39a3 100644
  
                              // We do not want to drop the lock before blocking
                              // as if we get preempted in between we might miss a
-@@ -397,7 +399,7 @@ impl UserInner {
+@@ -412,7 +414,7 @@ impl UserInner {
                              // State will be State::Responded then.
                              context::current()
                                  .write(token.token())
@@ -111,7 +111,7 @@ index b7822b7..54a39a3 100644
                          }
  
 diff --git a/src/syscall/futex.rs b/src/syscall/futex.rs
-index 10a79ba..c58ae70 100644
+index 10a79bae..c58ae700 100644
 --- a/src/syscall/futex.rs
 +++ b/src/syscall/futex.rs
 @@ -194,7 +194,9 @@ pub fn futex(
@@ -126,7 +126,7 @@ index 10a79ba..c58ae70 100644
                  }
  
 diff --git a/src/syscall/time.rs b/src/syscall/time.rs
-index 6904463..e683301 100644
+index 69044638..e6833013 100644
 --- a/src/syscall/time.rs
 +++ b/src/syscall/time.rs
 @@ -46,8 +46,10 @@ pub fn nanosleep(

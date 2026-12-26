@@ -1,4 +1,4 @@
-From 22c4620245c40d8da41783e6c874f849a560e3bd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 22:00:55 +0000
 Subject: [PATCH] init: boot milestone "initfs ready" before the switch to the
@@ -16,10 +16,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/init/src/main.rs b/init/src/main.rs
-index a61a7546..e31d9c86 100644
+index fb5cfb04..33505cc8 100644
 --- a/init/src/main.rs
 +++ b/init/src/main.rs
-@@ -150,6 +150,11 @@ fn main() {
+@@ -148,6 +148,11 @@ fn main() {
          .schedule_start_and_report_errors(&mut unit_store, UnitId("90_initfs.target".to_owned()));
      scheduler.step(&mut unit_store, &mut init_config);
  
@@ -31,3 +31,6 @@ index a61a7546..e31d9c86 100644
      switch_root(
          &mut unit_store,
          &mut init_config,
+-- 
+2.53.0
+

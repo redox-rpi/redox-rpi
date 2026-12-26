@@ -14,7 +14,6 @@ Before the interrupt is on (early boot), after a panic, and on reset and
 stop, the port is written directly as before, after what the ring still
 holds. A full ring is emptied the old way, so output is never lost or
 reordered.
-
 ---
  src/arch/aarch64/device/serial.rs |   6 +-
  src/arch/aarch64/stop.rs          |  11 ++++
@@ -24,7 +23,7 @@ reordered.
  5 files changed, 142 insertions(+), 2 deletions(-)
 
 diff --git a/src/arch/aarch64/device/serial.rs b/src/arch/aarch64/device/serial.rs
-index 122c5411..95175537 100644
+index dfcc4a94..6efa6418 100644
 --- a/src/arch/aarch64/device/serial.rs
 +++ b/src/arch/aarch64/device/serial.rs
 @@ -16,7 +16,11 @@ pub struct Com1Irq {}
@@ -128,7 +127,7 @@ index 1b3435dc..dd10fe2e 100644
  // Required for use in static mutex
  unsafe impl Send for SerialKind {}
 diff --git a/src/devices/uart_pl011.rs b/src/devices/uart_pl011.rs
-index 555df62d..730ed2e0 100644
+index 2273d5f0..fad2c5ad 100644
 --- a/src/devices/uart_pl011.rs
 +++ b/src/devices/uart_pl011.rs
 @@ -1,6 +1,6 @@
@@ -178,7 +177,7 @@ index 555df62d..730ed2e0 100644
          }
      }
  
-@@ -263,9 +281,92 @@ impl SerialPort {
+@@ -262,9 +280,92 @@ impl SerialPort {
  
          let flags = UartImscFlags::RXIM | UartImscFlags::RTIM;
          self.write_reg(self.intr_mask_setclr_reg, flags.bits());
@@ -284,5 +283,5 @@ index ded62e62..d3161c9c 100644
  
      unsafe {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
