@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:10:00 +0000
+Subject: [PATCH] usbhidd: usb-trace: count reports (redox-rpi#922)
+
+Log how many reports usbhidd has read, at most every 10 s and only when
+the count changed. On a boot where a device gives no input in Orbital,
+a rising count means the input is lost after usbhidd; no count means the
+device or xhcid delivers nothing. Test only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -145,6 +145,11 @@
+     let mut last_mouse_pos = (0, 0);
+     let mut last_buttons = [false, false, false];
+     let mut gamepad_state = HashMap::new();
++    // usb-trace (#922): reports read, logged at most every 10 s when the
++    // count changed, to tell a dead device from input lost after usbhidd.
++    let mut trace_reports = 0u64;
++    let mut trace_logged = 0u64;
++    let mut trace_at = time::Instant::now();
+     loop {
+         let timer = time::Instant::now();
+         // false: a failed read that is tried again (#749).
+@@ -160,6 +165,15 @@
+         )? {
+             continue;
+         }
++        trace_reports += 1;
++        if trace_reports != trace_logged && trace_at.elapsed() >= time::Duration::from_secs(10) {
++            log::info!(
++                "usb-trace: usbhidd {} reports {}",
++                name, trace_reports
++            );
++            trace_logged = trace_reports;
++            trace_at = time::Instant::now();
++        }
+ 
+         if let Some(pad) = &mut pad {
+             if !pad_first_report && report_buffer == last_pad_report {
+-- 
+2.43.0
+
