@@ -5,10 +5,6 @@
 # From three runs of v0.3.0-dev-218-gb8567d6+x2fad (main + relibc-tests),
 # 2026-10-29.
 
-# Signals
-./bins_dynamic/signals/kill-child flaky
-./bins_dynamic/signals/kill-permission flaky  # hangs sometimes
-./bins_dynamic/signals/killpg0-self flaky
 
 # TLS layout, #14 (pass with tls-variant1)
 ./bins_dynamic/tls_align fail
