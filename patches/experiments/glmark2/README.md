@@ -8,8 +8,15 @@ prints frames per second for each and a score at the end.
 This experiment builds the flavour `null-glesv2` only: EGL on Mesa's
 surfaceless platform with OpenGL ES 2.0, drawn off-screen. It needs no
 window system, so it runs from the serial console and in automated
-pi-tests rows. On the Pi 400 it runs on Mesa's v3d driver (experiment
-`mesa-v3d`); `LIBGL_ALWAYS_SOFTWARE=1` runs it on softpipe.
+pi-tests rows. It runs on the Mesa the image has: Mesa's v3d driver on the
+Pi 400 (experiment `mesa-v3d`), Mesa's vc4 driver on the Pi 3 family
+(experiment `mesa-vc4`, through `v3d21d`); `LIBGL_ALWAYS_SOFTWARE=1` runs
+it on softpipe. Its `needs` file names no board: give one of the two Mesa
+experiments, with its needs, before it: glmark2 is built and tested only
+against those two Mesa recipes.
+
+The regression set's check `glmark2` ([testing.md](../../../docs/testing.md))
+runs six short scenes on the GPU and fails on a refused job.
 
 ```
 glmark2-es2-null                 # all default scenes, 800x600
@@ -23,10 +30,18 @@ Data (models, textures, shaders) is in `/usr/share/glmark2`, about 9 MB.
 A flavour that shows the scenes on the screen (an Orbital window, Mesa's
 `redox` EGL platform) is a later step of #1549.
 
-Build (Pi 400 network boot):
+Build, Pi 400 (network boot):
 
 ```
 scripts/build-image.sh --experiment pi400 --experiment v3d-power \
   --experiment v3dd --experiment v3d-ioctl --experiment scanf-pipe \
   --experiment mesa-v3d --experiment glmark2
+```
+
+Build, Pi 3B+ (Pi tests 1314, 1315: 33 of 33 default scenes):
+
+```
+scripts/build-image.sh --experiment v3d-vc4 --experiment v3d21d \
+  --experiment vc4-ioctl --experiment scanf-pipe \
+  --experiment mesa-vc4 --experiment glmark2
 ```
