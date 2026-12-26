@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 14:50:21 +0100
+Subject: [PATCH] pkg: TLS with rustls and ring, not aws-lc-rs (redox-rpi
+ #1574)
+
+ureq 3's rustls feature brings rustls with aws-lc-rs as its crypto
+provider. aws-lc has no CPU feature setup for aarch64 on Redox, so pkg
+does not link there (undefined reference to OPENSSL_cpuid_setup).
+
+Use ureq's rustls-no-provider with webpki roots and give the agent
+rustls' ring provider; the workspace already carries the Redox-patched
+ring. ring has no post-quantum key exchange, which rustls marks as
+deprecated.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock                              |  2 ++
+ pkg-lib/Cargo.toml                      | 12 ++++++++++--
+ pkg-lib/src/net_backend/ureq_backend.rs | 11 +++++++++++
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 2c3827a..133638b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -784,6 +784,7 @@ dependencies = [
+  "indicatif",
+  "pkgar",
+  "pkgar-core",
++ "rustls",
+  "serde",
+  "serde_derive",
+  "thiserror",
+@@ -855,6 +856,7 @@ dependencies = [
+  "aws-lc-rs",
+  "log",
+  "once_cell",
++ "ring",
+  "rustls-pki-types",
+  "rustls-webpki",
+  "subtle",
+diff --git a/pkg-lib/Cargo.toml b/pkg-lib/Cargo.toml
+index caa6e57..c205256 100644
+--- a/pkg-lib/Cargo.toml
++++ b/pkg-lib/Cargo.toml
+@@ -31,10 +31,18 @@ toml = "1"
+ [features]
+ default = ["library"]
+ indicatif = ["dep:indicatif"]
+-library = ["dirs", "glob", "pkgar", "pkgar-core", "ureq"]
++library = ["dirs", "glob", "pkgar", "pkgar-core", "ureq", "rustls"]
+ 
+ [dependencies.ureq]
+ version = "3.4"
+ default-features = false
+-features = ["rustls"]
++# rustls with ring, not ureq's default aws-lc-rs: aws-lc has no CPU feature
++# setup for aarch64 on Redox (OPENSSL_cpuid_setup is missing at link time).
++features = ["rustls-no-provider", "rustls-webpki-roots"]
++optional = true
++
++[dependencies.rustls]
++version = "0.23"
++default-features = false
++features = ["ring", "std", "tls12", "logging"]
+ optional = true
+diff --git a/pkg-lib/src/net_backend/ureq_backend.rs b/pkg-lib/src/net_backend/ureq_backend.rs
+index fa6ba90..d823683 100644
+--- a/pkg-lib/src/net_backend/ureq_backend.rs
++++ b/pkg-lib/src/net_backend/ureq_backend.rs
+@@ -1,5 +1,6 @@
+ use std::{
+     cell::RefCell,
++    sync::Arc,
+     io::{Read, Write},
+     rc::Rc,
+     time::Duration,
+@@ -16,10 +17,20 @@ pub struct UreqBackend {
+ }
+ 
+ impl DownloadBackend for UreqBackend {
++    // rustls with ring: the aws-lc-rs default does not link on Redox aarch64.
++    // ring has no post-quantum key exchange, hence rustls' deprecation note.
++    #[allow(deprecated)]
+     fn new() -> Result<Self, DownloadError> {
+         let client = Agent::new_with_config(
+             Agent::config_builder()
+                 .timeout_connect(Some(Duration::new(5, 0)))
++                .tls_config(
++                    ureq::tls::TlsConfig::builder()
++                        .unversioned_rustls_crypto_provider(Arc::new(
++                            rustls::crypto::ring::default_provider(),
++                        ))
++                        .build(),
++                )
+                 .build(),
+         );
+         Ok(Self { client })
+-- 
+2.53.0
+

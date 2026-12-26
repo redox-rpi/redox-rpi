@@ -196,7 +196,8 @@ experiment `netdiag`). QEMU: `scripts/tcp-churn-check.py 127.0.0.1
 
 [`scripts/test-pkg-remote.py`](../scripts/test-pkg-remote.py) checks #1141: a
 package that `pkg` takes from another repository records that repository, so
-the next update checks its header with the right key (pkgutils 0002). Without
+the next update checks its header with the right key (our pkgutils 0002
+until #1574; upstream 2444f51 since). Without
 `/etc/pkg.d/40_redox-rpi` it updates `zlib` from static.redox-os.org, then with
 the file back it must take our build again; before the fix that update failed
 with `authentication failed`. Needs the experiments `pkg-hold` and `pkg-repo`

@@ -8,7 +8,7 @@ kernel        6b7804d78110303cb58d7c983f32744abd1be1a6
 relibc        2ba4bb12f01003464f0feba4e4a045bd98764505
 base          63f882cb4d6d63fb696467ce57d06e7abc051ff3
 bootloader    ee314f5af51acb0d6cfb4e4ce4d691d5afcfa647
-pkgutils      fe21bfd95d869cafd356bcdec4d1a81739ede5ee
+pkgutils      85e6a95735257da87e2987f84ae01a7895ce1fae
 netutils      4900bdc333e291abc61ac8790908a295ec92cd0b
 ion           e9b3ca48b7ab6444498d5c3aa902d471ce29f759
 coreutils     575a46d3b624ad9cd222c9e3250073e9269c3462

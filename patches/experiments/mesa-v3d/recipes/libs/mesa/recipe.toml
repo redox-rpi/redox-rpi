@@ -52,6 +52,13 @@ grep -q "DETECT_OS_MANAGARM || DETECT_OS_REDOX" "$US" || \\
 VC="${COOKBOOK_SOURCE}/src/gallium/drivers/v3d/v3d_context.c"
 grep -q "redox-rpi #670: no sync file" "$VC" || \\
     sed -i '/"export failed/c\\                        drmSyncobjWait(v3d->fd, &v3d->out_sync, 1, INT64_MAX, 0, NULL); /* redox-rpi #670: no sync file export on Redox; wait, so glFinish ends after the GPU */' "$VC"
+# #1549: the export itself is not tried any more. relibc logs every
+# unknown DRM ioctl (0xc1, SYNCOBJ_HANDLE_TO_FD) on the console, once per
+# glFinish; on the serial console that line took about 9 ms, so every
+# waiting frame took at least 9 ms (Test 1351). fd stays -1, and the wait
+# above follows.
+grep -q "redox-rpi #1549: no export" "$VC" || \\
+    sed -i 's|^\\( *\\)drmSyncobjExportSyncFile(v3d->fd, v3d->out_sync, \\&fd);|\\1/* redox-rpi #1549: no export, Redox has no sync files */|' "$VC"
 
 #TODO: Should be CPPFLAGS but cookbook_meson isn't reading it
 export CFLAGS+=" -DHAVE_PTHREAD=1 -I${COOKBOOK_SYSROOT}/include/libdrm"

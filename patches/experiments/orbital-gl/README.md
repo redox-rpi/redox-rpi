@@ -61,5 +61,5 @@ How Orbital draws with it (`orbital-gl.patch`, new `src/compositor/gl.rs`):
   then lists its patch as well.
 
 Build with `--experiment vc4d --experiment v3dd --experiment v3d-ioctl
---experiment mesa-v3d --experiment v3d-prime --experiment orbital-gl` (plus
+--experiment mesa-v3d --experiment drm-prime --experiment v3d-prime --experiment orbital-gl` (plus
 the desktop experiments of the image).

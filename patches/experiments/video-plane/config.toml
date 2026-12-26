@@ -1,0 +1,6 @@
+# Experiment video-plane (#1261, test only): video frames on an overlay
+# plane of vc4d, converted and scaled by the display hardware. List it
+# after vc4d: its vc4d recipe replaces vc4d's. See README.md.
+
+[packages]
+yuvshow = "source"

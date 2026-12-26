@@ -1,0 +1,352 @@
+diff --git a/src/egl/drivers/dri2/egl_dri2.h b/src/egl/drivers/dri2/egl_dri2.h
+index ceb6ea0..d3852db 100644
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -333,6 +333,9 @@ struct dri2_egl_surface {
+ #ifdef HAVE_REDOX_PLATFORM
+    void *orb_window;
+    void *orb_surface;
++   /* Hardware driver: the window's back buffer, copied into the Orbital
++    * window on each swap. */
++   __DRIimage *orb_back;
+ #endif
+ 
+ #ifdef HAVE_X11_PLATFORM
+diff --git a/src/egl/drivers/dri2/platform_redox.c b/src/egl/drivers/dri2/platform_redox.c
+index e619d3e..67d595c 100644
+--- a/src/egl/drivers/dri2/platform_redox.c
++++ b/src/egl/drivers/dri2/platform_redox.c
+@@ -34,6 +34,10 @@
+ #include <xf86drm.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <time.h>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ 
+ #include <orbital.h>
+ 
+@@ -46,9 +50,11 @@ static __DRIimage *
+ redox_alloc_image(struct dri2_egl_display *dri2_dpy,
+                   struct dri2_egl_surface *dri2_surf)
+ {
++    /* Linear, so that the swap copies rows into the Orbital window
++     * without detiling. */
+     return dri2_dpy->image->createImage(
+        dri2_dpy->dri_screen_render_gpu, dri2_surf->base.Width,
+-       dri2_surf->base.Height, dri2_surf->visual, 0, NULL);
++       dri2_surf->base.Height, dri2_surf->visual, __DRI_IMAGE_USE_LINEAR, NULL);
+ }
+ 
+ static void
+@@ -61,6 +67,10 @@ redox_free_images(struct dri2_egl_surface *dri2_surf)
+        dri2_dpy->image->destroyImage(dri2_surf->front);
+        dri2_surf->front = NULL;
+     }
++    if (dri2_surf->orb_back) {
++       dri2_dpy->image->destroyImage(dri2_surf->orb_back);
++       dri2_surf->orb_back = NULL;
++    }
+ 
+     free(dri2_surf->swrast_device_buffer);
+     dri2_surf->swrast_device_buffer = NULL;
+@@ -216,6 +226,9 @@ dri2_redox_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
+        goto cleanup_orbital;
+     }
+ 
++    /* The hardware path's images have the config's format. */
++    dri2_surf->visual = dri2_image_format_for_pbuffer_config(dri2_dpy, config);
++
+     if (!dri2_create_drawable(dri2_dpy, config, dri2_surf, dri2_surf)) {
+         goto cleanup_orbital;
+     }
+@@ -316,6 +329,157 @@ redox_swrast_get_drawable_info(__DRIdrawable *draw, int *x, int *y, int *w, int
+     *h = cur_h;
+ }
+ 
++static const __DRIextension *redox_image_loader_extensions[5];
++
++/* A hardware driver (not swrast or kopper) renders into images. */
++static bool
++redox_hw(struct dri2_egl_display *dri2_dpy)
++{
++    return dri2_dpy->loader_extensions == redox_image_loader_extensions;
++}
++
++/* Measuring the window path (redox-rpi#1549): REDOX_EGL_STATS=1 prints,
++ * every 200 swaps, the mean time of each step on stderr.
++ * REDOX_EGL_COPY=skip leaves the copy out (the window shows nothing new),
++ * =memcpy copies the rows with memcpy, =alpha sets alpha to 255 while it
++ * copies, and the default (wide) copies with 64-byte NEON loads. The
++ * source is GPU memory, uncached, where each load is a bus transaction of
++ * its own: Pi test 1329 measured 16.7 ms per 800x600 frame with alpha,
++ * 8.4 ms with memcpy. Alpha is not needed: Orbital does not blend a
++ * window without the transparent flag. */
++static struct {
++    int init, on, mode;
++    uint64_t n, map, copy, unmap, sync, frame, last;
++} redox_stats;
++
++static uint64_t
++redox_now_us(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
++}
++
++static void
++redox_stats_init(void)
++{
++    if (redox_stats.init)
++        return;
++    redox_stats.init = 1;
++    const char *on = getenv("REDOX_EGL_STATS");
++    redox_stats.on = on && *on && strcmp(on, "0") != 0;
++    const char *mode = getenv("REDOX_EGL_COPY");
++    redox_stats.mode = !mode ? 3
++                       : !strcmp(mode, "skip") ? 0
++                       : !strcmp(mode, "memcpy") ? 1
++                       : !strcmp(mode, "alpha") ? 2 : 3;
++    if (redox_stats.on) {
++        static const char *const names[] = {"skip", "memcpy", "alpha", "wide"};
++        fprintf(stderr, "redox: window copy mode %s\n", names[redox_stats.mode]);
++    }
++}
++
++/* After orb_window_sync: one swap done. */
++static void
++redox_stats_swap(uint64_t sync_start)
++{
++    if (!redox_stats.on)
++        return;
++    uint64_t now = redox_now_us();
++    redox_stats.sync += now - sync_start;
++    if (redox_stats.last)
++        redox_stats.frame += now - redox_stats.last;
++    redox_stats.last = now;
++    if (++redox_stats.n == 200) {
++        fprintf(stderr, "redox: window stats per swap (us): frame %llu map %llu copy %llu unmap %llu sync %llu\n",
++                (unsigned long long)(redox_stats.frame / 199), (unsigned long long)(redox_stats.map / 200),
++                (unsigned long long)(redox_stats.copy / 200), (unsigned long long)(redox_stats.unmap / 200),
++                (unsigned long long)(redox_stats.sync / 200));
++        redox_stats.n = redox_stats.map = redox_stats.copy = redox_stats.unmap = 0;
++        redox_stats.sync = redox_stats.frame = 0;
++    }
++}
++
++static void
++redox_copy_row_wide(char *dst, const char *src, size_t bytes)
++{
++    size_t i = 0;
++#if defined(__aarch64__)
++    for (; i + 64 <= bytes; i += 64) {
++        const uint8_t *s = (const uint8_t *)src + i;
++        uint8x16_t a = vld1q_u8(s), b = vld1q_u8(s + 16);
++        uint8x16_t c = vld1q_u8(s + 32), d = vld1q_u8(s + 48);
++        uint8_t *o = (uint8_t *)dst + i;
++        vst1q_u8(o, a);
++        vst1q_u8(o + 16, b);
++        vst1q_u8(o + 32, c);
++        vst1q_u8(o + 48, d);
++    }
++#endif
++    memcpy(dst + i, src + i, bytes - i);
++}
++
++/* Hardware path: the frame is in the window's back image (or its front
++ * image for a single-buffered config), in GPU memory. Map it for reading,
++ * which waits for the rendering, and copy its rows into the Orbital
++ * window. Both are top-down and B, G, R, A in memory (ARGB8888 and
++ * Orbital's 0xAARRGGBB). */
++static void
++redox_copy_to_window(_EGLDisplay *disp, struct dri2_egl_surface *dri2_surf)
++{
++    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++    __DRIimage *image = dri2_surf->orb_back ? dri2_surf->orb_back : dri2_surf->front;
++    _EGLContext *ctx = _eglGetCurrentContext();
++
++    if (!image || !ctx || !dri2_surf->orb_window || !dri2_dpy->image->mapImage)
++        return;
++
++    char *dst = (char *)orb_window_data(dri2_surf->orb_window);
++    int w = MIN2((int)orb_window_width(dri2_surf->orb_window), dri2_surf->base.Width);
++    int h = MIN2((int)orb_window_height(dri2_surf->orb_window), dri2_surf->base.Height);
++    int dst_stride = orb_window_width(dri2_surf->orb_window) * 4;
++    if (!dst || w <= 0 || h <= 0)
++        return;
++
++    redox_stats_init();
++    if (redox_stats.mode == 0)
++        return;
++
++    __DRIcontext *dri_ctx = dri2_egl_context(ctx)->dri_context;
++    uint64_t t0 = redox_stats.on ? redox_now_us() : 0;
++    int stride = 0;
++    void *map_data = NULL;
++    char *src = dri2_dpy->image->mapImage(dri_ctx, image, 0, 0, w, h,
++                                          __DRI_IMAGE_TRANSFER_READ, &stride, &map_data);
++    if (!src) {
++        _eglLog(_EGL_WARNING, "redox: mapImage of the window's buffer failed");
++        return;
++    }
++    uint64_t t1 = redox_stats.on ? redox_now_us() : 0;
++    if (redox_stats.mode == 3) {
++        for (int y = 0; y < h; y++)
++            redox_copy_row_wide(dst + y * dst_stride, src + y * stride, (size_t)w * 4);
++    } else if (redox_stats.mode == 1) {
++        for (int y = 0; y < h; y++)
++            memcpy(dst + y * dst_stride, src + y * stride, w * 4);
++    } else {
++        for (int y = 0; y < h; y++) {
++            uint32_t *d = (uint32_t *)(dst + y * dst_stride);
++            const uint32_t *s = (const uint32_t *)(src + y * stride);
++            for (int x = 0; x < w; x++)
++                d[x] = s[x] | 0xff000000u;
++        }
++    }
++    uint64_t t2 = redox_stats.on ? redox_now_us() : 0;
++    dri2_dpy->image->unmapImage(dri_ctx, image, map_data);
++    if (redox_stats.on) {
++        uint64_t t3 = redox_now_us();
++        redox_stats.map += t1 - t0;
++        redox_stats.copy += t2 - t1;
++        redox_stats.unmap += t3 - t2;
++    }
++}
++
+ static EGLBoolean
+ redox_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
+ {
+@@ -337,8 +501,13 @@ redox_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
+         dri2_flush_drawable_for_swapbuffers(disp, draw);
+     }
+ 
++    if (redox_hw(dri2_dpy))
++        redox_copy_to_window(disp, dri2_surf);
++
+     if (dri2_surf->orb_window) {
++        uint64_t sync_start = redox_stats.on ? redox_now_us() : 0;
+         orb_window_sync(dri2_surf->orb_window);
++        redox_stats_swap(sync_start);
+     }
+ 
+     return EGL_TRUE;
+@@ -364,6 +533,9 @@ redox_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
+         dri2_flush_drawable_for_swapbuffers(disp, draw);
+     }
+ 
++    if (redox_hw(dri2_dpy))
++        redox_copy_to_window(disp, dri2_surf);
++
+     if (!orb_window) {
+         return EGL_TRUE;
+     }
+@@ -460,6 +632,90 @@ static const __DRIextension *redox_swrast_loader_extensions[] = {
+     NULL,
+ };
+ 
++/* Hardware path: the driver asks for the drawable's images. A window
++ * gets a back image (front for a single-buffered config), a pbuffer a
++ * front image, as platform_surfaceless. */
++static int
++redox_image_get_buffers(__DRIdrawable *driDrawable, unsigned int format,
++                        uint32_t *stamp, void *loaderPrivate,
++                        uint32_t buffer_mask, struct __DRIimageList *buffers)
++{
++    struct dri2_egl_surface *dri2_surf = loaderPrivate;
++    struct dri2_egl_display *dri2_dpy =
++       dri2_egl_display(dri2_surf->base.Resource.Display);
++
++    buffers->image_mask = 0;
++    buffers->front = NULL;
++    buffers->back = NULL;
++
++    if (buffer_mask & __DRI_IMAGE_BUFFER_BACK) {
++        if (!dri2_surf->orb_back)
++            dri2_surf->orb_back = redox_alloc_image(dri2_dpy, dri2_surf);
++        buffers->image_mask |= __DRI_IMAGE_BUFFER_BACK;
++        buffers->back = dri2_surf->orb_back;
++    }
++    if (buffer_mask & __DRI_IMAGE_BUFFER_FRONT) {
++        if (!dri2_surf->front)
++            dri2_surf->front = redox_alloc_image(dri2_dpy, dri2_surf);
++        buffers->image_mask |= __DRI_IMAGE_BUFFER_FRONT;
++        buffers->front = dri2_surf->front;
++    }
++    return 1;
++}
++
++static void
++redox_image_flush_front_buffer(__DRIdrawable *driDrawable, void *loaderPrivate)
++{
++}
++
++static const __DRIimageLoaderExtension redox_image_loader_extension = {
++    .base = {__DRI_IMAGE_LOADER, 2},
++    .getBuffers = redox_image_get_buffers,
++    .flushFrontBuffer = redox_image_flush_front_buffer,
++    .getCapability = redox_get_capability,
++};
++
++static const __DRIextension *redox_image_loader_extensions[5] = {
++    &redox_image_loader_extension.base,
++    &image_lookup_extension.base,
++    &use_invalidate.base,
++    &background_callable_extension.base,
++    NULL,
++};
++
++/* A hardware driver on a DRM render node (Mesa's vc4 through v3d21d,
++ * v3d through v3dd), found as platform_surfaceless finds one. */
++static bool
++redox_probe_device_hw(_EGLDisplay *disp)
++{
++    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++    _EGLDevice *dev_list = _eglGlobal.DeviceList;
++
++    for (; dev_list; dev_list = _eglDeviceNext(dev_list)) {
++        if (!_eglDeviceSupports(dev_list, _EGL_DEVICE_DRM))
++            continue;
++        if (_eglHasAttrib(disp, EGL_DEVICE_EXT) && dev_list != disp->Device)
++            continue;
++        drmDevicePtr device = _eglDeviceDrm(dev_list);
++        if (!(device->available_nodes & (1 << DRM_NODE_RENDER)))
++            continue;
++        dri2_dpy->fd_render_gpu = loader_open_device(device->nodes[DRM_NODE_RENDER]);
++        if (dri2_dpy->fd_render_gpu < 0)
++            continue;
++        disp->Device = dev_list;
++        dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
++        if (dri2_dpy->driver_name && dri2_load_driver_dri3(disp)) {
++            dri2_dpy->loader_extensions = redox_image_loader_extensions;
++            return true;
++        }
++        free(dri2_dpy->driver_name);
++        dri2_dpy->driver_name = NULL;
++        close(dri2_dpy->fd_render_gpu);
++        dri2_dpy->fd_render_gpu = -1;
++    }
++    return false;
++}
++
+ static bool
+ redox_probe_device_sw(_EGLDisplay *disp)
+ {
+@@ -574,7 +830,14 @@ dri2_initialize_redox(_EGLDisplay *disp)
+ 
+     disp->DriverData = (void *)dri2_dpy;
+ 
+-      driver_loaded = redox_probe_device_sw(disp);
++    /* A hardware driver first, unless software rendering is asked for
++     * (LIBGL_ALWAYS_SOFTWARE); then swrast as before. */
++    if (!disp->Options.ForceSoftware)
++        driver_loaded = redox_probe_device_hw(disp);
++    if (!driver_loaded)
++        driver_loaded = redox_probe_device_sw(disp);
++    else
++        _eglLog(_EGL_INFO, "redox: hardware driver %s, windows by copy", dri2_dpy->driver_name);
+ 
+     if (!driver_loaded) {
+        err = "DRI2: failed to load driver";
