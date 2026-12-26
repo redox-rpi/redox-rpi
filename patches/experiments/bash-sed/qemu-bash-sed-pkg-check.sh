@@ -23,30 +23,35 @@
 # copied, the original stays as it is.
 #
 # Usage: qemu-bash-sed-pkg-check.sh <card> <repo>
+#
+# On a Pi (pi-tests), the same steps and checks without QEMU:
+#   STEPS_ONLY=<dir> REPO_URL=<flat repo URL> HOLD_HOST=<repo host> \
+#     qemu-bash-sed-pkg-check.sh
+#     writes steps.ion, t.sh and hello.txt to <dir>, which must be served at
+#     <REPO_URL>/test/ (the steps fetch t.sh and hello.txt from there);
+#   LOG_ONLY=<serial log> qemu-bash-sed-pkg-check.sh
+#     checks the serial log of `ion steps.ion` run on the Pi.
 # PKG_PORT (default 18177) and the next port serve the repository and the
 # steps on 127.0.0.1. Prints PASS or FAIL per step; exit status 0 when every
 # step passes.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-card="${1:?card image}"
-repo="$(cd "${2:?repo dir}" && pwd)"
 port="${PKG_PORT:-18177}"
-[ -f "$repo/repo.toml" ] && [ -f "$repo/id_ed25519.pub.toml" ] || { echo "$repo is not a flat repository" >&2; exit 2; }
 work="$(mktemp -d)"
 mkdir "$work/www"
-copy="$work/card.img"
-cp "$card" "$copy"
-log="$ROOT/images/qemu-test.log"
-rm -f "$log"
-python3 -m http.server "$port" --bind 127.0.0.1 --directory "$repo" > "$work/http1.log" 2>&1 &
-http1=$!
-python3 -m http.server "$((port + 1))" --bind 127.0.0.1 --directory "$work/www" > "$work/http2.log" 2>&1 &
-http2=$!
-trap 'kill $http1 $http2 2>/dev/null; rm -rf "$work"' EXIT
+trap 'rm -rf "$work"' EXIT
+if [ -n "${STEPS_ONLY:-}" ]; then
+    repo_url="${REPO_URL:?flat repository URL}"; hold_host="${HOLD_HOST:?repository host}"
+    web="$repo_url/test"
+elif [ -z "${LOG_ONLY:-}" ]; then
+    repo_url="http://10.0.2.2:$port"; hold_host=10.0.2.2
+    web="http://10.0.2.2:$((port + 1))"
+else
+    repo_url=unused; hold_host=unused; web=unused   # LOG_ONLY: the steps are not used
+fi
 
 printf '#!/bin/sh\nx=foo999\necho "$x" | sed -e s/foo/bar/\n' > "$work/www/t.sh"
 echo "fetched-by-wcurl" > "$work/www/hello.txt"
-web="http://10.0.2.2:$((port + 1))"
 
 # The steps are an ion script the card fetches: as one long command line ion
 # drops everything after a command that fails to start.
@@ -65,9 +70,9 @@ use() {
     step "curl -s -o /tmp/t.sh $web/t.sh; chmod +x /tmp/t.sh; echo $1-SCRIPT \$(/tmp/t.sh)"
     wcurl_run "$1"
 }
-step "echo \"flat http://10.0.2.2:$port\" > /etc/pkg.d/40_redox-rpi"
-# The hold list names our repository by its host: the test's is 10.0.2.2.
-step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p 10.0.2.2\" >> /tmp/hold; end"
+step "echo \"flat $repo_url\" > /etc/pkg.d/40_redox-rpi"
+# The hold list names our repository by its host.
+step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p $hold_host\" >> /tmp/hold; end"
 step "cp /tmp/hold /etc/pkg/hold"
 typed() { step "echo $1; ion -c 'source /etc/xdg/ion/initrc; COMMAND_NOT_FOUND $2'; echo $1-END"; }
 typed TYPED-1 sed; typed TYPED-B bash; typed TYPED-X nosuchprogram
@@ -86,9 +91,29 @@ own_sh H2; wcurl_run H2
 typed TYPED-2 bash
 step "echo STEPS-END"
 
+if [ -n "${STEPS_ONLY:-}" ]; then
+    mkdir -p "$STEPS_ONLY" && cp "$work/www/"* "$STEPS_ONLY/" && ls -l "$STEPS_ONLY"
+    exit 0
+fi
+if [ -n "${LOG_ONLY:-}" ]; then
+    log="$LOG_ONLY"; status=0
+else
+card="${1:?card image}"
+repo="$(cd "${2:?repo dir}" && pwd)"
+[ -f "$repo/repo.toml" ] && [ -f "$repo/id_ed25519.pub.toml" ] || { echo "$repo is not a flat repository" >&2; exit 2; }
+copy="$work/card.img"
+cp "$card" "$copy"
+log="$ROOT/images/qemu-test.log"
+rm -f "$log"
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$repo" > "$work/http1.log" 2>&1 &
+http1=$!
+python3 -m http.server "$((port + 1))" --bind 127.0.0.1 --directory "$work/www" > "$work/http2.log" 2>&1 &
+http2=$!
+trap 'kill $http1 $http2 2>/dev/null; rm -rf "$work"' EXIT
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$copy" --usb-net --timeout "${QEMU_TIMEOUT:-1800}" --run "sleep 30" \
     --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu.out" 2>&1
 status=$?
+fi
 
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g')"
 fail=0
