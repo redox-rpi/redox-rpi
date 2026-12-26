@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Wed, 23 Dec 2026 15:53:30 +0000
 Subject: [PATCH] Cargo.lock after the v0.11.0 upstream bump (redox-rpi #1367)
 
@@ -8,11 +8,11 @@ writes the entries of our crates for the new workspace versions here.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- Cargo.lock | 42 ++++++++++++++++++++++--------------------
- 1 file changed, 22 insertions(+), 20 deletions(-)
+ Cargo.lock | 46 ++++++++++++++++++++++++----------------------
+ 1 file changed, 24 insertions(+), 22 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 8044b786..c9b251be 100644
+index 8044b786..3a6f2ecc 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -277,10 +277,10 @@ dependencies = [
@@ -41,6 +41,18 @@ index 8044b786..c9b251be 100644
  ]
  
 @@ -304,9 +304,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -317,9 +317,9 @@ dependencies = [
   "common",
   "daemon",
   "fdt 0.2.0-alpha1",
