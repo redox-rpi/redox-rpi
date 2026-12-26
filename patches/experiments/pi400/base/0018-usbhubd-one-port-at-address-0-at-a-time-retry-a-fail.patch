@@ -30,13 +30,13 @@ the mouse plugged in later, both were addressed.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/usbhubd/src/main.rs      | 105 +++++++++++++++++++++++++--
- drivers/usb/xhcid/src/usb/hub.rs     |   2 +
- drivers/usb/xhcid/src/xhci/device.rs |   5 ++
- 3 files changed, 104 insertions(+), 8 deletions(-)
+  drivers/usb/usbhubd/src/main.rs      | 105 ++++++++++++++++++++++++++++++++---
+  drivers/usb/xhcid/src/usb/hub.rs     |   2 +
+  drivers/usb/xhcid/src/xhci/device.rs |   5 ++
+  3 files changed, 104 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
-index eaf2e96b..701ac211 100644
+index 5efc53f..36af5c9 100644
 --- a/drivers/usb/usbhubd/src/main.rs
 +++ b/drivers/usb/usbhubd/src/main.rs
 @@ -120,25 +120,60 @@ fn main() {
@@ -125,7 +125,7 @@ index eaf2e96b..701ac211 100644
      //TODO: use change flags?
      loop {
          for port in 1..=ports {
-@@ -215,6 +258,11 @@ fn main() {
+@@ -218,6 +261,11 @@ fn main() {
  
              // Ignore disconnected port
              if !port_sts.is_connected() {
@@ -137,7 +137,7 @@ index eaf2e96b..701ac211 100644
                  state.ensure_attached(false);
                  continue;
              }
-@@ -227,6 +275,15 @@ fn main() {
+@@ -230,6 +278,15 @@ fn main() {
  
              // Ensure port is enabled
              if !port_sts.is_enabled() {
@@ -151,9 +151,9 @@ index eaf2e96b..701ac211 100644
 +                }
 +                at_default_address = Some(port);
                  log::info!("reset port {port}");
-                 handle
-                     .device_request(
-@@ -242,7 +299,39 @@ fn main() {
+                 // One failed request must not end the hub driver; the next
+                 // pass tries again (Test 1375: a reset right after a failed
+@@ -248,7 +305,39 @@ fn main() {
                  continue;
              }
  
@@ -195,7 +195,7 @@ index eaf2e96b..701ac211 100644
  
          //TODO: use interrupts or poll faster?
 diff --git a/drivers/usb/xhcid/src/usb/hub.rs b/drivers/usb/xhcid/src/usb/hub.rs
-index 4ea851de..3d1fd36c 100644
+index 4ea851d..3d1fd36 100644
 --- a/drivers/usb/xhcid/src/usb/hub.rs
 +++ b/drivers/usb/xhcid/src/usb/hub.rs
 @@ -83,6 +83,8 @@ impl Default for HubDescriptorV3 {
@@ -208,7 +208,7 @@ index 4ea851de..3d1fd36c 100644
      PortReset = 4,
      PortLinkState = 5,
 diff --git a/drivers/usb/xhcid/src/xhci/device.rs b/drivers/usb/xhcid/src/xhci/device.rs
-index ab95c32c..75371c80 100644
+index 4d42bd4..d3dacd6 100644
 --- a/drivers/usb/xhcid/src/xhci/device.rs
 +++ b/drivers/usb/xhcid/src/xhci/device.rs
 @@ -159,6 +159,11 @@ impl<const N: usize> Xhci<N> {
@@ -224,5 +224,5 @@ index ab95c32c..75371c80 100644
                  }
              };
 -- 
-2.54.0 (Apple Git-157)
+2.43.0
 
