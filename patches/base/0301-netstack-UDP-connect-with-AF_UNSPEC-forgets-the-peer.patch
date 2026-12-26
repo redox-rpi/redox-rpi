@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 19:04:15 +0000
+Subject: [PATCH] netstack: UDP connect with AF_UNSPEC forgets the peer
+ (redox-rpi #1625)
+
+POSIX connect() with an AF_UNSPEC address removes the peer of a UDP
+socket. Since relibc sends the raw sockaddr (v0.11.0 bump, #1401),
+netstack parsed it as sockaddr_in and gave EINVAL. Check the family
+first and clear the remote endpoint; other socket kinds keep EINVAL.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1625
+---
+ netstack/src/scheme/socket.rs | 12 ++++++++++++
+ netstack/src/scheme/udp.rs    |  5 +++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index 7d82f41..dbb8ee6 100644
+--- a/netstack/src/scheme/socket.rs
++++ b/netstack/src/scheme/socket.rs
+@@ -303,6 +303,10 @@ where
+         peer: Self::AddrT,
+         context: &Context,
+     ) -> SyscallResult<()>;
++    /// connect() with an AF_UNSPEC address: forget the peer (POSIX).
++    fn unconnect(&mut self, _file: &mut SocketFile<Self::DataT>) -> SyscallResult<()> {
++        Err(SyscallError::new(EINVAL))
++    }
+     fn listen(&mut self, file: &mut SocketFile<Self::DataT>) -> SyscallResult<()>;
+     fn events(&mut self, handle: &SocketFile<Self::DataT>) -> syscall::EventFlags;
+ 
+@@ -774,6 +778,14 @@ where
+                     return Err(SyscallError::new(EOPNOTSUPP));
+                 };
+ 
++                let family = payload.get(..2).map(|b| u16::from_ne_bytes([b[0], b[1]]));
++                if family == Some(libc::AF_UNSPEC as u16) {
++                    let mut socket_set = self.socket_set.borrow_mut();
++                    let socket = socket_set.get_mut::<SocketT>(socket_file.socket_handle);
++                    SocketT::unconnect(socket, socket_file)?;
++                    return Ok(0);
++                }
++
+                 let peer =
+                     SocketT::AddrT::try_from_raw(payload).ok_or(SyscallError::new(EINVAL))?;
+ 
+diff --git a/netstack/src/scheme/udp.rs b/netstack/src/scheme/udp.rs
+index 202165f..773dc9a 100644
+--- a/netstack/src/scheme/udp.rs
++++ b/netstack/src/scheme/udp.rs
+@@ -208,6 +208,11 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
+         Ok(())
+     }
+ 
++    fn unconnect(&mut self, file: &mut SocketFile<Self::DataT>) -> SyscallResult<()> {
++        file.data.remote_endpoint = None;
++        Ok(())
++    }
++
+     fn listen(&mut self, _file: &mut SocketFile<Self::DataT>) -> SyscallResult<()> {
+         warn!("listen on a UDP socket");
+         Err(SyscallError::new(EOPNOTSUPP))
+-- 
+2.53.0
+
