@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:15:39 +0000
+Subject: [PATCH] dwc2d: a timeout counts only when the channel is still busy
+ after it (redox-rpi #1305)
+
+A timeout loop read the clock after the channel's status. When the
+thread lost its CPU in between for longer than the timeout, a channel
+that had halted long ago counted as timed out, and in stop() as not
+halted: one such halt failure restarts the whole controller. The clock
+is now read first, so the last look at the channel comes after the
+timeout. stop() waits 100 ms like halt(). Checks that come more than
+50 ms late are counted (late in the usb line of /tmp/dwc2d-wakeups).
+---
+ drivers/usb/dwc2d/src/dwc2.rs   | 38 +++++++++++++++++++++++++++------
+ drivers/usb/dwc2d/src/health.rs | 12 +++++++++--
+ 2 files changed, 42 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 6919922c..be4bad56 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -27,6 +27,21 @@ pub fn delay(d: Duration) {
+     }
+ }
+ 
++/// Whether `timeout` has passed since `start`. Counts it in
++/// [`health::LATE`] when the check comes more than 50 ms after the end:
++/// the thread did not run in between, and a timeout then says more about
++/// the CPU than about the controller.
++fn expired(start: Instant, timeout: Duration) -> bool {
++    let elapsed = start.elapsed();
++    if elapsed <= timeout {
++        return false;
++    }
++    if elapsed > timeout + Duration::from_millis(50) {
++        health::late();
++    }
++    true
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Speed {
+     High,
+@@ -103,15 +118,22 @@ impl Dwc2 {
+         unsafe { write_volatile((self.base + reg) as *mut u32, value) }
+     }
+ 
++    /// Wait until `done`, at most `timeout`. The time is read before the
++    /// condition: a thread that lost its CPU for longer than the timeout
++    /// looks once more before it gives up, instead of calling a channel that
++    /// halted long ago stuck (redox-rpi #1305).
+     fn wait(&self, what: &'static str, timeout: Duration, done: impl Fn(&Self) -> bool) -> Result<(), Error> {
+         let start = Instant::now();
+-        while !done(self) {
+-            if start.elapsed() > timeout {
++        loop {
++            let expired = expired(start, timeout);
++            if done(self) {
++                return Ok(());
++            }
++            if expired {
+                 return Err(Error::Timeout(what));
+             }
+             std::hint::spin_loop();
+         }
+-        Ok(())
+     }
+ 
+     pub fn id(&self) -> u32 {
+@@ -330,7 +352,7 @@ impl Dwc2 {
+         if value & HCCHAR_CHENA != 0 {
+             self.write(hcchar(ch), value | HCCHAR_CHDIS);
+             if self
+-                .wait("channel halt", Duration::from_millis(10), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
++                .wait("channel halt", Duration::from_millis(100), |s| s.read(hcint(ch)) & HCINT_CH_HLTD != 0)
+                 .is_err()
+             {
+                 health::halt_failed();
+@@ -521,13 +543,15 @@ impl Dwc2 {
+ 
+         let start = Instant::now();
+         loop {
++            // Before the status, as in `wait`.
++            let expired = expired(start, timeout);
+             let status = self.read(hcint(ch));
+             if status & HCINT_CH_HLTD != 0 && !health::stalled(phase.dev_addr) {
+                 self.write(hcint(ch), u32::MAX);
+                 health::answered(phase.dev_addr);
+                 return Ok(status);
+             }
+-            if start.elapsed() > timeout {
++            if expired {
+                 health::timeout(phase.dev_addr);
+                 self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+@@ -750,10 +774,12 @@ impl Dwc2 {
+         self.start(ch, phase);
+         let start = Instant::now();
+         loop {
++            // Before the poll, as in `wait`.
++            let expired = expired(start, timeout);
+             if let Some(result) = self.poll(ch, phase.len) {
+                 return result;
+             }
+-            if start.elapsed() > timeout {
++            if expired {
+                 // Halt the channel so it can be reused.
+                 health::timeout(phase.dev_addr);
+                 self.stop_channel(ch);
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+index 39299926..34a03cf1 100644
+--- a/drivers/usb/dwc2d/src/health.rs
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -34,6 +34,8 @@ pub static RESTARTS: AtomicU64 = AtomicU64::new(0);
+ pub static DEVICE_RESETS: AtomicU64 = AtomicU64::new(0);
+ /// Log lines about timeouts left out while the controller looks stuck.
+ pub static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
++/// Timeout checks that came more than 50 ms late (redox-rpi #1305).
++pub static LATE: AtomicU64 = AtomicU64::new(0);
+ 
+ static IN_ROW: AtomicU32 = AtomicU32::new(0);
+ /// A channel did not halt after it was told to stop.
+@@ -99,6 +101,11 @@ pub fn answered(address: u8) {
+     }
+ }
+ 
++/// A timeout was noticed more than 50 ms after it ended.
++pub fn late() {
++    LATE.fetch_add(1, Relaxed);
++}
++
+ /// A channel did not halt after it was told to stop.
+ pub fn halt_failed() {
+     HALT_FAILURES.fetch_add(1, Relaxed);
+@@ -180,12 +187,13 @@ pub fn forget(address: u8) {
+ /// The counts, for the log and `/tmp/dwc2d-wakeups`.
+ pub fn summary() -> String {
+     format!(
+-        "timeouts {} halt-failures {} restarts {} device-resets {} suppressed {}",
++        "timeouts {} halt-failures {} restarts {} device-resets {} suppressed {} late {}",
+         TIMEOUTS.load(Relaxed),
+         HALT_FAILURES.load(Relaxed),
+         RESTARTS.load(Relaxed),
+         DEVICE_RESETS.load(Relaxed),
+-        SUPPRESSED.load(Relaxed)
++        SUPPRESSED.load(Relaxed),
++        LATE.load(Relaxed)
+     )
+ }
+ 
+-- 
+2.53.0
+

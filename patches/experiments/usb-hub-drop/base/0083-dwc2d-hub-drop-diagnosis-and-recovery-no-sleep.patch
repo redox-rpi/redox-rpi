@@ -23,10 +23,10 @@ test 168). delay() yields until the time has passed.
  create mode 100644 drivers/usb/dwc2d/src/usbdiag.rs
 
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index 6919922c..d3026a69 100644
+index be4bad56..2626b41c 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
-@@ -407,6 +407,42 @@ impl Dwc2 {
+@@ -429,6 +429,42 @@ impl Dwc2 {
          self.read(HPRT0) & HPRT0_ENA != 0
      }
  
@@ -69,7 +69,7 @@ index 6919922c..d3026a69 100644
      /// Whether a device is connected to the root port.
      pub fn root_connected(&self) -> bool {
          self.read(HPRT0) & HPRT0_CONN_STS != 0
-@@ -524,11 +560,15 @@ impl Dwc2 {
+@@ -548,11 +584,15 @@ impl Dwc2 {
              let status = self.read(hcint(ch));
              if status & HCINT_CH_HLTD != 0 && !health::stalled(phase.dev_addr) {
                  self.write(hcint(ch), u32::MAX);
@@ -79,13 +79,13 @@ index 6919922c..d3026a69 100644
                  health::answered(phase.dev_addr);
                  return Ok(status);
              }
-             if start.elapsed() > timeout {
+             if expired {
                  health::timeout(phase.dev_addr);
 +                self.note_timeout(ch);
                  self.stop_channel(ch);
                  return Err(Error::Timeout("channel halt"));
              }
-@@ -734,11 +774,13 @@ impl Dwc2 {
+@@ -758,11 +798,13 @@ impl Dwc2 {
          health::answered(address);
  
          if status & HCINT_STALL != 0 {
@@ -99,8 +99,8 @@ index 6919922c..d3026a69 100644
              return Some(Err(Error::Transfer(status)));
          }
          Some(Ok(self.moved(ch, len)))
-@@ -756,6 +798,7 @@ impl Dwc2 {
-             if start.elapsed() > timeout {
+@@ -782,6 +824,7 @@ impl Dwc2 {
+             if expired {
                  // Halt the channel so it can be reused.
                  health::timeout(phase.dev_addr);
 +                self.note_timeout(ch);
