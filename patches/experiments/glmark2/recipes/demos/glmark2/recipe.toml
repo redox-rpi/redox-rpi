@@ -15,5 +15,8 @@ dependencies = [
 ]
 script = """
 DYNAMIC_INIT
+# relibc has no RTLD_NODELETE; its dlclose keeps the object loaded anyway
+# (experiment mesa-v3d, relibc/0026), which is what glmark2 asks for.
+export CXXFLAGS+=" -DRTLD_NODELETE=0"
 cookbook_meson -Dflavors=null-glesv2
 """
