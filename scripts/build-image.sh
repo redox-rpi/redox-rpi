@@ -36,6 +36,10 @@
 #                 scripts/publish-pkg-repo.sh, and its files are left out.
 #                 For packages a card installs later with pkg (#1134). Shown
 #                 as <name>(pkg) in the experiment list
+#   --pkg-repo    with pkg-repo: the image names the flat repository
+#                 <build server>:8080/pkg/<name> instead of /pkg, for a card
+#                 family with a repository of its own (pi400-min, Pi test
+#                 1353). Not with --release, which names the GitHub release
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
 #                 and as release in the manifest (docs/release-process.md);
@@ -116,6 +120,7 @@ experiments=()
 pkg_only=()
 allow_dirty=0
 release=""
+pkg_repo_name=""
 log_server="${LOG_SERVER:-}"
 log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
@@ -147,6 +152,10 @@ while [ $# -gt 0 ]; do
             [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
             experiments+=("$2")
             pkg_only+=("$2")
+            shift 2 ;;
+        --pkg-repo)
+            [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "--pkg-repo needs the name of a repository under /pkg, like pi400-min" >&2; exit 1; }
+            pkg_repo_name="$2"
             shift 2 ;;
         --release)
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
@@ -983,9 +992,16 @@ for exp in "${experiments[@]}"; do
         pkg_host="github.com"
     else
         pkg_repo="http://$build_server:8080/pkg"
+        # A family's own flat repository (--pkg-repo): same host, so the
+        # hold list's @PKG_HOST@ still allows it
+        [ -n "$pkg_repo_name" ] && pkg_repo="flat http://$build_server:8080/pkg/$pkg_repo_name"
         pkg_host="$build_server"
     fi
 done
+if [ -n "$pkg_repo_name" ]; then
+    [ -z "$release" ] || { echo "--pkg-repo is not for --release builds: they name the GitHub release" >&2; exit 1; }
+    [ -n "$pkg_repo" ] || { echo "--pkg-repo needs --experiment pkg-repo (pkg-hold first)" >&2; exit 1; }
+fi
 
 # Log server for internal images (#842): the image sends its system log
 # there (logsink). Release images never name one. Without --log-server the
