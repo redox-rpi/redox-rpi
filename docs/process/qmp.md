@@ -44,7 +44,7 @@ issue, names the owner, and tells the lead.
 
 ## Process checks
 
-Quality audits these rules (P1–P11), from the repository and GitHub, without
+Quality audits these rules (P1–P12), from the repository and GitHub, without
 blocking anyone: findings go to the lead (see [Deviations](#deviations)).
 The rules themselves live where they are listed; this plan only checks them.
 
@@ -61,6 +61,7 @@ The rules themselves live where they are listed; this plan only checks them.
 | P9 | No `--allow-dirty` results; results name the build ID | CONTRIBUTING, "Rules" | Pi rows on the dashboard; `-dirty` build IDs in done rows |
 | P10 | Queue rows: unique numbers, a report (`reports/<row>.md`) for each done row | [pi-tests queue.md](https://github.com/redox-rpi/pi-tests/blob/main/queue.md), "Rules" | by hand at the weekly review |
 | P11 | The trace requirement → issue → PR → code → Pi row → release notes is complete | PMP, "Traceability" | KPI script, once requirements exist |
+| P12 | A package's main command works right after a fresh `pkg install` (deps pulled in, config set by the package or a default, package in the repo the card names) | PMP, "Product rules" | the fresh-install check ([#1652](https://github.com/redox-rpi/redox-rpi/issues/1652), extends #1231's `/usr/bin`-runs check to after-install); once it exists |
 
 ## Bug analysis
 
@@ -242,14 +243,14 @@ baseline 2026-11-24: tools 9,589 code lines, 0.5 % duplicated, 61 tests; scripts
 
 | When | What | Output |
 |---|---|---|
-| Weekly, Monday after the upstream jobs | KPI page regenerated; process checks P1–P11; known-issues table | short report to the lead; issues for new deviations |
+| Weekly, Monday after the upstream jobs | KPI page regenerated; process checks P1–P12; known-issues table | short report to the lead; issues for new deviations |
 | Every release candidate | quality gate: P4, checklist completion, open S1 bugs, known issues in the notes | go / no-go note on the release issue for the lead and the user |
 | After each S1 bug or red main | pattern check (table above), test requirement for V&V | comment on the issue |
 | Monthly | this plan: KPIs, targets, rules that no longer fit | PR to this file |
 
 ## Deviations
 
-A deviation is a broken rule (P1–P11), a KPI outside its target, or an S1
+A deviation is a broken rule (P1–P12), a KPI outside its target, or an S1
 bug without an owner. Quality:
 
 1. writes it down with the evidence (commit, PR, row, KPI value) as an

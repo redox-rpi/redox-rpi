@@ -128,6 +128,23 @@ Requirement (`REQ-…`) → issue → branch and PR (references the issue) → c
 issue) → release notes. Quality checks that the chain is complete; the KPI
 dashboard shows the gaps.
 
+## Product rules
+
+Rules the product itself must satisfy — checked by Quality (see the QMP
+process checks) and enforced in review. (Owner: Process, with the project
+lead.)
+
+- **A package works right after it is installed.** Every tool shipped on a
+  card or installed with `pkg` must work the moment it is installed: its
+  dependencies are pulled in, any configuration it needs is set by the
+  package itself or has a working default, and the package is available
+  from the repository the card names. A package that needs a manual step
+  after install — editing a file, creating a config, enabling a service by
+  hand — is not done; the package, its default configuration, or the image
+  provides it. (Found 2026-12-26: `ddc` on the Pi 400 min card did not work
+  until `/etc/vc4d-edid-on` was created by hand.) Checked by
+  [#1652](https://github.com/redox-rpi/redox-rpi/issues/1652).
+
 ## Sprints and weekly releases
 
 We work agile, without following Scrum strictly. The rhythm is one sprint
