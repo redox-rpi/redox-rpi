@@ -24,8 +24,10 @@
 #
 # vc4-elf toolchain: $VC4_PREFIX (default
 # ~/rbc-build/toolchains/prefix/bin/vc4-elf-), from build-toolchain.sh.
-# resim's vc4emul: $VC4EMUL (default the build host's own build in
-# ~/rbc-build/tcc-vc4-tools/resim); resim has no licence and stays local.
+# resim's vc4emul: $VC4EMUL (default ~/rpi-project/tcc-vc4/resim-current/
+# vc4emul, a symlink the VC4 Tools session keeps pointing at the canonical
+# resim build; it moves the link when the resim pin changes, so this default
+# does not); resim has no licence and stays local.
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,8 +67,8 @@ log "tinycc ${tinycc_full:0:10}, fat-boot ${fat_full:0:10}, vc4-elf-gcc $gcc_ver
 # resim has no licence, so it is never built or patched in public CI; the
 # build host's own build (TinyCC VC4's, with the asr, OP_BCHG and counter
 # changes) is used here.
-E="${VC4EMUL:-$HOME/rbc-build/tcc-vc4-tools/resim/vc4emul/vc4emul}"
-[ -x "$E" ] || { log "no vc4emul at $E"; exit 1; }
+E="${VC4EMUL:-$HOME/rpi-project/tcc-vc4/resim-current/vc4emul}"
+[ -x "$E" ] || { log "no vc4emul at $E (set VC4EMUL, or have the VC4 Tools session point ~/rpi-project/tcc-vc4/resim-current at the current resim build)"; exit 1; }
 
 declare -A checks
 run() { # name command...
