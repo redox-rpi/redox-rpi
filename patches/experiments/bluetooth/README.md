@@ -171,6 +171,14 @@ has them too and Bluetooth can come as packages
   devices, and gives no new key to a paired device that lost its own.
   `classic-qemu-check.sh` checks pairing, connecting again (after the device
   was away and after a restart) and `bt forget` against Bumble headphones.
+- **L2CAP on classic links** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 4, `tools/bt/src/l2cap.rs`): the signaling channel, channels in
+  basic mode with the MTU agreed (we take 1021), ACL fragments split to the
+  chip's packet length and joined. Fragments go out only as the chip has
+  buffers free (Number Of Completed Packets). A channel other than SDP's
+  needs an encrypted link. The other side may open none yet (step 5 adds
+  SDP). Test: `bt l2cap <number> [psm] [times] [bytes]` opens and closes a
+  channel to a paired device `times` times and reports the channels left.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`

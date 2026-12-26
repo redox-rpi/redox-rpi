@@ -21,6 +21,7 @@ use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
 use crate::classic::{self, Classic};
+use crate::l2cap;
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Chosen, Seen};
@@ -448,6 +449,7 @@ impl<'a, 'r> Session<'a, 'r> {
                     Ok(())
                 }
                 Request::Pair => self.pair().await,
+                Request::L2cap { number, psm, times, bytes } => self.l2cap_test(number, psm, times, bytes).await,
                 Request::Choose(_) => Err("nothing to choose".into()),
             }
         };
@@ -489,6 +491,50 @@ impl<'a, 'r> Session<'a, 'r> {
         self.save(devices)?;
         self.log(id(&device), "paired");
         self.link(&device, conn);
+        Ok(())
+    }
+
+    /// Opens and closes L2CAP channels to a paired classic device (#1497
+    /// step 4), and counts what is left: no channel may leak.
+    async fn l2cap_test(&self, number: usize, psm: u16, times: u32, bytes: usize) -> Result<(), String> {
+        self.load()?;
+        let device = self.devices.borrow().get(number.wrapping_sub(1)).cloned().ok_or("there is no paired device with this number")?;
+        if !device.classic() {
+            return Err("this is not a classic device".into());
+        }
+        classic::connect(self.classic, device.address, 1).await?;
+        classic::secure(self.classic, device.address, std::time::Duration::from_secs(10)).await?;
+        let echo: Vec<u8> = (0..40u8).collect();
+        if l2cap::echo(self.classic, device.address, &echo).await? != echo {
+            return Err("the echo came back changed".into());
+        }
+        let (mut mtu, mut moved) = (0, 0);
+        for round in 1..=times {
+            let fail = |err: String| format!("round {round}: {err}");
+            let local = l2cap::open(self.classic, device.address, psm).await.map_err(fail)?;
+            mtu = l2cap::their_mtu(self.classic, local);
+            if bytes > 0 {
+                let data: Vec<u8> = (0..bytes).map(|i| (i * 7 + round as usize) as u8).collect();
+                // The echo comes back in the same pieces: they must fit both ways.
+                for piece in data.chunks(mtu.min(l2cap::MTU) as usize) {
+                    l2cap::send(self.classic, local, piece).map_err(fail)?;
+                }
+                let mut back = Vec::new();
+                while back.len() < data.len() {
+                    back.extend(l2cap::receive(self.classic, local, std::time::Duration::from_secs(5)).await.map_err(fail)?);
+                }
+                if back != data {
+                    return Err(fail("the data came back changed".into()));
+                }
+                moved += bytes;
+            }
+            l2cap::close(self.classic, local).await.map_err(fail)?;
+        }
+        let left = self.classic.borrow().l2cap.channels.len();
+        self.owner.say(format!(
+            "l2cap: psm 0x{psm:04x}, {times} of {times} opened and closed, their MTU {mtu}, {moved} bytes back, {left} channels left, echo {} bytes back",
+            echo.len()
+        ));
         Ok(())
     }
 

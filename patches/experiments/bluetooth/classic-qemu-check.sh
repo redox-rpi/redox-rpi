@@ -2,7 +2,10 @@
 # QEMU check of classic pairing (#1497 step 3): `bt pair` finds headphones
 # by an inquiry and pairs them with Secure Simple Pairing (Just Works), the
 # link key goes into the key file, they connect again with the stored key
-# after they were away and after a restart, and `bt forget` ends that. The
+# after they were away and after a restart, and `bt forget` ends that.
+# L2CAP (step 4): channels opened and closed 50 times on SDP's and AVDTP's
+# PSM, data split and joined (the chip takes 27 bytes per packet), a PSM
+# the headphones do not offer, and no channel left over. The
 # chip and the headphones are played by partner/partner.py (Bumble).
 #
 # Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/classic-qemu-check.sh [image]
@@ -37,6 +40,11 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo A2; echo 1 | bt pair; echo A2 \$?" \
     --run "echo A3; bt list" \
     --run "echo A4; head -1 $file/devices; grep -c '^2 ' $file/devices" \
+    --run "echo L1; bt l2cap 1 1 50; echo L1 \$?" \
+    --run "echo L2; bt l2cap 1 0x19 50; echo L2 \$?" \
+    --run "echo L3; bt l2cap 1 0x1001 3 3000; echo L3 \$?" \
+    --run "echo L4; bt l2cap 1 0x1003 1; echo L4 \$?" \
+    --run "echo L5; bt list; echo L6" \
     --run "sleep 2; echo A5" \
     --run "sleep 3; bt list; sleep 40; echo A6; bt list; echo A7" > /dev/null 2>&1
 status=$?
@@ -66,7 +74,15 @@ check "bt pair pairs them" A2 A3 "^Paired\."
 check "and ends well" A2 A3 "^A2 0$"
 check "bt list shows them connected" A3 A4 "^1 headphones Test headset \(classic(, numbers compared)?, connected\)$"
 check "the key file is version 2" A4 A5 "^redox-rpi bluetooth 2$"
-check "with one classic line" A4 A5 "^1$"
+check "with one classic line" A4 L1 "^1$"
+check "L2CAP: SDP's channel 50 times, none left" L1 L2 "^l2cap: psm 0x0001, 50 of 50 opened and closed, their MTU [0-9]+, 0 bytes back, 0 channels left, echo 40 bytes back$"
+check "L2CAP: AVDTP's channel 50 times, none left" L2 L3 "^l2cap: psm 0x0019, 50 of 50 opened and closed, their MTU 1021, 0 bytes back, 0 channels left"
+check "L2CAP: 3000 bytes split and joined, 3 times" L3 L4 "^l2cap: psm 0x1001, 3 of 3 opened and closed, their MTU 1021, 9000 bytes back, 0 channels left"
+check "L2CAP: a PSM they do not offer" L4 L5 "round 1: the device does not offer this channel"
+check "and that ends with an error" L4 L5 "^L4 [1-9]"
+check "the headphones stay connected" L5 L6 "^1 headphones Test headset \(.*, connected\)$"
+count "the headphones saw 53 channels open" "-eq 53" "^headset: channel (0019|1001) open$" "$partner_log"
+count "and closed" "-eq 53" "^headset: channel (0019|1001) closed$" "$partner_log"
 count "the headphones were paired once" "-eq 1" "^headset: paired$" "$partner_log"
 count "Just Works: nobody was asked to compare" "-eq 0" "^confirm" "$log"
 check "they connect again after they were away" A6 A7 "^1 headphones Test headset \(.*, connected\)$"

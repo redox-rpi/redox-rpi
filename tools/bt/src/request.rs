@@ -16,6 +16,22 @@ pub enum Request {
     List,
     /// Delete a paired device, by its number in the list.
     Forget(usize),
+    /// A test of L2CAP (#1497 step 4): open and close a channel to this PSM
+    /// on a paired classic device, `times` times, and send `bytes` each
+    /// time to be echoed back (only a test partner echoes).
+    L2cap { number: usize, psm: u16, times: u32, bytes: usize },
+}
+
+/// Most rounds and bytes of one L2CAP test.
+pub const MAX_ROUNDS: u32 = 1000;
+pub const MAX_BYTES: usize = 65536;
+
+/// A number in decimal, or in hex after 0x.
+pub fn number(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
 }
 
 pub fn parse_request(text: &str) -> Option<Request> {
@@ -27,6 +43,16 @@ pub fn parse_request(text: &str) -> Option<Request> {
         ("list", None) => Request::List,
         ("choose", Some(number)) => Request::Choose(number.parse().ok()?),
         ("forget", Some(number)) => Request::Forget(number.parse().ok()?),
+        ("l2cap", Some(device)) => {
+            let (psm, times, bytes) = (words.next()?, words.next()?, words.next()?);
+            Request::L2cap {
+                number: device.parse().ok()?,
+                // A PSM is odd in its low byte and even in its high byte.
+                psm: number(psm).and_then(|p| u16::try_from(p).ok()).filter(|p| p & 0x0101 == 0x0001)?,
+                times: number(times).and_then(|t| u32::try_from(t).ok()).filter(|t| (1..=MAX_ROUNDS).contains(t))?,
+                bytes: number(bytes).and_then(|b| usize::try_from(b).ok()).filter(|b| *b <= MAX_BYTES)?,
+            }
+        }
         _ => return None,
     };
     words.next().is_none().then_some(request)
@@ -45,7 +71,9 @@ mod tests {
         assert_eq!(parse_request("choose 2"), Some(Request::Choose(2)));
         assert_eq!(parse_request("list"), Some(Request::List));
         assert_eq!(parse_request("forget 1\n"), Some(Request::Forget(1)));
-        for wrong in ["choose", "choose -1", "forget", "forget x", "list 1", "", "scan", "scan 0", "scan 61", "scan x", "scan 5 6", "pair 1", "inquiry", "inquiry 0"] {
+        assert_eq!(parse_request("l2cap 1 0x19 50 0\n"), Some(Request::L2cap { number: 1, psm: 0x19, times: 50, bytes: 0 }));
+        assert_eq!(parse_request("l2cap 2 1 1 3000"), Some(Request::L2cap { number: 2, psm: 1, times: 1, bytes: 3000 }));
+        for wrong in ["choose", "choose -1", "forget", "forget x", "list 1", "", "scan", "scan 0", "scan 61", "scan x", "scan 5 6", "pair 1", "inquiry", "inquiry 0", "l2cap 1 0x19 50", "l2cap 1 0x18 1 0", "l2cap 1 0x119 1 0", "l2cap 1 1 0 0", "l2cap 1 1 1001 0", "l2cap 1 1 1 65537"] {
             assert_eq!(parse_request(wrong), None, "{wrong}");
         }
     }
