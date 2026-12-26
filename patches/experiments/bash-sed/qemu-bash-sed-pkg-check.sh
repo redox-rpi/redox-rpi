@@ -2,8 +2,11 @@
 # QEMU check for sh-hint and the packages bash and sed (#1231), on a card
 # that has sh-hint but neither bash nor sed, the way a user meets them:
 #
-# 1. typed `sed` and `bash` at the console print the hint (ion's
-#    COMMAND_NOT_FOUND from sh-hint's /etc/xdg/ion/initrc);
+# 1. typed `sed` and `bash` print the hint: ion's COMMAND_NOT_FOUND from
+#    sh-hint's /etc/xdg/ion/initrc, called for sed, bash and another name.
+#    (qemu-raspi3b.sh sends all --run commands as one line, and ion drops
+#    the rest of a line after a command it cannot find, so the handler is
+#    called directly; ion itself calls it for a typed command);
 # 2. wcurl, a `#!/bin/sh` script, prints the hint from /usr/bin/sh, exit 127;
 # 3. installs bash and sed: /usr/bin/sh stays sh-hint's and runs bash, a
 #    `#!/bin/sh` script with sed runs, and wcurl downloads from the host;
@@ -53,7 +56,8 @@ step() { printf '%s\n' "$1" >> "$steps"; }
 pkg_step() { step "pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; echo $1-END"; }
 files() { step "echo $1-FILES; ls -l /usr/bin/clear /usr/bin/reset /usr/lib/charset.alias; echo $1-FILES-END"; }
 wcurl_run() { step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; cat /tmp/w.txt; echo $1-WCURL-END; echo $1-WCURL \$(cat /tmp/hello.txt)"; }
-own_sh() { step "cmp /usr/bin/sh /usr/lib/sh-hint/sh-hint; echo $1-SH-OWN \$?"; }
+# sh-hint's /usr/bin/sh: a file, not a link, and the same bytes all along.
+own_sh() { step "echo $1-SH-OWN \$(ls -l /usr/bin/sh | cut -c1) \$(cksum /usr/bin/sh | cut -d ' ' -f 1,2)"; }
 use() {
     own_sh "$1"
     step "echo $1-BASH \$(bash --version | head -n 1)"
@@ -65,6 +69,8 @@ step "echo \"flat http://10.0.2.2:$port\" > /etc/pkg.d/40_redox-rpi"
 # The hold list names our repository by its host: the test's is 10.0.2.2.
 step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p 10.0.2.2\" >> /tmp/hold; end"
 step "cp /tmp/hold /etc/pkg/hold"
+typed() { step "echo $1; ion -c 'source /etc/xdg/ion/initrc; COMMAND_NOT_FOUND $2'; echo $1-END"; }
+typed TYPED-1 sed; typed TYPED-B bash; typed TYPED-X nosuchprogram
 step "echo BEFORE \$(ls /usr/bin | grep -c -x -e bash -e sed)"
 own_sh H0; wcurl_run H0
 files F0
@@ -77,12 +83,11 @@ pkg_step AGAIN "install bash sed"
 files F2; use U2
 pkg_step BASHGONE "remove bash"
 own_sh H2; wcurl_run H2
+typed TYPED-2 bash
 step "echo STEPS-END"
 
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$copy" --usb-net --timeout "${QEMU_TIMEOUT:-1800}" --run "sleep 30" \
-    --run "echo TYPED-1" --run "sed --version" --run "bash" --run "echo TYPED-1-END" \
-    --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" \
-    --run "echo TYPED-2" --run "bash" --run "echo TYPED-2-END" > "$work/qemu.out" 2>&1
+    --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 1))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu.out" 2>&1
 status=$?
 
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g')"
@@ -93,11 +98,14 @@ has() { if block "$1" | grep -qaE "$3"; then echo "PASS $2"; else echo "FAIL $2"
 hint="Install it with: pkg install bash sed"
 [ $status -eq 0 ] || { echo "FAIL QEMU run ($status)"; fail=1; }
 has TYPED-1 "typed sed says how to install it" "^sed is not installed. $hint"
-has TYPED-1 "typed bash says how to install it" "^bash is not installed. $hint"
+has TYPED-B "typed bash says how to install it" "^bash is not installed. $hint"
 has TYPED-2 "typed bash after pkg remove bash says it again" "^bash is not installed. $hint"
+has TYPED-X "another unknown name keeps ion's message" "^ion: command not found: nosuchprogram"
 check "the card has neither bash nor sed" "^BEFORE 0$"
+sh0="$(grep -a "^H0-SH-OWN " <<< "$out" | head -n 1 | cut -d ' ' -f 2-)"
+[[ "$sh0" =~ ^-\ [0-9]+\ [0-9]+$ ]] && echo "PASS /usr/bin/sh is a file (H0)" || { echo "FAIL /usr/bin/sh is not a file: $sh0"; fail=1; }
 for h in H0 H1 H2; do
-    check "/usr/bin/sh is sh-hint's ($h)" "^$h-SH-OWN 0$"
+    check "/usr/bin/sh is sh-hint's ($h)" "^$h-SH-OWN $sh0$"
     check "wcurl (#!/bin/sh) exits 127 without bash ($h)" "^$h-WCURL-STATUS 127$"
     has "$h-WCURL" "wcurl names the script and the install ($h)" "cannot run .*wcurl.*|$hint"
 done
@@ -106,7 +114,7 @@ for r in INSTALL AGAIN BASHGONE; do
 done
 check "pkg remove bash ... sed" "^REMOVED 0$"
 for u in U1 U2; do
-    check "/usr/bin/sh is still sh-hint's ($u)" "^$u-SH-OWN 0$"
+    check "/usr/bin/sh is still sh-hint's ($u)" "^$u-SH-OWN $sh0$"
     check "bash answers ($u)" "^$u-BASH GNU bash"
     check "sed answers ($u)" "^$u-SED .*sed"
     check "a #!/bin/sh script with sed runs ($u)" "^$u-SCRIPT bar999$"

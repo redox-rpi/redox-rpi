@@ -4,8 +4,8 @@ For [#1231](https://github.com/redox-rpi/redox-rpi/issues/1231). Every image
 has this package; bash and sed are packages that `pkg` installs
 (experiment [`bash-sed`](../../patches/experiments/bash-sed/README.md)).
 
-- `/usr/bin/sh`: with `/usr/bin/bash` installed it runs bash as `sh`
-  (POSIX mode), so `#!/bin/sh` scripts such as `wcurl` run. Without bash it
+- `/usr/bin/sh`: with `/usr/bin/bash` installed it runs `bash --posix`
+  with the same arguments, so `#!/bin/sh` scripts such as `wcurl` run. Without bash it
   prints `Install it with: pkg install bash sed` and exits 127.
 - `/etc/xdg/ion/initrc`: ion's `COMMAND_NOT_FOUND` prints the same hint
   when `sh`, `bash` or `sed` is typed and not installed. Ion reads it only
