@@ -30,14 +30,16 @@ too), and GPCLK2 on GPIO 43 as the sleep clock, which the firmware starts
 not the firmware expander: BT_ON is GPIO 42 (`shutdown-gpios` of the
 bluetooth node in `bcm2710-rpi-zero-2-w.dtb`) and WL_ON GPIO 41. `bt` and
 btd switch them through `bcm2835-gpiod` (`/scheme/gpio/42/value`); WL_ON is
-only raised, never cycled, so Wi-Fi keeps its chip. The chip is a CYW43436
-(Bluetooth part BCM43430B0, subversion `410c`) with the file
-`BCM43430B0.hcd`. Boards whose Wi-Fi takes the `43436s` files, as the lab
-Zero, may have a CYW43439 instead (BCM4343A2, subversion `2310`); its file
-`BCM4343A2.hcd` is in the image too, and the subversion picks. Its devicetree node has no `brcm,requires-autobaud-mode`,
-so the chip should answer at 115200 baud as on the 3B+; if not, the board
-type `0x12` picks the file. `zero-qemu-check.sh` plays the CYW43436 in QEMU
-(the file pick only; QEMU has no Zero power lines). Not yet tested on a Zero 2 W.
+only raised, never cycled, so Wi-Fi keeps its chip. The file follows the
+chip's subversion as in Linux, then the board, as Raspberry Pi OS links it
+for the Zero 2 W: subversion `410c` (BCM43430B0) takes `BCM43430B0.hcd`,
+subversion `2209` (BCM43430A1) takes Synaptics' `SYN43430A1.hcd`, and
+`2310` (BCM4343A2) takes `BCM4343A2.hcd`. The lab Zero (Wi-Fi chip
+`0xa9a6`, `43436s` files) answers `2209` (Pi test 1293). Its devicetree
+node has no `brcm,requires-autobaud-mode`, so the chip answers at 115200
+baud as on the 3B+; an unknown subversion takes the board's file (type
+`0x12`). `zero-qemu-check.sh` plays the `410c` chip in QEMU (the file pick
+only; QEMU's board is a 3B and has no Zero power lines).
 
 ## Hardware
 
@@ -216,11 +218,13 @@ has them too and Bluetooth can come as packages
   Run it after `bt up` while `btd` holds no device; it resets the chip
   at the end.
 - **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
-  `BCM4345C5.hcd` (Pi 400), `BCM43430B0.hcd` and `BCM4343A2.hcd` (Zero 2 W)
-  and their licence, downloaded at build time from
+  `BCM4345C5.hcd` (Pi 400), `BCM43430B0.hcd`, `BCM4343A2.hcd` and
+  `SYN43430A1.hcd` (Zero 2 W) and the Cypress licence, downloaded at build
+  time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
   (pinned commit, checked by SHA-256) and never kept in this repository
-  (Cypress licence).
+  (Cypress licence; `SYN43430A1.hcd` under Synaptics' end-user licence,
+  text in that package's `debian/copyright`).
 
 `bt scan` and `bt info` print names and addresses of real devices. Keep
 them out of reports; `bt scan 10 | grep ^scan:` prints only the count.

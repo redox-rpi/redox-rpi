@@ -7,7 +7,7 @@
 //! [`transport`]), the daemon `btd` and the tool `bt`. The chip starts in ROM
 //! without the firmware (build 0); [`chip::up`] loads the firmware file the
 //! chip's subversion names (`BCM4345C0.hcd`, `BCM4345C5.hcd`,
-//! `BCM43430B0.hcd`), as Linux's
+//! `BCM43430B0.hcd`, `SYN43430A1.hcd` on the Zero 2 W), as Linux's
 //! btbcm does.
 
 #[cfg(target_os = "redox")]
