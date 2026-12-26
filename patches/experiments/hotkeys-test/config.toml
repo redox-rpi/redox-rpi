@@ -1,0 +1,18 @@
+# Test only (#936, apps#3): the hotkeys package from redox-rpi/apps and a
+# test config. Not for release images; the package belongs to apps.
+[packages]
+hotkeys = "source"
+
+[[files]]
+path = "/etc/hotkeys.toml"
+postinstall = true
+data = """
+user = "user"
+
+[keys]
+"Super+1" = "ddc set input #1"
+"Super+2" = "ddc set input #2"
+"Super+3" = "ddc set input #3"
+"Super+9" = "touch /home/user/hotkeys-9"
+"Ctrl+Alt+8" = "touch /home/user/hotkeys-8"
+"""

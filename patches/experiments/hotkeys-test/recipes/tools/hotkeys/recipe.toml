@@ -1,0 +1,14 @@
+# Copy of redox-rpi/apps recipes/tools/hotkeys/recipe.toml (apps#3), for
+# the hotkeys-test experiment (#936). The rev pins a commit of apps.
+[source]
+git = "https://github.com/redox-rpi/apps.git"
+rev = "ad9c735f5ce2cdf6d3215860fe5742b641686a2c"
+
+[build]
+template = "custom"
+script = """
+COOKBOOK_CARGO_PATH=src/hotkeys cookbook_cargo
+mkdir -p "${COOKBOOK_STAGE}/etc" "${COOKBOOK_STAGE}/usr/lib/init.d"
+cp "${COOKBOOK_SOURCE}/src/hotkeys/res/hotkeys.toml" "${COOKBOOK_STAGE}/etc/hotkeys.toml"
+cp "${COOKBOOK_SOURCE}/src/hotkeys/res/30_hotkeys.service" "${COOKBOOK_STAGE}/usr/lib/init.d/30_hotkeys.service"
+"""
