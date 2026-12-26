@@ -28,8 +28,22 @@ glmark2-es2-null --list-scenes
 
 Data (models, textures, shaders) is in `/usr/share/glmark2`, about 9 MB.
 
-A flavour that shows the scenes on the screen (an Orbital window, Mesa's
-`redox` EGL platform) is a later step of #1549.
+`glmark2-es2-redox` shows the scenes in an Orbital window, through Mesa's
+`redox` EGL platform. Start it from a terminal on the desktop (experiments
+`orbital` and `desktop`):
+
+```
+glmark2-es2-redox                 # all default scenes, 800x600 window
+glmark2-es2-redox --fullscreen    # the whole screen, borderless
+```
+
+Upstream Redox Mesa's `redox` platform draws windows with software
+rendering only. With `mesa-vc4`, its patch `redox-hw-window.patch` opens
+the GPU's render node first, as Mesa's surfaceless platform does: the
+GPU renders the frame into a linear buffer, and each `eglSwapBuffers`
+copies it into the Orbital window on the CPU. `LIBGL_ALWAYS_SOFTWARE=1`
+keeps the software path. With `mesa-v3d` (Pi 400) the window flavour
+still renders with software until that recipe gets the same patch.
 
 Build, Pi 400 (network boot):
 
