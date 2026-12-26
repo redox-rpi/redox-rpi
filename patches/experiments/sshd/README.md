@@ -1,8 +1,14 @@
 # Experiment: sshd, OpenSSH server instead of devshd
 
 For [#45](https://github.com/redox-rpi/redox-rpi/issues/45). Builds
-OpenSSH 10.5p1 from Redox' recipe `net/openssh` (it is not in Redox'
+OpenSSH 10.6p2 (#190) with our own recipe `net/openssh` (it is not in Redox'
 prebuilt aarch64 repository) and starts `sshd` on port 22.
+
+Since #1366 the fixes in relibc, ptyd and ion and the user `sshd` with
+`/var/empty` are in the default build, so `pkg install openssh` works on a
+plain image. This experiment now adds only the package, the host keys at
+boot and the service that starts `sshd`. The list below gives the default
+patch numbers.
 
 - `91_sshd-keys.service` runs `/usr/lib/redox-rpi/sshd-keys` at boot: it
   makes the host keys that are missing (`ssh-keygen -A`, about 2 minutes in
@@ -16,21 +22,25 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   it.
 - `92_sshd.service` starts `/usr/bin/sshd -D -e` (sshd needs its absolute
   path to re-execute itself for each connection).
-- User `sshd` and `/var/empty` for privilege separation.
-- relibc `0040`: `setitimer(ITIMER_REAL)` and `getitimer` on top of the
+- User `sshd` and `/var/empty` for privilege separation: in
+  `config/raspi3bp-sdcard.toml` (default).
+- relibc `0053` (default): `setitimer(ITIMER_REAL)` and `getitimer` on top of the
   POSIX timer that `alarm()` uses. Without it sshd closes every connection
   ("login grace time setitimer failed").
-- relibc `0041`: `setgroups` succeeds for root (the kernel has no
+- relibc `0054` (default): `setgroups` succeeds for root (the kernel has no
   supplementary groups); it returned ENOSYS and the privilege separation
   child exits on that.
-- relibc `0042`: `poll`/`ppoll` merge entries that repeat an fd into one
+- relibc `0055` (default): `poll`/`ppoll` merge entries that repeat an fd into one
   epoll registration (Redox keeps one per fd; the second `EPOLL_CTL_ADD`
   replaced the first). sshd polls its socket twice, for input and output;
   with nothing to write the socket was not watched at all, and the reply
   that opens a session never left.
-- relibc `0043`: `ld.so` finds a program whose argv[0] starts with "-"
+- relibc `0056` (default): `ld.so` finds a program whose argv[0] starts with "-"
   (a login shell, "-ion"); it looks the program up by argv[0] and stopped
   with "failed to locate '-ion'".
+- relibc `0057` (default, #1366): `poll` reports a file that epoll cannot
+  watch (a regular file: EPERM) as ready, as on Linux. Before, `ssh host
+  cmd > file` stopped with "poll: Operation not permitted".
 - SIGCHLD from an exited process without the permission check of `kill()`
   (the pre-authentication child runs as user `sshd`; its SIGCHLD to the
   root parent failed with "Operation not permitted" and `sshd-session`
@@ -49,15 +59,19 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   process group it is, which `TIOCSCTTY` sets (relibc `0029`, a default
   patch). Before, every login logged "open /dev/tty failed - could not set
   controlling tty".
-- base `0041`: `netstack` reports a listening TCP socket readable only
-  when a connection waits. smoltcp's `may_recv()` is false in Listen, so
-  the socket was always readable and the listening `sshd` used a whole CPU
-  in its poll loop.
-- base `0042`: when the PTY master closes (the SSH session ends), `ptyd`
+- `recipes/net/openssh/0004`: a session with a terminal gets `TTY`, the
+  same pty path as `SSH_TTY` (#1147). `/dev/tty` on Redox is
+  `/scheme/libc/tty`, which relibc opens through `$TTY`; `login` and
+  devshd set it. Before, `sudo` in an SSH session stopped with "a terminal
+  is required to authenticate".
+- base `0041` and `0046` (a listening socket is readable only when a
+  connection waits; several connections can wait) are now one default
+  patch, base `0254` (#1269).
+- base `0267` (default): when the PTY master closes (the SSH session ends), `ptyd`
   sends SIGHUP and SIGCONT to every process group that was in front on
   that terminal, and `tcgetattr` on it fails with EIO, as on Linux. It
   logs one line per hangup.
-- `ion/0001` (on top of the default `patches/ion/`): Ion exits (status 129) when its terminal is
+- ion `0002` (default): Ion exits (status 129) when its terminal is
   gone. At the prompt it read the dead terminal forever (liner returns an
   empty line at end of file), and any message to the dead terminal
   panicked, e.g. the report that the job ended by SIGHUP: the
@@ -65,11 +79,11 @@ prebuilt aarch64 repository) and starts `sshd` on port 22.
   checks the terminal after each read, and a panic hook turns a panic
   while the terminal is gone into exit 129.
 - `tools/polltest`: listens on a port and shows whether `poll` reports it
-  readable without a connection (base `0041`).
+  readable without a connection (base `0254`).
 
-Patch numbers start at 0040 so they do not collide with the default
-patches: relibc `0040`–`0043` were `0001`–`0004` and base `0040` was
-`0024` before 2026-10-30. The results below use the old numbers.
+The results below use the experiment's old numbers: relibc `0040`–`0043`
+(`0001`–`0004` before 2026-10-30), base `0042`, ion `0001`. Since #1366
+they are relibc `0053`–`0056`, base `0267` and ion `0002`.
 
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment serial-rx --experiment sshd
@@ -241,3 +255,20 @@ QEMU with `oomtest hold MIB` (130 MB free, `v0.8.0-dev-41-g98e7f4e0+x230e`):
 (`drop connection #3 … Maxstartups`), no `OUT OF MEMORY` line, the system
 stays usable. Without the limit, 4 parallel connections at 130 MB free
 killed 4 `sshd-auth`, then `redoxfs`.
+
+## OpenSSH 10.6p1 (#190)
+
+`recipes/net/openssh/recipe.toml` replaces upstream's recipe with one for
+the 10.6p1 tarball (security fixes; SHA256 from the release notes,
+signature checked). Its build part is the same as upstream's. It lists the
+three patches above itself: `build-image.sh` copies a folder with its own
+`recipe.toml` and its patches as a whole recipe, without adding them to
+the list. A new patch here must also go into that list. `0002` is refreshed for 10.6p1, `0001` and `0003` apply
+as they are.
+
+Privilege separation: configure finds `sendmsg`/`recvmsg` with
+`SCM_RIGHTS` (relibc has them), so fd passing is on and the 10.6 change
+for systems without it (GatewayPorts and StreamLocalForwarding forced off)
+does not apply. During a login of `user` the root `sshd-session` is only
+the monitor; the session, the shell and its commands run as uid 1001, with
+and without a PTY.

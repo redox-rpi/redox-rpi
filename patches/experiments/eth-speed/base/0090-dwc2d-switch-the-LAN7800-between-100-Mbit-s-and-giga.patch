@@ -1,8 +1,8 @@
-From aca9e6d81444e16a3c86e7030d2dbdf8819f3a37 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 4 Nov 2026 17:59:09 +0100
-Subject: [PATCH] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit at
- run time
+Subject: [PATCH 1/2] dwc2d: switch the LAN7800 between 100 Mbit/s and gigabit
+ at run time
 
 `100` or `1000` in /tmp/dwc2d-link makes the LAN7800 in use advertise
 speeds up to that (CTRL1000) and negotiate again. The link-up lines name
@@ -16,7 +16,7 @@ lookup that fails costs a few wakeups each time.
  2 files changed, 84 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/usb/dwc2d/src/lan78xx.rs b/drivers/usb/dwc2d/src/lan78xx.rs
-index 3968cdb..e405d55 100644
+index 3968cdb8..e405d554 100644
 --- a/drivers/usb/dwc2d/src/lan78xx.rs
 +++ b/drivers/usb/dwc2d/src/lan78xx.rs
 @@ -102,6 +102,8 @@ const MII_BMCR: u32 = 0;
@@ -98,10 +98,10 @@ index 3968cdb..e405d55 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index abf965a..545b918 100644
+index bc7c3fd3..24b983b4 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -148,10 +148,16 @@ impl UsbNet {
+@@ -150,10 +150,16 @@ impl UsbNet {
                      // The LAN7800 sets flow control from what the link
                      // partner advertised this time (#661).
                      let flow = match adapter {
@@ -122,8 +122,8 @@ index abf965a..545b918 100644
                          _ => String::new(),
                      };
                      println!("dwc2d: link {state} on the {name} at address {address}{flow}");
-@@ -470,6 +476,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
- /// While this file exists, mouse events are printed too (tests without a
+@@ -515,6 +521,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+ /// While this file exists, mouse and keyboard events are printed too (tests without a
  /// person); looked at with every rescan.
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
 +/// `100` or `1000` here makes the LAN7800 in use advertise speeds up to
@@ -142,8 +142,8 @@ index abf965a..545b918 100644
 +}
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
- 
-@@ -675,6 +695,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+ /// How long to wait for a device on a root port that is a USB socket (see
+@@ -744,6 +764,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              }
              Source::Hotplug => {
                  hotplug.fired();
@@ -167,8 +167,8 @@ index abf965a..545b918 100644
 +                    }
 +                }
                  let mut cycled = Vec::new();
+                 let mut restart_request = false;
                  let t = Instant::now();
-                 if let Ok(request) = aside::cycle_request() {
 -- 
 2.53.0
 

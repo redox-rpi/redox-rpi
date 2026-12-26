@@ -1,0 +1,19 @@
+# Experiment v3d21d (#664 step 3b, test only): starts vc4d's v3d21d at
+# boot, the V3D 2.1 daemon of the Pi 3 family (BCM2837) behind /scheme/v3d
+# with the vc4 ioctls. v3d21d leaves V3D alone on other boards. Needs
+# v3d-vc4, which pins vc4d.
+
+[packages]
+vc4d = "source"
+
+[[files]]
+path = "/usr/lib/init.d/16_v3d21d.service"
+data = """
+[unit]
+description = "V3D 2.1 daemon (v3d21d): power, buffer objects, checked jobs"
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "v3d21d"
+type = { scheme = "v3d" }
+"""

@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 16:25:25 +0100
+Subject: [PATCH] login_tty: pass TIOCSCTTY its value 0, not a pointer
+ (redox-rpi #790)
+
+The Redox ioctl takes TIOCSCTTY's argument as the value, as Linux does
+(0: do not steal the terminal, 1: steal it). login_tty passed a pointer
+to a 0, which the ioctl read as a large number and refused with EINVAL,
+so forkpty failed in the child and returned -1 (relibc test pty/forkpty).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/utmp/mod.rs | 12 +++---------
+ 1 file changed, 3 insertions(+), 9 deletions(-)
+
+diff --git a/src/header/utmp/mod.rs b/src/header/utmp/mod.rs
+index 8512050b..1f915984 100644
+--- a/src/header/utmp/mod.rs
++++ b/src/header/utmp/mod.rs
+@@ -13,15 +13,9 @@ pub unsafe extern "C" fn login_tty(fd: c_int) -> c_int {
+     // Create a new session
+     unistd::setsid();
+ 
+-    // Set controlling terminal
+-    let mut arg: c_int = 0;
+-    if unsafe {
+-        sys_ioctl::ioctl(
+-            fd,
+-            sys_ioctl::TIOCSCTTY,
+-            core::ptr::from_mut::<c_int>(&mut arg).cast::<c_void>(),
+-        )
+-    } != 0
++    // Set controlling terminal. The third argument of TIOCSCTTY is the
++    // value itself (0: do not steal), not a pointer to it, as on Linux.
++    if unsafe { sys_ioctl::ioctl(fd, sys_ioctl::TIOCSCTTY, core::ptr::null_mut::<c_void>()) } != 0
+     {
+         return -1;
+     }
+-- 
+2.54.0 (Apple Git-157)
+
