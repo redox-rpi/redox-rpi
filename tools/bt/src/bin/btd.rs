@@ -1,9 +1,12 @@
-//! btd: the Bluetooth daemon. It owns the chip and serves `/scheme/bt` for
-//! root (redox-rpi #54).
+//! btd: the Bluetooth daemon. It serves `/scheme/bt` for root (redox-rpi
+//! #54) and talks standard HCI to an adapter, `/scheme/hci<n>` (#1497
+//! decision 5): the first one that is ready, else the first one, which it
+//! switches on. It knows no chip and no board; `bcm-hcid` is the Pi's
+//! adapter.
 //!
 //! | File | Use |
 //! |---|---|
-//! | `status` | chip state, firmware build, connected devices, chip starts |
+//! | `status` | chip state, firmware build, the adapter and its speed, connected devices, adapter starts |
 //! | `control` | one session at a time: write a request, read the answer lines; closing it cancels the request |
 //!
 //! | Request | Answer lines |
@@ -22,8 +25,8 @@
 //!
 //! Without a paired device the chip is off until a request needs it and goes
 //! off again after [`KEEP_ON`], because the ARM clock stays at its maximum
-//! while it is on. Between requests btd does not hold the UART then, so
-//! `bt`'s debug commands work.
+//! while it is on. Between requests btd does not hold the adapter's `data`
+//! then, so `bt`'s debug commands work.
 //!
 //! It logs no names, addresses, keys or passkeys.
 
@@ -39,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
+use bt::transport;
 use bt::host::Bell;
 use bt::request::{parse_request, Request};
 use bt::scan::le_scan;
@@ -66,6 +70,9 @@ const FILES: &[&str] = &["control", "status"];
 struct Shared {
     chip: &'static str,
     build: u16,
+    /// The adapter in use, its speed and how often it was started.
+    adapter: String,
+    speed: String,
     starts: u32,
     connected: usize,
     /// A request is being worked on, also after its session was closed.
@@ -81,7 +88,10 @@ struct Shared {
 
 impl Shared {
     fn status(&self) -> String {
-        format!("chip {}\nfirmware {}\nconnected {}\nstarts {}\n", self.chip, self.build, self.connected, self.starts)
+        format!(
+            "chip {}\nfirmware {}\nadapter {}\nbaud {}\nconnected {}\nstarts {}\n",
+            self.chip, self.build, self.adapter, self.speed, self.connected, self.starts
+        )
     }
 }
 
@@ -99,6 +109,8 @@ struct Chip {
     again: Cell<bool>,
     /// btd switched the chip on, so it also switches it off.
     on: bool,
+    /// The adapter btd uses.
+    adapter: Option<String>,
 }
 
 impl Chip {
@@ -131,7 +143,7 @@ impl Chip {
                     Err(RecvTimeoutError::Disconnected) => return,
                     Err(RecvTimeoutError::Timeout) if devices.is_empty() => {
                         if self.on {
-                            chip::power_off();
+                            self.power_off();
                             self.on = false;
                             self.state("off", 0);
                         }
@@ -195,7 +207,7 @@ impl Chip {
         let started = Instant::now();
         let result = session::run(port, &bell, devices, self);
         // Ends what the session left behind.
-        if let Ok(mut hci) = Hci::open(|_| {}) {
+        if let Some(mut hci) = self.adapter.as_deref().and_then(|name| Hci::adapter(name, |_| {}).ok()) {
             hci.command(RESET, &[]).ok();
         }
         if let Some(request) = self.working.take() {
@@ -214,6 +226,24 @@ impl Chip {
             }
             result => result,
         }
+    }
+
+    /// Switches the adapter off, if btd has one.
+    fn power_off(&self) {
+        if let Some(name) = &self.adapter {
+            if let Err(err) = transport::command(name, "power off") {
+                println!("btd: {err}");
+            }
+        }
+    }
+
+    /// Takes the adapter's speed and starts into the status.
+    fn note(&self, name: &str) {
+        let ctl = transport::read_ctl(name).unwrap_or_default();
+        let mut shared = self.shared.lock().unwrap();
+        shared.adapter = name.to_string();
+        shared.speed = ctl.get("speed").cloned().unwrap_or_default();
+        shared.starts = ctl.get("starts").and_then(|s| s.parse().ok()).unwrap_or(shared.starts);
     }
 
     fn state(&self, chip: &'static str, build: u16) {
@@ -248,25 +278,36 @@ impl Chip {
         }
     }
 
-    /// The chip with its firmware running, started if it is off or was reset.
+    /// The adapter, started if it is off. Opening its `data` checks it: a
+    /// chip that was reset is started again by its transport then.
     fn ready(&mut self) -> io::Result<Hci> {
-        // A chip that is off cannot answer, and a command sent to it would
-        // wait in the UART: ask only a chip btd has started.
-        if self.on {
-            let mut hci = Hci::open(|_| {})?;
-            if let Ok((build, _)) = chip::version(&mut hci) {
-                if build != 0 {
-                    return Ok(hci);
+        if let Some(name) = self.adapter.clone().filter(|_| self.on) {
+            match Hci::adapter(&name, |_| {}) {
+                Ok(mut hci) => {
+                    if chip::version(&mut hci).is_ok() {
+                        self.note(&name);
+                        return Ok(hci);
+                    }
+                    println!("btd: {name} does not answer, starting it again");
                 }
+                Err(err) if err.raw_os_error() == Some(EBUSY) => return Err(err),
+                Err(_) => println!("btd: {name} is off, switching it on"),
             }
-            println!("btd: the chip was reset, starting it again");
         }
         self.state("starting", 0);
-        self.shared.lock().unwrap().starts += 1;
-        match chip::up(|_| {}) {
-            Ok((hci, build)) => {
+        let result = (|| -> io::Result<(String, Hci, u16)> {
+            let name = transport::choose().ok_or_else(|| error("no Bluetooth adapter (is bcm-hcid running?)".into()))?;
+            self.adapter = Some(name.clone());
+            transport::command(&name, "power on")?;
+            let mut hci = Hci::adapter(&name, |_| {})?;
+            let (build, _) = chip::version(&mut hci)?;
+            Ok((name, hci, build))
+        })();
+        match result {
+            Ok((name, hci, build)) => {
                 self.on = true;
                 self.state("on", build);
+                self.note(&name);
                 Ok(hci)
             }
             Err(err) => {
@@ -274,7 +315,7 @@ impl Chip {
                 // Off and on again at the next request, not at KEEP_ON.
                 self.on = false;
                 if err.raw_os_error() != Some(EBUSY) && err.kind() != io::ErrorKind::ResourceBusy {
-                    chip::power_off();
+                    self.power_off();
                 }
                 Err(err)
             }
@@ -534,6 +575,8 @@ fn serve() -> io::Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         chip: "off",
         build: 0,
+        adapter: String::new(),
+        speed: String::new(),
         starts: 0,
         connected: 0,
         busy: false,
@@ -556,6 +599,7 @@ fn serve() -> io::Result<()> {
         working: RefCell::default(),
         again: Cell::new(false),
         on: false,
+        adapter: None,
     };
     thread::spawn(move || chip.run());
     let mut scheme = BtScheme { shared, cancel, requests, bell, handles: BTreeMap::new(), next_id: 1 };

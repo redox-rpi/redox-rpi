@@ -1,8 +1,12 @@
 //! Bluetooth on the Pi 3B+ from the command line.
 //!
 //! ```text
-//! bt up                 power cycle, reset, load the firmware, reset
-//! bt info               version, firmware build, address, name
+//! bt up [baud]          power cycle, reset, load the firmware, reset, then
+//!                       the fastest UART rate that works (921600, else
+//!                       460800), or the rate given (115200 keeps it)
+//! bt info               version, firmware build, address, name, UART rate
+//! bt loopback [KiB]     HCI local loopback of 1024 KiB (or as given):
+//!                       lost and wrong packets, the rate
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
 //! bt pair               pair a keyboard, mouse or game controller
 //! bt list               the paired devices
@@ -14,8 +18,10 @@
 //! ```
 //!
 //! `pair`, `list` and `forget` need btd. Everything else but `scan` talks to
-//! the chip itself and is for debugging; it fails with "another program is
-//! using the chip" while btd works.
+//! the adapter (`/scheme/hci<n>`, the first ready one) itself and is for
+//! debugging; it fails with "another program is using the adapter" while
+//! btd works. `up` asks the adapter's transport (`bcm-hcid`) to start the
+//! chip; `diag` switches the adapter off and uses the UART itself.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -26,8 +32,9 @@ use std::process;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use bt::chip::{measured_core, power_cycle, reported_core, up, update_clock, version};
+use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
+use bt::transport;
 use bt::scan::le_scan;
 
 /// btd's scheme file for requests.
@@ -41,14 +48,78 @@ fn say(line: &str) {
 }
 
 fn info() -> io::Result<()> {
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("{}", version(&mut hci)?.1);
     let addr = hci.command(READ_BD_ADDR, &[])?;
     println!("address: {}", address(&addr[..addr.len().min(6)]));
     let name = hci.command(READ_LOCAL_NAME, &[])?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     println!("name: {}", printable(&name[..end]));
+    match transport::choose() {
+        Some(name) => {
+            let ctl = transport::read_ctl(&name).unwrap_or_default();
+            let get = |key: &str| ctl.get(key).cloned().unwrap_or_else(|| "?".into());
+            println!("adapter: {name}, {}, speed {}", get("transport"), get("speed"));
+        }
+        None => println!("uart: {} baud, flow {}", baud().map_or("?".into(), |b| b.to_string()), fs::read_to_string(FLOW).unwrap_or_default().trim()),
+    }
     Ok(())
+}
+
+/// `bt up [baud]`: through the adapter's transport if one runs, else
+/// here.
+fn up_command(arg: Option<&String>) -> io::Result<()> {
+    if let Some(name) = transport::choose() {
+        let command = match arg.map(|a| a.parse::<u32>()) {
+            None => "reset".to_string(),
+            Some(Ok(rate)) if (9600..=4_000_000).contains(&rate) => format!("reset {rate}"),
+            Some(_) => return Err(error(format!("not a baud rate: {}", arg.unwrap()))),
+        };
+        let result = transport::command(&name, &command);
+        print!("{}", fs::read_to_string(transport::log_path(&name)).unwrap_or_default());
+        return result.map(|()| println!("up"));
+    }
+    let result = match arg.map(|a| a.parse::<u32>()) {
+        None => up(say),
+        Some(Ok(START_BAUD)) => up_at(say, &[]),
+        Some(Ok(rate)) if (9600..=4_000_000).contains(&rate) => up_at(say, &[rate]),
+        Some(_) => return Err(error(format!("not a baud rate: {}", arg.unwrap()))),
+    };
+    result.map(|_| println!("up"))
+}
+
+/// `bt loopback [KiB]`: the chip as it is (after `bt up`).
+fn loopback(arg: Option<&String>) -> io::Result<()> {
+    let kib = match arg {
+        None => 1024,
+        Some(a) => a.parse::<usize>().ok().filter(|k| (1..=65536).contains(k)).ok_or_else(|| error(format!("not a size in KiB: {a}")))?,
+    };
+    let lost_before = uart_lost();
+    let mut hci = Hci::any(say)?;
+    let r = bt::loopback::run(&mut hci, kib * 1024)?;
+    let lost = uart_lost().zip(lost_before).map_or("?".into(), |(after, before)| after.saturating_sub(before).to_string());
+    println!(
+        "loopback: {} of {} packets of {} bytes back, {} wrong, {} lost, {} bytes good in {} ms, {} kbit/s each way, {} baud, uart lost {lost}",
+        r.back,
+        r.packets,
+        r.size,
+        r.wrong,
+        r.packets - r.back,
+        r.good_bytes(),
+        r.millis,
+        r.kbits(),
+        baud().map_or("?".into(), |b| b.to_string())
+    );
+    if r.back == r.packets && r.wrong == 0 {
+        Ok(())
+    } else {
+        Err(error("loopback: packets lost or wrong".into()))
+    }
+}
+
+/// The driver's count of received bytes lost so far.
+fn uart_lost() -> Option<u64> {
+    fs::read_to_string(STATUS).ok()?.lines().find_map(|l| l.strip_prefix("lost ")?.trim().parse().ok())
 }
 
 /// Sends btd a request and hands the lines of its answer to `show`, up to
@@ -147,7 +218,7 @@ fn scan(seconds: u64) -> io::Result<()> {
         return ask_btd(control, &format!("scan {seconds}\n"), print_line);
     }
     // No btd: ask the chip itself.
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("scan: LE for {seconds} s");
     let found = le_scan(&mut hci, seconds, || false)?;
     for line in found.lines() {
@@ -157,7 +228,7 @@ fn scan(seconds: u64) -> io::Result<()> {
 }
 
 fn inquiry(seconds: u64) -> io::Result<()> {
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     // The length is in units of 1.28 s.
     let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
     hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
@@ -193,7 +264,7 @@ fn raw(args: &[String]) -> io::Result<()> {
     let parse = |s: &String| u16::from_str_radix(s, 16).map_err(|_| error(format!("not hex: {s}")));
     let opcode = parse(&args[0])?;
     let params = args[1..].iter().map(|s| parse(s).map(|v| v as u8)).collect::<io::Result<Vec<u8>>>()?;
-    let mut hci = Hci::open(say)?;
+    let mut hci = Hci::any(say)?;
     println!("{}", hex(&hci.command_timeout(opcode, &params, COMMAND_TIMEOUT)?));
     Ok(())
 }
@@ -361,6 +432,11 @@ fn baud_sweep() -> io::Result<Vec<u32>> {
 /// clock, printing every byte that comes back (bytes that are no HCI event
 /// point at a wrong baud rate).
 fn diag() -> io::Result<()> {
+    // The UART is the adapter's while the chip is on.
+    if let Some(name) = transport::choose().filter(|name| transport::is_ready(name)) {
+        transport::command(&name, "power off")?;
+        println!("{name} switched off for the diagnosis");
+    }
     for pin in DIAG_PINS {
         let mode = fs::read_to_string(format!("/scheme/gpio/{pin}/mode")).unwrap_or_else(|e| format!("({e})"));
         let value = fs::read_to_string(format!("/scheme/gpio/{pin}/value")).unwrap_or_else(|e| format!("({e})"));
@@ -448,14 +524,15 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up | info | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("up") => up(say).map(|_| println!("up")),
+        Some("up") => up_command(args.get(1)),
+        Some("loopback") => loopback(args.get(1)),
         Some("info") => info(),
         Some("pair") => pair(),
         Some("list") => need_btd().and_then(|control| ask_btd(control, "list\n", print_line)),

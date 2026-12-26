@@ -24,6 +24,8 @@ returns to the console ([#805](https://github.com/redox-rpi/redox-rpi/issues/805
 On the Pi 400 the V3D 4.2 GPU renders too (G2 to G4 below): `v3dd` is the
 V3D daemon, Mesa's `v3d` driver gives OpenGL ES 3.0, and Orbital can
 composite its screen on the GPU into vc4d's buffers.
+Vulkan on the Pi 400 through Mesa's `v3dv` is planned in
+[graphics-vulkan.md](graphics-vulkan.md).
 
 On the Pi 3 family the V3D 2.1 renders too: `v3d21d`, Mesa's `vc4`
 driver (OpenGL ES 2.0) and Orbital compositing on the GPU, described in

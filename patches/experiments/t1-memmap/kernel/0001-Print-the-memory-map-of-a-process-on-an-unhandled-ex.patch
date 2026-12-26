@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 10:30:34 +0000
-Subject: [PATCH] Print the memory map of a process on an unhandled exception
+Subject: [PATCH] Print the memory map of a process on an unhandled exception 
  (#1 diagnostics)
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] Print the memory map of a process on an unhandled exception
  1 file changed, 14 insertions(+)
 
 diff --git a/src/context/signal.rs b/src/context/signal.rs
-index e900b0d3..b4bef393 100644
+index ead01d01..5da18213 100644
 --- a/src/context/signal.rs
 +++ b/src/context/signal.rs
-@@ -148,8 +148,22 @@ pub fn excp_handler(excp: syscall::Exception) {
+@@ -156,9 +156,23 @@ pub fn excp_handler_with(excp: syscall::Exception, on_unhandled: impl FnOnce())
              context.name,
              context.debug_id,
          );
@@ -20,6 +20,7 @@ index e900b0d3..b4bef393 100644
 +        let addr_space = context.addr_space().ok().cloned();
          drop(context);
          drop(current);
+         on_unhandled();
 +        if let Some(addr_space) = addr_space {
 +            let guard = addr_space.acquire_read(token.downgrade());
 +            for (base, info) in guard.grants.iter() {
@@ -36,5 +37,5 @@ index e900b0d3..b4bef393 100644
          // context (closing files, dropping AddrSpace, etc)
          crate::syscall::process::exit_this_context(Some(excp), &mut token);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

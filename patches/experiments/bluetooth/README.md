@@ -11,7 +11,16 @@ is no input over Bluetooth. Bluetooth Classic is not covered.
 ```bash
 scripts/build-image.sh --experiment bluetooth
 scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
+scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi --experiment bluetooth   # Pi 400
 ```
+
+**Pi 400** ([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)):
+the same pins, mini UART and BT_ON line (pin 0 of the firmware GPIO
+expander). Its chip is a CYW43456 (Bluetooth part BCM4345C5) with the file
+`BCM4345C5.hcd`; `bt up` and btd pick the file by the chip's subversion
+(Read Local Version: `6119` BCM4345C0, `6606` BCM4345C5). GPIO 43 is the
+SPI flash's chip select there, not a sleep clock; the driver only reads the
+clock manager, so it is never touched. Not yet tested on a Pi 400.
 
 ## Hardware
 
@@ -52,12 +61,19 @@ Both halves share the chip and WL_ON:
 
 ## What is in it
 
-- **Base patch `0001`, `rpi-firmwared`** (module `bluetooth.rs`):
+The parts in base are default patches, so an image without this experiment
+has them too and Bluetooth can come as packages
+([#1339](https://github.com/redox-rpi/redox-rpi/issues/1339)).
+
+- **Default base patch `0275`, `rpi-firmwared`** (module `bluetooth.rs`):
   `/scheme/rpi-firmware/bt_power` (`1`/`0`), `bt_power_config` and
-  `core_clock` (the measured core clock). Pi 3B+ only, except `core_clock`.
-  `wifi_power` is a default patch (base `0187`).
-- **Base patch `0002`, `bcm2835-btuartd`:** the source of the mini UART
+  `core_clock` (the measured core clock). Pi 3B+ and, with base `0286`,
+  Pi 400, except `core_clock`. `wifi_power` is base `0187`.
+- **Default base patch `0276`, `bcm2835-btuartd`:** the source of the mini UART
   driver. Base neither builds nor starts it.
+- **Default base patch `0285`, `bcm2835-gpiod`:** pulls on the BCM2711,
+  which has other pull registers; before it, the pulls of GPIO 30 and 33
+  were lost on the Pi 400.
 - **Package `bluetooth`** ([recipe](recipes/other/bluetooth/recipe.toml)):
   builds the driver from base's source and starts it with
   `50_bcm2835-btuartd.service`. It serves the scheme `btuart`:
@@ -71,7 +87,8 @@ Both halves share the chip and WL_ON:
   | `status` | CTS, RTS, FIFO levels, registers, `lost` bytes, read `events`, `empty_reads` | – |
   | `lpo` | the 32 kHz sleep clock on GPIO 43 | – |
 
-  The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud. The
+  The receive FIFO has 8 bytes and fills in 0.7 ms at 115200 baud, in
+  87 µs at 921600 (flow control stops the chip before it overflows). The
   receive thread therefore only yields while the port is in use (half a
   second after a write or a waiting read, 10 ms after a received byte) and
   sleeps otherwise.
@@ -82,12 +99,39 @@ Both halves share the chip and WL_ON:
   reads until `EAGAIN` and then waits for the event (`poll`, or an event
   queue). Without `O_NONBLOCK` a read waits up to 100 ms and then returns 0
   bytes; nothing else gets through to the driver in that time.
-- **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): owns the chip
-  and serves the scheme `bt`, for root only:
+- **Adapter `bcm-hcid`** (`tools/bt`, started by `51_bcm-hcid.service`,
+  [#1497](https://github.com/redox-rpi/redox-rpi/issues/1497) decision 5):
+  everything that is Pi and Broadcom. It switches the chip on and off,
+  sets the UART's clock, loads the firmware and raises the rate (above),
+  and serves the chip as a Bluetooth adapter: the first free scheme
+  `hci<n>`, on a Pi `hci0`, for root only. Other transports (a USB
+  adapter later, `hci-tcpd` for tests) serve `hci1` and on.
+
+  | Path | Read | Write |
+  |---|---|---|
+  | `data` | one H4 packet (type byte, then the packet) per read, or `EAGAIN`; a read event when one comes | one H4 packet |
+  | `ctl` | `key value` lines: `transport` (`bcm-uart`), `ready` (`yes`/`no`), `starts`, `speed` (baud, `-` when off), `firmware` build, `error` | `power on`, `power off`, `reset [baud]` |
+  | `log` | the steps of the last start | – |
+
+  `data` is for one program at a time (`EBUSY`). Opening it asks the chip
+  its version first: a chip that was reset (switching Wi-Fi does that) or
+  does not answer gets its firmware again, and a `data` opened before
+  then gives `EIO`, so its program opens it again. BT_ON alone does not
+  reset the chip while WL_ON stays on (Pi test 1279), so `power off` first
+  sets the chip back to 115200 baud, and a start whose Reset gets no
+  answer tries the fast rates too. When WL_ON goes off (Wi-Fi switched off)
+  the whole chip loses its power: `bcm-hcid` watches WL_ON and starts the
+  chip again without sending it anything at the fast rate. The chip is off until
+  a program writes `power on` or `reset`; `power off` also lets go of the
+  UART. The keys of `ctl` are only ever added, never renamed.
+- **Daemon `btd`** (`tools/bt`, started by `51_btd.service`): talks
+  standard HCI to an adapter, the first `hci<n>` that is ready, else the
+  first one, which it switches on; it knows no chip and no board. It serves
+  the scheme `bt`, for root only:
 
   | Path | Use |
   |---|---|
-  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, `connected` devices, chip `starts` |
+  | `status` | `chip` (`off`, `starting`, `on` or `failed`), `firmware` build, the `adapter` and its `baud` rate, `connected` devices, adapter `starts` |
   | `control` | one session at a time, others get `EBUSY`: write a request, read the answer lines up to `done` or `error <text>` |
 
   | Request | Answer lines |
@@ -99,21 +143,26 @@ Both halves share the chip and WL_ON:
 
   A read of `control` without an answer gives `EAGAIN`; a read event comes
   with the answer. Closing the file cancels the request within a second.
-  While a device is paired, the chip is on and `btd` holds the UART
-  ([below](#connecting-again)). Otherwise the chip is off until the first
-  request and goes off again a minute after the last one, and `btd` holds
-  the UART only during a request. It logs no names, addresses, keys or
+  While a device is paired, the chip is on and `btd` holds the adapter's
+  `data` ([below](#connecting-again)). Otherwise the chip is off until the
+  first request and goes off again a minute after the last one (`power
+  off`), and `btd` holds `data` only during a request. It logs no names, addresses, keys or
   passkeys.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
-  commands ask `btd`; the others talk to the chip themselves, for debugging:
+  commands ask `btd`; the others talk to the adapter themselves (the first
+  ready one; the UART itself when no adapter runs), for debugging. `bt up`
+  asks the adapter for `reset` and prints its `log`; `bt diag` switches
+  it off and uses the UART:
 
   ```
   bt pair               pair a keyboard, mouse or game controller
   bt list               the paired devices
   bt forget <number>    delete a paired device and its key
   bt scan [seconds]     LE scan, active (default 5 s), through btd if it runs
-  bt up                 power cycle, reset, load the firmware, reset
-  bt info               version, firmware build, address, name
+  bt up [baud]          power cycle, reset, load the firmware, reset, then
+                        the fastest UART rate that works (or the one given)
+  bt info               version, firmware build, address, name, UART rate
+  bt loopback [KiB]     HCI local loopback, 1024 KiB by default
   bt inquiry [seconds]  classic inquiry (default 5 s)
   bt cmd 1001 [bytes]   any HCI command (hex), prints the answer
   bt diag               pins, lines, clocks, Reset with each flow setting
@@ -122,8 +171,23 @@ Both halves share the chip and WL_ON:
   `bt up` loads the firmware as Linux's btbcm does: Download Minidriver
   (fc2e), the file's Write RAM records (fc4c), Launch RAM (fc4e), a pause,
   Reset. The firmware build goes from 0 (ROM) to the file's build.
-- **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd` and its
-  licence, downloaded at build time from
+
+  Then it raises the UART rate ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 1): Update UART Baud Rate (fc18) with 921600, then the mini UART,
+  then three Read Local Version at the new rate. If the chip refuses the
+  command, it stays at 115200. If it does not answer at the new rate, the
+  chip is started again and 460800 is tried, then 115200. A power cycle sets
+  the mini UART back to 115200, the chip's rate after power-on. `btd`
+  starts the chip the same way. `bt up 115200` keeps the start rate.
+
+  `bt loopback` checks the UART in both directions at its rate: in the
+  chip's local loopback mode (1802) every ACL packet comes back. It sends
+  the packets (1021 bytes, up to 8 ahead), compares what comes back, and
+  prints lost and wrong packets, the rate, and the driver's `lost` count.
+  Run it after `bt up` while `btd` holds no device; it resets the chip
+  at the end.
+- **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
+  `BCM4345C5.hcd` (Pi 400) and their licence, downloaded at build time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
   (pinned commit, checked by SHA-256) and never kept in this repository
   (Cypress licence).
@@ -225,6 +289,16 @@ QEMU has the mini UART but no Bluetooth chip.
 (`qemu-raspi3b.sh --mini-uart`) and runs every `bt` command. QEMU's board
 is a 3B without `bt_power`, so the power lines, flow control and the baud
 rate can only be tested on a Pi.
+
+```bash
+BUMBLE=<bumble source> patches/experiments/bluetooth/transport-qemu-check.sh [image]
+```
+
+[`transport-qemu-check.sh`](transport-qemu-check.sh) checks the adapter seam:
+`hci-tcpd` connects over QEMU's user network to Bumble's chip
+([`partner.py`](partner/partner.py), firmware already running) and serves
+`hci1`, while `bcm-hcid`'s `hci0` stays off; `bt info`, `bt scan` and
+`btd` work through `hci1`.
 
 ## On the Pi
 

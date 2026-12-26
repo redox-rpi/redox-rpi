@@ -29,8 +29,15 @@ done
     --run "echo P \$(cat /scheme/gpio/30/mode) \$(cat /scheme/gpio/33/mode) \$(cat /scheme/gpio/33/pull)" \
     --run "ls /scheme/btuart" \
     --run "grep lost /scheme/btuart/status" \
+    --run "ls /scheme/hci0; echo H0; cat /scheme/hci0/ctl" \
     --run "bt up" \
     --run "bt info" \
+    --run "echo H1; cat /scheme/hci0/ctl" \
+    --run "bt loopback 64" \
+    --run "echo power off > /scheme/hci0/ctl; bt cmd fc96; bt up" \
+    --run "bt up 115200; echo U1 \$(cat /scheme/btuart/baud)" \
+    --run "bt up 460800; echo U2 \$(cat /scheme/btuart/baud)" \
+    --run "bt up" \
     --run "bt scan 2" \
     --run "bt scan 10" \
     --run "echo B \$(grep empty_reads /scheme/btuart/status)" \
@@ -77,6 +84,17 @@ check "ROM version, build 0" "^version: Bluetooth 4.1 \(HCI 7, LMP 7\), manufact
 check "firmware loaded" "^firmware: /usr/lib/firmware/brcm/BCM4345C0.hcd, 323 records"
 check "firmware build after loading" "firmware build 344$"
 check "up" "^up$"
+check "UART switched to 921600" "^uart: 9[0-9]{5} baud \(asked for 921600\)"
+check "bt info shows the adapter and its speed" "^adapter: hci0, bcm-uart, speed 9[0-9]{5}$"
+check "bcm-hcid serves hci0" "^ctl[[:space:]]+data[[:space:]]+log"
+if sed -n '/^H0$/,/^firmware/p' <<< "$log" | tr '\n' ' ' | grep -qE "transport bcm-uart ready no starts 0 speed - firmware 0"; then echo "PASS: hci0 is off at boot"; else echo "FAIL: hci0 is off at boot"; failed=1; fi
+if sed -n '/^H1$/,/^firmware/p' <<< "$log" | tr '\n' ' ' | grep -qE "transport bcm-uart ready yes starts 1 speed 9[0-9]{5} firmware 344"; then echo "PASS: hci0 after bt up: ready, 921600, firmware"; else echo "FAIL: hci0 after bt up: ready, 921600, firmware"; failed=1; fi
+check "btd status names the adapter" "^adapter hci0$"
+check "btd status has the rate" "^baud 9[0-9]{5}$"
+check "loopback 64 KiB back whole" "^loopback: 65 of 65 packets of 1021 bytes back, 0 wrong, 0 lost, 66365 bytes good"
+check "refused rate keeps 115200" "^uart: the chip refused 921600 baud \(status 01\), staying at 115200"
+check "bt up 115200 keeps the start rate" "^U1 11[0-9]{4}$"
+check "bt up 460800" "^U2 4[56][0-9]{4}$"
 check "address" "^address: 43:45:C0:00:1F:AC$"
 check "name" "^name: BCM4345C0$"
 check "LE scan finds the beacon" "^le 11:22:33:44:55:66 rssi -42 redox-beacon$"
@@ -108,13 +126,15 @@ check "a clock set by hand stays" "^uart: core clock 400000000 Hz set by hand"
 check "diag: core clock idle and under load" "^core clock under load: firmware reports [0-9]+, measures"
 check "diag: reset at the driver's clock" "^reset at the driver's clock, flow auto-low: 04 0e 04 01 03 0c 00  <- Command Complete$"
 check "the sweep gives the clock back to the firmware" "^firmware$"
-# QEMU's core clock is 350 MHz: 115131 baud every time, also after the sweep.
-if grep -E "^uart: core clock 350000000 Hz set by firmware" <<< "$log" | grep -qv " 115131 baud,"; then
+# QEMU's core clock is 350 MHz: 115131 baud every time, also after the sweep,
+# or the divider's rate for 921600 (930851) and 460800 (460526) after bt up.
+if grep -E "^uart: core clock 350000000 Hz set by firmware" <<< "$log" | grep -qvE " (115131|930851|460526) baud,"; then
     echo "FAIL: the baud rate does not drift over the sweep"; failed=1
 else
     echo "PASS: the baud rate does not drift over the sweep"
 fi
 if grep -q "^launch after 323 records$" "$hci_log"; then echo "PASS: fake saw the whole firmware"; else echo "FAIL: fake saw the whole firmware"; failed=1; fi
+if grep -q "^baud 921600$" "$hci_log" && grep -q "^baud 921600 refused$" "$hci_log"; then echo "PASS: fake got 921600, once refused"; else echo "FAIL: fake got 921600, once refused"; failed=1; fi
 if grep -q "^stray byte" "$hci_log"; then echo "FAIL: stray bytes on the UART"; failed=1; else echo "PASS: no stray bytes"; fi
 
 # btd. The status lines after the marker $1, on one line, without lines that
@@ -123,7 +143,7 @@ btd_status() { sed -n "/^$1\$/,/^starts/p" <<< "$log" | grep -E '^(chip|firmware
 starts() { btd_status "$1" | sed 's/.*starts //; s/ //g'; }
 check "bt scan goes through btd" "^scan: LE for 2 s, through btd$"
 check "bt says that another bt is scanning" "^bt: another bt is using btd$"
-check "bt says that btd has the chip" "^bt: .*another program is using the chip\)$"
+check "bt says that btd has the adapter" "^bt: .*another program is using the adapter\)$"
 for d in D1 D2 D3; do
     if [[ "$(btd_status $d)" == "chip on firmware 344 connected 0 starts "* ]]; then
         echo "PASS: $d: btd's chip is on with its firmware"

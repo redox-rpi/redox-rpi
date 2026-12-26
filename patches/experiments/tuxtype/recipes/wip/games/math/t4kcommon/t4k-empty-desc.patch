@@ -1,0 +1,81 @@
+A menu entry without a description: show none. gettext("") returns the
+header of the .po file, and the line wrap wrote it past the end of a
+256 byte buffer. In German, "Easy" to "Instructions" in Fish Cascade crashed
+Tux Typing this way. Untranslated English has no header.
+
+--- a/src/t4k_menu.c
++++ b/src/t4k_menu.c
+@@ -129,6 +129,8 @@
+ const float next_pos[4] = {0.94, 0.93, 0.06, 0.06};
+ const float desc_panel_pos[4] = {0.05, 0.3, 0.3, 0.6};
+ static void blit_desc(SDL_Rect* pos);
++#define DESC_MAX 1024
++static const char* desc_text(const MenuNode* node);
+ const char* stop_path = "menu/stop.svg";
+ const char* prev_path = "menu/left.svg";
+ const char* next_path = "menu/right.svg";
+@@ -891,14 +893,12 @@
+ 
+ 			// Set and render new description text
+ 			{
+-			    char *desc = _(menu->submenu[loc + menu->first_entry]->desc);
+-			    char out[256];
++			    const char *desc = desc_text(menu->submenu[loc + menu->first_entry]);
++			    char out[DESC_MAX];
+ 			    int char_width;
+ 			    // Clear old rendered text:
+ 			    SDL_FreeSurface(desc_prerendered);
+ 			    desc_prerendered = NULL;
+-			    if(desc == NULL)
+-				desc = "";
+ 			    char_width = desc_chars_per_line(T4K_TOOLTIP_FONTSIZE);
+ 			    T4K_LineWrapInsBreaks(desc, out, char_width, 64, 64);
+ 			    //        desc_prerendered = T4K_SimpleText(out, T4K_TOOLTIP_FONTSIZE, &yellow);
+@@ -912,6 +912,11 @@
+ 			    blit_desc(&pos);
+ 			    SDL_Flip(T4K_GetScreen());
+ 			}
++			else if(desc_panel) {	/* clear the previous entry's text */
++			    SDL_Rect pos = {T4K_GetScreen()->w * desc_panel_pos[0], T4K_GetScreen()->h * desc_panel_pos[1]};
++			    SDL_BlitSurface(desc_panel, NULL, T4K_GetScreen(), &pos);
++			    SDL_Flip(T4K_GetScreen());
++			}
+ 
+ 		    }
+ 		    old_loc = loc;
+@@ -1017,14 +1022,12 @@
+ 			/* Set and render new description text when menu is scrolled - Nalin */
+ 			if(action == PAGEUP || action == PAGEDOWN)
+ 			{
+-				char *desc = _(menu->submenu[loc + menu->first_entry]->desc);
+-				char out[256];
++				const char *desc = desc_text(menu->submenu[loc + menu->first_entry]);
++				char out[DESC_MAX];
+ 				int char_width;
+ 				// Clear old rendered text:
+ 				SDL_FreeSurface(desc_prerendered);
+ 				desc_prerendered = NULL;
+-				if(desc == NULL)
+-				desc = "";
+ 				char_width = desc_chars_per_line(T4K_TOOLTIP_FONTSIZE);
+ 				T4K_LineWrapInsBreaks(desc, out, char_width, 64, 64);
+ 				//        desc_prerendered = T4K_SimpleText(out, T4K_TOOLTIP_FONTSIZE, &yellow);
+@@ -1094,6 +1097,18 @@
+    */
+ 
+ 
++/* The translated description of a menu entry, "" if it has none. gettext("")
++   is the header of the .po file (several hundred bytes), not "". The line
++   wrap can add a break before every character, so a text must fit twice. */
++static const char* desc_text(const MenuNode* node)
++{
++    const char* desc = node->desc;
++    if(desc == NULL || desc[0] == '\0')
++	return "";
++    desc = _(desc);
++    return strlen(desc) < DESC_MAX / 2 ? desc : "";
++}
++
+ /* Draw the description text inside its panel only: the panel is what clears
+    the previous text, so a line below it would stay (redox-rpi#900). */
+ static void blit_desc(SDL_Rect* pos)
