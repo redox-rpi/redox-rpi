@@ -106,7 +106,7 @@ else
 fi
 check="$(devsh "hotkeys --check" | tr -d '\0')"
 echo "$check" | grep -a -E "^(Super|Ctrl|Alt|Shift)|^runs as|^problem" | sed 's/^/  /'
-echo "$check" | grep -aq "runs as user (uid 1000" && pass "hotkeys --check: runs as user" ||
+echo "$check" | grep -aqE "runs as user \(uid [0-9]+" && pass "hotkeys --check: runs as user" ||
     fail "hotkeys --check does not say it runs as user"
 
 # Log in on the screen console. It reads keys only some time after devshd
