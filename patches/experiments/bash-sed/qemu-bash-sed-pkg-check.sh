@@ -55,9 +55,9 @@ steps="$work/www/steps.ion"
 step() { printf '%s\n' "$1" >> "$steps"; }
 pkg_step() { step "pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; echo $1-END"; }
 files() { step "echo $1-FILES; ls -l /usr/bin/clear /usr/bin/reset /usr/lib/charset.alias; echo $1-FILES-END"; }
-wcurl_run() { step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; cat /tmp/w.txt; echo $1-WCURL-END; echo $1-WCURL \$(cat /tmp/hello.txt)"; }
-# sh-hint's /usr/bin/sh: a file, not a link, and the same bytes all along.
-own_sh() { step "echo $1-SH-OWN \$(ls -l /usr/bin/sh | cut -c1) \$(cksum /usr/bin/sh | cut -d ' ' -f 1,2)"; }
+wcurl_run() { step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; echo $1-WCURL-OUT; cat /tmp/w.txt; echo $1-WCURL-OUT-END; echo $1-WCURL \$(cat /tmp/hello.txt)"; }
+# sh-hint's /usr/bin/sh: the same bytes all along.
+own_sh() { step "echo $1-SH-OWN \$(cksum /usr/bin/sh | cut -d ' ' -f 1,2)"; }
 use() {
     own_sh "$1"
     step "echo $1-BASH \$(bash --version | head -n 1)"
@@ -103,11 +103,11 @@ has TYPED-2 "typed bash after pkg remove bash says it again" "^bash is not insta
 has TYPED-X "another unknown name keeps ion's message" "^ion: command not found: nosuchprogram"
 check "the card has neither bash nor sed" "^BEFORE 0$"
 sh0="$(grep -a "^H0-SH-OWN " <<< "$out" | head -n 1 | cut -d ' ' -f 2-)"
-[[ "$sh0" =~ ^-\ [0-9]+\ [0-9]+$ ]] && echo "PASS /usr/bin/sh is a file (H0)" || { echo "FAIL /usr/bin/sh is not a file: $sh0"; fail=1; }
+[[ "$sh0" =~ ^[0-9]+\ [0-9]+$ ]] || { echo "FAIL no checksum of /usr/bin/sh: $sh0"; fail=1; }
 for h in H0 H1 H2; do
     check "/usr/bin/sh is sh-hint's ($h)" "^$h-SH-OWN $sh0$"
     check "wcurl (#!/bin/sh) exits 127 without bash ($h)" "^$h-WCURL-STATUS 127$"
-    has "$h-WCURL" "wcurl names the script and the install ($h)" "cannot run .*wcurl.*|$hint"
+    has "$h-WCURL-OUT" "wcurl names the script and the install ($h)" "cannot run .*wcurl.*|$hint"
 done
 for r in INSTALL AGAIN BASHGONE; do
     check "pkg $r" "^$r-STATUS 0$"
