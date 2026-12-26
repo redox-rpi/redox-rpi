@@ -1,0 +1,11 @@
+[package]
+name = "glyph-header"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Renders the glyphs of a TrueType font into a C header (video-player, #1261)"
+
+[dependencies]
+ab_glyph = "0.2"
+
+[workspace]
