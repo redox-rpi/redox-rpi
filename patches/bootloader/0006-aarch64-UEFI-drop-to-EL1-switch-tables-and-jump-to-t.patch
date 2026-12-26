@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 03:10:04 +0100
+Subject: [PATCH] aarch64 UEFI: drop to EL1, switch tables and jump to the
+ kernel in one asm block
+
+kernel_entry did the drop from EL2 to EL1, the MMU off/on switch, the
+stack switch and the jump in separate asm blocks, with the kernel's
+arguments in Rust variables in between. The compiler may keep these on
+the stack and load them again between two blocks:
+- after `mov sp` they are read from the kernel's new, empty stack;
+- after the eret to EL1 or with the MMU off, they are read from memory
+  that the data cache has not written back yet.
+
+Which variables end up on the stack depends on the register allocation,
+so any change in the function or what it inlines (here upstream 608869c
+in exit_boot_services) can break it. On a Raspberry Pi 3B+ the kernel
+then got a wrong KernelArgs pointer and panicked in memory init before
+its first log line; QEMU has no caches and happened to work, until a
+further small change made it read 0 from the new stack.
+
+Now all values go into fixed registers before the drop to EL1, and one
+asm block does the eret, the MMU switch, sets sp and branches to the
+kernel with KernelArgs in x0.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1367.
+---
+ src/os/uefi/arch/aarch64.rs | 103 ++++++++++++++----------------------
+ 1 file changed, 40 insertions(+), 63 deletions(-)
+
+diff --git a/src/os/uefi/arch/aarch64.rs b/src/os/uefi/arch/aarch64.rs
+index daab811..ad50667 100644
+--- a/src/os/uefi/arch/aarch64.rs
++++ b/src/os/uefi/arch/aarch64.rs
+@@ -1,4 +1,4 @@
+-use core::{arch::asm, fmt::Write, mem, slice};
++use core::{arch::asm, fmt::Write, slice};
+ use uefi::status::Result;
+ 
+ use crate::{
+@@ -112,13 +112,7 @@ unsafe extern "C" fn kernel_entry(
+             );
+ 
+             // Switch to EL1
+-            asm!(
+-                "adr {0}, 1f",
+-                "msr elr_el2, {0}",
+-                "eret",
+-                "1:",
+-                out(reg) _
+-            );
++            // The eret to EL1 is in the asm block below.
+         } else if currentel == (1 << 2) {
+             // Already in EL1
+         } else {
+@@ -128,71 +122,54 @@ unsafe extern "C" fn kernel_entry(
+             }
+         }
+ 
+-        // Disable MMU
++        // From the drop to EL1 on, everything runs in one asm block, with all
++        // values in registers. Separate blocks let the compiler keep `args`, `func`,
++        // `stack` or `page_phys` on the stack in between, and read them back
++        // after the MMU (and with it the data cache) is off, which on real
++        // hardware reads stale memory, or after `mov sp`, which reads the
++        // kernel's new, empty stack. Either way the kernel got a wrong
++        // argument and died before its first log line.
+         asm!(
+-            "mrs {0}, sctlr_el1", // Read system control register
+-            "bic {0}, {0}, 1", // Clear MMU enable bit
+-            "msr sctlr_el1, {0}", // Write system control register
++            "cbz x8, 2f", // Already in EL1
++            "adr x9, 2f",
++            "msr elr_el2, x9",
++            "eret", // Drop from EL2 to EL1
++            "2:",
++            "mrs x9, sctlr_el1", // Read system control register
++            "bic x9, x9, 1", // Clear MMU enable bit
++            "msr sctlr_el1, x9", // Write system control register
+             "isb", // Instruction sync barrier
+-            out(reg) _,
+-        );
+-
+-        // Set MAIR
+-        // You can think about MAIRs as of an array with 8 elements each of 8 bits long.
+-        // You can store inside MAIRs up to 8 attributes sets and reffer them by the index 0..7 stored in INDX (AttrIndx) field of the table descriptor.
+-        // https://lowenware.com/blog/aarch64-mmu-programming/
+-        // https://developer.arm.com/documentation/102376/0200/Describing-memory-in-AArch64
+-        // https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Registers/MAIR-EL1--Memory-Attribute-Indirection-Register--EL1-
+-        // Attribute 0 (0xFF) - normal memory, caches are enabled
+-        // Attribute 1 (0x44) - normal memory, caches are disabled. Atomics wouldn't work here if memory doesn't support exclusive access (most real hardware don't)
+-        // Attribute 2 (0x00) - nGnRnE device memory, caches are disabled, gathering, re-ordering, and early write acknowledgement aren't allowed.
+-        // Attribute 3 (0xBB) - normal memory, write-through caches
+-        asm!(
+-            "msr mair_el1, {0}",
+-            in(reg) 0x0000_0000_BB00_44FF as u64, // MAIR: Device, Normal Non-Cache, Normal Write-Back, Normal Write-Through
+-        );
+-
+-        // Set TCR
+-        asm!(
+-            "mrs {1}, id_aa64mmfr0_el1", // Read memory model feature register
+-            "bfi {0}, {1}, #32, #3",
+-            "msr tcr_el1, {0}", // Write translation control register
++            "msr mair_el1, x4", // MAIR: Device, Normal Non-Cache, Normal Write-Back, Normal Write-Through
++            "mrs x9, id_aa64mmfr0_el1", // Read memory model feature register
++            "bfi x5, x9, #32, #3",
++            "msr tcr_el1, x5", // Write translation control register
+             "isb", // Instruction sync barrier
+-            in(reg) 0x10b5103510u64, // TCR: (TxSZ, ASID_16, TG1_4K, Cache Attrs, SH0/SH1=Inner Shareable, SMP Attrs)
+-            out(reg) _,
+-        );
+-
+-        // Set page tables
+-        asm!(
+             "dsb sy", // Data sync barrier
+-            "msr ttbr1_el1, {0}", // Set higher half page table
+-            "msr ttbr0_el1, {0}", // Set lower half page table
++            "msr ttbr1_el1, x1", // Set higher half page table
++            "msr ttbr0_el1, x1", // Set lower half page table
+             "isb", // Instruction sync barrier
+             "dsb ishst", // Data sync barrier, only for stores, and only for inner shareable domain
+             "tlbi vmalle1is", // Invalidate TLB
+-            "dsb ish", // Dta sync bariar, only for inner shareable domain
++            "dsb ish", // Data sync barrier, only for inner shareable domain
+             "isb", // Instruction sync barrier
+-            in(reg) page_phys,
+-        );
+-
+-        // Enable MMU
+-        asm!(
+-            "mrs {2}, sctlr_el1", // Read system control register
+-            "bic {2}, {2}, {0}", // Clear bits
+-            "orr {2}, {2}, {1}", // Set bits
+-            "msr sctlr_el1, {2}", // Write system control register
++            "mrs x9, sctlr_el1", // Read system control register
++            "bic x9, x9, x6", // Clear bits
++            "orr x9, x9, x7", // Set bits
++            "msr sctlr_el1, x9", // Write system control register
+             "isb", // Instruction sync barrier
+-            in(reg) 0x32802c2u64,  // Clear SCTLR bits: (EE, EOE, IESB, WXN, UMA, ITD, THEE, A)
+-            in(reg) 0x3485d13du64, // Set SCTLR bits: (LSMAOE, nTLSMD, UCI, SPAN, nTWW, nTWI, UCT, DZE, I, SED, SA0, SA, C, M, CP15BEN)
+-            out(reg) _,
++            "mov sp, x2", // Kernel stack
++            "br x3", // Kernel entry, KernelArgs in x0
++            in("x0") args,
++            in("x1") page_phys,
++            in("x2") stack,
++            in("x3") func,
++            in("x4") 0x0000_0000_BB00_44FF as u64, // MAIR
++            in("x5") 0x10b5103510u64, // TCR: (TxSZ, ASID_16, TG1_4K, Cache Attrs, SH0/SH1=Inner Shareable, SMP Attrs)
++            in("x6") 0x32802c2u64, // Clear SCTLR bits: (EE, EOE, IESB, WXN, UMA, ITD, THEE, A)
++            in("x7") 0x3485d13du64, // Set SCTLR bits: (LSMAOE, nTLSMD, UCI, SPAN, nTWW, nTWI, UCT, DZE, I, SED, SA0, SA, C, M, CP15BEN)
++            in("x8") (currentel == (2 << 2)) as u64,
++            options(noreturn),
+         );
+-
+-        // Set stack
+-        asm!("mov sp, {}", in(reg) stack);
+-
+-        // Call kernel entry
+-        let entry_fn: extern "C" fn(*const KernelArgs) -> ! = mem::transmute(func);
+-        entry_fn(args);
+     }
+ }
+ 
+-- 
+2.53.0
+
