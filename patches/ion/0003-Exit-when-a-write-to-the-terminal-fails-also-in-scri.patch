@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 21:21:41 +0000
+Subject: [PATCH] Exit when a write to the terminal fails, also in scripts
+
+A script whose terminal goes away (orbterm closed with the desktop
+session, an SSH session ended) panicked on its next print to stdout or
+stderr, and panic=abort ended ion with a BRK trap. The interactive
+hook of the previous patch does not cover scripts or -c. Set a hook
+in main that turns a failed print into exit status 129, like a SIGHUP.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1615
+---
+ src/main.rs | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/main.rs b/src/main.rs
+index c7d6efa..f85dde7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -178,6 +178,19 @@ fn set_unique_pid() -> nix::Result<()> {
+ }
+ 
+ fn main() {
++    // A write to a terminal that is gone (its window or SSH session closed)
++    // panics in print!/eprint!, and panic=abort ends ion with a BRK trap.
++    // This also hits scripts, which the interactive hook does not cover.
++    // Exit like on SIGHUP instead (redox-rpi #1615).
++    let default_hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        let msg = info.to_string();
++        if msg.contains("failed printing to stdout") || msg.contains("failed printing to stderr") {
++            process::exit(129);
++        }
++        default_hook(info)
++    }));
++
+     let parsedargs = parse_args();
+     let command_line_args = match parsedargs {
+         Ok(parsedargs) => parsedargs,
+-- 
+2.53.0
+
