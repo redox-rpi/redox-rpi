@@ -58,7 +58,9 @@ echo "fetched-by-wcurl" > "$work/www/hello.txt"
 steps="$work/www/steps.ion"
 : > "$steps"
 step() { printf '%s\n' "$1" >> "$steps"; }
-pkg_step() { step "pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; echo $1-END"; }
+# One retry: a failed download (Test 1339 run 1: "Transport endpoint is not
+# connected" after "Fetch complete.") would fail every later step.
+pkg_step() { step "pkg --yes $2 &> /tmp/p.txt || pkg --yes $2 &>> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; echo $1-END"; }
 files() { step "echo $1-FILES; ls -l /usr/bin/clear /usr/bin/reset /usr/lib/charset.alias; echo $1-FILES-END"; }
 wcurl_run() { step "rm -f /tmp/hello.txt; cd /tmp; wcurl $web/hello.txt &> /tmp/w.txt; echo $1-WCURL-STATUS \$?; cd /; echo $1-WCURL-OUT; cat /tmp/w.txt; echo $1-WCURL-OUT-END; echo $1-WCURL \$(cat /tmp/hello.txt)"; }
 # sh-hint's /usr/bin/sh: the same bytes all along.
