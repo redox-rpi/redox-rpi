@@ -31,5 +31,5 @@ index d49d9cbd..c5da4b73 100644
                  "dwc2d: {indent}    endpoint {:#04x}: {} max packet {}",
                  desc[2],
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

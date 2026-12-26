@@ -34,17 +34,17 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  drivers/usb/dwc2d/Cargo.toml            |   1 +
  drivers/usb/dwc2d/src/dwc2.rs           |  14 +-
  drivers/usb/dwc2d/src/enumerate.rs      |  16 +
- drivers/usb/dwc2d/src/main.rs           | 127 +++++-
+ drivers/usb/dwc2d/src/main.rs           | 135 ++++++-
  drivers/usb/dwc2d/src/storage.rs        | 495 ++++++++++++++++++++++++
  drivers/usb/dwc2d/src/wakeups.rs        |   8 +-
- 8 files changed, 665 insertions(+), 16 deletions(-)
+ 8 files changed, 673 insertions(+), 16 deletions(-)
  create mode 100644 drivers/usb/dwc2d/src/storage.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 786fcefe..ed3b0f29 100644
+index f7f42891..0383a349 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -899,6 +899,7 @@ version = "0.1.0"
+@@ -900,6 +900,7 @@ version = "0.1.0"
  dependencies = [
   "common",
   "daemon",
@@ -170,7 +170,7 @@ index ff71c215..a85fab5b 100644
      pub fn port_of(&self, address: u8) -> Option<(u8, u16)> {
          self.devices.iter().find(|d| d.address == address)?.parent
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index d2b4ec61..2e367a31 100644
+index d2b4ec61..4692a935 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -3,8 +3,8 @@
@@ -327,7 +327,7 @@ index d2b4ec61..2e367a31 100644
 +        drop(scheme);
 +        let unlinked = libredox::call::getns()
 +            .map_err(|e| e.to_string())
-+            .and_then(|ns| syscall::unlinkat(ns, format!("/scheme/{name}"), 0).map_err(|e| e.to_string()));
++            .and_then(|ns| unlink_in(ns, &format!("/scheme/{name}")).map_err(|e| e.to_string()));
 +        if let Err(err) = unlinked {
 +            println!("dwc2d: mass storage: /scheme/{name} stays: {err}");
 +        }
@@ -404,6 +404,18 @@ index d2b4ec61..2e367a31 100644
                  inputs.set_log(aside::input_log());
                  // New adapters bring their link with them; the others are
                  // asked now and then.
+@@ -1084,3 +1201,11 @@ fn start_bus(hc: &mut Dwc2, socket: bool) -> Bus {
+         return bus;
+     }
+ }
++
++/// unlinkat(2) on the namespace fd `ns`: the std fs call Unlinkat, as relibc
++/// sends it (the old unlinkat syscall is gone upstream).
++fn unlink_in(ns: usize, path: &str) -> syscall::Result<usize> {
++    // StdFsCallMeta as u64 words: kind (low byte), arg1 = flags, arg2.
++    let meta = [syscall::StdFsCallKind::Unlinkat as u64, 0, 0];
++    syscall::call_wo(ns, path.as_bytes(), syscall::CallFlags::STD_FS, &meta)
++}
 diff --git a/drivers/usb/dwc2d/src/storage.rs b/drivers/usb/dwc2d/src/storage.rs
 new file mode 100644
 index 00000000..3da1fcb7

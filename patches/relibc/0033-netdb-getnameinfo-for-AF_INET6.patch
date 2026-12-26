@@ -10,7 +10,6 @@ numeric form, with %<scope id> for a link-local address, or EAI_NONAME
 with NI_NAMEREQD. An IPv4 address without a PTR name now falls back to
 the numeric form too, as POSIX asks, instead of leaving host unset.
 Test: tests/netdb/getnameinfo.
-
 ---
  src/header/netdb/mod.rs   | 117 +++++++++++++++++---------------------
  tests/Makefile.tests.mk   |   1 +
@@ -19,10 +18,10 @@ Test: tests/netdb/getnameinfo.
  create mode 100644 tests/netdb/getnameinfo.c
 
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index 6d8deff0..8d819502 100644
+index 110ad642..bea27183 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -717,7 +717,23 @@ pub unsafe extern "C" fn getaddrinfo(
+@@ -716,7 +716,23 @@ pub unsafe extern "C" fn getaddrinfo(
      }
  }
  
@@ -46,7 +45,7 @@ index 6d8deff0..8d819502 100644
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn getnameinfo(
      addr: *const sockaddr,
-@@ -728,27 +744,35 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -727,27 +743,35 @@ pub unsafe extern "C" fn getnameinfo(
      servlen: socklen_t,
      flags: c_int,
  ) -> c_int {
@@ -97,7 +96,7 @@ index 6d8deff0..8d819502 100644
          } else {
              // TODO: Implement service name lookup (e.g., from /etc/services)
              unsafe { *serv = 0 };
-@@ -756,57 +780,20 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -755,57 +779,20 @@ pub unsafe extern "C" fn getnameinfo(
      }
  
      if !host.is_null() && hostlen > 0 {
@@ -169,10 +168,10 @@ index 6d8deff0..8d819502 100644
      }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 661ebc61..ed4b8774 100644
+index 98345e2d..02a491c5 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -342,6 +342,7 @@ VARIED_NAMES=\
+@@ -345,6 +345,7 @@ VARIED_NAMES=\
  	net/if \
  	netdb/getaddrinfo \
  	netdb/getaddrinfo_null \
@@ -265,5 +264,5 @@ index 00000000..44678b92
 +    return EXIT_SUCCESS;
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

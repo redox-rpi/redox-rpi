@@ -1,7 +1,7 @@
-From ae617026d00b7b4fdcfdcdbbaa579cf503e1ce09 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 00:33:43 +0000
-Subject: [PATCH 40/40] unistd: setuid()/setgid() as root also set the saved ID
+Subject: [PATCH] unistd: setuid()/setgid() as root also set the saved ID
 
 setuid(uid) was setresuid(uid, uid, -1), and setgid() the same, so the
 saved ID stayed 0: a root process that dropped to a user with
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 18 insertions(+), 6 deletions(-)
 
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 6ac9123..3c40c8e 100644
+index d392c3cf..016af6cd 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
-@@ -1087,9 +1087,16 @@ pub extern "C" fn seteuid(uid: uid_t) -> c_int {
+@@ -1097,9 +1097,16 @@ pub extern "C" fn seteuid(uid: uid_t) -> c_int {
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setgid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setgid(gid: gid_t) -> c_int {
@@ -41,7 +41,7 @@ index 6ac9123..3c40c8e 100644
  }
  
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setpgid.html>.
-@@ -1172,9 +1179,14 @@ pub extern "C" fn setsid() -> pid_t {
+@@ -1182,9 +1189,14 @@ pub extern "C" fn setsid() -> pid_t {
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setuid.html>.
  #[unsafe(no_mangle)]
  pub extern "C" fn setuid(uid: uid_t) -> c_int {

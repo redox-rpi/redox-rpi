@@ -1,4 +1,4 @@
-From 182a16419e1e73839bdca6351cd02d54cae69d00 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 05:37:52 +0000
 Subject: [PATCH] memory: /scheme/sys/memory shows what the kernel holds (#795)
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 47 insertions(+), 4 deletions(-)
 
 diff --git a/src/memory/mod.rs b/src/memory/mod.rs
-index bfceb13..29f0bd0 100644
+index bfceb13e..29f0bd09 100644
 --- a/src/memory/mod.rs
 +++ b/src/memory/mod.rs
 @@ -71,6 +71,24 @@ pub fn used_frames() -> usize {
@@ -56,7 +56,7 @@ index bfceb13..29f0bd0 100644
      // TODO: Include bump allocator static pages?
      sections().iter().map(|section| section.frames.len()).sum()
 diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
-index 4bc9e34..c489ddb 100644
+index 4bc9e344..c489ddb5 100644
 --- a/src/scheme/sys/context.rs
 +++ b/src/scheme/sys/context.rs
 @@ -23,6 +23,8 @@ pub struct Usage {
@@ -83,7 +83,7 @@ index 4bc9e34..c489ddb 100644
      }
  }
 diff --git a/src/scheme/sys/memory.rs b/src/scheme/sys/memory.rs
-index 6105f57..8daf5ed 100644
+index 6105f579..8daf5ed5 100644
 --- a/src/scheme/sys/memory.rs
 +++ b/src/scheme/sys/memory.rs
 @@ -4,7 +4,7 @@ use super::context::{usage, Usage};

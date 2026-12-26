@@ -1,4 +1,4 @@
-From ca7ece7559c52fa9f9591c0b931444e11ce04141 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 20:59:09 +0000
 Subject: [PATCH] signal: the control page bounds match the sighandler write
@@ -17,10 +17,10 @@ Use <= and each struct's own size, as the write does.
  1 file changed, 8 insertions(+), 4 deletions(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index 221ace0..e40c334 100644
+index 7fe5d1b2..f1b0ff5d 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
-@@ -474,12 +474,16 @@ impl Context {
+@@ -476,12 +476,16 @@ impl Context {
          Some((for_thread, for_proc, self.sig.as_ref()?))
      }
      pub fn sigcontrol_raw(sig: &SignalState) -> (&Sigcontrol, &SigProcControl) {

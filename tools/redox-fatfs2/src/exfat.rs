@@ -50,6 +50,10 @@ pub struct ExFat<D: Read + Seek> {
     last: u32,
     root: Node,
     pub label: Option<String>,
+    /// The allocation bitmap (entry 0x81), one bit per cluster.
+    bitmap: Option<Node>,
+    /// Free clusters, counted once: nothing writes to the volume.
+    free: Option<u64>,
     /// Directory contents read before, by path (lowercase).
     dirs: BTreeMap<String, Vec<Node>>,
 }
@@ -148,8 +152,12 @@ impl<D: Read + Seek> ExFat<D> {
                 mtime: 0,
             },
             label: None,
+            bitmap: None,
+            free: None,
             dirs: BTreeMap::new(),
         };
+        // With two FATs, the flag says which bitmap is the active one.
+        let active = if fats == 2 { (flags & 1) as u8 } else { 0 };
         if !(2..=fs.last).contains(&root_cluster) {
             return Err(bad("root directory cluster out of range"));
         }
@@ -163,6 +171,18 @@ impl<D: Read + Seek> ExFat<D> {
                     let units: Vec<u16> = (0..n).map(|i| le16(e, 2 + 2 * i)).collect();
                     fs.label = Some(String::from_utf16_lossy(&units));
                 }
+                0x81 if e[1] & 1 == active => {
+                    let len = le64(e, 24);
+                    fs.bitmap = Some(Node {
+                        name: String::new(),
+                        is_dir: false,
+                        first: le32(e, 20),
+                        contiguous: false,
+                        valid: len,
+                        size: len,
+                        mtime: 0,
+                    });
+                }
                 _ => {}
             }
         }
@@ -173,6 +193,30 @@ impl<D: Read + Seek> ExFat<D> {
 
     fn cluster_size(&self) -> u64 {
         1 << self.cluster_shift
+    }
+
+    /// Cluster size, clusters and free clusters, from the allocation
+    /// bitmap (for `fstatvfs`, which `df` and `sync()` ask).
+    pub fn stats(&mut self) -> io::Result<(u64, u64, u64)> {
+        let total = u64::from(self.last - 1);
+        if self.free.is_none() {
+            let bitmap = self.bitmap.clone().ok_or_else(|| bad("no allocation bitmap"))?;
+            let bytes = total.div_ceil(8);
+            let mut buf = vec![0u8; 64 << 10];
+            let mut cursor = Cursor::default();
+            let (mut offset, mut used) = (0u64, 0u64);
+            while offset < bytes {
+                let want = (bytes - offset).min(buf.len() as u64) as usize;
+                let n = self.read(&bitmap, offset, &mut buf[..want], &mut cursor)?;
+                if n == 0 {
+                    return Err(bad("allocation bitmap too short"));
+                }
+                used += used_clusters(&buf[..n], total - offset * 8);
+                offset += n as u64;
+            }
+            self.free = Some(total.saturating_sub(used));
+        }
+        Ok((self.cluster_size(), total, self.free.unwrap_or(0)))
     }
 
     /// The FAT entry of `cluster`: the next cluster of its chain.
@@ -328,6 +372,18 @@ impl<D: Read + Seek> ExFat<D> {
 }
 
 /// The live entry sets of a directory.
+/// The set bits of a piece of the bitmap, of the first `left` clusters.
+fn used_clusters(bits: &[u8], left: u64) -> u64 {
+    bits.iter()
+        .enumerate()
+        .map(|(i, &byte)| {
+            let past = left.saturating_sub(8 * i as u64);
+            let mask = if past >= 8 { 0xff } else { (1u8 << past) - 1 };
+            u64::from((byte & mask).count_ones())
+        })
+        .sum()
+}
+
 fn parse_dir(raw: &[u8]) -> Vec<Node> {
     let entries: Vec<&[u8]> = raw.chunks_exact(32).collect();
     let mut nodes = Vec::new();
@@ -483,6 +539,16 @@ mod tests {
             }
         }
         println!("{files} files");
+        let (cluster, total, free) = fs.stats().unwrap();
+        println!("stats: cluster {cluster} total {total} free {free}");
+    }
+
+    #[test]
+    fn bits_past_the_last_cluster_do_not_count() {
+        assert_eq!(used_clusters(&[0xff, 0xff], 16), 16);
+        assert_eq!(used_clusters(&[0xff, 0xff], 11), 11);
+        assert_eq!(used_clusters(&[0x0f, 0xf0], 12), 4);
+        assert_eq!(used_clusters(&[0xff], 0), 0);
     }
 
     #[test]

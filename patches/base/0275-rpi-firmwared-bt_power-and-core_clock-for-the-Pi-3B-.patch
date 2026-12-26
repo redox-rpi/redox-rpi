@@ -1,7 +1,7 @@
-From c06eaf88d6000c0401687e705626554076869bb1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 15:04:31 +0000
-Subject: [PATCH 1/2] rpi-firmwared: bt_power and core_clock for the Pi 3B+
+Subject: [PATCH] rpi-firmwared: bt_power and core_clock for the Pi 3B+
  Bluetooth chip (redox-rpi #54)
 
 bt_power is the BT_ON line on the firmware's GPIO expander, switched as an
@@ -211,7 +211,7 @@ index a51ab2e4..6052652d 100644
              } else {
                  continue;
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 42502deb..189dd8b5 100644
+index 558218c9..3d219541 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -27,6 +27,7 @@
@@ -222,7 +222,7 @@ index 42502deb..189dd8b5 100644
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
  //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -48,6 +49,7 @@ use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, ENOTD
+@@ -52,6 +53,7 @@ use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, ENOTD
  use syscall::schemev2::NewFdFlags;
  use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
  
@@ -230,7 +230,7 @@ index 42502deb..189dd8b5 100644
  mod governor;
  mod mbox;
  
-@@ -88,6 +90,9 @@ impl FirmwareScheme {
+@@ -92,6 +94,9 @@ impl FirmwareScheme {
          }
          let mut text = String::new();
          let mbox = &mut *self.mbox.lock().unwrap();
@@ -240,7 +240,7 @@ index 42502deb..189dd8b5 100644
          match name {
              "arm_clock" => {
                  let value = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM).map_err(log)?;
-@@ -144,6 +149,9 @@ impl FirmwareScheme {
+@@ -148,6 +153,9 @@ impl FirmwareScheme {
      fn set(&mut self, name: &str, value: &str) -> Result<()> {
          let governor = &mut *self.governor.lock().unwrap();
          let mbox = &mut *self.mbox.lock().unwrap();
@@ -250,7 +250,7 @@ index 42502deb..189dd8b5 100644
          match name {
              "power_led" => {
                  let gpio = power_led_gpio(mbox).ok_or(Error::new(ENOENT))?;
-@@ -371,7 +379,8 @@ impl SchemeSync for FirmwareScheme {
+@@ -424,7 +432,8 @@ impl SchemeSync for FirmwareScheme {
              // O_RDWR includes the O_WRONLY bit.
              match WRITABLE.iter().find(|name| **name == path) {
                  Some(name) => Handle::Setting(name),
@@ -260,7 +260,7 @@ index 42502deb..189dd8b5 100644
                  None => return Err(Error::new(ENOENT)),
              }
          } else {
-@@ -437,7 +446,7 @@ impl SchemeSync for FirmwareScheme {
+@@ -490,7 +499,7 @@ impl SchemeSync for FirmwareScheme {
              return Err(Error::new(ENOTDIR));
          }
          let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);

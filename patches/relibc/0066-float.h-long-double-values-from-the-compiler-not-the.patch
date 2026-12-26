@@ -1,4 +1,4 @@
-From ced01ed50b44e191a14a3e770412ae583f0d8869 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 02:45:24 +0000
 Subject: [PATCH] float.h: long double values from the compiler, not the x87
@@ -64,10 +64,10 @@ index a6924a26..155a7ea9 100644
  #endif // _RELIBC_BITS_FLOAT_H
  """
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..9924c1a1 100644
+index 3f91ac88..b2b1ba1f 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -235,6 +235,7 @@ VARIED_NAMES=\
+@@ -238,6 +238,7 @@ VARIED_NAMES=\
  	includes \
  	kill-waitpid \
  	link/dl-iterate-phdr \

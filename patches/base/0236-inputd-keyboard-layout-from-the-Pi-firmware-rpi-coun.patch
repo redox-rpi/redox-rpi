@@ -1,4 +1,4 @@
-From 957c9e636c4792261589778986b87a89fc975b98 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 28 Nov 2026 17:36:50 +0000
 Subject: [PATCH] inputd: keyboard layout from the Pi firmware rpi-country-code
@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 34 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 58e0dbd..bf593d6 100644
+index 58e0dbdd..bf593d67 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -825,7 +825,8 @@ inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keyma
@@ -78,7 +78,7 @@ index 58e0dbd..bf593d6 100644
                          std::process::exit(0);
                      };
 diff --git a/init.d/05_keymap.service b/init.d/05_keymap.service
-index beebaf5..c9c808d 100644
+index beebaf57..c9c808dc 100644
 --- a/init.d/05_keymap.service
 +++ b/init.d/05_keymap.service
 @@ -1,5 +1,5 @@
@@ -88,3 +88,6 @@ index beebaf5..c9c808d 100644
  
  [service]
  cmd = "inputd"
+-- 
+2.53.0
+
