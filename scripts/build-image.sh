@@ -449,6 +449,31 @@ reset_source() {
     return 1
 }
 
+# A freshly built cross-toolchain prefix builds libgcc (and libgcc_eh) with
+# aarch64 outline atomics on, modern gcc's default. The static link of a Redox
+# binary pulls libgcc_eh.a for unwinding, and its outline-atomics references
+# (__aarch64_cas8_acq_rel, __aarch64_swp8_acq_rel) are not resolved from
+# libgcc.a, so e.g. redoxfs fails to link in a fresh clone (#1624). Clones with
+# an older prefix have a libgcc_eh with no such references and do not hit it.
+# Build the prefix's target libgcc without outline atomics, as those clones
+# did (inline LSE/LL-SC atomics instead), by editing the prefix make step (and
+# the gcc13 dev recipe) in place. Idempotent, and an existing prefix is not
+# rebuilt (its make tags gate on files, not on these edits), so a warm clone is
+# untouched; only a fresh prefix build reads them.
+prefix_no_outline_atomics() {
+    # The prefix's own libgcc is built by mk/prefix.mk's gcc-install step
+    # (make all-target-libgcc), not by a gcc13 cook, so the flag goes on that
+    # make line. The gcc13 recipe is also edited for the rare image that ships
+    # a target gcc. Both idempotent.
+    local mk="$REDOX/mk/prefix.mk" toml="$REDOX/recipes/dev/gcc13/recipe.toml"
+    if [ -f "$mk" ] && ! grep -q -- '-mno-outline-atomics' "$mk"; then
+        sed -i 's|all-target-libgcc all-target-libstdc++-v3|all-target-libgcc all-target-libstdc++-v3 CFLAGS_FOR_TARGET="-O2 -g -mno-outline-atomics" CXXFLAGS_FOR_TARGET="-O2 -g -mno-outline-atomics"|' "$mk"
+    fi
+    if [ -f "$toml" ] && ! grep -q -- '-mno-outline-atomics' "$toml"; then
+        sed -i 's|export CFLAGS_FOR_TARGET="${CPPFLAGS}" CXXFLAGS_FOR_TARGET="${CPPFLAGS}"|export CFLAGS_FOR_TARGET="${CPPFLAGS} -mno-outline-atomics" CXXFLAGS_FOR_TARGET="${CPPFLAGS} -mno-outline-atomics"|' "$toml"
+    fi
+}
+
 # A recipe with a tarball source (a `tar =` line in [source]) keeps its
 # download as source.tar and its unpacked tree as source/. Cook fetches and
 # checks the tarball only when source.tar is missing: it does not notice when a
@@ -547,6 +572,9 @@ prepare_recipe() {
 # --list-recipes only needs the recipe list, so it skips every change to the
 # Redox tree below (#1421); --recipes-only keeps preparing the tree.
 if [ "$list_recipes" != 1 ]; then
+# Build the cross-toolchain prefix's libgcc without aarch64 outline atomics
+# (#1624); a no-op once an existing prefix is built.
+prefix_no_outline_atomics
 git -C "$REDOX" checkout -q -- recipes/core/kernel
 drop_copied_patches recipes/core/kernel
 prepare_recipe kernel
