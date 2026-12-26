@@ -98,13 +98,3 @@ usr/bin/tone
 usr/bin/volume
 usr/bin/nc
 usr/bin/ping
-
-# bash and sed with their libraries (#1231): the console image keeps Ion
-# only. clear, reset and charset.alias stay: coreutils and diffutils bring
-# them, not ncursesw and sed.
-usr/bin/bash
-usr/bin/sh
-usr/bin/sed
-usr/lib/libreadline.so*
-usr/lib/libncursesw.so*
-usr/share/terminfo

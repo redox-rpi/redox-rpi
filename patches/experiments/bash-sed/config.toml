@@ -1,0 +1,9 @@
+# Experiment bash-sed (#1231): builds bash and sed for the package
+# repository, not for the image (maintainer decision on #1234: standard image
+# plus packages, #1344). The release build gives it with --pkg-only and
+# publishes it with --closure bash --closure sed (docs/packages.md).
+# bash brings the link /usr/bin/sh -> bash, so `#!/bin/sh` scripts such as
+# wcurl run; with ncursesw, readline and terminfo.
+[packages]
+bash = {}
+sed = {}
