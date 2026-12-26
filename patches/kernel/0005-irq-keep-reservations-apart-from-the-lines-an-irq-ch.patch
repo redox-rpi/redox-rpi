@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/dtb/irqchip.rs b/src/dtb/irqchip.rs
-index b320d1f6..f591df3b 100644
+index ec826749..72dc8025 100644
 --- a/src/dtb/irqchip.rs
 +++ b/src/dtb/irqchip.rs
 @@ -81,7 +81,8 @@ pub struct IrqDescItem {
@@ -27,7 +27,7 @@ index b320d1f6..f591df3b 100644
  }
  
  pub struct IrqDesc {
-@@ -376,6 +377,7 @@ const INIT_IRQ_DESC: IrqDesc = IrqDesc {
+@@ -365,6 +366,7 @@ const INIT_IRQ_DESC: IrqDesc = IrqDesc {
          ic_irq: 0,
          child_ic_idx: None,
          used: false,
@@ -35,7 +35,7 @@ index b320d1f6..f591df3b 100644
      },
      handler: INIT_HANDLER,
  };
-@@ -409,13 +411,16 @@ pub fn register_irq(virq: u32, handler: Box<dyn InterruptHandler>) {
+@@ -398,13 +400,16 @@ pub fn register_irq(virq: u32, handler: Box<dyn InterruptHandler>) {
  
  #[inline]
  pub fn is_reserved(_cpu_id: LogicalCpuId, index: u8) -> bool {
@@ -55,5 +55,5 @@ index b320d1f6..f591df3b 100644
              IRQ_CHIP.irq_enable(index as u32);
          } else {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

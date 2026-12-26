@@ -15,6 +15,15 @@ jmp_buf on aarch64 now has musl's size (22 + 1 + 16), and the mask goes
 to [23], as in musl. New test signals/siglongjmp: registers across the
 jump, both savemask values, and a jump out of a signal handler.
 ---
+ include/setjmp.h           |  5 ++-
+ src/header/signal/mod.rs   |  6 +++
+ tests/Makefile.tests.mk    |  1 +
+ tests/signals/siglongjmp.c | 86 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 97 insertions(+), 1 deletion(-)
+ create mode 100644 tests/signals/siglongjmp.c
+
+diff --git a/include/setjmp.h b/include/setjmp.h
+index 8b3878d4..9c79c170 100644
 --- a/include/setjmp.h
 +++ b/include/setjmp.h
 @@ -2,7 +2,10 @@
@@ -29,9 +38,11 @@ jump, both savemask values, and a jump out of a signal handler.
  #endif
  
  #ifdef __i386__
+diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
+index 0bd19d32..deaa6155 100644
 --- a/src/header/signal/mod.rs
 +++ b/src/header/signal/mod.rs
-@@ -238,6 +238,12 @@
+@@ -238,6 +238,12 @@ pub type stack_t = sigaltstack;
  //     https://git.musl-libc.org/cgit/musl/commit/?id=583e55122e767b1586286a0d9c35e2a4027998ab
  #[unsafe(no_mangle)]
  unsafe extern "C" fn __sigsetjmp_tail(jb: *mut c_ulonglong, ret: c_int) -> c_int {
@@ -44,9 +55,11 @@ jump, both savemask values, and a jump out of a signal handler.
      let set = jb.wrapping_add(9);
      if ret > 0 {
          unsafe { sigprocmask(SIG_SETMASK, set, ptr::null_mut()) };
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index f07c7080..cd2bc3d9 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -245,6 +245,7 @@
+@@ -248,6 +248,7 @@ VARIED_NAMES=\
  	psignal \
  	pwd \
  	sa_restart \
@@ -54,6 +67,9 @@ jump, both savemask values, and a jump out of a signal handler.
  	signals/kill-self \
  	signals/kill0-self \
  	signals/kill-invalid \
+diff --git a/tests/signals/siglongjmp.c b/tests/signals/siglongjmp.c
+new file mode 100644
+index 00000000..a928be5a
 --- /dev/null
 +++ b/tests/signals/siglongjmp.c
 @@ -0,0 +1,86 @@
@@ -143,3 +159,6 @@ jump, both savemask values, and a jump out of a signal handler.
 +    CHECK(done && r == SIGUSR2 && !sigismember(&old, SIGUSR2), "r %d", r);
 +    return failed;
 +}
+-- 
+2.53.0
+

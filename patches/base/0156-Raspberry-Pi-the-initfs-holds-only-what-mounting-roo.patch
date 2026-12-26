@@ -12,7 +12,6 @@ The initfs stays in memory until power-off (redox-rpi#642).
 - GPIO, I2C, SPI, sound and the DWC2 USB driver start from the root
   filesystem: their programs go to /usr/bin, their units to
   /usr/lib/init.d, and netstack and audiod wait for them.
-
 ---
  Makefile | 41 +++++++++++++++++++++++++++++++++++++++++
  1 file changed, 41 insertions(+)
@@ -81,5 +80,5 @@ index 094ac5ef..1f6cd41e 100644
  	$(CARGO_HOST) run --manifest-path "$(SRC_DIR)/initfs/tools/Cargo.toml" --bin redox-initfs-ar -- \
  		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

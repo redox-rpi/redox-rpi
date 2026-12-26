@@ -5,7 +5,6 @@ Subject: [PATCH] bcm2835-sdiod: Wi-Fi on/off, network name and passphrase from
  /etc/net/config.toml
 
 [interface.wlan0] switches Wi-Fi with wifi = "on"/"off" and can hold ssid and psk (redox-rpi #927). Off, no section or no file: one line and the driver exits before it touches the hardware. On without ssid: /etc/net/wifi as before, or wait for either. boards is honoured as in dhcpd. once probes and scans even with Wi-Fi off.
-
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml     |  1 +
  drivers/net/bcm2835-sdiod/src/main.rs    | 64 +++++++++++++++----
@@ -253,5 +252,5 @@ index 11d629cb..1b3c1b51 100644
  
      #[test]
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

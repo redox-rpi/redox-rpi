@@ -1,4 +1,4 @@
-From 3cded0c4fec5ac040325d40c6110fb047248acc8 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 20:47:55 +0000
 Subject: [PATCH] aarch64: a new context starts with cleared FP registers,
@@ -23,10 +23,10 @@ take effect, and a new context starts with cleared registers.
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/src/context/arch/aarch64.rs b/src/context/arch/aarch64.rs
-index af8949f..e81601c 100644
+index 1627e6ac..9bd51eb0 100644
 --- a/src/context/arch/aarch64.rs
 +++ b/src/context/arch/aarch64.rs
-@@ -44,7 +44,13 @@ impl Context {
+@@ -50,7 +50,13 @@ impl Context {
              tpidrro_el0: 0,
              spsr_el1: 0,
              esr_el1: 0,

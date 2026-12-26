@@ -1,4 +1,4 @@
-From bcd88dd32267350c0416c2c64006b24c5ee87743 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 13 Dec 2026 18:57:53 +0000
 Subject: [PATCH] clock_gettime: read the clock from the kernel's time page,
@@ -31,10 +31,10 @@ index 776379d9..c8cd044b 100644
      syscall::clock_gettime(clock, &mut redox_tp)?;
      tp.write((&redox_tp).into());
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index ab065dc5..87b89229 100644
+index a53f9d02..43926ba5 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -84,6 +84,7 @@ mod ptrace;
+@@ -87,6 +87,7 @@ mod ptrace;
  pub mod ring;
  pub(crate) mod signal;
  mod socket;

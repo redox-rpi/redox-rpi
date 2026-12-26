@@ -12,7 +12,6 @@ Now the scan list shows the number of networks and each one's channel
 and signal level; the join writes <ssid>, the link lines <bssid>.
 `bcm2835-sdiod debug` (alone or with standard / fw=<name>) logs names
 and addresses as before. The own MAC address is still logged.
-
 ---
  drivers/net/bcm2835-sdiod/src/main.rs    |  9 +++--
  drivers/net/bcm2835-sdiod/src/netif.rs   |  3 +-
@@ -150,5 +149,5 @@ index 72947188..09dcd1a3 100644
      a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

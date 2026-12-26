@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 73 insertions(+), 2 deletions(-)
 
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 43941f12..d0512cf2 100644
+index 89ab3394..fad11363 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -514,6 +514,8 @@ where
+@@ -512,6 +512,8 @@ where
  
      #[expect(clippy::useless_conversion, reason = "cur_time.tv_nsec is i32 on i586")]
      pub fn notify_sockets(&mut self) -> Result<()> {
@@ -39,7 +39,7 @@ index 43941f12..d0512cf2 100644
              .map_err(|e| Error::from_syscall_error(e.into(), "Can't get time"))?;
  
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 41f47bef..6125094e 100644
+index 30994e7d..b1162ecc 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
 @@ -6,6 +6,7 @@ use std::marker::PhantomData;
@@ -50,8 +50,8 @@ index 41f47bef..6125094e 100644
  
  use libredox::flag::CLOCK_MONOTONIC;
  use libredox::protocol::SocketCall;
-@@ -177,6 +178,9 @@ pub type DupResult<T> = Option<(
-     Option<(SocketHandle, <T as SchemeSocket>::DataT)>,
+@@ -236,6 +237,9 @@ pub type DupResult<T> = Option<(
+     Option<(SocketHandle, <T as SchemeSocket>::DataT)>, /* update with */
  )>;
  
 +/// How long a socket may take to close after its last file was closed.
@@ -60,7 +60,7 @@ index 41f47bef..6125094e 100644
  pub trait SchemeSocket
  where
      Self: ::std::marker::Sized,
-@@ -193,6 +197,20 @@ where
+@@ -269,6 +273,20 @@ where
      fn can_recv(&mut self, data: &Self::DataT) -> bool;
      fn may_recv(&self) -> bool;
  
@@ -81,7 +81,7 @@ index 41f47bef..6125094e 100644
      fn hop_limit(&self) -> u8;
      fn set_hop_limit(&mut self, hop_limit: u8);
  
-@@ -288,6 +306,9 @@ where
+@@ -364,6 +382,9 @@ where
  {
      pub handles: HandleMap<Handle<SocketT>>,
      ref_counts: BTreeMap<SocketHandle, usize>,
@@ -91,7 +91,7 @@ index 41f47bef..6125094e 100644
      context: Context,
      pub socket_set: Rc<RefCell<SocketSet>>,
      pub scheme_file: Socket,
-@@ -309,6 +330,7 @@ where
+@@ -385,6 +406,7 @@ where
          let mut scheme = SocketScheme {
              handles: HandleMap::new(),
              ref_counts: BTreeMap::new(),
@@ -99,7 +99,7 @@ index 41f47bef..6125094e 100644
              socket_set,
              scheme_data: SocketT::new_scheme_data(),
              scheme_file,
-@@ -329,6 +351,22 @@ where
+@@ -405,6 +427,22 @@ where
          self.context.multicast_groups.keys()
      }
  
@@ -122,7 +122,7 @@ index 41f47bef..6125094e 100644
      pub fn handle_block(&mut self, op: &Op) -> SyscallResult<Option<TimeSpec>> {
          let fd = op.file_id().expect("op is not fd based request");
          let (read_timeout, write_timeout) = {
-@@ -752,7 +790,11 @@ where
+@@ -851,7 +889,11 @@ where
                  };
  
                  if remove {
@@ -136,7 +136,7 @@ index 41f47bef..6125094e 100644
              }
          }
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index 8949b6d4..14bd7794 100644
+index 91d6bfb1..5c60c747 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
 @@ -3,7 +3,7 @@ use std::str;
@@ -146,9 +146,9 @@ index 8949b6d4..14bd7794 100644
 -use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpSocketBuffer};
 +use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpSocketBuffer, State as TcpState};
  use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
- use syscall::{self, Error as SyscallError, Result as SyscallResult};
- 
-@@ -39,6 +39,33 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+ use syscall::{
+     self, Error as SyscallError, Result as SyscallResult, EACCES, EADDRINUSE, EINVAL, EISCONN,
+@@ -80,6 +80,33 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          self.may_recv()
      }
  
@@ -183,5 +183,5 @@ index 8949b6d4..14bd7794 100644
          self.hop_limit().unwrap_or(64)
      }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -9,7 +9,6 @@ exiting thread before the wake, so the kernel returns EFAULT and the
 unwrap in futex_wake_ptr panics in the exiting thread ("panicked at
 src/sync/mod.rs:103:54: ... Errno(14)", then brk in relibc_panic). Treat a
 failed wake as zero threads woken, as callers on Linux do.
-
 ---
  src/sync/mod.rs | 7 +++++--
  1 file changed, 5 insertions(+), 2 deletions(-)
@@ -33,5 +32,5 @@ index 630922b5..c37bb3bf 100644
  pub unsafe fn futex_wait_ptr<T: FutexTy>(
      ptr: *mut T,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

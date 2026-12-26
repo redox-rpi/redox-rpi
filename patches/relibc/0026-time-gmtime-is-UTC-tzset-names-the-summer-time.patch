@@ -13,7 +13,6 @@ hand, so a zone with summer time got daylight 0 and tzname[1] equal to
 tzname[0] except in the hour of a change. They now look at 1 January and
 1 July of the year: for Europe/Berlin tzname is CET/CEST, daylight 1,
 timezone -3600. Zones without summer time are unchanged.
-
 ---
  src/header/time/mod.rs | 67 +++++++++++++++++++++++++++---------------
  1 file changed, 43 insertions(+), 24 deletions(-)
@@ -130,5 +129,5 @@ index b3408654..f1858520 100755
  /// The caller must ensure that `daylight`, `timezone` and `tzname` are not
  /// accessed by user code for the duration of the call (relibc functions are
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

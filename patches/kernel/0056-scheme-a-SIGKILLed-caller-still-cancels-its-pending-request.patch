@@ -24,12 +24,12 @@ scheme memory while tearing down, and that must reach the scheme.
  1 file changed, 28 insertions(+), 4 deletions(-)
 
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index 8eb1d404..a1dcd131 100644
+index 2ce5a642..81194215 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
-@@ -233,9 +233,22 @@ impl UserInner {
-     ) -> Result<Response> {
-         {
+@@ -244,9 +244,22 @@ impl UserInner {
+             sqe.tag = u32::try_from(states.states.vacant_key()).map_err(|_| Error::new(EAGAIN))?;
+ 
              let current_context = context::current();
 -            current_context
 -                .write(token.token())
@@ -50,10 +50,10 @@ index 8eb1d404..a1dcd131 100644
 +                }
 +                context.block("UserInner::call");
 +            }
-             {
-                 let mut states = self.states.lock(token.token());
-                 states[sqe.tag as usize] = State::Waiting {
-@@ -337,7 +350,16 @@ impl UserInner {
+ 
+             // guaranteed to be inserted at the index returned by vacant_key()
+             states.states.insert(State::Waiting {
+@@ -349,7 +362,16 @@ impl UserInner {
                                  callee_responsible,
                              };
  
@@ -71,7 +71,7 @@ index 8eb1d404..a1dcd131 100644
  
                              // We do not want to preempt between sending the
                              // cancellation and blocking again where we might
-@@ -361,6 +383,8 @@ impl UserInner {
+@@ -376,6 +398,8 @@ impl UserInner {
                                  token.token(),
                              );
  
@@ -81,5 +81,5 @@ index 8eb1d404..a1dcd131 100644
                              // before the scheme processed the request, an
                              // acknowledgement will be sent back after the
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -16,7 +16,6 @@ that appear later) and writes all-hosts (01:00:5e:00:00:01) plus the MAC
 of each joined IPv4 group, at start, when an adapter is added and
 whenever the joined groups change. A driver can then program its
 hardware filter instead of passing all multicast (#216).
-
 ---
  drivers/net/driver-network/src/lib.rs | 71 +++++++++++++++++++++++++++
  netstack/src/adapters.rs              | 14 ++++--
@@ -264,10 +263,10 @@ index e36e331f..409b3750 100644
  
  #[derive(Default)]
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 114fb270..43941f12 100644
+index f1f543a3..89ab3394 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -69,6 +69,9 @@ pub struct Smolnetd {
+@@ -68,6 +68,9 @@ pub struct Smolnetd {
      tcp_scheme: TcpScheme,
      icmp_scheme: IcmpScheme,
      netcfg_scheme: NetCfgScheme,
@@ -277,7 +276,7 @@ index 114fb270..43941f12 100644
  }
  
  impl Smolnetd {
-@@ -167,6 +170,7 @@ impl Smolnetd {
+@@ -165,6 +168,7 @@ impl Smolnetd {
                  Rc::clone(&route_table),
                  Rc::clone(&devices),
              )?,
@@ -285,7 +284,7 @@ index 114fb270..43941f12 100644
          })
      }
  
-@@ -175,6 +179,8 @@ impl Smolnetd {
+@@ -173,6 +177,8 @@ impl Smolnetd {
          let name = adapter.name.clone();
          self.devices.borrow_mut().push(ethernet_link(adapter));
          self.netcfg_scheme.interface_added(&name);
@@ -294,7 +293,7 @@ index 114fb270..43941f12 100644
      }
  
      pub fn on_network_scheme_event(&mut self) -> Result<()> {
-@@ -266,6 +272,7 @@ impl Smolnetd {
+@@ -264,6 +270,7 @@ impl Smolnetd {
              }
          };
  
@@ -302,7 +301,7 @@ index 114fb270..43941f12 100644
          self.notify_sockets()?;
  
          Ok(::std::cmp::min(
-@@ -274,6 +281,27 @@ impl Smolnetd {
+@@ -272,6 +279,27 @@ impl Smolnetd {
          ))
      }
  
@@ -330,7 +329,7 @@ index 114fb270..43941f12 100644
      fn notify_sockets(&mut self) -> Result<()> {
          self.ip_scheme.notify_sockets()?;
          self.udp_scheme.notify_sockets()?;
-@@ -287,6 +315,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
+@@ -285,6 +313,9 @@ fn ethernet_link(adapter: Adapter) -> EthernetLink {
          File::from_raw_fd(adapter.file.into_raw() as RawFd)
      });
      link.set_mac_address(adapter.mac);
@@ -340,7 +339,7 @@ index 114fb270..43941f12 100644
      link
  }
  
-@@ -477,6 +508,10 @@ where
+@@ -475,6 +506,10 @@ where
          Ok(result)
      }
  
@@ -352,10 +351,10 @@ index 114fb270..43941f12 100644
      pub fn notify_sockets(&mut self) -> Result<()> {
          let cur_time = libredox::call::clock_gettime(flag::CLOCK_MONOTONIC)
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index aa5aa695..41f47bef 100644
+index 5282449b..30994e7d 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -324,6 +324,11 @@ where
+@@ -400,6 +400,11 @@ where
          Ok(scheme)
      }
  
@@ -368,5 +367,5 @@ index aa5aa695..41f47bef 100644
          let fd = op.file_id().expect("op is not fd based request");
          let (read_timeout, write_timeout) = {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
