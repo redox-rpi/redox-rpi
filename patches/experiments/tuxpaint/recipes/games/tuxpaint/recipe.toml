@@ -1,5 +1,5 @@
 # Tux Paint 0.9.24 (#1228): a drawing program for children, GPL-2.0.
-# The last version on SDL 1.2: it uses the SDL 1.2 of experiment tuxtype
+# The last version on SDL 1.2: it uses the SDL 1.2 of experiment sdl1-orbital
 # (Orbital driver with full screen and typed characters, #1238) and needs
 # only SDL_image, SDL_ttf, SDL_mixer, libpng, zlib and fribidi. 0.9.25 and
 # later need SDL 2 with SDL2_Pango, Pango, cairo and libimagequant.

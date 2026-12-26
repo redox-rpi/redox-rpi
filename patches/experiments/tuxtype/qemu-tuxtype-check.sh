@@ -12,7 +12,8 @@
 #    in keyboard.lst (Pi test 829). tuxtype starts through tuxtype-de with
 #    no arguments, as from the launcher;
 # 5. checks that tuxtype opened the full screen (#920).
-# Build with the desktop experiments (../desktop/README.md), keyboard-de and tuxtype.
+# Build with the desktop experiments (../desktop/README.md), keyboard-de,
+# sdl1-orbital and tuxtype.
 # Usage: qemu-tuxtype-check.sh [image]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
