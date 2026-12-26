@@ -8,10 +8,11 @@
 //! bt loopback [KiB]     HCI local loopback of 1024 KiB (or as given):
 //!                       lost and wrong packets, the rate
 //! bt scan [seconds]     LE scan (default 5 s), through btd if it runs
+//! bt scan --classic [s] the same as bt inquiry
 //! bt pair               pair a keyboard, mouse or game controller
 //! bt list               the paired devices
 //! bt forget <number>    delete a paired device and its key
-//! bt inquiry [seconds]  classic inquiry (default 5 s)
+//! bt inquiry [seconds]  classic inquiry (default 5 s), through btd if it runs
 //! bt cmd 1001 [bytes]   send an HCI command (hex), print what comes back
 //! bt diag               pins, UART lines, core clock, and HCI Reset with
 //!                       each flow control setting of the driver
@@ -23,7 +24,6 @@
 //! btd works. `up` asks the adapter's transport (`bcm-hcid`) to start the
 //! chip; `diag` switches the adapter off and uses the UART itself.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
+use bt::request;
 use bt::transport;
 use bt::scan::le_scan;
 
@@ -228,35 +229,15 @@ fn scan(seconds: u64) -> io::Result<()> {
 }
 
 fn inquiry(seconds: u64) -> io::Result<()> {
+    if let Some(control) = btd()? {
+        println!("inquiry: {seconds} s, through btd");
+        return ask_btd(control, &format!("inquiry {}\n", seconds.min(request::MAX_SCAN)), print_line);
+    }
     let mut hci = Hci::any(say)?;
-    // The length is in units of 1.28 s.
-    let units = (seconds * 100).div_ceil(128).clamp(1, 0x30) as u8;
-    hci.command(INQUIRY, &[GIAC[0], GIAC[1], GIAC[2], units, 0])?;
-    println!("inquiry: {} s", u64::from(units) * 128 / 100);
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_millis(u64::from(units) * 1280 + 2000);
-    while let Some((code, p)) = hci.event(deadline)? {
-        match code {
-            EVENT_INQUIRY_COMPLETE => break,
-            // Arrays: n addresses, n page scan modes, n * 2 reserved,
-            // n classes of device, n clock offsets.
-            EVENT_INQUIRY_RESULT => {
-                let n = p.first().copied().unwrap_or(0) as usize;
-                if p.len() < 1 + n * 14 {
-                    continue;
-                }
-                for i in 0..n {
-                    let class = &p[1 + n * 9 + i * 3..][..3];
-                    seen.insert(address(&p[1 + i * 6..][..6]), format!("{:06x}", u32::from_le_bytes([class[0], class[1], class[2], 0])));
-                }
-            }
-            _ => {}
-        }
-    }
-    for (addr, class) in &seen {
-        println!("bredr {addr} class {class}");
-    }
-    println!("inquiry: {} devices", seen.len());
+    println!("inquiry: {seconds} s");
+    let found = bt::classic::inquiry_direct(&mut hci, seconds)?;
+    found.values().for_each(|device| println!("{}", bt::classic::line(device)));
+    println!("inquiry: {} devices", found.len());
     Ok(())
 }
 
@@ -524,7 +505,7 @@ fn diag() -> io::Result<()> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: bt pair | list | forget <number> | scan [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
+    eprintln!("usage: bt pair | list | forget <number> | scan [--classic] [seconds] | up [baud] | info | loopback [KiB] | inquiry [seconds] | cmd <opcode> [bytes...] (hex) | diag");
     process::exit(2);
 }
 
@@ -540,6 +521,7 @@ fn main() {
             Some(number) => need_btd().and_then(|control| ask_btd(control, &format!("forget {number}\n"), print_line)),
             None => usage(),
         },
+        Some("scan") if args.get(1).map(String::as_str) == Some("--classic") => inquiry(seconds(args.get(2))),
         Some("scan") => scan(seconds(args.get(1))),
         Some("inquiry") => inquiry(seconds(args.get(1))),
         Some("cmd") if args.len() >= 2 => raw(&args[1..]),
