@@ -1,4 +1,4 @@
-From daed91bf33ba291a90caddcbd01c2be0358f7c66 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Mon, 23 Nov 2026 19:52:06 +0000
 Subject: [PATCH] pkg: download next to the install path and remove the
@@ -8,47 +8,61 @@ pkg always downloaded into /tmp/pkg_download, also with --root, and never remove
 
 Now pkg downloads into <install path>/tmp/pkg_download (for / this is /tmp/pkg_download, as before) and removes that directory when the command ends, after a commit or a rollback.
 ---
- pkg-cli/src/main.rs | 17 +++++++++++++++--
- 1 file changed, 15 insertions(+), 2 deletions(-)
+ pkg-cli/src/main.rs | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
 
 diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
-index 25181b7..c5fd2da 100644
+index dfb40e0..7373422 100644
 --- a/pkg-cli/src/main.rs
 +++ b/pkg-cli/src/main.rs
-@@ -165,6 +165,9 @@ fn main() {
+@@ -187,6 +187,7 @@ fn main() {
+         }
+     }
+ 
++    let install_path_for_cleanup = install_path.clone();
+     let mut library =
+         LibraryBuilder::new(install_path).with_callback(Rc::new(RefCell::new(callback)));
+     if args.nocheck {
+@@ -220,6 +221,11 @@ fn main() {
              Err(e) => break Err(e),
          }
      };
 +    // The downloaded packages are installed (or the transaction was rolled
 +    // back): either way they only take space now, so remove them.
-+    let _ = std::fs::remove_dir_all(download_dir(std::path::Path::new(install_path)));
++    let _ = std::fs::remove_dir_all(download_dir(&PathIndex::from_base_path(
++        install_path_for_cleanup,
++    )));
      if let Err(err) = err {
          report_error(color_support_stderr, &err);
          if matches!(err, pkg::backend::Error::MissingPermissions) {
-@@ -188,6 +191,11 @@ fn main() {
+@@ -244,6 +250,16 @@ fn main() {
      }
  }
  
-+/// Where pkg downloads packages for an install path.
-+fn download_dir(install_path: &std::path::Path) -> std::path::PathBuf {
-+    install_path.join("tmp/pkg_download")
++/// Where pkg downloads packages for an install path: next to it, unless the
++/// paths follow XDG (--user), where the runtime directory is used.
++fn download_dir(p: &PathIndex) -> PathBuf {
++    if p.use_xdg {
++        p.download_dir.clone()
++    } else {
++        p.base_dir.join("tmp/pkg_download")
++    }
 +}
 +
  fn report_error(color_support_stderr: bool, err: &Error) {
      if color_support_stderr {
          eprintln!(
-@@ -232,8 +240,13 @@ fn execute_command(
+@@ -287,7 +303,13 @@ fn execute_command(
          }
          _ => {}
      }
--    let mut library =
--        Library::new_with_builder(library, |r| r.update_remotes(target, &install_path))?;
-+    let mut library = Library::new_with_builder(library, |r| {
+-    let mut library = Library::new_with_builder(library, |r, p| r.update_remotes(target, p))?;
++    let mut library = Library::new_with_builder(library, |r, p| {
 +        // Download next to the install path, not always to /tmp: with
 +        // --root on a data partition the packages must not fill a small
 +        // root filesystem in RAM. For / this is /tmp/pkg_download, as before.
-+        r.set_download_path(download_dir(&install_path));
-+        r.update_remotes(target, &install_path)
++        r.set_download_path(download_dir(p));
++        r.update_remotes(target, p)
 +    })?;
      let library = &mut library;
      match cli.command {
