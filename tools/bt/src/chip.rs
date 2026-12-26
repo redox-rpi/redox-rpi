@@ -206,6 +206,7 @@ pub fn power_cycle(say: Say) {
         },
         Err(err) => say(&format!("power: no WL_ON {} ({err}), going on", wl_on.path())),
     }
+    hold_clock(say);
     let result = bt_on.set(false).and_then(|()| {
         sleep(Duration::from_millis(50));
         // Setting the flow control empties both FIFOs: a command sent while
@@ -480,6 +481,50 @@ fn finish(mut hci: Hci, say: Say) -> io::Result<(Hci, u16)> {
 /// Wi-Fi driver may be using it.
 pub fn power_off() {
     Line::bt_on().set(false).ok();
+    release_clock();
+}
+
+/// The governor of rpi-firmwared, and where `bt` notes that it changed it
+/// (a file: the `bt` command and `bcm-hcid` are different programs).
+const GOVERNOR: &str = "/scheme/rpi-firmware/governor";
+const GOVERNOR_HELD: &str = "/tmp/bt-governor-held";
+
+/// Keeps the core clock, and with it the baud rate of the mini UART, steady
+/// while the chip runs. rpi-firmwared does that by itself when its
+/// `bt_power` switches the chip (3B+, Pi 400). On the Zero 2 W BT_ON is a
+/// GPIO, and `ondemand` moved the core clock between 250 and 400 MHz: the
+/// chip stopped answering right after it came up (Pi tests 1336, 1350).
+/// Only `ondemand` moves it; it becomes `performance` until [`power_off`].
+fn hold_clock(say: Say) {
+    if !matches!(Line::bt_on(), Line::Gpio(_)) {
+        return;
+    }
+    let mode = fs::read_to_string(GOVERNOR).ok().and_then(|text| governor_mode(&text));
+    if mode.as_deref() != Some("ondemand") {
+        return;
+    }
+    match fs::write(GOVERNOR, "performance") {
+        Ok(()) => {
+            fs::write(GOVERNOR_HELD, "ondemand").ok();
+            // The firmware changes the clocks in a moment
+            sleep(Duration::from_millis(100));
+            say("power: governor performance while Bluetooth runs (was ondemand)");
+        }
+        Err(err) => say(&format!("power: cannot hold the clock ({err}), the baud rate may move")),
+    }
+}
+
+/// Gives the governor back the mode that [`hold_clock`] changed.
+fn release_clock() {
+    if let Ok(mode) = fs::read_to_string(GOVERNOR_HELD) {
+        fs::write(GOVERNOR, mode.trim()).ok();
+        fs::remove_file(GOVERNOR_HELD).ok();
+    }
+}
+
+/// The `mode` line of rpi-firmwared's `governor` file.
+fn governor_mode(text: &str) -> Option<String> {
+    text.lines().find_map(|line| line.strip_prefix("mode ")).map(|mode| mode.trim().to_string())
 }
 
 /// Switches the chip off at the start rate: BT_ON alone does not reset it
@@ -523,6 +568,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn governor_modes() {
+        assert_eq!(governor_mode("mode ondemand\ntarget max\nheld false\n").as_deref(), Some("ondemand"));
+        assert_eq!(governor_mode("mode fixed\n").as_deref(), Some("fixed"));
+        assert_eq!(governor_mode("target max\n"), None);
+    }
 
     #[test]
     fn update_baud_parameters() {
