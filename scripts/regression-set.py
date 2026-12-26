@@ -150,7 +150,8 @@ Checks, in this order:
                 branches), each with FPS, a score, and no Mesa line saying
                 the GPU refused a job ("Draw call returned", "wait failed").
                 Skip without glmark2-es2-null or when Mesa runs on
-                softpipe or llvmpipe (QEMU: no GPU)
+                softpipe or llvmpipe (QEMU: no GPU); a run that names no
+                renderer (glmark2 or Mesa did not start) fails
   kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
                 test experiment) makes a call that once panicked the kernel
                 and must exit 0 (the call failed with the expected error):
@@ -1107,7 +1108,7 @@ GLMARK2_REFUSED = ("Draw call returned", "wait failed", "Expect corruption")
 
 def glmark2_run(sh, scenes, size, timeout):
     args = " ".join(f"-b {b}:duration=2.0" for b in scenes)
-    return sh.run(f"glmark2-es2-null -s {size} {args} &> /tmp/regr-gm.out; echo GM-RC $?; "
+    return sh.run(f"glmark2-es2-null --off-screen -s {size} {args} &> /tmp/regr-gm.out; echo GM-RC $?; "
                   "cat /tmp/regr-gm.out", timeout)
 
 
@@ -1119,8 +1120,11 @@ def check_glmark2(sh, check):
     # the scenes would take minutes and say nothing about the GPU path.
     probe = glmark2_run(sh, ["build:use-vbo=true"], "64x64", 120)
     renderer = next((l.split(":", 1)[1].strip() for l in probe if "GL_RENDERER" in l), "")
-    if not renderer or any(w in renderer.lower() for w in ("softpipe", "llvmpipe")):
-        check("glmark2", None, f"no GPU renderer ({renderer or 'none'}; " + "; ".join(l.strip() for l in probe[-3:])[:100] + ")")
+    if not renderer:  # glmark2 or Mesa did not start: a failure, never a skip (Test 1319)
+        check("glmark2", False, "did not start: " + "; ".join(l.strip() for l in probe[-3:])[:120], raw=probe)
+        return
+    if any(w in renderer.lower() for w in ("softpipe", "llvmpipe")):
+        check("glmark2", None, f"no GPU: renderer {renderer}")
         return
     out = glmark2_run(sh, GLMARK2_SCENES, "320x240", 300)
     fps = [l for l in out if "FPS:" in l]
