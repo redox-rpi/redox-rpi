@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:06:48 +0000
+Subject: [PATCH] usbhubd: detach the old device before a port reset
+ (redox-rpi#751)
+
+When a port showed up disabled, usbhubd reset it and only then detached
+the device that was on it. Until the detach, the controller kept its
+interrupt endpoints and sent split transactions to a port in reset.
+Detach first, as Linux frees a device before it resets its port.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/usbhubd/src/main.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
+index dd87b9b..62e01dc 100644
+--- a/drivers/usb/usbhubd/src/main.rs
++++ b/drivers/usb/usbhubd/src/main.rs
+@@ -292,6 +292,12 @@ fn main() {
+                     continue;
+                 }
+                 at_default_address = Some(port);
++                // Detach the old device before the reset, as Linux does: its
++                // endpoints are dropped and its slot freed while the port
++                // is still quiet. Reset first, the controller went on with
++                // split transactions to the old device on a port in reset
++                // (redox-rpi#751, Test 1371).
++                state.ensure_attached(false);
+                 log::info!("reset port {port}");
+                 handle
+                     .device_request(
+@@ -303,7 +309,6 @@ fn main() {
+                         DeviceReqData::NoData,
+                     )
+                     .expect("Failed to set port enable");
+-                state.ensure_attached(false);
+                 continue;
+             }
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:06:30 +0000
+Subject: [PATCH] xhcid: drop a slot endpoints before Disable Slot
+ (redox-rpi#751)
+
+xhcid freed a device with Disable Slot alone. On the Pi 400 the built-in
+keyboard, a low-speed device behind the internal high-speed hub, was
+replugged with the usb-trace trigger; in the fifth round every split
+transaction through that hub failed (completion code 36) and the hub
+stopped answering its own requests (Tests 662-665, 1371). Linux drops
+the endpoints first, which frees their bandwidth and the periodic split
+budget of the hub TT. Do the same: Configure Endpoint with Deconfigure
+set (xHCI 1.2 section 4.6.6) when the slot is configured, then Disable
+Slot.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/xhci/device/slot.rs  | 15 +++++++++++++++
+ drivers/usb/xhcid/src/xhci/transfer/trb.rs | 15 +++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/drivers/usb/xhcid/src/xhci/device/slot.rs b/drivers/usb/xhcid/src/xhci/device/slot.rs
+index 72d86de..fc130d4 100644
+--- a/drivers/usb/xhcid/src/xhci/device/slot.rs
++++ b/drivers/usb/xhcid/src/xhci/device/slot.rs
+@@ -31,6 +31,21 @@ impl<const N: usize> Xhci<N> {
+     }
+     pub async fn disable_port_slot(&self, slot: u8) -> Result<()> {
+         trace!("Disable slot {}", slot);
++        // Drop the slot's endpoints first, as Linux does before it frees a
++        // device: a Disable Slot alone left the endpoints of a low-speed
++        // device behind the Pi 400's internal hub to the controller, and
++        // after the fifth replug of the built-in keyboard every split
++        // transaction through that hub failed and the hub stopped
++        // answering (redox-rpi#751, Tests 662-665 and 1371).
++        const SLOT_STATE_CONFIGURED: u8 = 3;
++        if self.slot_state(usize::from(slot)) == SLOT_STATE_CONFIGURED {
++            let (event_trb, command_trb) = self
++                .execute_command(|cmd, cycle| cmd.deconfigure_endpoints(slot, cycle))
++                .await;
++            if let Err(err) = handle_event_trb("DECONFIGURE_ENDPOINTS", &event_trb, &command_trb) {
++                warn!("slot {}: endpoints not dropped before Disable Slot: {}", slot, err);
++            }
++        }
+         let (event_trb, command_trb) = self
+             .execute_command(|cmd, cycle| cmd.disable_slot(slot, cycle))
+             .await;
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/trb.rs b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
+index 485594c..f3f7016 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/trb.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
+@@ -264,6 +264,21 @@ impl Trb {
+         );
+     }
+ 
++    /// Configure Endpoint with Deconfigure set (xHCI 1.2 section 4.6.6):
++    /// every endpoint of the slot but endpoint 0 is dropped, and the
++    /// controller frees their bandwidth, the periodic split transaction
++    /// budget of the hub's TT included. The input context is ignored.
++    pub fn deconfigure_endpoints(&mut self, slot_id: u8, cycle: bool) {
++        self.set(
++            0,
++            0,
++            (u32::from(slot_id) << 24)
++                | ((TrbType::ConfigureEndpoint as u32) << 10)
++                | (1 << 9)
++                | u32::from(cycle),
++        );
++    }
++
+     pub fn address_device(&mut self, slot_id: u8, input_ctx_ptr: usize, bsr: bool, cycle: bool) {
+         assert_eq!(
+             (input_ctx_ptr as u64) & 0xFFFF_FFFF_FFFF_FFF0,
+-- 
+2.53.0
+
