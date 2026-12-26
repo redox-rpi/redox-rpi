@@ -30,7 +30,7 @@ and `vc4d`. The file has to move into the package's recipe, as `wifi` and
 
 | Area | Experiments | Note |
 |---|---|---|
-| Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `netsurf`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
+| Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `ltris`, `netsurf`, `prboom`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
 | Desktop variants | `orbital-planes`, `orbital-gl`, `sdl2-gles` | same package names as the normal ones: only one of them can be installed |
 | Tools | `assistant`, `assistant-model`, `bugreport`, `bugreport-upload`, `cproc-qbe`, `ddc`, `homesync`, `mkcard`, `redox-fatfs2`, `serverfs`, `tcc`, `timerd` | `homesync` needs `ssh` |
 | Network | `bluetooth`, `mdns`, `sshd`, `wifi` | `wifi` and `bluetooth`: the driver's source is in base already, the package builds it (#915, #1594) |

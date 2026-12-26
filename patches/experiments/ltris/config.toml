@@ -1,0 +1,4 @@
+# Experiment ltris (#1265): the game LTris as a package. Usually with
+# --pkg-only; a card gets it with `pkg install ltris`.
+[packages]
+ltris = "source"
