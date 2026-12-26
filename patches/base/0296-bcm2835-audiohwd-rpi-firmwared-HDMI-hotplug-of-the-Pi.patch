@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
-Date: Sat, 26 Dec 2026 15:12:51 +0000
+Date: Sat, 26 Dec 2026 15:23:19 +0000
 Subject: [PATCH] bcm2835-audiohwd, rpi-firmwared: HDMI hotplug of the Pi 3B
  and 3B+ from the firmware GPIO expander (redox-rpi #868)
 
@@ -8,14 +8,15 @@ On the Pi 3B and 3B+ the HDMI HPD line hangs on the firmware GPIO
 expander (Linux: hpd-gpios = <&expgpio 4 GPIO_ACTIVE_LOW>), so the HDMI
 core hotplug bit stays 0 with a display connected. rpi-firmwared serves
 the line as /scheme/rpi-firmware/hdmi_hotplug (expander pin 4, GPIO 132,
-active low). bcm2835-audiohwd counts it as hotplug next to the core bit
-and reports hotplug_core and hotplug_firmware in its stats. It keeps
-rpi-firmwared's root open from set-up and opens the file relative to it,
+active low), and opens files relative to its top directory as well as
+its root. bcm2835-audiohwd counts the line as hotplug next to the core
+bit and reports hotplug_core and hotplug_firmware in its stats. It keeps
+/scheme/rpi-firmware open from set-up and opens the file relative to it,
 since the driver runs in the null namespace afterwards.
 ---
- .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 39 +++++++++++++++--
- drivers/rpi-firmwared/src/main.rs             | 43 ++++++++++++++++++-
- 2 files changed, 77 insertions(+), 5 deletions(-)
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 39 +++++++++++++--
+ drivers/rpi-firmwared/src/main.rs             | 47 +++++++++++++++++--
+ 2 files changed, 80 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 index 7a81a123..ba829a26 100644
@@ -100,7 +101,7 @@ index 7a81a123..ba829a26 100644
          forced_hdmi_mode: false,
          scheduler: state.scheduler,
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 3d219541..cc7dd496 100644
+index 3d219541..e9d18b84 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -27,6 +27,11 @@
@@ -163,7 +164,18 @@ index 3d219541..cc7dd496 100644
  /// Sets the ARM clock to its maximum and says from what to what.
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
-@@ -627,7 +657,16 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+@@ -416,7 +446,9 @@ impl SchemeSync for FirmwareScheme {
+         _fcntl_flags: u32,
+         _ctx: &CallerCtx,
+     ) -> Result<OpenResult> {
+-        if !matches!(self.handles.get(dirfd)?, Handle::Root) {
++        // The top directory opened by a program (`Dir`, e.g. bcm2835-audiohwd
++        // keeping it for after its null namespace) is a base like the root.
++        if !matches!(self.handles.get(dirfd)?, Handle::Root | Handle::Dir) {
+             return Err(Error::new(EACCES));
+         }
+         if path.trim_matches('/') == USB_HUB && flags & O_WRONLY != 0 {
+@@ -627,7 +659,16 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
  
  #[cfg(test)]
  mod tests {
