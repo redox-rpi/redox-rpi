@@ -14,12 +14,12 @@ bit and reports hotplug_core and hotplug_firmware in its stats. It keeps
 /scheme/rpi-firmware open from set-up and opens the file relative to it,
 since the driver runs in the null namespace afterwards.
 ---
- .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 39 +++++++++++++--
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 41 ++++++++++++++--
  drivers/rpi-firmwared/src/main.rs             | 47 +++++++++++++++++--
- 2 files changed, 80 insertions(+), 6 deletions(-)
+ 2 files changed, 81 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
-index 7a81a123..ba829a26 100644
+index 7a81a123..4b9cd2e1 100644
 --- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 +++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
 @@ -15,10 +15,15 @@
@@ -100,6 +100,15 @@ index 7a81a123..ba829a26 100644
          hdmi_mode: state.hdmi_mode(),
          forced_hdmi_mode: false,
          scheduler: state.scheduler,
+@@ -878,7 +911,7 @@ fn prepare(
+     println!(
+         "bcm2835-audiohwd: hdmi: HDMI {} at 0x{core_phys:08x}, hotplug {}, {} mode, pixel clock {:.3} MHz ({pixel_source}), sample clock from {:.3} MHz ({}), N {} CTS {}, DMA channel {} (DREQ {dreq}), {SLOTS} x {SLOT_FRAMES} frames",
+         hdmi.regs.name,
+-        yes(state.hotplug),
++        yes(setup.hotplug),
+         if state.hdmi_mode() { "HDMI" } else { "DVI" },
+         pixel_hz as f64 / 1e6,
+         hsm_hz as f64 / 1e6,
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
 index 3d219541..e9d18b84 100644
 --- a/drivers/rpi-firmwared/src/main.rs
