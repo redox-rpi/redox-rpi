@@ -10,8 +10,9 @@
 # 2. wcurl, a `#!/bin/sh` script, prints the hint from /usr/bin/sh, exit 127;
 # 3. installs bash and sed: /usr/bin/sh stays sh-hint's and runs bash, a
 #    `#!/bin/sh` script with sed runs, and wcurl downloads from the host;
-# 4. clear, reset (ncursesw has them too) and usr/lib/charset.alias (sed has
-#    it too) are still the card's files, from coreutils and diffutils;
+# 4. clear, reset and usr/lib/charset.alias are still the card's files, from
+#    coreutils and diffutils, and pkg lists no file with two owners (#1618:
+#    bash-sed's ncursesw and sed leave them out);
 # 5. removes bash, readline, ncursesw, terminfo and sed: the hint is back;
 #    installs bash and sed again and checks 3 and 4 once more (the
 #    reinstall item of Test 1157);
@@ -149,6 +150,13 @@ for u in U1 U2; do
 done
 for r in INSTALL AGAIN; do
     block "$r" | grep -aq "usr/bin/sh" && { echo "FAIL pkg names /usr/bin/sh as a conflict ($r)"; fail=1; }
+    # Each file has one owner (#1618): pkgutils since #1596 lists a file two
+    # packages own as "Some transactions are ignored ... (modified locally)".
+    if block "$r" | grep -aqE "transactions are ignored|modified locally"; then
+        echo "FAIL pkg ignores files two packages own ($r)"; block "$r" | grep -aE -- "-> |ignored"; fail=1
+    else
+        echo "PASS no file with two owners ($r)"
+    fi
 done
 # clear, reset and charset.alias: the same size and time as before.
 f0="$(block F0-FILES | grep -a "^-" | awk '{print $5, $6, $7, $8, $NF}')"
