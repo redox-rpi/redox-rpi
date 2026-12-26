@@ -24,6 +24,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 port="${RESET_HTTP_PORT:-18600}"
+# Seconds between the last acknowledgement and the reset (see the server)
+delay="${RESET_HTTP_DELAY:-5}"
 serve=0
 if [ "${1:-}" = --serve ]; then
     serve=1
@@ -38,10 +40,10 @@ log="$ROOT/images/reset-http.log"
 mkdir -p "$ROOT/images"
 rm -f "$log"
 
-python3 -u - "$port" "$repo" > "$log" 2>&1 <<'PY' &
+python3 -u - "$port" "$repo" "$delay" > "$log" 2>&1 <<'PY' &
 import fcntl, os, socket, socketserver, struct, sys, termios, time
 
-port, root = int(sys.argv[1]), sys.argv[2]
+port, root, delay = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
@@ -60,14 +62,17 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.flush()
         # A reset drops what the kernel has not sent yet: wait until the
         # client has every byte (TIOCOUTQ: unsent and unacknowledged), then
-        # a moment more, so only the end of the connection is a reset.
+        # wait some more. In QEMU the acknowledgement comes from QEMU's user
+        # network (slirp), which still has to pass the data on to the guest
+        # and drops what is left on the reset: a cut body, as on Linux when a
+        # reset overtakes data (pkg then finds a size mismatch).
         deadline = time.time() + 120
         while time.time() < deadline:
             left = struct.unpack("i", fcntl.ioctl(self.connection, termios.TIOCOUTQ, b"\0" * 4))[0]
             if left == 0:
                 break
             time.sleep(0.05)
-        time.sleep(0.5)
+        time.sleep(delay)
         self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         print(f"reset after {name} ({len(body)} bytes)", flush=True)
 
