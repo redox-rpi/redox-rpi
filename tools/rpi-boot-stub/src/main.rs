@@ -335,6 +335,7 @@ fn serial_level(bootargs: Option<&str>) -> Option<&str> {
 }
 
 mod fb;
+mod splash;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
@@ -678,6 +679,11 @@ unsafe fn boot(dtb_addr: u64) -> ! {
     // had nothing new for up to 3.5 s on the Zero 2 W.
     if quiet && fb::boot_step(5, "kernel") {
         println!("rpi-boot-stub: boot step \"kernel\" on the firmware's boot screen");
+    } else if let (true, Some(f)) = (quiet, &framebuffer) {
+        // No boot screen from the firmware (start.elf): our own (#1473).
+        let t = time_us();
+        splash::draw(f);
+        println!("rpi-boot-stub: boot screen drawn ({} us)", time_us() - t);
     }
     println!("rpi-boot-stub: starting the kernel at {:#x}", entry);
     if milestone {
