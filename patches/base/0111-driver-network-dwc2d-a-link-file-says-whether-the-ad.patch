@@ -7,7 +7,6 @@ Subject: [PATCH] driver-network, dwc2d: a link file says whether the adapter
 NetworkAdapter::link_up, default true. dwc2d says no without an adapter
 (placeholder address) or without a link on the adapter in use. dhcpd
 starts only on a link (redox-rpi #560).
-
 ---
  drivers/net/driver-network/src/lib.rs | 61 +++++++++++++++++++++++++++
  drivers/usb/dwc2d/src/main.rs         | 17 +++++++-
@@ -139,5 +138,5 @@ index 402a7a35..8b51a71f 100644
      fn set_multicast(&mut self, addrs: Option<&[[u8; 6]]>) -> syscall::Result<()> {
          self.multicast = addrs.map(<[_]>::to_vec);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

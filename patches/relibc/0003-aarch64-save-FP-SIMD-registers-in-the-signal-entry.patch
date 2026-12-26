@@ -6,7 +6,6 @@ Subject: [PATCH] aarch64: save FP/SIMD registers in the signal entry
 The signal entry saved only x0-x30, sp, nzcv and pc. The Rust handler it
 calls uses q0-q31 freely, so code interrupted by a signal continued with
 clobbered vector registers. x86_64 saves them with fxsave64.
-
 ---
  redox-rt/src/arch/aarch64.rs | 47 ++++++++++++++++++++++++++++++++++++
  1 file changed, 47 insertions(+)
@@ -77,5 +76,5 @@ index c922d290..e86c9ed4 100644
      mov sp, x0
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

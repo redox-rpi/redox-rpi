@@ -10,7 +10,6 @@ Now it switches back to the VT that was active when that VT was
 switched to, if it is still in use, else to the highest one as before.
 So the desktop's quit script no longer needs `inputd -A 2`, which a user
 other than root cannot run.
-
 ---
  drivers/inputd/src/main.rs | 16 ++++++++++++++--
  1 file changed, 14 insertions(+), 2 deletions(-)
@@ -72,5 +71,5 @@ index 2e79225f..58e0dbdd 100644
                  } else {
                      self.active_vt = None;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

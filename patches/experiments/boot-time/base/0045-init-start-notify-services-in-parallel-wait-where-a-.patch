@@ -1,7 +1,7 @@
-From f1d76bde22ef533380ee8fb36aa40ef216b57d0a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 14:56:37 +0000
-Subject: [PATCH] init: start notify services in parallel, wait where a unit
+Subject: [PATCH] init: start notify services in parallel, wait where a unit 
  requires them
 
 init no longer waits for each notify service before it goes on. It waits
@@ -10,19 +10,24 @@ and when nothing else can start (#47, boot time). dwc2d starts from the
 root file system on the Pi since redox-rpi#642, and netstack already
 requires it, so no unit file changes here.
 ---
+ init/src/main.rs      |   1 +
+ init/src/scheduler.rs | 102 ++++++++++++++++++++++++++++++++++++------
+ init/src/service.rs   |  70 ++++++++++++++++++++++-------
+ init/src/unit.rs      |   4 ++
+ 4 files changed, 149 insertions(+), 28 deletions(-)
 
 diff --git a/init/src/main.rs b/init/src/main.rs
-index 9081e560..4495b409 100644
+index 33505cc8..4c49cecc 100644
 --- a/init/src/main.rs
 +++ b/init/src/main.rs
-@@ -206,6 +206,7 @@ fn main() {
+@@ -192,6 +192,7 @@ fn main() {
      };
  
      scheduler.step(&mut unit_store, &mut init_config);
 +    scheduler.wait_starting();
  
-     libredox::call::setrens(0, 0).expect("init: failed to enter null namespace");
- 
+     // Every unit now runs from the root filesystem, and programs started from
+     // the initfs run from their own copy: the initfs daemon can give its file
 diff --git a/init/src/scheduler.rs b/init/src/scheduler.rs
 index 23540a9d..3d606817 100644
 --- a/init/src/scheduler.rs
@@ -323,7 +328,7 @@ index d4e79056..38114792 100644
  }
  
 diff --git a/init/src/unit.rs b/init/src/unit.rs
-index 98053cb2..7b147574 100644
+index 50e7c235..87150485 100644
 --- a/init/src/unit.rs
 +++ b/init/src/unit.rs
 @@ -98,6 +98,10 @@ impl UnitStore {

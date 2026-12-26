@@ -33,5 +33,5 @@ index e1a48e1b..aedc6822 100644
      r.write(PMT_CTL, PMT_CTL_PHY_RST)?;
      r.wait_clear(PMT_CTL, PMT_CTL_PHY_RST, "PHY reset")?;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

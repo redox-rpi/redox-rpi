@@ -14,7 +14,6 @@ dhcpd reads ipv6 from /etc/net/config.toml (redox-rpi #622) and writes
 "slaac" when the interface appears, again after it was gone. It keeps
 running for that alone, so ipv4 = "off", ipv6 = "slaac" gives an
 IPv6-only interface. Only eth0 so far, as before (redox-rpi #27).
-
 ---
  dhcpd/src/main.rs                 | 141 ++++++++++++++++++++++++++----
  netstack/src/link/ethernet.rs     |  41 ++++++++-
@@ -414,5 +413,5 @@ index 9308b7af..22ef534e 100644
                      ro [devices, name]
                      || {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 drivers/net/testnetd/src/responder.rs
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 2765f34f..a92ee949 100644
+index 682958a9..63ab76e9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -52,6 +52,7 @@ members = [
@@ -496,5 +496,5 @@ index 00000000..4fcd55a0
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

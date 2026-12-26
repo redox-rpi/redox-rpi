@@ -20,7 +20,6 @@ every Request.
 Also: when the Request after an Offer gets a NAK or no answer, the
 address set for the Offer is removed again; before, it stayed on the
 interface without a lease.
-
 ---
  dhcpd/src/main.rs                     | 275 +++++++++++++++++++++++---
  drivers/net/testnetd/src/main.rs      |  23 ++-
@@ -598,5 +597,5 @@ index 4fcd55a0..cd8ea179 100644
      fn counts_leaks() {
          let mut r = Responder::new(NIC);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

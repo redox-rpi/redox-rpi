@@ -11,7 +11,6 @@ Firmware and NVRAM by chip ID and revision as Raspberry Pi OS does,
 fw=<name> overrides; the CLM file is optional for those chips. The driver
 asks the firmware whether it has its own supplicant (sup_wpa). wlan0
 reports its link state (up after the join, then from link events).
-
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml   |   2 +-
  drivers/net/bcm2835-sdiod/src/chip.rs  | 150 ++++++++++++++---
@@ -602,5 +601,5 @@ index 1078b547..db1d951e 100644
          println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", crate::station::mac(&mac));
          let mut logged = (0, 0);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

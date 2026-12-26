@@ -1,4 +1,4 @@
-From bdca86403f81da6719cc12fdbacabe88ab1e1126 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 08:27:43 +0000
 Subject: [PATCH] driver-block, bcm2835-sdhostd: read-only status file in the
@@ -9,11 +9,11 @@ text as /scheme/<scheme>/status, left out of the directory list.
 bcm2835-sdhostd reports card, clocks, registers and counters since start.
 ---
  drivers/storage/bcm2835-sdhostd/src/host.rs | 150 ++++++++++++++++++++
- drivers/storage/driver-block/src/lib.rs     |  37 ++++-
- 2 files changed, 184 insertions(+), 3 deletions(-)
+ drivers/storage/driver-block/src/lib.rs     |  39 ++++-
+ 2 files changed, 185 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/storage/bcm2835-sdhostd/src/host.rs b/drivers/storage/bcm2835-sdhostd/src/host.rs
-index 1b5b27d8..4f74105d 100644
+index 2ec5fe98..5613e1fd 100644
 --- a/drivers/storage/bcm2835-sdhostd/src/host.rs
 +++ b/drivers/storage/bcm2835-sdhostd/src/host.rs
 @@ -6,6 +6,7 @@
@@ -113,7 +113,7 @@ index 1b5b27d8..4f74105d 100644
  }
  
  /// Transfer counts and times, printed every few seconds when the driver
-@@ -229,7 +311,9 @@ impl SdHost {
+@@ -237,7 +319,9 @@ impl SdHost {
              high_capacity: false,
              size: 0,
              clock: 0,
@@ -123,7 +123,7 @@ index 1b5b27d8..4f74105d 100644
          }
      }
  
-@@ -457,6 +541,7 @@ impl SdHost {
+@@ -473,6 +557,7 @@ impl SdHost {
          if high_speed {
              self.set_clock(HIGH_SPEED_CLOCK);
          }
@@ -131,7 +131,7 @@ index 1b5b27d8..4f74105d 100644
  
          println!(
              "bcm2835-sdhostd: {} card, {} MiB, 4-bit bus, {} speed, up to {} MHz",
-@@ -586,6 +671,7 @@ impl SdHost {
+@@ -602,6 +687,7 @@ impl SdHost {
              self.command(12, 0, Response::ShortBusy, Data::None)?;
          }
          self.wait_card_ready()?;
@@ -139,7 +139,7 @@ index 1b5b27d8..4f74105d 100644
          if let Some(stats) = &mut self.stats {
              stats.write.busy += busy.elapsed();
          }
-@@ -596,6 +682,7 @@ impl SdHost {
+@@ -612,6 +698,7 @@ impl SdHost {
      /// and get controller and card back into data and transfer state. If
      /// that fails too, set everything up again.
      fn recover(&mut self) {
@@ -147,7 +147,7 @@ index 1b5b27d8..4f74105d 100644
          self.set_reg(SDHSTS, HSTS_CLEAR);
          let edm = self.reg(SDEDM);
          if !matches!(edm & EDM_FSM_MASK, FSM_IDENTMODE | FSM_DATAMODE) {
-@@ -604,6 +691,7 @@ impl SdHost {
+@@ -620,6 +707,7 @@ impl SdHost {
          let _ = self.command(12, 0, Response::ShortBusy, Data::None);
          if self.wait_card_ready().is_err() {
              println!("bcm2835-sdhostd: card not ready, initializing it again");
@@ -155,7 +155,7 @@ index 1b5b27d8..4f74105d 100644
              if let Err(err) = self.init_card() {
                  println!("bcm2835-sdhostd: initialization failed: {err}");
              }
-@@ -633,10 +721,13 @@ impl SdHost {
+@@ -649,10 +737,13 @@ impl SdHost {
                      Ok(()) => break,
                      Err(err) => {
                          println!("bcm2835-sdhostd: {what} of block {lba}: {err}");
@@ -169,7 +169,7 @@ index 1b5b27d8..4f74105d 100644
                          attempt += 1;
                      }
                  }
-@@ -681,6 +772,63 @@ impl Disk for SdHost {
+@@ -697,6 +788,63 @@ impl Disk for SdHost {
          self.size
      }
  
@@ -233,7 +233,7 @@ index 1b5b27d8..4f74105d 100644
      async fn read(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize> {
          let (len, start) = (buffer.len(), Instant::now());
          let result = self.chunked(
-@@ -690,6 +838,7 @@ impl Disk for SdHost {
+@@ -706,6 +854,7 @@ impl Disk for SdHost {
              |host, lba, buffer, range| host.read_blocks(lba, &mut buffer[range]),
              "read",
          );
@@ -241,7 +241,7 @@ index 1b5b27d8..4f74105d 100644
          if let Some(stats) = &mut self.stats {
              stats.read.count(len, start);
              stats.print_due();
-@@ -706,6 +855,7 @@ impl Disk for SdHost {
+@@ -722,6 +871,7 @@ impl Disk for SdHost {
              |host, lba, buffer, range| host.write_blocks(lba, &buffer[range]),
              "write",
          );
@@ -250,12 +250,12 @@ index 1b5b27d8..4f74105d 100644
              stats.write.count(len, start);
              stats.print_due();
 diff --git a/drivers/storage/driver-block/src/lib.rs b/drivers/storage/driver-block/src/lib.rs
-index d6162ecc..f268315c 100644
+index 85cb8977..270a9a53 100644
 --- a/drivers/storage/driver-block/src/lib.rs
 +++ b/drivers/storage/driver-block/src/lib.rs
-@@ -90,6 +90,13 @@ pub trait Disk {
-     async fn read(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize>;
-     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize>;
+@@ -95,6 +95,13 @@ pub trait Disk {
+         Ok(())
+     }
  
 +    /// Text for the scheme's read-only `status` file: registers, clocks
 +    /// and counters, one `name: value` per line. Reading it must not change
@@ -264,12 +264,12 @@ index d6162ecc..f268315c 100644
 +        None
 +    }
 +
-     #[allow(unused_variables)]
+     #[expect(unused_variables, reason = "not yet implemented")]
      async unsafe fn read_dma(
          &mut self,
-@@ -127,6 +134,10 @@ impl<T: Disk + ?Sized> Disk for Box<T> {
-     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize> {
-         (**self).write(block, buffer).await
+@@ -136,6 +143,10 @@ impl<T: Disk + ?Sized> Disk for Box<T> {
+     async fn flush(&mut self) -> syscall::Result<()> {
+         (**self).flush().await
      }
 +
 +    fn status(&self) -> Option<String> {
@@ -278,7 +278,7 @@ index d6162ecc..f268315c 100644
  }
  
  pub struct DiskWrapper<T> {
-@@ -387,6 +398,7 @@ enum Handle {
+@@ -394,6 +405,7 @@ enum Handle {
      List(Vec<u8>),       // entries
      Disk(u32),           // disk num
      Partition(u32, u32), // disk num, part num
@@ -286,7 +286,7 @@ index d6162ecc..f268315c 100644
      SchemeRoot,
  }
  
-@@ -512,6 +524,19 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -515,6 +527,19 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
              } else {
                  return Err(Error::new(EISDIR));
              }
@@ -306,7 +306,7 @@ index d6162ecc..f268315c 100644
          } else if let Some(p_pos) = path_str.chars().position(|c| c == 'p') {
              let nsid_str = &path_str[..p_pos];
  
-@@ -574,6 +599,11 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -577,6 +602,11 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
                  stat.st_size = data.len() as u64;
                  Ok(())
              }
@@ -318,7 +318,7 @@ index d6162ecc..f268315c 100644
              Handle::Disk(number) => {
                  let disk = self.disks.get_mut(&number).ok_or(Error::new(EBADF))?;
                  stat.st_mode = MODE_FILE;
-@@ -605,6 +635,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -608,6 +638,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
          FpathWriter::with(buf, &self.scheme_name, |w| {
              match *self.handles.get(id)? {
                  Handle::List(_) => (),
@@ -326,7 +326,7 @@ index d6162ecc..f268315c 100644
                  Handle::Disk(number) => {
                      write!(w, "{number}").unwrap();
                  }
-@@ -626,7 +657,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -629,7 +660,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
          _ctx: &CallerCtx,
      ) -> Result<usize> {
          match *self.handles.get_mut(id)? {
@@ -335,7 +335,7 @@ index d6162ecc..f268315c 100644
                  let src = usize::try_from(offset)
                      .ok()
                      .and_then(|o| handle.get(o..))
-@@ -658,7 +689,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -661,7 +692,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
          _ctx: &CallerCtx,
      ) -> Result<usize> {
          match *self.handles.get_mut(id)? {
@@ -344,7 +344,14 @@ index d6162ecc..f268315c 100644
              Handle::Disk(number) => {
                  let disk = self.disks.get_mut(&number).ok_or(Error::new(EBADF))?;
                  let block = offset / u64::from(disk.block_size());
-@@ -675,7 +706,7 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -682,13 +713,13 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+                 let disk = self.disks.get_mut(&number).ok_or(Error::new(EBADF))?;
+                 disk.disk_mut().flush().await
+             }
+-            Handle::List(_) | Handle::SchemeRoot => Ok(()),
++            Handle::List(_) | Handle::Status(_) | Handle::SchemeRoot => Ok(()),
+         }
+     }
  
      async fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
          Ok(match *self.handles.get_mut(id)? {

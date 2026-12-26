@@ -10,7 +10,6 @@ them when the queue was full (redox-rpi issue 140, seen in 119's long
 downloads). Now an expired entry stays in use for 10 s more while an ARP
 request asks again, like Linux's stale state. The reply renews it; an
 entry that stays unanswered is removed as before.
-
 ---
  netstack/src/link/ethernet.rs | 26 ++++++++++++++++++++++++--
  1 file changed, 24 insertions(+), 2 deletions(-)
@@ -76,5 +75,5 @@ index 93d9829a..101fd90b 100644
              }
          }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

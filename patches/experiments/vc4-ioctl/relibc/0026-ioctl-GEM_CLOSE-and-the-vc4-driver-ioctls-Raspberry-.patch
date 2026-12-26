@@ -1,4 +1,4 @@
-From 7c0227e38cc6ad29d9758926e465e510e7b89139 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 12 Dec 2026 13:17:08 +0000
 Subject: [PATCH] ioctl: GEM_CLOSE and the vc4 driver ioctls (Raspberry Pi 0 to
@@ -18,58 +18,14 @@ it through libdrm.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- redox-ioctl/src/drm.rs            |  25 ++-
  redox-ioctl/src/lib.rs            |   1 +
  redox-ioctl/src/vc4.rs            | 312 ++++++++++++++++++++++++++++++
- src/header/sys_ioctl/redox/drm.rs |  13 +-
- 4 files changed, 342 insertions(+), 9 deletions(-)
+ src/header/sys_ioctl/redox/drm.rs |  12 +-
+ 3 files changed, 324 insertions(+), 1 deletion(-)
  create mode 100644 redox-ioctl/src/vc4.rs
 
-diff --git a/redox-ioctl/src/drm.rs b/redox-ioctl/src/drm.rs
-index b86eb0d..a536010 100644
---- a/redox-ioctl/src/drm.rs
-+++ b/redox-ioctl/src/drm.rs
-@@ -6,14 +6,15 @@ use core::{
- };
- 
- pub use drm_sys::{
--    __kernel_size_t, DRM_PROP_NAME_LEN, drm_clip_rect, drm_get_cap, drm_mode_card_res,
--    drm_mode_closefb, drm_mode_connector_set_property, drm_mode_create_dumb, drm_mode_crtc,
--    drm_mode_crtc_lut, drm_mode_crtc_page_flip_target, drm_mode_cursor, drm_mode_cursor2,
--    drm_mode_destroy_dumb, drm_mode_fb_cmd, drm_mode_fb_cmd2, drm_mode_fb_dirty_cmd,
--    drm_mode_get_blob, drm_mode_get_connector, drm_mode_get_encoder, drm_mode_get_plane,
--    drm_mode_get_plane_res, drm_mode_get_property, drm_mode_map_dumb, drm_mode_modeinfo,
--    drm_mode_obj_get_properties, drm_mode_property_enum, drm_mode_set_plane, drm_prime_handle,
--    drm_set_client_cap, drm_set_client_name, drm_set_version, drm_unique, drm_version,
-+    __kernel_size_t, DRM_PROP_NAME_LEN, drm_clip_rect, drm_gem_close, drm_get_cap,
-+    drm_mode_card_res, drm_mode_closefb, drm_mode_connector_set_property, drm_mode_create_dumb,
-+    drm_mode_crtc, drm_mode_crtc_lut, drm_mode_crtc_page_flip_target, drm_mode_cursor,
-+    drm_mode_cursor2, drm_mode_destroy_dumb, drm_mode_fb_cmd, drm_mode_fb_cmd2,
-+    drm_mode_fb_dirty_cmd, drm_mode_get_blob, drm_mode_get_connector, drm_mode_get_encoder,
-+    drm_mode_get_plane, drm_mode_get_plane_res, drm_mode_get_property, drm_mode_map_dumb,
-+    drm_mode_modeinfo, drm_mode_obj_get_properties, drm_mode_property_enum, drm_mode_set_plane,
-+    drm_prime_handle, drm_set_client_cap, drm_set_client_name, drm_set_version, drm_unique,
-+    drm_version,
- };
- 
- pub const VERSION: u64 = 0;
-@@ -67,6 +68,14 @@ define_ioctl_data! {
-     }
- }
- 
-+pub const GEM_CLOSE: u64 = 0x09;
-+define_ioctl_data! {
-+    struct drm_gem_close, DrmGemClose {
-+        handle: u32,
-+        pad: u32,
-+    }
-+}
-+
- pub const PRIME_HANDLE_TO_FD: u64 = 0x2D;
- pub const PRIME_FD_TO_HANDLE: u64 = 0x2E;
- define_ioctl_data! {
 diff --git a/redox-ioctl/src/lib.rs b/redox-ioctl/src/lib.rs
-index 0746aba..964f266 100644
+index 0746aba7..964f2667 100644
 --- a/redox-ioctl/src/lib.rs
 +++ b/redox-ioctl/src/lib.rs
 @@ -9,3 +9,4 @@ mod ioctl_data;
@@ -79,7 +35,7 @@ index 0746aba..964f266 100644
 +pub mod vc4;
 diff --git a/redox-ioctl/src/vc4.rs b/redox-ioctl/src/vc4.rs
 new file mode 100644
-index 0000000..963d3ea
+index 00000000..963d3ea2
 --- /dev/null
 +++ b/redox-ioctl/src/vc4.rs
 @@ -0,0 +1,312 @@
@@ -396,7 +352,7 @@ index 0000000..963d3ea
 +const _: () = assert!(size_of::<drm_vc4_mmap_bo>() == 16);
 +const _: () = assert!(size_of::<drm_vc4_get_param>() == 16);
 diff --git a/src/header/sys_ioctl/redox/drm.rs b/src/header/sys_ioctl/redox/drm.rs
-index 3701be2..46f3e23 100644
+index 9bbda7d6..b5286174 100644
 --- a/src/header/sys_ioctl/redox/drm.rs
 +++ b/src/header/sys_ioctl/redox/drm.rs
 @@ -1,6 +1,6 @@
@@ -407,28 +363,23 @@ index 3701be2..46f3e23 100644
  use redox_protocols::protocol::F_SETFD;
  use syscall::flag::O_RDWR;
  
-@@ -125,10 +125,21 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
-         0x00 => unsafe { dev.read_write_ioctl::<drm_version>(buf, VERSION) },
-         0x01 => unsafe { dev.read_write_ioctl::<drm_unique>(buf, GET_UNIQUE) },
-         0x07 => unsafe { dev.read_write_ioctl::<drm_set_version>(buf, SET_VERSION) },
-+        0x09 => unsafe { dev.write_ioctl::<drm_gem_close>(buf, GEM_CLOSE) },
-         0x0C => unsafe { dev.read_write_ioctl::<drm_get_cap>(buf, GET_CAP) },
-         0x0D => unsafe { dev.write_ioctl::<drm_set_client_cap>(buf, SET_CLIENT_CAP) },
-         0x2D => unsafe { dev.prime_handle_to_fd(buf) },
-         0x2E => unsafe { dev.prime_fd_to_handle(buf) },
-+        // Driver ioctls (DRM_COMMAND_BASE and up): vc4, served by v3d21d.
-+        0x40 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_submit_cl>(buf, vc4::SUBMIT_CL) },
-+        0x41 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_wait_seqno>(buf, vc4::WAIT_SEQNO) },
-+        0x42 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_wait_bo>(buf, vc4::WAIT_BO) },
-+        0x43 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_create_bo>(buf, vc4::CREATE_BO) },
-+        0x44 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_mmap_bo>(buf, vc4::MMAP_BO) },
-+        0x45 => unsafe {
-+            dev.read_write_ioctl::<vc4::drm_vc4_create_shader_bo>(buf, vc4::CREATE_SHADER_BO)
-+        },
-+        0x47 => unsafe { dev.read_write_ioctl::<vc4::drm_vc4_get_param>(buf, vc4::GET_PARAM) },
-         0xA0 => unsafe { dev.read_write_ioctl::<drm_mode_card_res>(buf, MODE_CARD_RES) },
-         0xA1 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_GET_CRTC) },
-         0xA2 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_SET_CRTC) },
+@@ -127,6 +127,16 @@ pub(super) unsafe fn ioctl(fd: c_int, func: u8, buf: IoctlBuffer) -> Result<c_in
+             SET_CLIENT_CAP => dev.ioctl_write::<drm_set_client_cap>(buf, SET_CLIENT_CAP),
+             PRIME_HANDLE_TO_FD => dev.prime_handle_to_fd(buf),
+             PRIME_FD_TO_HANDLE => dev.prime_fd_to_handle(buf),
++            // Driver ioctls (DRM_COMMAND_BASE and up): vc4, served by v3d21d.
++            vc4::SUBMIT_CL => dev.ioctl_rw::<vc4::drm_vc4_submit_cl>(buf, vc4::SUBMIT_CL),
++            vc4::WAIT_SEQNO => dev.ioctl_rw::<vc4::drm_vc4_wait_seqno>(buf, vc4::WAIT_SEQNO),
++            vc4::WAIT_BO => dev.ioctl_rw::<vc4::drm_vc4_wait_bo>(buf, vc4::WAIT_BO),
++            vc4::CREATE_BO => dev.ioctl_rw::<vc4::drm_vc4_create_bo>(buf, vc4::CREATE_BO),
++            vc4::MMAP_BO => dev.ioctl_rw::<vc4::drm_vc4_mmap_bo>(buf, vc4::MMAP_BO),
++            vc4::CREATE_SHADER_BO => {
++                dev.ioctl_rw::<vc4::drm_vc4_create_shader_bo>(buf, vc4::CREATE_SHADER_BO)
++            }
++            vc4::GET_PARAM => dev.ioctl_rw::<vc4::drm_vc4_get_param>(buf, vc4::GET_PARAM),
+             MODE_GETRESOURCES => dev.ioctl_rw::<drm_mode_card_res>(buf, MODE_GETRESOURCES),
+             MODE_GET_CRTC => dev.ioctl_rw::<drm_mode_crtc>(buf, MODE_GET_CRTC),
+             MODE_SET_CRTC => dev.ioctl_rw::<drm_mode_crtc>(buf, MODE_SET_CRTC),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Wed, 23 Dec 2026 22:00:00 +0000
-Subject: [PATCH] redox-rt: deliver a signal unblocked by a handler return
- on aarch64 (redox-rpi #1414)
+Subject: [PATCH] redox-rt: deliver a signal unblocked by a handler return on
+ aarch64 (redox-rpi #1414)
 
 A signal that a handler's sa_mask kept blocked, and that was raised
 inside that handler, stayed pending after the handler returned until the
@@ -12,9 +12,17 @@ guard drops and a signal is pending and unblocked, enter the signal
 entry from there. os-test basic/signal/sigaction. New test
 signals/pending_after_handler.
 ---
+ redox-rt/src/signal.rs                | 12 +++++
+ tests/Makefile.tests.mk               |  1 +
+ tests/signals/pending_after_handler.c | 78 +++++++++++++++++++++++++++
+ 3 files changed, 91 insertions(+)
+ create mode 100644 tests/signals/pending_after_handler.c
+
+diff --git a/redox-rt/src/signal.rs b/redox-rt/src/signal.rs
+index 28f746a9..5d504ab3 100644
 --- a/redox-rt/src/signal.rs
 +++ b/redox-rt/src/signal.rs
-@@ -852,6 +852,18 @@
+@@ -852,6 +852,18 @@ impl Drop for TmpDisableSignalsGuard {
  
              if *depth == 0 {
                  let ctl = &current_sigctl().control_flags;
@@ -33,9 +41,11 @@ signals/pending_after_handler.
                  ctl.store(
                      ctl.load(Ordering::Relaxed) & !syscall::flag::INHIBIT_DELIVERY.bits(),
                      Ordering::Release,
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index cd2bc3d9..68d8624e 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -262,6 +262,7 @@
+@@ -264,6 +264,7 @@ VARIED_NAMES=\
  	signals/pthread_kill-self \
  	signals/pthread_kill0-self \
  	signals/raise-compliance \
@@ -43,6 +53,9 @@ signals/pending_after_handler.
  	signals/sigismember-invalid \
  	signals/sigismember-valid \
  	signals/sigaddset-add \
+diff --git a/tests/signals/pending_after_handler.c b/tests/signals/pending_after_handler.c
+new file mode 100644
+index 00000000..9ea33927
 --- /dev/null
 +++ b/tests/signals/pending_after_handler.c
 @@ -0,0 +1,78 @@
@@ -124,3 +137,6 @@ signals/pending_after_handler.
 +
 +    return failed;
 +}
+-- 
+2.53.0
+

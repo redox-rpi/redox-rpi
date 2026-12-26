@@ -1,4 +1,4 @@
-From 9f94b82bae608e8dbe0dbeee698b5a58d5772fdd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 23:43:44 +0000
 Subject: [PATCH] context: drop timer entries that will never wake anyone
@@ -19,15 +19,15 @@ down again when entries leave because their time has passed. Otherwise
 one busy phase put it so high that killed sleepers piled up for long
 after.
 ---
- src/context/mod.rs    | 46 +++++++++++++++++++++++++++++++++++++++
+ src/context/mod.rs    | 46 +++++++++++++++++++++++++++++++++++++++++++
  src/context/switch.rs |  1 +
  2 files changed, 47 insertions(+)
 
 diff --git a/src/context/mod.rs b/src/context/mod.rs
-index 161eefb3..372f2620 100644
+index 6d530c99..406da588 100644
 --- a/src/context/mod.rs
 +++ b/src/context/mod.rs
-@@ -90,10 +90,16 @@ pub struct ContextQueueValue {
+@@ -91,10 +91,16 @@ pub struct ContextQueueValue {
      context_ref: WeakContextRef,
  }
  
@@ -44,7 +44,7 @@ index 161eefb3..372f2620 100644
      v: u64,
      total_weight: u64,
      min_vtime: u64,
-@@ -104,11 +110,51 @@ impl RunContextData {
+@@ -105,11 +111,51 @@ impl RunContextData {
          Self {
              queue: BTreeMap::new(),
              timers: BTreeSet::new(),
@@ -97,10 +97,10 @@ index 161eefb3..372f2620 100644
          !self.queue.is_empty()
      }
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 48fadc70..4aa74960 100644
+index 6b0b62d0..7976e4d5 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -559,6 +559,7 @@ fn select_next_context(
+@@ -572,6 +572,7 @@ fn select_next_context(
              contexts_data
                  .timers
                  .insert((wake, WeakContextRef(Arc::downgrade(&prev_context_lock))));
