@@ -367,36 +367,57 @@ if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q "$redox_rev"
 fi
 
-fdt_rev="$(pin fdt)"
-mapfile -t fdt_patches < <(patch_files fdt)
-if [ ! -d "$FDT" ]; then
-    git init -q "$FDT"
-    git -C "$FDT" fetch -q --depth 1 https://github.com/repnop/fdt.git "$fdt_rev"
-    git -C "$FDT" checkout -q FETCH_HEAD
-    git -C "$FDT" apply "${fdt_patches[@]}"
-fi
-[ "$(git -C "$FDT" rev-parse HEAD)" = "$fdt_rev" ] || {
-    echo "$FDT is not at $fdt_rev from $LOCK: remove it to clone it again" >&2
-    exit 1
+# A crate pinned in upstream.lock (fdt, redox-scheme), fetched shallow and
+# patched with patches/<name>/*.patch. Unlike a cookbook recipe it has no cook
+# step that re-materialises it, so this does: the crate is removed and cloned
+# and patched again from scratch whenever it is absent, not at the pinned
+# commit, or its patch set changed since the last build (a stamp beside the
+# dir, like prepare_recipe's). So a source an interrupted run or a patch-set
+# change left half-patched is rebuilt, not failed on by check_drift every later
+# build (#1235 covered only cookbook recipes, which self-heal through
+# reset_source/the recipe stamp; a pinned crate has neither, which left the
+# stable nightly stuck on redox-scheme). Never reset or cleaned in place
+# (#1235): removed and cloned again. If our patches do not apply to a fresh
+# checkout the dir is removed again, so a bad patch set stops the build without
+# leaving a half-patched source behind.
+prepare_pinned_crate() {
+    local name="$1" dir="$2" url="$3"
+    local rev stamp sum patch
+    rev="$(pin "$name")"
+    local -a patches
+    mapfile -t patches < <(patch_files "$name")
+    stamp="$dir.patches"
+    sum="$(for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
+    if [ -d "$dir" ] && { [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$rev" ] ||
+                          [ "$(cat "$stamp" 2>/dev/null)" != "$sum" ]; }; then
+        rm -rf "$dir" "$stamp"
+    fi
+    if [ ! -d "$dir" ]; then
+        git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 "$url" "$rev" || {
+            echo "fetching $name $rev from $url failed or stalled (#1079)" >&2
+            rm -rf "$dir"; exit 1
+        }
+        git -C "$dir" checkout -q FETCH_HEAD
+        if [ "${#patches[@]}" -gt 0 ] && ! git -C "$dir" apply "${patches[@]}"; then
+            echo "$name: our patches do not apply to $rev; not leaving a half-patched source (#1235)" >&2
+            rm -rf "$dir"; exit 1
+        fi
+        echo "$sum" > "$stamp"
+    fi
+    [ "$(git -C "$dir" rev-parse HEAD)" = "$rev" ] || {
+        echo "$dir is not at $rev from $LOCK: remove it to clone it again" >&2
+        exit 1
+    }
+    check_drift "$name" "$dir" "${patches[@]}"
 }
-check_drift fdt "$FDT" "${fdt_patches[@]}"
+
+prepare_pinned_crate fdt "$FDT" https://github.com/repnop/fdt.git
 
 # The redox-scheme crate, the library most schemes are built on, with our
 # patches (patches/redox-scheme, #1457): pinned like fdt, and used by the
 # recipes in SCHEME_CRATE_USERS (below) through [patch.crates-io].
-rscheme_rev="$(pin redox-scheme)"
-mapfile -t rscheme_patches < <(patch_files redox-scheme)
-if [ ! -d "$RSCHEME" ]; then
-    git init -q "$RSCHEME"
-    git -C "$RSCHEME" fetch -q --depth 1 https://gitlab.redox-os.org/redox-os/redox-scheme.git "$rscheme_rev"
-    git -C "$RSCHEME" checkout -q FETCH_HEAD
-    git -C "$RSCHEME" apply "${rscheme_patches[@]}"
-fi
-[ "$(git -C "$RSCHEME" rev-parse HEAD)" = "$rscheme_rev" ] || {
-    echo "$RSCHEME is not at $rscheme_rev from $LOCK: remove it to clone it again" >&2
-    exit 1
-}
-check_drift redox-scheme "$RSCHEME" "${rscheme_patches[@]}"
+prepare_pinned_crate redox-scheme "$RSCHEME" https://gitlab.redox-os.org/redox-os/redox-scheme.git
 
 # A recipe whose target/ is gone (removed by hand, by `repo clean-target` or
 # `make c.<name>`) has no source_info.toml: cook then resets its source with

@@ -148,6 +148,18 @@ has them too and Bluetooth can come as packages
   first request and goes off again a minute after the last one (`power
   off`), and `btd` holds `data` only during a request. It logs no names, addresses, keys or
   passkeys.
+- **Classic next to LE** ([#1497](https://github.com/redox-rpi/redox-rpi/issues/1497)
+  step 2b, `tools/bt/src/classic.rs`): TrouBLE is an LE host only, so
+  `btd` splits the adapter's packets below it. Classic events, the ACL data
+  of classic links (by handle), SCO and the answers to classic commands go
+  to the classic side; Number Of Completed Packets is split by handle;
+  everything else goes to TrouBLE. Both write whole packets only, and the
+  classic events are added to TrouBLE's event mask. After TrouBLE's own
+  setup, `btd` switches on extended inquiry results, Secure Simple Pairing,
+  the class of device (Computer, Desktop) and page scan, and logs
+  `classic: …` with the ACL and LE buffer sizes (an LE size of 0 would mean
+  LE shares the ACL buffers). `bt inquiry` and `bt scan --classic` go
+  through `btd` when it runs.
 - **Tool `bt`** (`tools/bt`), HCI in the UART framing (H4). The first four
   commands ask `btd`; the others talk to the adapter themselves (the first
   ready one; the UART itself when no adapter runs), for debugging. `bt up`

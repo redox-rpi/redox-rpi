@@ -47,7 +47,7 @@ done
     --run "bt scan 5 > /dev/null &" \
     --run "sleep 1; cat /scheme/btuart/data" \
     --run "sleep 6" \
-    --run "bt inquiry 2" \
+    --run "bt inquiry 2; bt scan --classic 2" \
     --run "bt cmd 1009" \
     --run "bt cmd fc99" \
     --run "echo 400000000 > /scheme/btuart/clock" \
@@ -114,6 +114,8 @@ check "control characters in a name become dots" "^le 07:08:09:0A:0B:0C rssi -70
 check "reset answered on the first try" "^reset: answered on try 1$"
 check "inquiry finds the PC" "^bredr FE:CA:EF:BE:ED:FE class 0a010c$"
 check "inquiry count" "^inquiry: 1 devices$"
+check "inquiry goes through btd" "^inquiry: 2 s, through btd$"
+if [ "$(grep -cE "^inquiry: 1 devices$" <<< "$log")" -ge 2 ]; then echo "PASS: bt scan --classic finds the PC too"; else echo "FAIL: bt scan --classic finds the PC too"; failed=1; fi
 check "raw command" "^00 ac 1f 00 c0 45 43$"
 check "unknown command status" "^01$"
 check "diag: pins" "^gpio 32: mode alt5"
