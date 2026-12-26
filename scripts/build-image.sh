@@ -1372,8 +1372,9 @@ rm -f "$store_log"
 # pkgar-core and pkgar-keys onto pkgutils at its pin plus patches/pkgutils/
 # (not the experiments' patches, so every image gets the same installer). A
 # stamp of both pins, the patch set and the binary builds it again when one
-# changes. make fstools still builds redoxfs, and never touches an existing
-# build/fstools.
+# changes. Default features, as make fstools (FUSE mount; FSTOOLS_NO_MOUNT is
+# not used here). make fstools still builds redoxfs, and never touches an
+# existing build/fstools.
 build_host_installer() {
     local inst_rev pkg_rev sum stamp patch src
     local dir="$REDOX/build/host-installer" bin="$REDOX/build/fstools/bin/redox_installer"
@@ -1417,8 +1418,7 @@ pkgar-keys = { path = "'"$dir"'/pkgutils/pkgar-keys" }' "$dir/installer/Cargo.to
         cd "$dir/installer" &&
         env -u RUSTUP_TOOLCHAIN -u CC -u TARGET cargo update -q -p redox-pkg -p pkgar -p pkgar-core -p pkgar-keys &&
         CARGO_TARGET_DIR="$REDOX/build/host-installer-target" env -u RUSTUP_TOOLCHAIN -u CC -u TARGET \
-            cargo install -q --root "$REDOX/build/fstools" --path . --locked --force \
-            --no-default-features --features installer
+            cargo install -q --root "$REDOX/build/fstools" --path . --locked --force
     ) || { echo "building the host installer failed" >&2; exit 1; }
     echo "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" > "$stamp"
 }
