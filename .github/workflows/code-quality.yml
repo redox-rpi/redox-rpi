@@ -23,12 +23,16 @@ permissions:
   contents: read
 
 jobs:
-  # Report only (#693): an experiment-only pull request that would close an
-  # issue gets a warning.
+  # An experiment-only pull request that would close an issue gets a warning
+  # (report only, #693). A closing keyword that points at a pull request,
+  # not an issue, fails the job (#1545).
   pr-refs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +45,15 @@ jobs:
         run: |
           printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
           scripts/check-pr-refs.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/body.md"
+      - name: no closing keyword points at a pull request (#1545)
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
+          scripts/check-closes-pr.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/body.md"
 
   gating:
     if: github.event_name != 'schedule'
@@ -74,6 +87,8 @@ jobs:
         run: scripts/check-experiments.py
       - name: experiment needs resolve transitively, no cycles (#1476)
         run: scripts/test-experiment-needs.sh
+      - name: closing keyword on a pull request is refused (#1545)
+        run: scripts/test-check-closes-pr.sh
       - name: Pi 400 nightly tells a foreign image from a fail (#1363)
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)
