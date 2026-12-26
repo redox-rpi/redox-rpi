@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:01:53 +0000
+Subject: [PATCH] xhcid: the devices behind a hub are detached with the hub
+ (redox-rpi#1626)
+
+When a hub went away, xhcid detached the hub only. The ports behind it
+kept their slots and drivers, so after the hub came back the first
+attach of each device failed with EAGAIN ("Already contains port"), and
+usbhubd reset the port and tried again: about 1 s per device (Pi 400,
+external hub with keyboard, mouse and a third device). Detach the ports
+below the hub first, the deepest first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/xhci/device.rs | 34 ++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/drivers/usb/xhcid/src/xhci/device.rs b/drivers/usb/xhcid/src/xhci/device.rs
+index 09362b7..aebdc00 100644
+--- a/drivers/usb/xhcid/src/xhci/device.rs
++++ b/drivers/usb/xhcid/src/xhci/device.rs
+@@ -232,6 +232,31 @@ impl<const N: usize> Xhci<N> {
+     }
+ 
+     pub async fn detach_device(&self, port_id: PortId) -> Result<bool> {
++        // The devices behind a hub go with the hub. Their slots and drivers
++        // stayed before, and after the hub came back the first attach of
++        // each of them failed with EAGAIN (redox-rpi#1626). Deepest first.
++        let below = Mutex::new(Vec::new());
++        let note = |id: &PortId| {
++            if is_below(*id, port_id) {
++                below.lock().unwrap().push(*id);
++            }
++            true
++        };
++        self.port_states.retain(|id, _| note(id));
++        self.drivers.retain(|id, _| note(id));
++        let mut below = below.into_inner().unwrap();
++        below.sort_by_key(|id| (std::cmp::Reverse(id.hub_depth()), *id));
++        below.dedup();
++        for id in below {
++            info!("port {}: detached with its hub on port {}", id, port_id);
++            if let Err(err) = self.detach_port(id).await {
++                warn!("port {}: detach failed: {}", id, err);
++            }
++        }
++        self.detach_port(port_id).await
++    }
++
++    async fn detach_port(&self, port_id: PortId) -> Result<bool> {
+         if let Some(children) = self.drivers.remove(&port_id) {
+             for mut child in children {
+                 info!("killing driver process {} for port {}", child.id(), port_id);
+@@ -290,6 +315,15 @@ impl<const N: usize> Xhci<N> {
+     }
+ }
+ 
++/// Whether `id` is a port behind the hub on `hub`, at any depth.
++fn is_below(id: PortId, hub: PortId) -> bool {
++    let depth = hub.hub_depth();
++    let mask = (1u32 << (4 * u32::from(depth))) - 1;
++    id.root_hub_port_num == hub.root_hub_port_num
++        && id.hub_depth() > depth
++        && id.route_string & mask == hub.route_string
++}
++
+ pub fn start_device_enumerator<const N: usize>(hci: &Arc<Xhci<N>>) {
+     let hci_clone = Arc::clone(&hci);
+ 
+-- 
+2.53.0
+
