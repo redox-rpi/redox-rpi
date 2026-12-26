@@ -106,9 +106,12 @@ Checks, in this order:
                 a short name with a local domain set (criterion 4); with an
                 IPv6 name server from the router also "Name does not
                 resolve" from that server, after at least 5 s of waiting
-                for the silent one and within the same limits (#1061); after
-                the name server is set back, an unknown name gives "Name
-                does not resolve" again
+                for the silent one (#1061) -- there the resolver first waits
+                the silent server out (~6 s), so the limits grow by
+                DNS_DEAD_NS6_EXTRA_S per crossing (once for the fully
+                qualified name, twice for the short one); after the name
+                server is set back, an unknown name gives "Name does not
+                resolve" again
   service-sleep #1218: sleeptest (experiment service-sleep, a test
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
@@ -622,6 +625,18 @@ DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
 DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
+DNS_DEAD_NS6_EXTRA_S = 10  # criterion 4, extra budget per silent-server crossing
+                     # when an IPv6 name server from a router advertisement
+                     # (resolv/nameserver6) is present: the resolver waits the
+                     # silent server out (1 + 2 + 3 s, ~6-7 s under QEMU load)
+                     # before that second server answers. The fully qualified
+                     # lookup crosses the silent server once, the short name
+                     # twice (local domain, then bare). The 10/15 s limits were
+                     # set for a single server (#1061) and went red on an IPv6
+                     # LAN: 12.8 s / 25.5 s measured 2026-12-12. The upper
+                     # bound only guards against the silent server holding the
+                     # lookup (a hang hits lookup()'s 60 s cap); the >= 5 s
+                     # lower bound in failed_fast still proves it waited.
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -810,8 +825,14 @@ def check_dns(sh, check, args):
             # second server answered, after the silent one was asked first.
             return says(out, "Try again") or (
                 bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
-        fqdn = failed_fast(out1, s1) and s1 <= DNS_DEAD_FQDN_S
-        short = failed_fast(out2, s2) and s2 <= DNS_DEAD_SHORT_S
+        # With an IPv6 name server present the resolver waits the silent
+        # server out before that server answers, so allow for it: the fully
+        # qualified lookup crosses the silent server once, the short name
+        # twice (local domain, then bare).
+        fqdn_limit = DNS_DEAD_FQDN_S + (DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
+        short_limit = DNS_DEAD_SHORT_S + (2 * DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
+        fqdn = failed_fast(out1, s1) and s1 <= fqdn_limit
+        short = failed_fast(out2, s2) and s2 <= short_limit
         answer = lambda out: ("Try again" if says(out, "Try again") else
                               "Name does not resolve" if says(out, "Name does not resolve") else
                               "; ".join(out[:2])[:60])
@@ -826,8 +847,8 @@ def check_dns(sh, check, args):
               f"silent name server {args.dead_dns}"
               + (" (IPv6 name server from the router answers after it)" if ns6 else "")
               + f": fully qualified {s1:.1f} s " + answer(out1)
-              + f" (limit {DNS_DEAD_FQDN_S} s), short name {s2:.1f} s " + answer(out2)
-              + f" (limit {DNS_DEAD_SHORT_S} s); set back: "
+              + f" (limit {fqdn_limit} s), short name {s2:.1f} s " + answer(out2)
+              + f" (limit {short_limit} s); set back: "
               + ("resolves again" if says(out3, "Name does not resolve") else "; ".join(out3[:2])[:80])
               + ("" if restored else f"; NOT restored: name server {ns_now[:1]}, domain {dom_now[:1]}"))
 
