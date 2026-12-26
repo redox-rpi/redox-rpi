@@ -34,7 +34,9 @@ SD card image (`config/raspi3bp-sdcard.toml`).
   lists (format, size, position, scaled or not, raw words); the three
   pixel valves (on/off, timing, pixel clock, refresh rate); the HDMI core
   and HD blocks (timing, sync polarity, scheduler, hotplug, PHY, video
-  control, frame count). HDMI is read only when the `hsm` clock and PLLH
+  control, frame count). `regs` also has the CEC control registers and the
+  packets that tell the monitor the picture and sound format (AVI, audio,
+  vendor). HDMI is read only when the `hsm` clock and PLLH
   run: reading a block without its clock can hang the bus. Registers whose
   read changes something (the audio FIFO `MAI_DATA`, the CEC data
   registers) are left out.
@@ -125,6 +127,11 @@ Code quality CI job runs it.
   `CTRL`/`FRAC`, the `vpu`, `v3d` and `emmc` dividers and a `GPLEV1` bit:
   the firmware's dynamic clocking moves them. Any `diff` shows those; the
   display registers stay put apart from status and frame counters.
+- **With the packets** (Pi test 1169, 2026-12-21, `v0.11.0-dev-137-gc7c73646`):
+  [`reference/pi3bp-firmware-1080p-packets.regs`](reference/pi3bp-firmware-1080p-packets.regs)
+  (256 registers). The AVI packet is `82 02 0d a7 10 a8 00 10`: RGB, 16:9,
+  mode 16 (1920x1080 at 60 Hz), checksum right. The vendor packet is switched
+  off in `RAM_PACKET_CONFIG` and its memory holds random values.
 - `socdump check` still shows `v3d` at 300 MHz against the firmware's 250
   (the open question from step 1).
 - 1280x720: needs `hdmi_mode=4` (with `hdmi_group=1`) in the SD card's
