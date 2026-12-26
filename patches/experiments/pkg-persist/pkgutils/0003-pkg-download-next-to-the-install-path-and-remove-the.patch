@@ -6,13 +6,14 @@ Subject: [PATCH] pkg: download next to the install path and remove the
 
 pkg always downloaded into /tmp/pkg_download, also with --root, and never removed the files. On a network-boot image the root filesystem is in RAM: pkg-persist install of a 65 MB package set filled / and stopped with "No space left on device", and / stayed full after the rollback (redox-rpi Test 586).
 
-Now pkg downloads into <install path>/tmp/pkg_download (for / this is /tmp/pkg_download, as before) and removes that directory when the command ends, after a commit or a rollback.
+Now pkg downloads into <install path>/tmp/pkg_download (PathIndex, unless the paths follow XDG) (for / this is /tmp/pkg_download, as before) and removes that directory when the command ends, after a commit or a rollback.
 ---
- pkg-cli/src/main.rs | 24 +++++++++++++++++++++++-
- 1 file changed, 23 insertions(+), 1 deletion(-)
+ pkg-cli/src/main.rs   | 4 ++++
+ pkg-lib/src/places.rs | 7 +++++--
+ 2 files changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
-index dfb40e0..7373422 100644
+index dfb40e0..06411f1 100644
 --- a/pkg-cli/src/main.rs
 +++ b/pkg-cli/src/main.rs
 @@ -187,6 +187,7 @@ fn main() {
@@ -23,50 +24,43 @@ index dfb40e0..7373422 100644
      let mut library =
          LibraryBuilder::new(install_path).with_callback(Rc::new(RefCell::new(callback)));
      if args.nocheck {
-@@ -220,6 +221,11 @@ fn main() {
+@@ -220,6 +221,9 @@ fn main() {
              Err(e) => break Err(e),
          }
      };
 +    // The downloaded packages are installed (or the transaction was rolled
 +    // back): either way they only take space now, so remove them.
-+    let _ = std::fs::remove_dir_all(download_dir(&PathIndex::from_base_path(
-+        install_path_for_cleanup,
-+    )));
++    let _ = std::fs::remove_dir_all(PathIndex::from_base_path(install_path_for_cleanup).download_dir);
      if let Err(err) = err {
          report_error(color_support_stderr, &err);
          if matches!(err, pkg::backend::Error::MissingPermissions) {
-@@ -244,6 +250,16 @@ fn main() {
-     }
- }
- 
-+/// Where pkg downloads packages for an install path: next to it, unless the
-+/// paths follow XDG (--user), where the runtime directory is used.
-+fn download_dir(p: &PathIndex) -> PathBuf {
-+    if p.use_xdg {
-+        p.download_dir.clone()
-+    } else {
-+        p.base_dir.join("tmp/pkg_download")
-+    }
-+}
-+
- fn report_error(color_support_stderr: bool, err: &Error) {
-     if color_support_stderr {
-         eprintln!(
-@@ -287,7 +303,13 @@ fn execute_command(
-         }
-         _ => {}
-     }
--    let mut library = Library::new_with_builder(library, |r, p| r.update_remotes(target, p))?;
-+    let mut library = Library::new_with_builder(library, |r, p| {
-+        // Download next to the install path, not always to /tmp: with
-+        // --root on a data partition the packages must not fill a small
-+        // root filesystem in RAM. For / this is /tmp/pkg_download, as before.
-+        r.set_download_path(download_dir(p));
-+        r.update_remotes(target, p)
-+    })?;
-     let library = &mut library;
-     match cli.command {
-         Commands::Install { packages, all } => {
+diff --git a/pkg-lib/src/places.rs b/pkg-lib/src/places.rs
+index 82c9be3..de03b57 100644
+--- a/pkg-lib/src/places.rs
++++ b/pkg-lib/src/places.rs
+@@ -12,7 +12,7 @@ pub struct PathIndex {
+     pub usr_dir: PathBuf,
+     /// Relative path to data dir: "share" or "~/.local/share/" ($XDG_DATA_DIR)
+     pub share_dir: PathBuf,
+-    /// Absolute path to download: /tmp/pkg_download or $XDG_RUNTIME_DIR/pkg_download
++    /// Absolute path to download: <base>/tmp/pkg_download or $XDG_RUNTIME_DIR/pkg_download
+     pub download_dir: PathBuf,
+     /// Absolute path to config repos: /etc/pkg.d or $XDG_CONFIG_HOME/pkg.d
+     pub config_repos: PathBuf,
+@@ -42,9 +42,12 @@ impl PathIndex {
+         use_xdg: bool,
+     ) -> PathIndex {
+         let (config, state, data, runtime, use_xdg) = paths(use_xdg, home.clone());
++        // Next to the install path, not always /tmp: with --root on a data
++        // partition the packages must not fill a small root filesystem in
++        // RAM. For / this is /tmp/pkg_download, as before.
+         let download_dir = match &runtime {
+             Some(r) => r.join("pkg_download"),
+-            None => PathBuf::from("/tmp/pkg_download"),
++            None => base_dir.join("tmp/pkg_download"),
+         };
+         let config_dir = match config {
+             Some(r) => r,
 -- 
 2.53.0
 
