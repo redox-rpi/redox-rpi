@@ -32,7 +32,7 @@ Orbital on a new VT for that user, with no second login
   every batch of input events and moves the cursor once per batch. Before,
   it did both only when the input queue was empty; a hardware cursor move
   per mouse event kept the queue full while the mouse moved, so typed
-  letters appeared only after the mouse stopped (#1650, Test 1344).
+  letters appeared only after the mouse stopped (#1647, Test 1344).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
