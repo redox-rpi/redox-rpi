@@ -5,7 +5,7 @@
 # `desktop` (0002, ORBITAL_VT_FILE, Tests 855, 861).
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
-rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
+rev = "2e3a4157a664b76a94a97677fa49ba335d556a1a"
 patches = [
     "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
     "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
@@ -13,6 +13,9 @@ patches = [
 
 [build]
 template = "cargo"
+# Without the default feature wayland (smithay, libxkbcommon), as in
+# experiment orbital (#1574).
+cargoflags = ["--no-default-features"]
 
 [package]
 dependencies = [
