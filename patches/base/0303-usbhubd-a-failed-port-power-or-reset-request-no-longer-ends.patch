@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:44:46 +0000
+Subject: [PATCH] usbhubd: a failed port power or reset request no longer ends
+ the driver
+
+usbhubd called expect() on the SetFeature requests for port power and
+port reset. On the Pi 400 (Test 1375) a port reset failed right after a
+failed Address Device, and usbhubd panicked; the devices behind that hub
+never attached. Log the error and try again on the next pass, as for
+GET_PORT_STATUS.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/usbhubd/src/main.rs | 46 +++++++++++++++++++--------------
+ 1 file changed, 26 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
+index 8e198a3..6d8b2de 100644
+--- a/drivers/usb/usbhubd/src/main.rs
++++ b/drivers/usb/usbhubd/src/main.rs
+@@ -195,16 +195,19 @@ fn main() {
+             // Ensure port is powered on
+             if !port_sts.is_powered() {
+                 log::info!("power on port {port}");
+-                handle
+-                    .device_request(
+-                        PortReqTy::Class,
+-                        PortReqRecipient::Other,
+-                        usb::SetupReq::SetFeature as u8,
+-                        usb::HubPortFeature::PortPower as u16,
+-                        u16::from(port),
+-                        DeviceReqData::NoData,
+-                    )
+-                    .expect("Failed to set port power");
++                // One failed request must not end the hub driver; the next
++                // pass tries again (Test 1375: a reset right after a failed
++                // Address Device).
++                if let Err(err) = handle.device_request(
++                    PortReqTy::Class,
++                    PortReqRecipient::Other,
++                    usb::SetupReq::SetFeature as u8,
++                    usb::HubPortFeature::PortPower as u16,
++                    u16::from(port),
++                    DeviceReqData::NoData,
++                ) {
++                    log::warn!("port {port}: power on failed: {err}, trying again");
++                }
+                 state.ensure_attached(false);
+                 continue;
+             }
+@@ -224,16 +227,19 @@ fn main() {
+             // Ensure port is enabled
+             if !port_sts.is_enabled() {
+                 log::info!("reset port {port}");
+-                handle
+-                    .device_request(
+-                        PortReqTy::Class,
+-                        PortReqRecipient::Other,
+-                        usb::SetupReq::SetFeature as u8,
+-                        usb::HubPortFeature::PortReset as u16,
+-                        u16::from(port),
+-                        DeviceReqData::NoData,
+-                    )
+-                    .expect("Failed to set port enable");
++                // One failed request must not end the hub driver; the next
++                // pass tries again (Test 1375: a reset right after a failed
++                // Address Device).
++                if let Err(err) = handle.device_request(
++                    PortReqTy::Class,
++                    PortReqRecipient::Other,
++                    usb::SetupReq::SetFeature as u8,
++                    usb::HubPortFeature::PortReset as u16,
++                    u16::from(port),
++                    DeviceReqData::NoData,
++                ) {
++                    log::warn!("port {port}: reset failed: {err}, trying again");
++                }
+                 state.ensure_attached(false);
+                 continue;
+             }
+-- 
+2.53.0
+
