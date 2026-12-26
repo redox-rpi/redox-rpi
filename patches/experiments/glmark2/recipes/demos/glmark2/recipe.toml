@@ -1,0 +1,22 @@
+# glmark2 (#1549): the OpenGL ES 2.0 benchmark, flavour null-glesv2 only:
+# EGL on Mesa's surfaceless platform, the scenes drawn off-screen, a score
+# at the end. glmark2 loads libEGL and libGLESv2 at run time (dlopen).
+[source]
+git = "https://github.com/glmark2/glmark2.git"
+rev = "22c527cb0556f3a1ac4445aaa52cc532760928d5"
+
+[build]
+template = "custom"
+dependencies = [
+    "libjpeg",
+    "libpng",
+    "mesa",
+    "zlib",
+]
+script = """
+DYNAMIC_INIT
+# relibc has no RTLD_NODELETE; its dlclose keeps the object loaded anyway
+# (experiment mesa-v3d, relibc/0026), which is what glmark2 asks for.
+export CXXFLAGS+=" -DRTLD_NODELETE=0"
+cookbook_meson -Dflavors=null-glesv2
+"""

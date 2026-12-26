@@ -1,0 +1,10 @@
+# Experiment bash-sed (#1231): builds bash and sed for the package
+# repository, not for the image (maintainer decision on #1234: standard image
+# plus packages, #1344). The release build gives it with --pkg-only and
+# publishes it with --closure bash --closure sed (docs/packages.md).
+# bash comes from recipes/terminal/bash here, without the /usr/bin/sh link:
+# that is package sh-hint's (tools/sh-hint), in every image. With
+# ncursesw, readline and terminfo.
+[packages]
+bash = "source"
+sed = {}
