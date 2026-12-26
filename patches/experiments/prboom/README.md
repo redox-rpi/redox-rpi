@@ -16,5 +16,5 @@ no category, so they show on the launcher bar.
 
 Gamepads ([#1417](https://github.com/redox-rpi/redox-rpi/issues/1417)): `02_joystick.patch` turns
 `use_joystick` on by default and lets the D-pad move like the stick. It
-needs the joystick driver in `sdl1` (`orbital-joystick.patch`). A
+needs the joystick driver in experiment `sdl1-orbital`'s `sdl1` (`orbital-joystick.patch`, PR #1429). A
 `~/.prboom/prboom.cfg` written before keeps its `use_joystick 0`.
