@@ -1,4 +1,5 @@
-# Upstream's recipes/libs/sdl1 for Tux Typing (#920), pinned, with
+# Upstream's recipes/libs/sdl1 for SDL 1.2 programs on Orbital (Tux Typing #920,
+# NetSurf #1230, Tux Paint #1228), pinned, with
 # orbital-fullscreen.patch: the Orbital video driver reports the display
 # size (SDL_GetVideoInfo's current_w and current_h were 0, so a program
 # that opens the full screen at the current size asked for 0x0 and got
