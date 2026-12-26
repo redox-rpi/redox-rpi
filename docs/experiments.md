@@ -161,6 +161,7 @@ Wi-Fi or compiler.
 | [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
 | [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository |
 | [`pkg-persist`](../patches/experiments/pkg-persist/) | P | `pkg-hold` `pkg-repo` | installed packages survive a reset |
+| [`sysupdate`](../patches/experiments/sysupdate/) | P | `redox-fatfs2` | stages the next release's system next to the running one, in the free boot slot (#1515) |
 
 ### Drivers, kernel and relibc: fixes and diagnosis
 
