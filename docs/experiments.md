@@ -159,6 +159,7 @@ Wi-Fi or compiler.
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
+| [`no-growfs`](../patches/experiments/no-growfs/) | B | – | the SD card keeps its partition sizes: no growfs, no restart on the first boot (#1262); for the firmware release card |
 
 ### Packages
 

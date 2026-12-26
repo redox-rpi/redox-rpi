@@ -30,7 +30,8 @@
 # layout is then partition 1 boot, partition 2 root (its files plus
 # --root-free), partition 3 data, small and last: on the first boot growfs
 # (base patch 0155, #24) extends it and its RedoxFS to the end of the card,
-# so the image stays small and the whole card is used.
+# so the image stays small and the whole card is used. An image built with
+# the experiment no-growfs keeps the sizes given here.
 # With --data-size 0 there is no data partition and the root grows instead:
 # the release card from v0.11.0 on (#1252).
 #
