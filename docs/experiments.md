@@ -107,14 +107,17 @@ Wi-Fi or compiler.
 | [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3d21d`](../patches/experiments/v3d21d/) | P | `v3d-vc4` | V3D 2.1 daemon behind `/scheme/v3d` with the vc4 ioctls (#664); test only |
 | [`vc4-ioctl`](../patches/experiments/vc4-ioctl/) | L P | `v3d21d` | relibc passes the vc4 ioctls on to `v3d21d`; C test `vc4tri` (#1104); test only |
-| [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver and `gles-probe` on the Pi 3 family (#664); test only |
+| [`mesa-vc4`](../patches/experiments/mesa-vc4/) | L P | `vc4-ioctl` | Mesa's vc4 driver, `gles-probe` and `gles-tex` on the Pi 3 family (#664); test only |
+| [`drm-prime`](../patches/experiments/drm-prime/) | L | – | relibc: `PRIME_FD_TO_HANDLE` of another driver's buffer, for `v3d-prime` and `vc4-prime` (#1113); test only |
+| [`vc4-prime`](../patches/experiments/vc4-prime/) | K B P | `mesa-vc4` `drm-prime` | Pi 3 family: `vc4d` display next to `v3d21d`, Mesa vc4 renders into the display buffer (#1113); test only |
+| [`vc4-orbital`](../patches/experiments/vc4-orbital/) | P | `vc4-prime` `desktop` | Pi 3 family: Orbital composites with OpenGL ES on V3D 2.1 (#1113); test only |
 | [`v3dd`](../patches/experiments/v3dd/) | P | `pi400` `v3d-power` | V3D daemon; test only |
 | [`v3d-ioctl`](../patches/experiments/v3d-ioctl/) | L P | `v3dd` | relibc passes V3D ioctls on |
 | [`mesa-v3d`](../patches/experiments/mesa-v3d/) | L P | `v3dd` `v3d-ioctl` (usually with `scanf-pipe`) | OpenGL ES through Mesa's v3d driver |
 | [`sdl2-gles`](../patches/experiments/sdl2-gles/) | P | `mesa-v3d` `orbital-apps` | SDL2 with OpenGL ES |
 | [`wgpu-probe`](../patches/experiments/wgpu-probe/) | P | `mesa-v3d` `scanf-pipe` | prints wgpu's OpenGL ES adapter and draws a triangle off-screen (#1215) |
 | [`glmark2`](../patches/experiments/glmark2/) | P | `scanf-pipe` (and a Mesa: `mesa-v3d` on the Pi 400 or `mesa-vc4` on the Pi 3 family) | the glmark2-es2 benchmark, off-screen (#1549) |
-| [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` | V3D renders into the display buffer; test only |
+| [`v3d-prime`](../patches/experiments/v3d-prime/) | L P | `vc4d` `v3dd` `v3d-ioctl` `mesa-v3d` `drm-prime` | V3D renders into the display buffer; test only |
 | [`orbital-gl`](../patches/experiments/orbital-gl/) | P | `v3d-prime` and its needs | Orbital composites with OpenGL ES; test only |
 
 ### Network
