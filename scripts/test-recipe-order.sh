@@ -76,6 +76,37 @@ for recipe in ion userutils; do
 done
 expect "a second build without experiments" "$TMP/none"
 
+# #1610: a recipe whose tarball source changed after a pin bump. Cook keeps an
+# earlier build's source.tar, so the new recipe's patches fail against the old
+# version (gettext 0.22.5 vs 1.0). build-image.sh drops the stale download when
+# the recipe asks for a different tar/blake3, and leaves it when it does not.
+# tbtest-1610 is an untracked recipe outside recipes/core, so the core checks
+# ignore it and the plain prepare above leaves the tree as it is.
+tb="$W/upstream/redox/recipes/tools/tbtest-1610"
+mkdir -p "$tb/source" "$tb/target"
+printf '[source]\ntar = "https://example.invalid/tbtest-1.0.tar.gz"\nblake3 = "aaaa"\n[build]\ntemplate = "custom"\n' > "$tb/recipe.toml"
+: > "$tb/source.tar"; touch "$tb/source/f" "$tb/target/built"
+prepare || fail "#1610: build-image.sh stopped (first build)"
+if [ -e "$tb/source.tar" ] && [ -e "$tb/target/built" ] && [ -f "$tb/.redox-rpi-source" ]; then
+    pass "#1610: a first build records the tarball and keeps the source"
+else
+    fail "#1610: a first build dropped the source or wrote no stamp"
+fi
+prepare || fail "#1610: build-image.sh stopped (unchanged)"
+if [ -e "$tb/source.tar" ] && [ -e "$tb/target/built" ]; then
+    pass "#1610: an unchanged tarball keeps the source"
+else
+    fail "#1610: an unchanged tarball was dropped"
+fi
+sed -i 's/^blake3 = .*/blake3 = "bbbb"/' "$tb/recipe.toml"
+prepare || fail "#1610: build-image.sh stopped (changed tarball)"
+if [ ! -e "$tb/source.tar" ] && [ ! -e "$tb/source" ] && [ ! -e "$tb/target" ]; then
+    pass "#1610: a changed tarball drops the stale download, tree and build"
+else
+    fail "#1610: a changed tarball was not dropped"
+fi
+rm -rf "$tb"
+
 for pair in order-test-a:ion order-test-b:userutils; do
     exp="${pair%%:*}" recipe="${pair##*:}"
     # Stands for the package of the last build: must go when the patches
