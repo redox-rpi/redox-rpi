@@ -1317,6 +1317,20 @@ def check_usr_bin(sh, check, args):
     r = subprocess.run([sys.executable, script, "--image", args.image],
                        capture_output=True, text=True)
     out = r.stdout.splitlines()
+    # check-usr-bin.py: 0 = every program starts, 1 = a program cannot start,
+    # 2 = the image could not be mounted (no redoxfs/fstools in this clone).
+    # A missing redoxfs is an environment gap, not a broken program (#1575):
+    # skip with a clear host-side rerun hint instead of failing the set.
+    if r.returncode == 2:
+        redoxfs = os.path.join(HERE, "..", "upstream", "redox",
+                               "build", "fstools", "bin", "redoxfs")
+        check("usr-bin", None,
+              "could not mount the image's RedoxFS (no fstools/redoxfs in this "
+              "clone): build an image here (it builds the fstools), or rerun "
+              "host-side with REDOXFS=<path>/redoxfs, e.g. "
+              f"REDOXFS={os.path.normpath(redoxfs)} - not a program failure",
+              raw=out or r.stderr.splitlines())
+        return
     summary = next((l for l in out if l.startswith("usr-bin:")), "").replace("usr-bin: ", "", 1)
     verdict = next((l for l in out if l.startswith("FAIL:")), "")
     detail = (summary + ("; " + verdict if verdict else "")).strip() or \
