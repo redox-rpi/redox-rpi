@@ -5,9 +5,10 @@ whatever `pkg install` puts into `/` is gone after a reset
 ([#44](https://github.com/redox-rpi/redox-rpi/issues/44)). The SD card's data partition, mounted at
 `/scheme/data` by `60_data.service`, survives.
 
-- pkgutils patch 0001 adds `pkg --root <dir>`: pkg installs into that
-  directory and keeps its package list, `etc/pkg.d` and `etc/pkg/hold`
-  there.
+- `pkg --root <dir>`: pkg installs into that directory and keeps its
+  package list, `etc/pkg.d` and `etc/pkg/hold` there. It was this
+  experiment's pkgutils patch 0001; since sysupdate (#1515) uses it too,
+  it is a default patch (`patches/pkgutils/0006`).
 - [`tools/pkg-persist`](../../../tools/pkg-persist) uses it with
   `/scheme/data/pkg` and copies the installed files into `/`, at once and
   at every boot (`61_pkg-persist.service`). Copies, not links: Redox does

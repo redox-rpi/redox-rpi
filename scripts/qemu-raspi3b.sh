@@ -73,6 +73,9 @@
 #                     USB keyboard with `sendkey`
 #   --qmp <path>      QMP on this Unix socket, e.g. for absolute pointer
 #                     events (`input-send-event`)
+#   --qemu-log <path> QEMU's own log of device registers it does not model
+#                     (-d unimp), e.g. each write to the BCM2835 watchdog
+#                     (scripts/test-sysupdate-cycle.sh, #1513)
 #   --test            boot without user input and exit 0 once every --expect
 #                     pattern appeared on the serial console (default:
 #                     "redox login:"), 1 on a kernel panic or timeout.
@@ -124,6 +127,7 @@ mini_uart=""
 devices=()
 append=()
 qmp=()
+qemu_log=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --kernel) kernel="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
@@ -149,6 +153,7 @@ while [ $# -gt 0 ]; do
         --append) append=("-append" "$2"); shift 2 ;;
         --monitor) monitor=(-monitor "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
         --qmp) qmp=(-qmp "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
+        --qemu-log) qemu_log=(-d unimp -D "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -298,7 +303,7 @@ qemu=(qemu-system-aarch64
     -M raspi3b -smp 4 -m 1024
     "${firmware[@]}"
     -drive file=run.img,if=sd,format=raw
-    -display none "${monitor[@]}" ${qmp[@]+"${qmp[@]}"}
+    -display none "${monitor[@]}" ${qmp[@]+"${qmp[@]}"} ${qemu_log[@]+"${qemu_log[@]}"}
     ${devices[@]+"${devices[@]}"} ${append[@]+"${append[@]}"}
     -usb)
 if [ -n "$usb_host" ]; then

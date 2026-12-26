@@ -78,6 +78,8 @@ patches/experiments/boot-time/*         boot
 patches/experiments/welcome/*           boot
 patches/experiments/tcc/*               tcc
 patches/experiments/pkg-*               boot
+patches/experiments/sysupdate/*         system-update
+tools/sysupdate/*                       system-update
 patches/experiments/prebuilt-programs/* relibc,stability
 patches/experiments/rpi-fb/*            graphics
 patches/experiments/vc4d/*              graphics

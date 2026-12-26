@@ -1,0 +1,6 @@
+# sysupdate (#1515): stage the next release's system next to the running
+# one. Needs fatfsd (experiment redox-fatfs2) for the boot slots and pkg
+# with --root (patches/pkgutils 0006, in every image with pkgutils from
+# source).
+[packages]
+sysupdate = "source"

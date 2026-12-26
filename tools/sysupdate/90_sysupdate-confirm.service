@@ -1,0 +1,12 @@
+[unit]
+description = "Confirm a try boot of a new system version, or record why it failed (#1517)"
+# Last: after the consoles (login) and the network.
+requires_weak = ["00_base.target", "10_net.target", "30_console.target"]
+
+[service]
+cmd = "sysupdate"
+args = ["confirm"]
+# BOOT_SLOT comes from the slot's cmdline.txt; SYSUPDATE_TEST_FAIL only from
+# tests (forces a failed check).
+inherit_envs = ["BOOT_SLOT", "SYSUPDATE_TEST_FAIL"]
+type = "oneshot_async"
