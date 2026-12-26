@@ -42,6 +42,13 @@ pub fn chip_name(subversion: u16) -> Option<&'static str> {
     }
 }
 
+/// The firmware file's chip name: from the subversion, else from the board.
+/// The Zero 2 W's chip answers 0x2209 in ROM, the same as the Pi 3B's
+/// BCM43430A1, so there the board decides (Pi test 1293, #1329).
+pub fn firmware_name(subversion: u16, board: Option<&'static str>) -> Option<&'static str> {
+    chip_name(subversion).or(board)
+}
+
 /// A power line of the chip: BT_ON or WL_ON. The Pi 3B+ and the Pi 400 have
 /// both on the firmware's GPIO expander (`rpi-firmwared`'s `bt_power` and
 /// `wifi_power`). The Pi Zero 2 W has them on SoC pins, BT_ON on GPIO 42
@@ -413,7 +420,7 @@ fn up_slow(say: Say) -> io::Result<(Hci, u16)> {
     // The subversion names the chip only while it runs from ROM. A chip
     // that runs a firmware already (no power control) keeps it, rather than
     // getting the file of another chip.
-    match chip_name(subversion) {
+    match firmware_name(subversion, board_chip()) {
         Some(name) => load_firmware(&mut hci, &format!("{FIRMWARE_DIR}/{name}.hcd"), say)?,
         None if before != 0 => say(&format!("firmware: subversion {subversion:04x} not known, keeping the running build")),
         None => return Err(error(format!("unknown chip (subversion {subversion:04x}): no firmware file for it"))),
@@ -493,5 +500,13 @@ mod tests {
         assert_eq!(chip_name(0x410c), Some("BCM43430B0"));
         assert_eq!(chip_name(0x2310), Some("BCM4343A2"));
         assert_eq!(chip_name(0x2209), None); // BCM43430A1, Pi 3B and Zero W: no file
+    }
+
+    #[test]
+    fn firmware_names() {
+        // The lab Zero 2 W answers 0x2209 (Pi test 1293): the board decides.
+        assert_eq!(firmware_name(0x2209, board_chip_of(0x00902120)), Some("BCM43430B0"));
+        assert_eq!(firmware_name(0x2209, board_chip_of(0x00a02082)), None); // 3B
+        assert_eq!(firmware_name(0x6606, board_chip_of(0x00c03130)), Some("BCM4345C5"));
     }
 }
