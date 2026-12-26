@@ -1,20 +1,6 @@
 [packages]
 openssh = "source"
 polltest = "source"
-# Patched: exits when the SSH session ends (recipes/core/ion).
-ion = "source"
-
-# Privilege separation: sshd runs the pre-auth part as this user, chrooted
-# to /var/empty.
-[users.sshd]
-password = ""
-shell = "/usr/bin/false"
-
-[[files]]
-path = "/var/empty"
-data = ""
-directory = true
-mode = 0o755
 
 # Host keys are made at the first boot (ssh-keygen -A only creates missing
 # keys). The network-boot image's root lives in memory, so the keys are kept

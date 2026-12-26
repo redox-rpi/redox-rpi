@@ -108,9 +108,8 @@ The second DHCP of the stable `netboot.scr` costs only 0.1 s on the Pi.
   the normal selection; `e` and `l` still work in that second.
 - `config/netboot.cmd` (not an experiment, on branch `boot-time`): no second
   `usb start` and `dhcp` when `boot.scr` already has an address.
-- Base patch
-  [`0044`](base/0044-init-clear-and-recreate-tmp-itself-instead-of-with-r.patch):
-  init clears and recreates `/tmp` (mode 1777) itself; the `00_tmp` script
+- Base patch `0044` (now a default patch, #1175; removed here on the
+  upstream bump #1367): init clears and recreates `/tmp` (mode 1777) itself; the `00_tmp` script
   no longer starts `rm` and `mkdir`. QEMU, `v0.3.0-dev-214-g67fdc06+x19b9`:
   root file system to `redox login:` 9.8 s instead of 11.3 s; the next
   program (`sudo`) now pays part of the disk reads (2.6 s), so the gain on
@@ -133,9 +132,8 @@ The second DHCP of the stable `netboot.scr` costs only 0.1 s on the Pi.
   instead of 27.3 s, but in 1 of 3 boots `dhcpd` failed (`Can't open
   /scheme/netcfg/ifaces/eth0/mac`) and the Pi had no network. Cause:
   `netstack` reported ready before `Smolnetd::new` set up `eth0` and its
-  schemes; with the parallel start `dhcpd` ran in that gap. Base patch
-  [`0046`](base/0046-netstack-report-ready-after-eth0-and-the-schemes-are.patch)
-  moves `daemon.ready()` after it (agreed with the Network session; its
+  schemes; with the parallel start `dhcpd` ran in that gap. Base patch `0046` (now in the default patches; removed here on the
+  upstream bump #1367) moves `daemon.ready()` after it (agreed with the Network session; its
   `netstack-multi` makes the same move, whichever lands first). QEMU with
   USB network: DHCP and ping in 3 of 3 boots.
 - Pi test #84 with `0046`: network in 5 of 5 boots, `redox login:`

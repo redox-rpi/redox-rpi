@@ -33,14 +33,29 @@ netutils = "source"
 # (config/static-recipes.conf, #799).
 ion = "source"
 # coreutils from source with patches/coreutils: chown -R, user and group
-# names, chgrp (#827).
+# names, chgrp (#827); df lists the file systems from /scheme (#1455).
 coreutils = "source"
 # userutils (login, sudo, su, passwd) from source, linked statically
 # (config/static-recipes.conf, #799).
 userutils = "source"
+# pkgutils from source with patches/pkgutils: flat repositories (#1020),
+# the remote a package comes from (#1141), remove keeps shared dependencies
+# (#1270), exit status 1 when a command fails (#1251). Without this line
+# every image but the pkg-* experiments took Redox's prebuilt pkg (#1500);
+# scripts/build-image.sh fails then.
+pkgutils = "source"
 # uutils (cat, ls, sleep, ...: one coreutils binary) from source, linked
 # statically (config/static-recipes.conf, #815).
 uutils = "source"
+# extrautils (less, gzip, tar, unzip, resize, ...) from source with
+# patches/extrautils: unzip and resize print an error instead of
+# panicking (#1465). Same source as the prebuilt one (f5e8626a).
+extrautils = "source"
+# The prebuilt extrautils pulled in bzip2 and xz as dependencies; built
+# from source it links them statically and names none, so name them
+# here to keep bzip2, bzcat, xz and their scripts in the image.
+bzip2 = {}
+xz = {}
 # `reboot` command (tools/reboot).
 reboot = "source"
 # `i2c` and `spi` commands for the I2C and SPI drivers (tools/i2c,
@@ -60,6 +75,10 @@ diffutils = {}
 # of 2026-11-18 (source f5e8626a) dropped it for uutils-grep. `desktop`
 # needs it, and so do people at the shell (#554).
 uutils-grep = {}
+# /usr/bin/sh (#1231): runs bash as sh once `pkg install bash sed` has
+# installed it, and says how to install them until then (tools/sh-hint).
+# bash and sed themselves are packages only (experiment bash-sed).
+sh-hint = "source"
 # curl comes from config/raspi3bp-http-client.toml, which
 # scripts/build-image.sh adds to every image but the Zero 2 W's.
 # tone, volume, audiotop and the startup sound: experiment sound (#841).
@@ -229,3 +248,16 @@ cmd = "ion"
 args = ["-c", "echo milestone: root mounted > /scheme/debug"]
 type = "oneshot"
 """
+
+# OpenSSH's privilege separation (#1366): sshd runs the part before
+# authentication as this user, in /var/empty. Both are on every image, so
+# `pkg install openssh` is enough on a plain card (#1365).
+[users.sshd]
+password = ""
+shell = "/usr/bin/false"
+
+[[files]]
+path = "/var/empty"
+data = ""
+directory = true
+mode = 0o755

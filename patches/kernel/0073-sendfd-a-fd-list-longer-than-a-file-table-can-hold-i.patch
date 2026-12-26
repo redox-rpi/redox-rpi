@@ -1,4 +1,4 @@
-From 44fcf9a0d83db8edc14715d1edd78f42d21e8d9c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 20:09:31 +0000
 Subject: [PATCH] sendfd: a fd list longer than a file table can hold is EINVAL
@@ -16,10 +16,10 @@ The copy is now at most 1 MiB.
  1 file changed, 7 insertions(+)
 
 diff --git a/src/syscall/fs.rs b/src/syscall/fs.rs
-index 1031ded..6bc54d9 100644
+index 6773c106..e1d82cc5 100644
 --- a/src/syscall/fs.rs
 +++ b/src/syscall/fs.rs
-@@ -368,6 +368,13 @@ fn call_fdwrite(
+@@ -303,6 +303,13 @@ fn call_fdwrite(
      metadata: &[u64],
      token: &mut CleanLockToken,
  ) -> Result<usize> {

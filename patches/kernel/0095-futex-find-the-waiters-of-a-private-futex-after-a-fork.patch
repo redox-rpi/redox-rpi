@@ -1,4 +1,4 @@
-From b5a97d5d33d80c7720da40e5427097cf0a624a3d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 10:18:10 +0100
 Subject: [PATCH] futex: find the waiters of a private futex after a fork
@@ -30,7 +30,7 @@ Also reported upstream as kernel issue 217 (redox-rpi #1196).
  1 file changed, 81 insertions(+), 24 deletions(-)
 
 diff --git a/src/syscall/futex.rs b/src/syscall/futex.rs
-index b2ab102..10a79ba 100644
+index b2ab1022..10a79bae 100644
 --- a/src/syscall/futex.rs
 +++ b/src/syscall/futex.rs
 @@ -17,10 +17,10 @@ use syscall::EINTR;
@@ -238,5 +238,5 @@ index b2ab102..10a79ba 100644
 +    removed
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

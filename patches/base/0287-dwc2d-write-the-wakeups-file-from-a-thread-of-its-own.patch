@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 01:44:59 +0000
+Subject: [PATCH] dwc2d: write the wakeups file from a thread of its own (redox-rpi
+ #1272)
+
+The main loop wrote /tmp/dwc2d-wakeups every 10 s. /tmp is on the root
+file system; while the disk is busy that write took up to 9 s, and every
+read of netstack on the network scheme waited for it ("main loop stuck
+in read from the network device"). A thread of its own writes the file
+now, as aside.rs does for the other files in /tmp; a report that comes
+while the last one is still being written is left out.
+---
+ drivers/usb/dwc2d/src/wakeups.rs | 29 ++++++++++++++++++++++++++---
+ 1 file changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/wakeups.rs b/drivers/usb/dwc2d/src/wakeups.rs
+--- a/drivers/usb/dwc2d/src/wakeups.rs
++++ b/drivers/usb/dwc2d/src/wakeups.rs
+@@ -1,7 +1,10 @@
+ //! Wakeups of dwc2d's event loop by source, with the time spent on each,
+ //! in `/tmp/dwc2d-wakeups` every 10 s: what keeps the driver busy when the
+-//! Pi is idle (#126).
++//! Pi is idle (#126). A thread of its own writes the file: a write that
++//! waits for a busy disk must not hold up the event loop, and with it every
++//! read of netstack on the network scheme (redox-rpi #1272).
+ 
++use std::sync::mpsc::{self, SyncSender};
+ use std::time::{Duration, Instant};
+ 
+ const FILE: &str = "/tmp/dwc2d-wakeups";
+@@ -16,12 +19,29 @@
+     count: [u64; 5],
+     busy: [Duration; 5],
+     parts: [Duration; 4],
++    /// To the thread that writes [`FILE`]; `None` if it could not start.
++    writer: Option<SyncSender<String>>,
++}
++
++/// The thread that writes [`FILE`], one report at a time.
++fn writer() -> Option<SyncSender<String>> {
++    let (send, receive) = mpsc::sync_channel::<String>(1);
++    std::thread::Builder::new()
++        .name("dwc2d-wakeups".into())
++        .stack_size(64 * 1024)
++        .spawn(move || {
++            for text in receive {
++                let _ = std::fs::write(FILE, text);
++            }
++        })
++        .ok()?;
++    Some(send)
+ }
+ 
+ impl Wakeups {
+     pub fn new() -> Self {
+         let now = Instant::now();
+-        Self { start: now, written: now, count: [0; 5], busy: [Duration::ZERO; 5], parts: [Duration::ZERO; 4] }
++        Self { start: now, written: now, count: [0; 5], busy: [Duration::ZERO; 5], parts: [Duration::ZERO; 4], writer: writer() }
+     }
+ 
+     /// Time spent in part `part` of a hotplug rescan (see [`PARTS`]).
+@@ -53,7 +73,10 @@
+                 text += &format!("hotplug {name} busy {} ms\n", self.parts[i].as_millis());
+             }
+             text += &format!("usb {}\n", crate::health::summary());
+-            let _ = std::fs::write(FILE, text);
++            // While the writer still writes the last report, this one is left out.
++            if let Some(writer) = &self.writer {
++                let _ = writer.try_send(text);
++            }
+         }
+     }
+ }
+-- 
+2.43.0
+

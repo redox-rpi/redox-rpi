@@ -1,0 +1,901 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 15:04:31 +0000
+Subject: [PATCH] bcm2835-btuartd: the mini UART to the Pi 3B+ Bluetooth chip
+ (redox-rpi #54)
+
+Serves the mini UART on GPIO 30 to 33 as /scheme/btuart. Base neither
+builds nor starts it; the package bluetooth of the experiment does.
+---
+ Cargo.lock                          |  13 +
+ Cargo.toml                          |   1 +
+ drivers/bcm2835-btuartd/Cargo.toml  |  18 +
+ drivers/bcm2835-btuartd/src/main.rs | 632 ++++++++++++++++++++++++++++
+ drivers/bcm2835-btuartd/src/uart.rs | 175 ++++++++
+ 5 files changed, 839 insertions(+)
+ create mode 100644 drivers/bcm2835-btuartd/Cargo.toml
+ create mode 100644 drivers/bcm2835-btuartd/src/main.rs
+ create mode 100644 drivers/bcm2835-btuartd/src/uart.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 0383a349..8044b786 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -284,6 +284,19 @@ dependencies = [
+  "scheme-utils",
+ ]
+ 
++[[package]]
++name = "bcm2835-btuartd"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "fdt 0.2.0-alpha1",
++ "libredox 0.2.0",
++ "redox-scheme",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++]
++
+ [[package]]
+ name = "bcm2835-gpiod"
+ version = "0.1.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 5235f66e..7429fe0c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -59,6 +59,7 @@ members = [
+     "drivers/net/virtio-netd",
+ 
+     "drivers/audio/bcm2835-audiohwd",
++    "drivers/bcm2835-btuartd",
+     "drivers/bcm2835-gpiod",
+     "drivers/bcm2835-i2cd",
+     "drivers/bcm2835-spid",
+diff --git a/drivers/bcm2835-btuartd/Cargo.toml b/drivers/bcm2835-btuartd/Cargo.toml
+new file mode 100644
+index 00000000..aa8342c0
+--- /dev/null
++++ b/drivers/bcm2835-btuartd/Cargo.toml
+@@ -0,0 +1,18 @@
++[package]
++name = "bcm2835-btuartd"
++description = "Mini UART (AUX) of the Raspberry Pi, wired to the Bluetooth chip"
++version = "0.1.0"
++edition = "2021"
++
++[dependencies]
++fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
++common = { path = "../common" }
++daemon = { path = "../../daemon" }
++scheme-utils = { path = "../../scheme-utils" }
++
++libredox.workspace = true
++redox-scheme.workspace = true
++redox_syscall = { workspace = true, features = ["std"] }
++
++[lints]
++workspace = true
+diff --git a/drivers/bcm2835-btuartd/src/main.rs b/drivers/bcm2835-btuartd/src/main.rs
+new file mode 100644
+index 00000000..7193d12c
+--- /dev/null
++++ b/drivers/bcm2835-btuartd/src/main.rs
+@@ -0,0 +1,632 @@
++//! The mini UART of the Raspberry Pi 3B+ on GPIO 30 to 33, where the
++//! Bluetooth half of the Wi-Fi/Bluetooth chip sits, as a scheme:
++//!
++//! - `/scheme/btuart/data`: the byte stream. A write sends the bytes; a read
++//!   returns what has arrived. Opened with `O_NONBLOCK`, a read without data
++//!   gives EAGAIN at once, and a read event comes when the first byte
++//!   arrives in the empty buffer: read until EAGAIN, then wait. Without it,
++//!   a read waits up to 100 ms for the first byte and returns 0 bytes if
++//!   nothing came. Only one program can have the file open, the next one
++//!   gets EBUSY. Offsets are ignored.
++//! - `/scheme/btuart/baud`: the baud rate; writing sets the nearest one the
++//!   divider allows (115200 at start, the chip's default).
++//! - `/scheme/btuart/clock`: the core clock in Hz that the baud rate is
++//!   derived from, and on a second line who set it (`firmware` or `hand`).
++//!   Writing a rate in Hz sets it by hand and programs the baud rate again;
++//!   `firmware <rate>` (what `bt` writes) does the same unless a rate was
++//!   set by hand, and `firmware` alone gives the control back. Pi test #109
++//!   step 8 needed 400 MHz by hand while the firmware said 250 MHz.
++//! - `/scheme/btuart/flow`: `auto-low` (hardware RTS/CTS, asserted low, the
++//!   start setting), `auto` (the same with the reset assert levels, which
++//!   the chip never answers) or `none` (no flow control, RTS held asserted).
++//! - `/scheme/btuart/status`: CTS line, RTS, FIFO levels, the raw
++//!   registers, and `lost`, the received bytes lost since the start.
++//! - `/scheme/btuart/lpo`: the general-purpose clock 2 on GPIO 43, the
++//!   chip's 32 kHz sleep clock on the 3B+ (`gpclk2_gpio43` in Linux's
++//!   devicetree): enabled, running, source, divider and the rate it gives.
++//!
++//! The serial console keeps the PL011 (`dtoverlay=disable-bt`), so this is
++//! the split of Linux's `miniuart-bt` overlay. At start the driver sets
++//! GPIO 30 (CTS), 31 (RTS), 32 (TX) and 33 (RX) to ALT5 through
++//! `bcm2835-gpiod`, and reads the core clock from `rpi-firmwared`. A thread
++//! moves received bytes from the 8-byte FIFO into a buffer. It only yields
++//! while the port is in use (half a second after a read or write) and
++//! sleeps otherwise: at 115200 baud the FIFO fills in 0.7 ms, less than a
++//! sleep takes, and with flow `none` nothing holds the chip off (Pi test
++//! #109 step 9 lost the 15-byte answer to Read Local Version). Switching the chip on
++//! (`/scheme/rpi-firmware/bt_power`) and HCI are up to the program using it.
++
++use std::collections::VecDeque;
++use std::process;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::thread;
++use std::time::{Duration, Instant};
++
++use fdt::Fdt;
++use redox_scheme::scheme::SchemeSync;
++use redox_scheme::{CallerCtx, OpenResult, Response, SignalBehavior, Socket};
++use scheme_utils::{Blocking, FpathWriter, HandleMap};
++use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
++use syscall::error::{Error, Result, EACCES, EAGAIN, EBADF, EBUSY, EINVAL, EISDIR, ENOENT, ENOTDIR, EROFS, ETIMEDOUT};
++use syscall::schemev2::NewFdFlags;
++use syscall::{EventFlags, MODE_DIR, MODE_FILE, O_NONBLOCK, O_WRONLY};
++
++mod uart;
++
++use uart::{Flow, MiniUart};
++
++/// Bus address of the AUX block, used if the devicetree has no mini UART.
++const AUX_BUS_ADDR: usize = 0x7e21_5000;
++/// Bus address of the clock manager page with the general-purpose clocks.
++const CM_BUS_ADDR: usize = 0x7e10_1000;
++/// GP2CTL and GP2DIV in that page.
++const CM_GP2CTL: usize = 0x80;
++const CM_GP2DIV: usize = 0x84;
++const PAGE_SIZE: usize = 4096;
++/// CTS, RTS, TX, RX and their pulls: the inputs pulled up, as in Linux.
++const PINS: &[(u32, &str)] = &[(30, "up"), (31, "none"), (32, "none"), (33, "up")];
++const DEFAULT_BAUD: u32 = 115_200;
++/// Core clock of the Pi 3, if `rpi-firmwared` does not say.
++const DEFAULT_CORE_HZ: u32 = 250_000_000;
++/// Received bytes kept for the reader; older ones are dropped beyond this.
++const BUFFER: usize = 64 * 1024;
++const READ_WAIT: Duration = Duration::from_millis(100);
++/// How long the transmitter may wait for CTS per byte.
++const SEND_TIMEOUT: Duration = Duration::from_millis(500);
++const POLL: Duration = Duration::from_millis(1);
++/// How long after a write or a waiting read the receive thread polls without
++/// sleeping.
++const BUSY: Duration = Duration::from_millis(500);
++/// The same after a received byte: the rest of its packet follows at once.
++const BUSY_RECEIVING: Duration = Duration::from_millis(10);
++
++/// Whether a short sleep comes back; if not, the polling loops yield.
++static SLEEP_WORKS: AtomicBool = AtomicBool::new(false);
++/// Until when (ms since START) the port counts as in use.
++static BUSY_UNTIL: AtomicU64 = AtomicU64::new(0);
++static START: OnceLock<Instant> = OnceLock::new();
++
++fn now_ms() -> u64 {
++    START.get_or_init(Instant::now).elapsed().as_millis() as u64
++}
++
++/// Marks the port in use for `time` from now, or longer if it already is.
++fn mark_busy(time: Duration) {
++    BUSY_UNTIL.fetch_max(now_ms() + time.as_millis() as u64, Ordering::Relaxed);
++}
++
++/// Waits a little between polls: sleeps for POLL, or only yields where
++/// sleeping does not work.
++fn pause() {
++    if SLEEP_WORKS.load(Ordering::Relaxed) {
++        thread::sleep(POLL);
++    } else {
++        thread::yield_now();
++    }
++}
++
++/// A short nanosleep once never came back in QEMU (bcm2835-gpiod), so
++/// check it in a thread before relying on it.
++fn check_sleep() -> bool {
++    let done = Arc::new(AtomicBool::new(false));
++    {
++        let done = done.clone();
++        thread::spawn(move || {
++            thread::sleep(POLL);
++            done.store(true, Ordering::Relaxed);
++        });
++    }
++    let deadline = Instant::now() + Duration::from_millis(200);
++    while Instant::now() < deadline {
++        if done.load(Ordering::Relaxed) {
++            return true;
++        }
++        thread::yield_now();
++    }
++    false
++}
++
++const FILES: &[&str] = &["baud", "clock", "data", "flow", "lpo", "status"];
++
++#[derive(Clone, Copy)]
++enum Setting {
++    Baud,
++    Clock,
++    Flow,
++}
++
++enum Handle {
++    Root,
++    Dir,
++    File(Vec<u8>),
++    Write(Setting),
++    Data,
++}
++
++#[derive(Default)]
++struct Received {
++    bytes: VecDeque<u8>,
++    /// Bytes the FIFO or the buffer lost.
++    lost: u64,
++    /// The open `data` handle, if it asked for read events.
++    listener: Option<usize>,
++    /// Read events posted, and reads that found nothing.
++    events: u64,
++    empty_reads: u64,
++}
++
++struct BtUartScheme {
++    uart: Arc<MiniUart>,
++    /// Address of the clock manager page, if it could be mapped.
++    cm: Option<usize>,
++    received: Arc<Mutex<Received>>,
++    core_hz: u32,
++    /// Whether `core_hz` was written by hand; `firmware` rates leave it then.
++    clock_by_hand: bool,
++    baud: u32,
++    /// The baud rate asked for; `baud` is the nearest the divider gives.
++    /// A new clock divides for this one, so the rate does not drift (Pi test
++    /// #109 step 9 went from 115207 to 115473 over the baud sweep).
++    baud_wanted: u32,
++    flow: Flow,
++    handles: HandleMap<Handle>,
++    /// The one open handle of `data`.
++    data: Option<usize>,
++}
++
++impl BtUartScheme {
++    fn contents(&self, setting: Setting) -> String {
++        match setting {
++            Setting::Baud => format!("{}\n", self.baud),
++            Setting::Clock => format!("{}\n{}\n", self.core_hz, if self.clock_by_hand { "hand" } else { "firmware" }),
++            Setting::Flow => format!("{}\n", self.flow.name()),
++        }
++    }
++
++    fn status(&self) -> String {
++        let received = self.received.lock().unwrap();
++        format!(
++            "{}lost {}\nevents {}\nempty_reads {}\n",
++            self.uart.status(),
++            received.lost,
++            received.events,
++            received.empty_reads
++        )
++    }
++
++    fn set(&mut self, setting: Setting, value: &str) -> Result<()> {
++        if let Setting::Flow = setting {
++            self.flow = Flow::parse(value).ok_or(Error::new(EINVAL))?;
++            self.uart.set_flow(self.flow);
++            return Ok(());
++        }
++        let (value, from_firmware) = match value.strip_prefix("firmware") {
++            Some("") if matches!(setting, Setting::Clock) => {
++                self.clock_by_hand = false;
++                return Ok(());
++            }
++            Some(rate) if matches!(setting, Setting::Clock) => (rate.trim(), true),
++            _ => (value, false),
++        };
++        let value = value.parse::<u32>().ok().filter(|&v| v > 0).ok_or(Error::new(EINVAL))?;
++        let baud = match setting {
++            Setting::Baud => {
++                self.baud_wanted = value;
++                value
++            }
++            Setting::Clock if from_firmware && self.clock_by_hand => return Ok(()),
++            Setting::Clock => {
++                self.core_hz = value;
++                self.clock_by_hand = !from_firmware;
++                self.baud_wanted
++            }
++            Setting::Flow => unreachable!(),
++        };
++        self.baud = self.uart.set_baud(self.core_hz, baud);
++        Ok(())
++    }
++
++    /// GP2CTL and GP2DIV decoded (BCM2835 ARM Peripherals, 6.3).
++    fn lpo(&self) -> String {
++        let Some(cm) = self.cm else { return "unknown (clock manager not mapped)\n".to_string() };
++        let cm = cm as *const u32;
++        // SAFETY: `cm` is the clock manager page mapped in `daemon`, never
++        // unmapped; both offsets are inside it.
++        let (ctl, div) = unsafe { (cm.add(CM_GP2CTL / 4).read_volatile(), cm.add(CM_GP2DIV / 4).read_volatile()) };
++        let src = ctl & 0xf;
++        let src_hz: Option<u64> = match src {
++            1 => Some(19_200_000),
++            4 => Some(1_000_000_000),
++            5 => Some(1_000_000_000),
++            6 => Some(500_000_000),
++            _ => None,
++        };
++        let (divi, divf) = (div >> 12 & 0xfff, div & 0xfff);
++        let rate = src_hz
++            .filter(|_| divi > 0)
++            .map(|hz| (hz * 4096 / (u64::from(divi) * 4096 + u64::from(divf))).to_string())
++            .unwrap_or_else(|| "?".to_string());
++        format!(
++            "enabled {}\nbusy {}\nsource {src}\ndivi {divi}\ndivf {divf}\nrate_hz {rate}\nctl 0x{ctl:08x}\ndiv 0x{div:08x}\n",
++            ctl >> 4 & 1,
++            ctl >> 7 & 1,
++        )
++    }
++
++    fn receive(&self, buf: &mut [u8], nonblock: bool) -> Result<usize> {
++        // Polls with yields: neither a timed Condvar wait nor a sleep came
++        // back in this (the scheme's) thread on Redox; the RX thread can
++        // sleep.
++        if !nonblock {
++            mark_busy(BUSY);
++        }
++        let deadline = Instant::now() + READ_WAIT;
++        let mut received = loop {
++            let mut received = self.received.lock().unwrap();
++            drain(&self.uart, &mut received);
++            if !received.bytes.is_empty() {
++                break received;
++            }
++            // The lock is held from the look into the FIFO to this answer, so
++            // a byte that comes now finds the buffer empty and posts an event.
++            if nonblock {
++                received.empty_reads += 1;
++                return Err(Error::new(EAGAIN));
++            }
++            if Instant::now() > deadline {
++                received.empty_reads += 1;
++                return Ok(0);
++            }
++            drop(received);
++            thread::yield_now();
++        };
++        let len = buf.len().min(received.bytes.len());
++        for (slot, byte) in buf.iter_mut().zip(received.bytes.drain(..len)) {
++            *slot = byte;
++        }
++        Ok(len)
++    }
++}
++
++impl SchemeSync for BtUartScheme {
++    fn scheme_root(&mut self) -> Result<usize> {
++        Ok(self.handles.insert(Handle::Root))
++    }
++
++    fn openat(
++        &mut self,
++        dirfd: usize,
++        path: &str,
++        flags: usize,
++        _fcntl_flags: u32,
++        _ctx: &CallerCtx,
++    ) -> Result<OpenResult> {
++        if !matches!(self.handles.get(dirfd)?, Handle::Root) {
++            return Err(Error::new(EACCES));
++        }
++        // O_RDWR includes the O_WRONLY bit.
++        let write = flags & O_WRONLY != 0;
++        let handle = match path.trim_matches('/') {
++            "" => Handle::Dir,
++            "data" if self.data.is_some() => return Err(Error::new(EBUSY)),
++            "data" => Handle::Data,
++            "status" if write => return Err(Error::new(EROFS)),
++            "status" => Handle::File(self.status().into_bytes()),
++            "lpo" if write => return Err(Error::new(EROFS)),
++            "lpo" => Handle::File(self.lpo().into_bytes()),
++            name @ ("baud" | "clock" | "flow") => {
++                let setting = match name {
++                    "baud" => Setting::Baud,
++                    "clock" => Setting::Clock,
++                    _ => Setting::Flow,
++                };
++                if write {
++                    Handle::Write(setting)
++                } else {
++                    Handle::File(self.contents(setting).into_bytes())
++                }
++            }
++            _ => return Err(Error::new(ENOENT)),
++        };
++        let is_data = matches!(handle, Handle::Data);
++        let number = self.handles.insert(handle);
++        if is_data {
++            self.data = Some(number);
++        }
++        Ok(OpenResult::ThisScheme {
++            number,
++            flags: NewFdFlags::POSITIONED,
++        })
++    }
++
++    fn read(
++        &mut self,
++        id: usize,
++        buf: &mut [u8],
++        offset: u64,
++        fcntl_flags: u32,
++        _ctx: &CallerCtx,
++    ) -> Result<usize> {
++        match self.handles.get(id)? {
++            Handle::File(data) => {
++                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
++                let len = buf.len().min(data.len() - start);
++                buf[..len].copy_from_slice(&data[start..start + len]);
++                Ok(len)
++            }
++            Handle::Data if buf.is_empty() => Ok(0),
++            Handle::Data => self.receive(buf, fcntl_flags as usize & O_NONBLOCK != 0),
++            Handle::Write(_) => Err(Error::new(EBADF)),
++            _ => Err(Error::new(EISDIR)),
++        }
++    }
++
++    fn write(
++        &mut self,
++        id: usize,
++        buf: &[u8],
++        _offset: u64,
++        _fcntl_flags: u32,
++        _ctx: &CallerCtx,
++    ) -> Result<usize> {
++        match *self.handles.get(id)? {
++            Handle::Write(setting) => {
++                let value = std::str::from_utf8(buf).map_err(|_| Error::new(EINVAL))?.trim();
++                self.set(setting, value)?;
++            }
++            Handle::Data => {
++                mark_busy(BUSY);
++                self.uart.send(buf, SEND_TIMEOUT).map_err(|()| Error::new(ETIMEDOUT))?
++            }
++            _ => return Err(Error::new(EBADF)),
++        }
++        Ok(buf.len())
++    }
++
++    /// Read events on `data`; what has already arrived counts at once.
++    fn fevent(&mut self, id: usize, flags: EventFlags, _ctx: &CallerCtx) -> Result<EventFlags> {
++        if !matches!(self.handles.get(id)?, Handle::Data) {
++            return Ok(EventFlags::empty());
++        }
++        let mut received = self.received.lock().unwrap();
++        received.listener = flags.contains(EventFlags::EVENT_READ).then_some(id);
++        drain(&self.uart, &mut received);
++        if received.listener.is_some() && !received.bytes.is_empty() {
++            Ok(EventFlags::EVENT_READ)
++        } else {
++            Ok(EventFlags::empty())
++        }
++    }
++
++    // Shells truncate a file before writing to it.
++    fn ftruncate(&mut self, id: usize, _len: u64, _ctx: &CallerCtx) -> Result<()> {
++        match self.handles.get(id)? {
++            Handle::Write(_) | Handle::Data => Ok(()),
++            _ => Err(Error::new(EROFS)),
++        }
++    }
++
++    fn getdents<'buf>(
++        &mut self,
++        id: usize,
++        mut buf: DirentBuf<&'buf mut [u8]>,
++        opaque_offset: u64,
++    ) -> Result<DirentBuf<&'buf mut [u8]>> {
++        if !matches!(self.handles.get(id)?, Handle::Dir) {
++            return Err(Error::new(ENOTDIR));
++        }
++        let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
++        for (i, name) in FILES.iter().enumerate().skip(skip) {
++            buf.entry(DirEntry {
++                inode: i as u64,
++                name,
++                kind: DirentKind::Regular,
++                next_opaque_id: i as u64 + 1,
++            })?;
++        }
++        Ok(buf)
++    }
++
++    fn fstat(&mut self, id: usize, stat: &mut syscall::Stat, _ctx: &CallerCtx) -> Result<()> {
++        match self.handles.get(id)? {
++            Handle::File(data) => {
++                stat.st_mode = 0o444 | MODE_FILE;
++                stat.st_size = data.len() as u64;
++            }
++            Handle::Write(_) | Handle::Data => stat.st_mode = 0o644 | MODE_FILE,
++            Handle::Root | Handle::Dir => stat.st_mode = 0o555 | MODE_DIR,
++        }
++        Ok(())
++    }
++
++    fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
++        match self.handles.get(id)? {
++            Handle::File(data) => Ok(data.len() as u64),
++            _ => Ok(0),
++        }
++    }
++
++    fn fpath(&mut self, id: usize, buf: &mut [u8], _ctx: &CallerCtx) -> Result<usize> {
++        self.handles.get(id).map_err(|_| Error::new(EBADF))?;
++        FpathWriter::with(buf, "btuart", |_| Ok(()))
++    }
++
++    fn on_close(&mut self, id: usize) {
++        self.handles.remove(id);
++        if self.data == Some(id) {
++            self.data = None;
++            self.received.lock().unwrap().listener = None;
++        }
++    }
++}
++
++/// Moves what the FIFO holds into the buffer; whether there was anything.
++/// Called with the buffer locked, so the two threads that drain never
++/// reorder bytes.
++fn drain(uart: &MiniUart, buffer: &mut Received) -> bool {
++    let mut got = false;
++    while let Some((byte, overrun)) = uart.try_read() {
++        if overrun {
++            buffer.lost += 1;
++        }
++        if buffer.bytes.len() == BUFFER {
++            buffer.bytes.pop_front();
++            buffer.lost += 1;
++        }
++        buffer.bytes.push_back(byte);
++        got = true;
++    }
++    got
++}
++
++/// Moves received bytes into the buffer, and tells the reader when the first
++/// one comes.
++fn receive_loop(uart: Arc<MiniUart>, received: Arc<Mutex<Received>>, socket: Arc<Socket>) -> ! {
++    let mut reported = 0;
++    loop {
++        let (got, lost, listener) = {
++            let mut buffer = received.lock().unwrap();
++            let was_empty = buffer.bytes.is_empty();
++            let got = drain(&uart, &mut buffer);
++            let listener = buffer.listener.filter(|_| was_empty && got);
++            buffer.events += u64::from(listener.is_some());
++            (got, buffer.lost, listener)
++        };
++        if let Some(id) = listener {
++            let event = Response::post_fevent(id, EventFlags::EVENT_READ.bits());
++            if let Err(err) = socket.write_response(event, SignalBehavior::Restart) {
++                eprintln!("bcm2835-btuartd: cannot post a read event: {err}");
++            }
++        }
++        if got {
++            mark_busy(BUSY_RECEIVING);
++            continue;
++        }
++        if lost != reported {
++            println!("bcm2835-btuartd: {lost} received bytes lost so far");
++            reported = lost;
++        }
++        if now_ms() < BUSY_UNTIL.load(Ordering::Relaxed) {
++            thread::yield_now();
++        } else {
++            pause();
++        }
++    }
++}
++
++/// The CPU physical address of the AUX block, from the devicetree's mini
++/// UART node (`reg` is its registers at AUX + 0x40).
++fn aux_phys(fdt: &Fdt) -> usize {
++    let bus_addr: usize = fdt
++        .all_nodes()
++        .filter(|node| node.compatible().is_some_and(|c| c.all().any(|c| c == "brcm,bcm2835-aux-uart")))
++        .filter_map(|node| node.reg()?.next())
++        .map(|reg| reg.starting_address as usize & !(PAGE_SIZE - 1))
++        .next()
++        .unwrap_or(AUX_BUS_ADDR);
++    bus_to_phys(fdt, bus_addr)
++}
++
++/// The CPU physical address of a peripheral bus address, through `/soc`
++/// `ranges`.
++fn bus_to_phys(fdt: &Fdt, bus_addr: usize) -> usize {
++    fdt.find_node("/soc")
++        .and_then(|soc| soc.ranges())
++        .and_then(|mut ranges| {
++            ranges.find(|r| r.child_bus_address <= bus_addr && bus_addr - r.child_bus_address < r.size)
++        })
++        .map(|r| r.parent_bus_address + (bus_addr - r.child_bus_address))
++        .unwrap_or(bus_addr)
++}
++
++/// The core clock the firmware measures (`/scheme/rpi-firmware/core_clock`),
++/// else the one it reports in `/scheme/rpi-firmware/clocks` (`core <rate>
++/// <max>`).
++fn core_clock() -> Option<u32> {
++    if let Some(hz) = std::fs::read_to_string("/scheme/rpi-firmware/core_clock").ok().and_then(|s| s.trim().parse().ok()) {
++        return Some(hz);
++    }
++    let clocks = std::fs::read_to_string("/scheme/rpi-firmware/clocks").ok()?;
++    clocks.lines().find_map(|line| line.strip_prefix("core ")?.split_whitespace().next()?.parse().ok())
++}
++
++/// GPIO 30 to 33 to ALT5 (mini UART CTS, RTS, TX, RX).
++fn route_pins() {
++    for &(pin, pull) in PINS {
++        let result = std::fs::write(format!("/scheme/gpio/{pin}/mode"), "alt5")
++            .and_then(|()| std::fs::write(format!("/scheme/gpio/{pin}/pull"), pull));
++        if let Err(err) = result {
++            eprintln!("bcm2835-btuartd: cannot set up GPIO {pin} ({err}); leaving it to the firmware");
++        }
++    }
++}
++
++fn main() {
++    daemon::SchemeDaemon::new(daemon);
++}
++
++fn daemon(daemon: daemon::SchemeDaemon) -> ! {
++    common::init();
++    let dtb = std::fs::read("/scheme/kernel.dtb").unwrap_or_default();
++    let Ok(fdt) = Fdt::new(&dtb) else {
++        eprintln!("bcm2835-btuartd: no devicetree");
++        process::exit(0);
++    };
++    let phys = aux_phys(&fdt);
++    // SAFETY: `phys` is the page of the AUX block from the devicetree.
++    // physmap maps it as device memory, never RAM the kernel hands out; it
++    // is never unmapped.
++    let regs = unsafe {
++        common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
++            .expect("bcm2835-btuartd: failed to map registers")
++    } as *mut u32;
++    // SAFETY: as above for the clock manager page. Read only; the clock
++    // itself is the firmware's.
++    let cm = unsafe {
++        common::physmap(bus_to_phys(&fdt, CM_BUS_ADDR), PAGE_SIZE, common::Prot::RO, common::MemoryType::DeviceMemory)
++    }
++    .ok()
++    .map(|ptr| ptr as usize);
++    route_pins();
++    let core_hz = core_clock().unwrap_or(DEFAULT_CORE_HZ);
++    // SAFETY: `regs` is the whole AUX page, mapped above for good.
++    let uart = Arc::new(unsafe { MiniUart::new(regs) });
++    let baud = uart.set_baud(core_hz, DEFAULT_BAUD);
++    println!("bcm2835-btuartd: mini UART at 0x{phys:08x}, {baud} baud (core {} MHz)", core_hz / 1_000_000);
++
++    let socket = Arc::new(Socket::create().expect("bcm2835-btuartd: failed to create the btuart scheme"));
++    let received = Arc::new(Mutex::new(Received::default()));
++    {
++        let (uart, received, socket) = (uart.clone(), received.clone(), socket.clone());
++        thread::spawn(move || receive_loop(uart, received, socket));
++    }
++
++    let mut scheme = BtUartScheme {
++        uart,
++        cm,
++        received,
++        core_hz,
++        clock_by_hand: false,
++        baud,
++        baud_wanted: DEFAULT_BAUD,
++        flow: Flow::AutoLow,
++        handles: HandleMap::new(),
++        data: None,
++    };
++    let handler = Blocking::new(socket, 16);
++    let _ = daemon.ready_sync_scheme(handler.socket(), &mut scheme);
++
++    libredox::call::setrens(0, 0).expect("bcm2835-btuartd: failed to enter the null namespace");
++
++    // In the namespace the driver runs in from now on; until then the
++    // polling loops yield.
++    SLEEP_WORKS.store(check_sleep(), Ordering::Relaxed);
++    if !SLEEP_WORKS.load(Ordering::Relaxed) {
++        eprintln!("bcm2835-btuartd: a 1 ms sleep did not come back, polling with yields");
++    }
++
++    handler
++        .process_requests_blocking(scheme)
++        .expect("bcm2835-btuartd: failed to process requests");
++}
+diff --git a/drivers/bcm2835-btuartd/src/uart.rs b/drivers/bcm2835-btuartd/src/uart.rs
+new file mode 100644
+index 00000000..d4a21d4b
+--- /dev/null
++++ b/drivers/bcm2835-btuartd/src/uart.rs
+@@ -0,0 +1,175 @@
++//! The mini UART of the BCM2835 and BCM2837 (BCM2835 ARM Peripherals,
++//! chapter 2): a 16550-like UART in the AUX block with 8-byte FIFOs. Its
++//! baud rate is derived from the core clock. Polled, no interrupts.
++
++use std::time::{Duration, Instant};
++
++/// Offsets from the start of the AUX block.
++const AUX_ENABLES: usize = 0x04;
++const MU_IO: usize = 0x40;
++const MU_IER: usize = 0x44;
++const MU_IIR: usize = 0x48;
++const MU_LCR: usize = 0x4c;
++const MU_MCR: usize = 0x50;
++const MU_LSR: usize = 0x54;
++const MU_MSR: usize = 0x58;
++const MU_CNTL: usize = 0x60;
++const MU_STAT: usize = 0x64;
++const MU_BAUD: usize = 0x68;
++
++const ENABLE_MINI_UART: u32 = 1 << 0;
++/// Both FIFOs cleared (bits 1 and 2), FIFOs on (bits 6 and 7).
++const IIR_CLEAR_FIFOS: u32 = 0xc6;
++/// 8 data bits. The datasheet says bit 0 alone, but both bits are needed.
++const LCR_8BIT: u32 = 0b11;
++const LSR_DATA_READY: u32 = 1 << 0;
++const LSR_RX_OVERRUN: u32 = 1 << 1;
++/// Despite its name: the transmit FIFO can take a byte.
++const LSR_TX_EMPTY: u32 = 1 << 5;
++const CNTL_RX: u32 = 1 << 0;
++const CNTL_TX: u32 = 1 << 1;
++/// RTS follows the receive FIFO, so the other side stops before it overflows.
++const CNTL_AUTO_RTS: u32 = 1 << 2;
++/// The transmitter waits while CTS is not asserted.
++const CNTL_AUTO_CTS: u32 = 1 << 3;
++/// Deassert RTS when only 4 places are left in the receive FIFO.
++const CNTL_RTS_AT_4: u32 = 0b11 << 4;
++/// RTS and CTS asserted when low. The datasheet says "high" for a clear
++/// bit; UART flow control lines are normally active low.
++const CNTL_RTS_LOW: u32 = 1 << 6;
++const CNTL_CTS_LOW: u32 = 1 << 7;
++/// Set: the RTS line is low.
++const MCR_RTS: u32 = 1 << 1;
++
++/// How the flow control lines are used.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Flow {
++    /// The hardware handles RTS and CTS, assert levels as reset (clear).
++    /// The Pi 3B+ chip never answers with these (Pi test #109 step 9).
++    Auto,
++    /// The hardware handles RTS and CTS, both asserted when low, as UART
++    /// flow control normally is. The start setting.
++    AutoLow,
++    /// No flow control; RTS held low (the other side may send).
++    None,
++}
++
++impl Flow {
++    pub fn parse(text: &str) -> Option<Self> {
++        match text {
++            "auto" => Some(Self::Auto),
++            "auto-low" => Some(Self::AutoLow),
++            "none" => Some(Self::None),
++            _ => None,
++        }
++    }
++
++    pub fn name(self) -> &'static str {
++        match self {
++            Self::Auto => "auto",
++            Self::AutoLow => "auto-low",
++            Self::None => "none",
++        }
++    }
++}
++
++pub struct MiniUart {
++    regs: *mut u32,
++}
++
++// SAFETY: the registers stay mapped for the life of the process and are only
++// touched with single volatile accesses, which any thread may do.
++unsafe impl Send for MiniUart {}
++// SAFETY: as above; two threads that drain the FIFO hold the buffer's lock.
++unsafe impl Sync for MiniUart {}
++
++impl MiniUart {
++    /// `regs` points at the start of the AUX block. Turns the mini UART on:
++    /// 8N1, hardware flow control (asserted low), FIFOs cleared.
++    ///
++    /// # Safety
++    /// `regs` must be a mapping of the whole AUX block (one page of device
++    /// memory) that is never unmapped.
++    pub unsafe fn new(regs: *mut u32) -> Self {
++        let uart = Self { regs };
++        uart.write(AUX_ENABLES, uart.read(AUX_ENABLES) | ENABLE_MINI_UART);
++        uart.write(MU_CNTL, 0);
++        uart.write(MU_IER, 0);
++        uart.write(MU_LCR, LCR_8BIT);
++        uart.write(MU_MCR, 0);
++        uart.write(MU_IIR, IIR_CLEAR_FIFOS);
++        uart.set_flow(Flow::AutoLow);
++        uart
++    }
++
++    /// Sets the flow control and clears both FIFOs.
++    pub fn set_flow(&self, flow: Flow) {
++        let auto = CNTL_AUTO_RTS | CNTL_AUTO_CTS | CNTL_RTS_AT_4;
++        let (cntl, mcr) = match flow {
++            Flow::Auto => (auto, 0),
++            Flow::AutoLow => (auto | CNTL_RTS_LOW | CNTL_CTS_LOW, 0),
++            Flow::None => (0, MCR_RTS),
++        };
++        self.write(MU_CNTL, 0);
++        self.write(MU_MCR, mcr);
++        self.write(MU_IIR, IIR_CLEAR_FIFOS);
++        self.write(MU_CNTL, CNTL_RX | CNTL_TX | cntl);
++    }
++
++    /// The line and FIFO state, for diagnosis: the CTS input (`1` = high),
++    /// the RTS output, the FIFO fill levels and the raw registers.
++    pub fn status(&self) -> String {
++        let (lsr, msr, cntl, stat) = (self.read(MU_LSR), self.read(MU_MSR), self.read(MU_CNTL), self.read(MU_STAT));
++        format!(
++            "cts_line {}\nrts_status {}\ntx_fifo {}\nrx_fifo {}\ntx_done {}\nlsr 0x{lsr:02x}\nmsr 0x{msr:02x}\ncntl 0x{cntl:02x}\nstat 0x{stat:08x}\n",
++            stat >> 7 & 1,
++            stat >> 6 & 1,
++            stat >> 24 & 0xf,
++            stat >> 16 & 0xf,
++            stat >> 9 & 1,
++        )
++    }
++
++    fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `offset` is one of the constants above, inside the page
++        // that `new` was promised.
++        unsafe { self.regs.add(offset / 4).read_volatile() }
++    }
++
++    fn write(&self, offset: usize, value: u32) {
++        // SAFETY: as in `read`.
++        unsafe { self.regs.add(offset / 4).write_volatile(value) }
++    }
++
++    /// Sets the baud rate as close to `baud` as the divider allows, for a
++    /// core clock of `core_hz`; returns the rate it got.
++    pub fn set_baud(&self, core_hz: u32, baud: u32) -> u32 {
++        // baud = core / (8 * (divider + 1)), rounded to the nearest.
++        let divider = ((core_hz + 4 * baud) / (8 * baud.max(1))).clamp(1, 0x1_0000) - 1;
++        self.write(MU_BAUD, divider);
++        core_hz / (8 * (divider + 1))
++    }
++
++    /// The next received byte, if there is one; also whether bytes were lost
++    /// before it.
++    pub fn try_read(&self) -> Option<(u8, bool)> {
++        let lsr = self.read(MU_LSR);
++        (lsr & LSR_DATA_READY != 0).then(|| (self.read(MU_IO) as u8, lsr & LSR_RX_OVERRUN != 0))
++    }
++
++    /// Sends `data`; gives up when the transmitter does not take a byte
++    /// within `timeout` (CTS held off).
++    pub fn send(&self, data: &[u8], timeout: Duration) -> Result<(), ()> {
++        for &byte in data {
++            let deadline = Instant::now() + timeout;
++            while self.read(MU_LSR) & LSR_TX_EMPTY == 0 {
++                if Instant::now() > deadline {
++                    return Err(());
++                }
++                std::hint::spin_loop();
++            }
++            self.write(MU_IO, u32::from(byte));
++        }
++        Ok(())
++    }
++}
+-- 
+2.53.0
+

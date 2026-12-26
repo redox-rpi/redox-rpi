@@ -13,16 +13,15 @@ it: 12 s for one name, 24 s for a short name (redox-rpi #1061).
 A server that timed out is now skipped for the rest of that lookup.
 When no server is left, the query ends at once with ETIMEDOUT
 (EAI_AGAIN).
-
 ---
  src/header/netdb/lookup.rs | 37 ++++++++++++++++++++++++++++---------
  1 file changed, 28 insertions(+), 9 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index 26e5c023..c4738809 100644
+index 8276376a..b5c4f4ff 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
-@@ -156,9 +156,13 @@ fn lookup_host_uncached(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32),
+@@ -157,9 +157,13 @@ fn lookup_host_uncached(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32),
          }
          names.push(host.to_string());
      }
@@ -37,7 +36,7 @@ index 26e5c023..c4738809 100644
              Ok((addrs, ttl)) if !addrs.is_empty() => return Ok((addrs, ttl)),
              Ok(_) => {}
              Err(err) => last_err = Some(err),
-@@ -171,12 +175,16 @@ fn lookup_host_uncached(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32),
+@@ -172,12 +176,16 @@ fn lookup_host_uncached(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32),
  }
  
  /// A and/or AAAA records of one name, and their smallest TTL.
@@ -56,7 +55,7 @@ index 26e5c023..c4738809 100644
              Ok(response) => addrs.extend(response.answers.into_iter().filter_map(|answer| {
                  let data = <[u8; 4]>::try_from(answer.data.as_slice()).ok()?;
                  (answer.a_type == TYPE_A && answer.a_class == CLASS_IN).then(|| {
-@@ -190,7 +198,7 @@ fn lookup_name(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32), Errno> {
+@@ -191,7 +199,7 @@ fn lookup_name(host: &str, family: i32) -> Result<(Vec<HostAddr>, u32), Errno> {
          }
      }
      if family != AF_INET {
@@ -65,7 +64,7 @@ index 26e5c023..c4738809 100644
              Ok(response) => addrs.extend(response.answers.into_iter().filter_map(|answer| {
                  let s6_addr = <[u8; 16]>::try_from(answer.data.as_slice()).ok()?;
                  (answer.a_type == TYPE_AAAA && answer.a_class == CLASS_IN).then(|| {
-@@ -224,7 +232,9 @@ fn dns_servers() -> Vec<IpAddr> {
+@@ -225,7 +233,9 @@ fn dns_servers() -> Vec<IpAddr> {
  }
  
  /// Asks the name servers in turn until one answers.
@@ -76,7 +75,7 @@ index 26e5c023..c4738809 100644
      let tid = (time_monotonic().tv_nsec >> 16) as u16;
  
      let packet = Dns {
-@@ -239,11 +249,20 @@ fn query(name: &str, q_type: u16) -> Result<Dns, Errno> {
+@@ -240,11 +250,20 @@ fn query(name: &str, q_type: u16) -> Result<Dns, Errno> {
      };
      let packet_data = packet.compile();
  
@@ -100,7 +99,7 @@ index 26e5c023..c4738809 100644
          }
      }
      Err(last_err)
-@@ -335,7 +354,7 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
+@@ -334,7 +353,7 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
          octets[3], octets[2], octets[1], octets[0]
      );
  
@@ -110,5 +109,5 @@ index 26e5c023..c4738809 100644
      let names: Vec<_> = response
          .answers
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

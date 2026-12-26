@@ -1,4 +1,4 @@
-From eecddd23ebecc3c92f1840e8d7f098aa154cd148 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sat, 12 Dec 2026 19:46:19 +0000
 Subject: [PATCH] rmm: find a present entry next to the cleared one, not from
@@ -15,7 +15,7 @@ in either direction the neighbour is found after one or two reads.
  1 file changed, 16 insertions(+), 5 deletions(-)
 
 diff --git a/rmm/src/page/mapper.rs b/rmm/src/page/mapper.rs
-index 99eb592..a7ad686 100644
+index 99eb592f..a7ad686c 100644
 --- a/rmm/src/page/mapper.rs
 +++ b/rmm/src/page/mapper.rs
 @@ -297,11 +297,22 @@ unsafe fn unmap_phys_inner<A: Arch>(

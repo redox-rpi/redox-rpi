@@ -33,21 +33,19 @@ and `vc4d`. The file has to move into the package's recipe, as `wifi` and
 | Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `netsurf`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
 | Desktop variants | `orbital-planes`, `orbital-gl`, `sdl2-gles` | same package names as the normal ones: only one of them can be installed |
 | Tools | `assistant`, `assistant-model`, `bugreport`, `bugreport-upload`, `cproc-qbe`, `ddc`, `homesync`, `mkcard`, `redox-fatfs2`, `serverfs`, `tcc`, `timerd` | `homesync` needs `ssh` |
-| Network | `mdns`, `wifi` | `wifi`: the driver's source is in base already, the package builds it (#915) |
+| Network | `bluetooth`, `mdns`, `sshd`, `wifi` | `wifi` and `bluetooth`: the driver's source is in base already, the package builds it (#915, #1594) |
 | Sound | `sound` | in the standard image today, because the nightly test checks it |
-| Test programs | `chaos`, `ffmpeg-bench`, `gamepad-test`, `icachetest`, `ipv6`, `kerncheck`, `mmap-stop`, `multicast`, `oom-test`, `pointer-bench`, `service-sleep`, `sigregs-test`, `wgpu-probe` | `ipv6` and `multicast` add only their test tools `net6` and `mcast` |
+| Test programs | `chaos`, `ffmpeg-bench`, `gamepad-test`, `icachetest`, `ipv6`, `kerncheck`, `mmap-stop`, `multicast`, `oom-test`, `pointer-bench`, `sbc-bench`, `service-sleep`, `sigregs-test`, `wgpu-probe` | `ipv6` and `multicast` add only their test tools `net6` and `mcast` |
 | V3D daemons | `v3dd`, `v3d-vc4`, `v3d21d` | `v3dd` needs `v3d-power` in the image |
 
 ## Should become a package
 
 | Experiment | What is in the way | Way |
 |---|---|---|
-| `bluetooth` | two base patches: `bt_power` and `core_clock` in `rpi-firmwared`, and the source of the driver | both to the default patches; base neither builds nor starts the driver. Then packages only (#1339) |
 | `vc4d` | one kernel and one base patch; it takes the display over at boot | patches to the default patches; the driver itself lives in its own repository |
 | `netdiag` | three base patches (the drivers' `stats` files) | patches to the default patches, then a tool package |
 | `cputop` | one kernel patch; the tool works without it, with coarser times | package now, decide about the patch |
 | `welcome` | one base patch | patch to the default patches |
-| `sshd` | patches for base, relibc and ion | general fixes: to the default patches; `openssh` is a package already |
 | `mesa-v3d`, `mesa-vc4`, `vc4-ioctl`, `v3d-prime` | relibc passes their ioctls on | one general relibc patch for these ioctls, then packages |
 | `relibc-tests` | four relibc patches next to the test programs | the programs as a package; a patch under test needs an image |
 | `sig-pipe`, `sigcont-restart`, `waitpid-signal`, `kill-time` | nothing: files of a check, the fixes are default patches | one package with all checks of the regression set |

@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 15:36:30 +0000
+Subject: [PATCH] bcm2835-audiohwd, rpi-firmwared: HDMI hotplug of the Pi 3B
+ and 3B+ from the firmware GPIO expander (redox-rpi #868)
+
+On the Pi 3B and 3B+ the HDMI HPD line hangs on the firmware GPIO
+expander (Linux: hpd-gpios = <&expgpio 4 GPIO_ACTIVE_LOW>), so the HDMI
+core hotplug bit stays 0 with a display connected. rpi-firmwared serves
+the line as /scheme/rpi-firmware/hdmi_hotplug (expander pin 4, GPIO 132,
+active low), from a module of its own, and opens files relative to its
+top directory as well as its root. bcm2835-audiohwd counts the line as
+hotplug next to the core bit and reports hotplug_core and
+hotplug_firmware in its stats. It keeps /scheme/rpi-firmware open from
+set-up and opens the file relative to it, since the driver runs in the
+null namespace afterwards.
+---
+ .../audio/bcm2835-audiohwd/src/hdmi_out.rs    | 41 ++++++++++++--
+ drivers/rpi-firmwared/src/hotplug.rs          | 55 +++++++++++++++++++
+ drivers/rpi-firmwared/src/main.rs             | 10 +++-
+ 3 files changed, 100 insertions(+), 6 deletions(-)
+ create mode 100644 drivers/rpi-firmwared/src/hotplug.rs
+
+diff --git a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+index 7a81a123..4b9cd2e1 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/hdmi_out.rs
+@@ -15,10 +15,15 @@
+ //! by the clock instead, so `audiod` and the scheme still run.
+ 
+ use std::fmt::Write as _;
++use std::fs::File;
++use std::io::Read as _;
++use std::os::fd::{AsRawFd, FromRawFd, RawFd};
++use std::sync::OnceLock;
+ use std::process;
+ use std::time::{Duration, Instant};
+ 
+ use fdt::Fdt;
++use libredox::flag::{O_CLOEXEC, O_RDONLY};
+ use syscall::error::{Error, Result, EINVAL, ENODEV, EWOULDBLOCK};
+ 
+ use crate::dma::{self, DmaRing, CHANNEL_HDMI, SLOTS, SLOT_WORDS};
+@@ -440,7 +445,8 @@ impl HdmiOut {
+                 // #841: the startup sound skips when nothing can be heard. A
+                 // display counts when the core sees hotplug or the firmware
+                 // sends video (the 3B+ core never sees hotplug).
+-                if hdmi.state().hotplug || hdmi.video_on() == Some(true) {
++                let hotplug_now = hdmi.state().hotplug || firmware_hotplug() == Some(true);
++                if hotplug_now || hdmi.video_on() == Some(true) {
+                     let _ = writeln!(text, "output hdmi");
+                 } else {
+                     let _ = writeln!(text, "output none (hdmi: no display)");
+@@ -462,7 +468,11 @@ impl HdmiOut {
+                 let _ = writeln!(text, "ram_packet_config 0x{:08x}", hdmi.core(r.ram_packet_config));
+                 let _ = writeln!(text, "ram_packet_status 0x{:08x}", hdmi.core(r.ram_packet_status));
+                 let _ = writeln!(text, "infoframe_active {}", yes(hdmi.infoframe_active()));
+-                let _ = writeln!(text, "hotplug_now {}", yes(hdmi.state().hotplug));
++                let _ = writeln!(text, "hotplug_now {}", yes(hotplug_now));
++                let _ = writeln!(text, "hotplug_core {}", yes(hdmi.state().hotplug));
++                if let Some(firmware) = firmware_hotplug() {
++                    let _ = writeln!(text, "hotplug_firmware {}", yes(firmware));
++                }
+                 if let Some(video) = hdmi.video_on() {
+                     let _ = writeln!(text, "video_now {}", yes(video));
+                 }
+@@ -598,6 +608,29 @@ fn bus_addr(fdt: &Fdt, compatible: &[&str], n: usize, fallback: usize) -> usize
+         .unwrap_or(fallback)
+ }
+ 
++/// rpi-firmwared's root, opened at the first [`firmware_hotplug`] (during
++/// set-up, before the driver enters the null namespace), so the line can
++/// be read again later with `openat`.
++static FIRMWARE_ROOT: OnceLock<Option<File>> = OnceLock::new();
++
++/// The HDMI hotplug line from rpi-firmwared, on boards where it hangs on
++/// the firmware's GPIO expander instead of the HDMI core (Pi 3B and 3B+,
++/// redox-rpi #868); `None` on other boards or without rpi-firmwared.
++/// rpi-firmwared answers at open, so every call opens the file again.
++fn firmware_hotplug() -> Option<bool> {
++    let root = FIRMWARE_ROOT.get_or_init(|| File::open("/scheme/rpi-firmware").ok()).as_ref()?;
++    let fd = libredox::call::openat(root.as_raw_fd() as usize, "hdmi_hotplug", O_RDONLY | O_CLOEXEC, 0).ok()?;
++    // SAFETY: `openat` returned a new descriptor that nothing else owns.
++    let mut file = unsafe { File::from_raw_fd(fd as RawFd) };
++    let mut text = String::new();
++    file.read_to_string(&mut text).ok()?;
++    match text.trim() {
++        "1" => Some(true),
++        "0" => Some(false),
++        _ => None,
++    }
++}
++
+ /// The pixel clock from rpi-firmwared (`clocks`: name, current and maximum
+ /// rate per line).
+ fn pixel_clock() -> std::result::Result<u64, String> {
+@@ -860,7 +893,7 @@ fn prepare(
+         Err(err) => return (clock_only(err), None),
+     };
+     let setup = Setup {
+-        hotplug: state.hotplug,
++        hotplug: state.hotplug || firmware_hotplug() == Some(true),
+         hdmi_mode: state.hdmi_mode(),
+         forced_hdmi_mode: false,
+         scheduler: state.scheduler,
+@@ -878,7 +911,7 @@ fn prepare(
+     println!(
+         "bcm2835-audiohwd: hdmi: HDMI {} at 0x{core_phys:08x}, hotplug {}, {} mode, pixel clock {:.3} MHz ({pixel_source}), sample clock from {:.3} MHz ({}), N {} CTS {}, DMA channel {} (DREQ {dreq}), {SLOTS} x {SLOT_FRAMES} frames",
+         hdmi.regs.name,
+-        yes(state.hotplug),
++        yes(setup.hotplug),
+         if state.hdmi_mode() { "HDMI" } else { "DVI" },
+         pixel_hz as f64 / 1e6,
+         hsm_hz as f64 / 1e6,
+diff --git a/drivers/rpi-firmwared/src/hotplug.rs b/drivers/rpi-firmwared/src/hotplug.rs
+new file mode 100644
+index 00000000..e633c222
+--- /dev/null
++++ b/drivers/rpi-firmwared/src/hotplug.rs
+@@ -0,0 +1,55 @@
++//! The HDMI hotplug line of the Pi 3B and 3B+ (redox-rpi #868), in a
++//! module of its own:
++//!
++//! - `/scheme/rpi-firmware/hdmi_hotplug`: `1` while a display is plugged
++//!   into the HDMI port, else `0`. The HPD line of these boards hangs on the
++//!   firmware's GPIO expander, not on the HDMI core, so the core's hotplug
++//!   bit stays 0. Other boards do not have this file.
++
++use syscall::error::{Error, Result, ENOENT};
++
++use crate::log;
++use crate::mbox::{Mailbox, TAG_BOARD_REVISION, TAG_GET_GPIO_STATE};
++
++pub const FILES: &[&str] = &["hdmi_hotplug"];
++
++/// What a file of this module holds; `None` for any other name.
++pub fn contents(name: &str, mbox: &mut Mailbox) -> Option<Result<String>> {
++    (name == "hdmi_hotplug").then(|| hotplug(mbox).map(|on| format!("{}\n", u8::from(on))))
++}
++
++fn hotplug(mbox: &mut Mailbox) -> Result<bool> {
++    let [revision] = mbox.property(TAG_BOARD_REVISION, &[], 1).map_err(log)?[..] else {
++        return Err(Error::new(ENOENT));
++    };
++    let gpio = hpd_pin(revision).ok_or(Error::new(ENOENT))?;
++    // The firmware answers 0 in the first word on success, then the state
++    // (raspberrypi-exp-gpio in Linux).
++    match mbox.property(TAG_GET_GPIO_STATE, &[gpio, 0], 2).map_err(log)?[..] {
++        // Active low: a display pulls the line low.
++        [0, state] => Ok(state == 0),
++        _ => Err(log(format!("HDMI hotplug: firmware refused GPIO {gpio}"))),
++    }
++}
++
++/// The firmware GPIO of the HPD line for a board revision code: pin 4 of
++/// the GPIO expander (128 + 4) on the Pi 3B and 3B+ (`hpd-gpios =
++/// <&expgpio 4 GPIO_ACTIVE_LOW>` in Linux's devicetree); new-style code
++/// (bit 23), type 0x08 (Pi 3 Model B) or 0x0d (Pi 3 Model B+).
++fn hpd_pin(revision: u32) -> Option<u32> {
++    (revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x08 | 0x0d)).then_some(132)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::hpd_pin;
++
++    #[test]
++    fn hpd_boards() {
++        assert_eq!(hpd_pin(0xa020d3), Some(132)); // 3B+
++        assert_eq!(hpd_pin(0xa02082), Some(132)); // 3B
++        assert_eq!(hpd_pin(0xc03131), None); // Pi 400: HPD on the SoC
++        assert_eq!(hpd_pin(0x902120), None); // Zero 2 W
++        assert_eq!(hpd_pin(0x0010), None); // old-style code
++    }
++}
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index 3d219541..c046b2d2 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -55,6 +55,7 @@ use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
+ 
+ mod bluetooth;
+ mod governor;
++mod hotplug;
+ mod mbox;
+ 
+ use governor::{Governor, Mode};
+@@ -97,6 +98,9 @@ impl FirmwareScheme {
+         if let Some(contents) = bluetooth::contents(name, mbox) {
+             return contents;
+         }
++        if let Some(contents) = hotplug::contents(name, mbox) {
++            return contents;
++        }
+         match name {
+             "arm_clock" => {
+                 let value = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM).map_err(log)?;
+@@ -416,7 +420,9 @@ impl SchemeSync for FirmwareScheme {
+         _fcntl_flags: u32,
+         _ctx: &CallerCtx,
+     ) -> Result<OpenResult> {
+-        if !matches!(self.handles.get(dirfd)?, Handle::Root) {
++        // The top directory a program opened (`Dir`; bcm2835-audiohwd keeps it
++        // for after its null namespace) is a base like the root (#868).
++        if !matches!(self.handles.get(dirfd)?, Handle::Root | Handle::Dir) {
+             return Err(Error::new(EACCES));
+         }
+         if path.trim_matches('/') == USB_HUB && flags & O_WRONLY != 0 {
+@@ -499,7 +505,7 @@ impl SchemeSync for FirmwareScheme {
+             return Err(Error::new(ENOTDIR));
+         }
+         let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
+-        for (i, name) in FILES.iter().chain(bluetooth::FILES).enumerate().skip(skip) {
++        for (i, name) in FILES.iter().chain(bluetooth::FILES).chain(hotplug::FILES).enumerate().skip(skip) {
+             buf.entry(DirEntry {
+                 inode: i as u64,
+                 name,

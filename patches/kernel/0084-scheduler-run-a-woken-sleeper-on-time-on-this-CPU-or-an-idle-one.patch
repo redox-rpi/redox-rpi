@@ -1,4 +1,4 @@
-From 1fe950e5a8852e22095791628e239556551491b0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 13 Dec 2026 14:59:11 +0000
 Subject: [PATCH] scheduler: run a woken sleeper on time, on this CPU or an
@@ -24,7 +24,7 @@ CPUs idle.
  3 files changed, 58 insertions(+), 1 deletion(-)
 
 diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
-index 47fef92..4baa5f5 100644
+index be8a8c83..67a256f6 100644
 --- a/src/arch/aarch64/device/generic_timer.rs
 +++ b/src/arch/aarch64/device/generic_timer.rs
 @@ -263,6 +263,10 @@ pub(crate) fn handle(hwirq: u32, raw_iar: u32, token: &mut CleanLockToken) -> bo
@@ -39,7 +39,7 @@ index 47fef92..4baa5f5 100644
      }
  
 diff --git a/src/context/switch.rs b/src/context/switch.rs
-index 6b0b62d..ff0896d 100644
+index 7976e4d5..361b5697 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
 @@ -474,6 +474,11 @@ fn schedule(
@@ -54,7 +54,7 @@ index 6b0b62d..ff0896d 100644
      *percpu.switch_internals.sched_ctxt.borrow_mut() = Some(Arc::clone(
          ArcContextLockWriteGuard::rwlock(&next_sched_context),
      ));
-@@ -775,7 +780,9 @@ fn select_next_context(
+@@ -776,7 +781,9 @@ fn select_next_context(
              .steal_counter
              .fetch_add(1, Ordering::Relaxed)
              % if is_idle && final_winner.is_none() {
@@ -65,7 +65,7 @@ index 6b0b62d..ff0896d 100644
              } else {
                  STEAL_INTERVAL
              };
-@@ -1029,6 +1036,15 @@ fn select_next_context(
+@@ -1030,6 +1037,15 @@ fn select_next_context(
                  .stealable
                  .store(contexts_data.is_stealable(), Ordering::Relaxed);
  
@@ -81,7 +81,7 @@ index 6b0b62d..ff0896d 100644
              final_winner
          } else {
              percpu
-@@ -1057,6 +1073,29 @@ fn select_next_context(
+@@ -1058,6 +1074,29 @@ fn select_next_context(
      }
  }
  
@@ -111,7 +111,7 @@ index 6b0b62d..ff0896d 100644
  /// try to switch back from current_ctxt to sched_ctxt
  fn try_direct_switch_back(
      percpu: &PercpuBlock,
-@@ -1398,6 +1437,12 @@ pub struct ContextSwitchPercpu {
+@@ -1399,6 +1438,12 @@ pub struct ContextSwitchPercpu {
      pub(crate) run_queue: SpinMutex<RunContextData>,
  
      pub(crate) stealable: AtomicBool,
@@ -124,7 +124,7 @@ index 6b0b62d..ff0896d 100644
      pub(crate) queue_len: AtomicUsize,
      pub(crate) total_weight: AtomicU64,
      pub(crate) steal_counter: AtomicUsize,
-@@ -1420,6 +1465,8 @@ impl ContextSwitchPercpu {
+@@ -1421,6 +1466,8 @@ impl ContextSwitchPercpu {
              tmp_steal: RefCell::new(Vec::new()),
              run_queue: SpinMutex::new(RunContextData::new()),
              stealable: AtomicBool::new(false),
@@ -134,7 +134,7 @@ index 6b0b62d..ff0896d 100644
              total_weight: AtomicU64::new(0),
              steal_counter: AtomicUsize::new(0),
 diff --git a/src/startup/mod.rs b/src/startup/mod.rs
-index 2cbdd33..3e8b9af 100644
+index 2cbdd332..3e8b9af0 100644
 --- a/src/startup/mod.rs
 +++ b/src/startup/mod.rs
 @@ -255,8 +255,14 @@ fn run_userspace(token: &mut CleanLockToken) -> ! {

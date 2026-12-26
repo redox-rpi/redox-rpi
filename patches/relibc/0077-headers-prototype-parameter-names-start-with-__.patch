@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 13:19:00 +0000
+Subject: [PATCH] headers: prototype parameter names start with __
+
+cbindgen wrote the Rust parameter names into the prototypes, for example
+"int accept(int socket, struct sockaddr *address, socklen_t
+*address_len)". A program may define a macro of any such name, for
+example "#define len 5", and the header then breaks; POSIX reserves only
+names that start with __ or _ and a capital letter. os-test counts this
+as namespace pollution in 34 of its namespace tests.
+
+cbindgen.globdefs.toml now sets rename_args = "prefix:__" for every
+generated header. Eight pthread functions named their parameter
+"thread"; "__thread" is a GCC keyword, so it is renamed to "pthread", as
+pthread_detach already has. The hand-written setjmp.h is left for later,
+because an open change rewrites the same lines.
+
+Test: tests/header_param_names.c defines common parameter names as
+macros before including the headers; it only has to compile.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ cbindgen.globdefs.toml     |  1 +
+ src/header/pthread/attr.rs |  7 +++++--
+ src/header/pthread/mod.rs  | 24 ++++++++++++------------
+ src/header/signal/mod.rs   |  4 ++--
+ tests/Makefile.tests.mk    |  1 +
+ tests/header_param_names.c | 28 ++++++++++++++++++++++++++++
+ 6 files changed, 49 insertions(+), 16 deletions(-)
+ create mode 100644 tests/header_param_names.c
+
+diff --git a/cbindgen.globdefs.toml b/cbindgen.globdefs.toml
+index 3f8cd4dc..34c47e46 100644
+--- a/cbindgen.globdefs.toml
++++ b/cbindgen.globdefs.toml
+@@ -23,3 +23,4 @@ must_use = "__nodiscard"
+ deprecated = "__deprecated"
+ deprecated_with_note = "__deprecatedNote({})"
+ no_return = "__noreturn"
++rename_args = "prefix:__"
+diff --git a/src/header/pthread/attr.rs b/src/header/pthread/attr.rs
+index c3d64f04..b31c0bd9 100644
+--- a/src/header/pthread/attr.rs
++++ b/src/header/pthread/attr.rs
+@@ -489,8 +489,11 @@ pub unsafe extern "C" fn pthread_attr_setstacksize(
+ /// # Implementation
+ /// Always succeeds, so will never return an error number.
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn pthread_getattr_np(thread: pthread_t, attr: *mut pthread_attr_t) -> c_int {
+-    let thread = unsafe { &*thread.cast::<Pthread>() };
++pub unsafe extern "C" fn pthread_getattr_np(
++    pthread: pthread_t,
++    attr: *mut pthread_attr_t,
++) -> c_int {
++    let thread = unsafe { &*pthread.cast::<Pthread>() };
+     let attr_ptr = attr.cast::<RlctAttr>();
+     unsafe { ptr::write(attr_ptr, RlctAttr::default()) };
+     let attr = unsafe { &mut *attr_ptr };
+diff --git a/src/header/pthread/mod.rs b/src/header/pthread/mod.rs
+index ed1bc2a5..8fc0e023 100644
+--- a/src/header/pthread/mod.rs
++++ b/src/header/pthread/mod.rs
+@@ -98,8 +98,8 @@ pub static mut fork_hooks: [LinkedList<extern "C" fn()>; 3] = [const { LinkedLis
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_cancel.html>.
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn pthread_cancel(thread: pthread_t) -> c_int {
+-    match unsafe { pthread::cancel(&*thread.cast()) } {
++pub unsafe extern "C" fn pthread_cancel(pthread: pthread_t) -> c_int {
++    match unsafe { pthread::cancel(&*pthread.cast()) } {
+         Ok(()) => 0,
+         Err(Errno(error)) => error,
+     }
+@@ -181,10 +181,10 @@ pub unsafe extern "C" fn pthread_getconcurrency() -> c_int {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_getcpuclockid.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn pthread_getcpuclockid(
+-    thread: pthread_t,
++    pthread: pthread_t,
+     clock_out: *mut clockid_t,
+ ) -> c_int {
+-    match pthread::get_cpu_clkid(unsafe { &*thread.cast() }) {
++    match pthread::get_cpu_clkid(unsafe { &*pthread.cast() }) {
+         Ok(clock) => {
+             unsafe { clock_out.write(clock) };
+             0
+@@ -196,11 +196,11 @@ pub unsafe extern "C" fn pthread_getcpuclockid(
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_getschedparam.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn pthread_getschedparam(
+-    thread: pthread_t,
++    pthread: pthread_t,
+     policy_out: *mut c_int,
+     param_out: *mut sched_param,
+ ) -> c_int {
+-    match pthread::get_sched_param(unsafe { &*thread.cast() }) {
++    match pthread::get_sched_param(unsafe { &*pthread.cast() }) {
+         Ok((policy, param)) => {
+             unsafe { policy_out.write(policy) };
+             unsafe { param_out.write(param) };
+@@ -215,8 +215,8 @@ pub use tls::*;
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_join.html>.
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn pthread_join(thread: pthread_t, retval: *mut *mut c_void) -> c_int {
+-    match unsafe { pthread::join(&*thread.cast()) } {
++pub unsafe extern "C" fn pthread_join(pthread: pthread_t, retval: *mut *mut c_void) -> c_int {
++    match unsafe { pthread::join(&*pthread.cast()) } {
+         Ok(pthread::Retval(ret)) => {
+             if !retval.is_null() {
+                 unsafe { core::ptr::write(retval, ret) };
+@@ -285,12 +285,12 @@ pub extern "C" fn pthread_setconcurrency(concurrency: c_int) -> c_int {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_setschedparam.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn pthread_setschedparam(
+-    thread: pthread_t,
++    pthread: pthread_t,
+     policy: c_int,
+     param: *const sched_param,
+ ) -> c_int {
+     e(pthread::set_sched_param(
+-        unsafe { &*thread.cast() },
++        unsafe { &*pthread.cast() },
+         policy,
+         unsafe { &*param },
+     ))
+@@ -298,9 +298,9 @@ pub unsafe extern "C" fn pthread_setschedparam(
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_setschedprio.html>.
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn pthread_setschedprio(thread: pthread_t, prio: c_int) -> c_int {
++pub unsafe extern "C" fn pthread_setschedprio(pthread: pthread_t, prio: c_int) -> c_int {
+     e(pthread::set_sched_priority(
+-        unsafe { &*thread.cast() },
++        unsafe { &*pthread.cast() },
+         prio,
+     ))
+ }
+diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
+index deaa6155..c956466f 100644
+--- a/src/header/signal/mod.rs
++++ b/src/header/signal/mod.rs
+@@ -298,9 +298,9 @@ pub extern "C" fn killpg(pgrp: pid_t, sig: c_int) -> c_int {
+ /// Upon success, returns `0`. Upon failure, returns an error number and does
+ /// not send the signal.
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn pthread_kill(thread: pthread_t, sig: c_int) -> c_int {
++pub unsafe extern "C" fn pthread_kill(pthread: pthread_t, sig: c_int) -> c_int {
+     let os_tid = {
+-        let pthread = unsafe { &*(thread as *const crate::pthread::Pthread) };
++        let pthread = unsafe { &*(pthread as *const crate::pthread::Pthread) };
+         unsafe { pthread.os_tid.get().read() }
+     };
+     crate::header::pthread::e(unsafe { Sys::rlct_kill(os_tid, sig as usize) })
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 2995a971..6fe75988 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -66,6 +66,7 @@ EXPECT_NAMES=\
+ 	fnmatch \
+ 	fnmatch_posix \
+ 	glob \
++	header_param_names \
+ 	iso646 \
+ 	libgen \
+ 	locale/duplocale \
+diff --git a/tests/header_param_names.c b/tests/header_param_names.c
+new file mode 100644
+index 00000000..eb007830
+--- /dev/null
++++ b/tests/header_param_names.c
+@@ -0,0 +1,28 @@
++/* Parameter names in prototypes must not clash with the program's own
++ * macros: POSIX reserves only __ and _[A-Z] names for the implementation
++ * (redox-rpi #1478). Each name below was a prototype parameter name in a
++ * generated header; if one is still used, this file does not compile. */
++#define address )
++#define buffer )
++#define flags )
++#define format )
++#define len )
++#define length )
++#define mode )
++#define path )
++#define s )
++#define size )
++#define stream )
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <wchar.h>
++
++int main(void) {
++    return 0;
++}
+-- 
+2.53.0
+
