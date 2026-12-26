@@ -166,8 +166,8 @@ experiment adds that package and the `wlan0` section of
   as on the 3B+; the pull-ups are in the BCM2711's own registers. The chip
   has the CYW43455's ID `0x4345`, but revision 9: a CYW43456, which takes
   `brcmfmac43456-sdio.*`. This firmware has no supplicant (it refuses
-  `sup_wpa`, Test 1078), and there is no second variant, so a WPA2 join
-  needs the handshake in the driver, which is not there yet.
+  `sup_wpa`, Test 1078), and there is no second variant, so the driver does
+  the WPA2 handshake itself (base `0247`, below).
   `/usr/lib/drivers/bcm2835-sdiod once` as root
   scans without any settings and prints what the firmware says about
   itself: its capability list and the answer to `sup_wpa`.
@@ -228,6 +228,19 @@ Pi 3B+ with `0110`-`0120`: join, `wlan0` lease and gateway ping (Test
 7.45.96.s1, scan, settings over serial, join, `wlan0` lease and gateway
 ping (Test 713).
 
-Not yet: rejoining after the link drops, the chip's interrupt, scanning
-from netstack or a settings tool, a host-side WPA2 handshake for firmware
-without its own supplicant.
+- base `0247`: the WPA2 handshake in the driver, for firmware that answers
+  -23 (unsupported) to `sup_wpa`, on any board (#1203). WPA2-PSK with CCMP
+  only. The handshake is in the crate `wpa2-psk` (base `0244`), without I/O
+  and with its own tests; `supplicant.rs` feeds it the access point's EAPOL
+  frames and sets the keys in the firmware (`wsec_key`).
+  - It needs random numbers that nobody can predict and takes them from
+    `/scheme/rand/seeded` (base `0246`). Without them it does not answer the
+    access point, so the join fails and is tried again.
+  - It stays in charge after the join: the access point renews its keys from
+    time to time. When the association is lost, the driver joins again.
+  - The log has `WPA2 pairwise key set` and `WPA2 group key N set`, never a
+    key. Keys are wiped from memory after use; the passphrase stays in memory
+    while Wi-Fi is on, and in the settings file.
+
+Not yet: rejoining after the link drops on firmware with its own supplicant,
+the chip's interrupt, scanning from netstack or a settings tool.
