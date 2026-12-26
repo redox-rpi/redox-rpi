@@ -1,0 +1,14 @@
+name=Video player
+binary=/usr/bin/vidplay
+icon=/usr/share/icons/mimetypes/video-x-generic.png
+accept=*.mp4
+accept=*.m4v
+accept=*.mkv
+accept=*.webm
+accept=*.avi
+accept=*.ts
+accept=*.mpg
+accept=*.mpeg
+accept=*.mov
+author=redox-rpi
+description=Plays video files

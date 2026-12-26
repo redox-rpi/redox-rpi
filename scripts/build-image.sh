@@ -360,6 +360,17 @@ if [ ! -d "$REDOX" ]; then
 fi
 if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q -- recipes/core
+    # Experiments also change recipe.toml files outside recipes/core: they
+    # patch an upstream recipe (recipe_dirs, listed in .redox-rpi-recipes) or
+    # replace one with their own (e.g. tests/relibc-tests-bins). Both are put
+    # back only later, after this pin checkout, which would otherwise stop on
+    # them ("local changes would be overwritten by checkout") on the first
+    # build in a clone after a pin change (#1597). Put every recipe.toml an
+    # earlier build changed back first; a recipe's source and target are not
+    # tracked, so this never touches them.
+    git -C "$REDOX" diff --name-only -z | while IFS= read -r -d '' f; do
+        case "$f" in */recipe.toml | recipe.toml) git -C "$REDOX" checkout -q -- "$f" ;; esac
+    done
     git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev" || {
         echo "fetching redox $redox_rev from gitlab.redox-os.org failed or stalled (#1079)" >&2
         exit 1
@@ -436,6 +447,40 @@ reset_source() {
     [ -f "$recipe/target/aarch64-unknown-redox/source_info.toml" ] && return 0
     rm -rf "$recipe/source"
     return 1
+}
+
+# A recipe with a tarball source (a `tar =` line in [source]) keeps its
+# download as source.tar and its unpacked tree as source/. Cook fetches and
+# checks the tarball only when source.tar is missing: it does not notice when a
+# pin bump gave the recipe a different tar URL or blake3, so an earlier build's
+# tarball stays and the new recipe's patches fail against the wrong version
+# (gettext 0.22.5 vs 1.0 after the v0.11.0 bump, #1610). Record the tarball the
+# recipe asks for next to it; when it changes, drop the stale download, tree,
+# build and package so cook fetches and checks it again. The first build in a
+# clone only records it: a clone left with a stale tarball from before this
+# change is cleared by hand once (as the v0.11.0 clones were), and every later
+# bump is caught here. Git sources are left to cook, which checks out the
+# pinned rev on an existing clone; a recipe with no source.tar is skipped.
+refetch_changed_tarball_sources() {
+    local t recipe toml name spec stamp old
+    while IFS= read -r -d '' t; do
+        recipe="$(dirname "$t")"
+        toml="$recipe/recipe.toml"
+        [ -f "$toml" ] || continue
+        spec="$(awk '/^\[source\]/ { s = 1; next } /^\[/ { s = 0 }
+                     s && /^(tar|blake3)[[:space:]]*=/ { print }' "$toml")"
+        [ -n "$spec" ] || continue
+        stamp="$recipe/.redox-rpi-source"
+        old="$(cat "$stamp" 2>/dev/null || true)"
+        if [ -n "$old" ] && [ "$old" != "$spec" ]; then
+            name="$(basename "$recipe")"
+            echo "recipes/${recipe#"$REDOX"/recipes/}: the recipe asks for a different tarball; dropping the stale download, tree and package so cook fetches it again (#1610)" >&2
+            rm -rf "$recipe/source" "$recipe/source.tar" "$recipe/target"
+            rm -f "$REDOX/repo/aarch64-unknown-redox/$name.pkgar" \
+                  "$REDOX/repo/aarch64-unknown-redox/$name.toml"
+        fi
+        printf '%s\n' "$spec" > "$stamp"
+    done < <(find "$REDOX/recipes" -name source.tar -print0 2>/dev/null)
 }
 
 # Remove the patch files this script copied into a recipe folder: the
@@ -761,6 +806,10 @@ while read -r rel; do
     rm -f "$REDOX/recipes/$rel/.redox-rpi-patches" \
         "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").pkgar" "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").toml"
 done <<< "$old_extra"
+
+# A pin bump can give a tarball recipe a different source; drop a stale
+# download so cook fetches the new one (#1610).
+refetch_changed_tarball_sources
 
 # Every core recipe must now have its pin, our patches, the experiments' and
 # its static linking; one that lost them would build without a message (#1041).
