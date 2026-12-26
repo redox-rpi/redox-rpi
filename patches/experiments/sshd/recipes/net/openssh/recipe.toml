@@ -3,7 +3,9 @@
 # and Damien Miller's signature. Upstream's newer redox.patch is not taken:
 # it switches off what Redox cannot do yet (setitimer, setgroups, the PTY
 # owner, the login shell); the fixes for those are in our default relibc,
-# base and ion patches. The redox.patch of our pin only fixes headers.
+# base and ion patches. redox-headers.patch is upstream's redox.patch as of
+# redox e079d707 (2026-10-22): it only fixes headers. We carry it here so a
+# newer redox pin does not bring the newer redox.patch in.
 # sshd_config keeps AddressFamily any (IPv6 is in the default patches).
 # build-image.sh copies this recipe and the patches in its folder under
 # their own names into recipes/net/openssh, so the list below names them
@@ -12,7 +14,7 @@
 tar = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz"
 blake3 = "5ac4ab37a02f6185f9cfb6373d29a8aac2dad021b16bfc810482780b2c105004"
 patches = [
-    "redox.patch",
+    "redox-headers.patch",
     "0001-sshd-auth-no-chroot-on-Redox.patch",
     "0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
     "0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
