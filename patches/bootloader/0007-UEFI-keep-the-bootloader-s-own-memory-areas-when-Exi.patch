@@ -7,18 +7,15 @@ Subject: [PATCH] UEFI: keep the bootloader's own memory areas when
 608869c retries ExitBootServices when the memory map key is stale. Before
 each retry it cleared the whole AREAS table and filled it from the new
 firmware memory map only. That dropped the areas the bootloader added
-itself: the kernel, its page tables and stack, the live disk, the
-environment. In the firmware's map these are EfiLoaderData, which counts
-as free memory, so the kernel was handed its own pages as free.
-
-On a Raspberry Pi 3B+ (U-Boot's UEFI) the kernel then printed nothing
-after KernelArgs. The same kernel boots with the bootloader before
-608869c.
+itself, such as the page tables and the live disk. In the firmware's map
+these are EfiLoaderData, which counts as free memory, so after a retry
+the kernel would be handed them as free.
 
 Now the table remembers how many of its areas are the bootloader's own.
 The firmware's areas are not merged into those, and a retry drops only
 the firmware's areas before it adds the new map.
 
+Found by reading the code; no retry was seen on the boards tested.
 Not reported upstream yet; found in redox-rpi/redox-rpi#1367.
 ---
  src/main.rs               | 25 +++++++++++++++++++++----
