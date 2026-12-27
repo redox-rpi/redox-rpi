@@ -167,7 +167,7 @@ experiment adds that package and the `wlan0` section of
   has the CYW43455's ID `0x4345`, but revision 9: a CYW43456, which takes
   `brcmfmac43456-sdio.*`. This firmware has no supplicant (it refuses
   `sup_wpa`, Test 1078), and there is no second variant, so the driver does
-  the WPA2 handshake itself (base `0322`, below).
+  the WPA2 handshake itself (base `0325`, below).
   `/usr/lib/drivers/bcm2835-sdiod once` as root
   scans without any settings and prints what the firmware says about
   itself: its capability list and the answer to `sup_wpa`.
@@ -228,7 +228,7 @@ Pi 3B+ with `0110`-`0120`: join, `wlan0` lease and gateway ping (Test
 7.45.96.s1, scan, settings over serial, join, `wlan0` lease and gateway
 ping (Test 713).
 
-- base `0322`: the WPA2 handshake in the driver, for firmware that answers
+- base `0325`: the WPA2 handshake in the driver, for firmware that answers
   -23 (unsupported) to `sup_wpa`, on any board (#1203). WPA2-PSK with CCMP
   only. The handshake is in the crate `wpa2-psk` (base `0244`), without I/O
   and with its own tests; `supplicant.rs` feeds it the access point's EAPOL
