@@ -18,6 +18,10 @@ report:
   the image configs that use them;
 - experiments that name no issue at all.
 
+Experiments that docs/experiments.md lists under "Now default patches"
+(stubs kept so old build commands work; also "Now part of", "Retired") are
+counted apart, not as candidates: their fold is done.
+
 Never changes anything and always exits 0 (2 when GitHub cannot be asked).
 
 Usage: scripts/report-closed-experiments.py [--repo owner/name] [<repository root>]
@@ -63,6 +67,20 @@ def issue_states(repo):
     return {i["number"]: (i["state"], i.get("stateReason") or "") for i in json.loads(res.stdout)}
 
 
+def default_stubs(root):
+    """Names docs/experiments.md lists in its "Now default patches" section."""
+    names, inside = set(), False
+    for line in open(os.path.join(root, "docs", "experiments.md"), encoding="utf-8"):
+        if line.startswith("## "):
+            inside = line.startswith("## Now default patches")
+        elif inside:
+            found = re.findall(r"`([\w.-]+)`", line)
+            if line.startswith("Now part of"):
+                found = found[1:]  # "Now part of `sound`: ...": sound itself is no stub
+            names |= set(found)
+    return names
+
+
 def used_in(root):
     """Experiment -> config files that name it with --experiment (or as a line
     of test-experiments.conf)."""
@@ -93,18 +111,22 @@ def main():
     if os.path.exists(parked_path):
         parked = {l.split()[0] for l in open(parked_path) if l.split() and not l.startswith("#")}
 
-    candidates, unnamed = [], []
+    stubs = default_stubs(a.root)
+    candidates, unnamed, folded = [], [], []
     names = sorted(d for d in os.listdir(exp_dir) if os.path.isdir(os.path.join(exp_dir, d)))
     for name in names:
         issues = [n for n in refs(os.path.join(exp_dir, name)) if n in states]
-        if not issues:
+        if name in stubs:
+            folded.append(name)
+        elif not issues:
             unnamed.append(name)
         elif all(states[n][0] == "CLOSED" for n in issues):
             candidates.append((name, issues))
 
     print("## Experiments that name only closed issues (#693)")
     print()
-    print(f"{len(names)} experiments; {len(candidates)} name only closed issues, {len(unnamed)} name no issue."
+    print(f"{len(names)} experiments; {len(candidates)} name only closed issues, {len(unnamed)} name no issue,"
+          f" {len(folded)} are default already (docs/experiments.md, not counted)."
           " Each candidate: fold what it carries into the default patches, keep it as a test-only"
           " helper (say so in its README), or drop it. Report only; nothing is changed.")
     print()
