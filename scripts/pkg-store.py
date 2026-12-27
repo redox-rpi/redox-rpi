@@ -109,8 +109,8 @@ def hash_tree(h, root, skip_top=(), keep=lambda rel: True):
 
 def toolchain_id():
     """The toolchain a package is built with: the archives pinned in
-    config/toolchain.lock and the RUSTFLAGS and CPPFLAGS build-image.sh adds
-    (-lgcc, the path maps of #1029).
+    config/toolchain.lock and the flags build-image.sh adds (-lgcc; the
+    path maps of #1029 in CPPFLAGS and for scripts/rustc-remap.sh).
     Neither is in a recipe, so without this a package built with one
     toolchain was taken for a build with another (#1634)."""
     lock = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "toolchain.lock")
@@ -124,7 +124,7 @@ def toolchain_id():
         h.update(b"no lock\n")
     # The path maps build-image.sh adds (#1029) name this clone and the home
     # directory; a key must not, so every clone shares the same store entries.
-    for var in ("RUSTFLAGS", "CPPFLAGS"):
+    for var in ("RUSTFLAGS", "CPPFLAGS", "REDOX_RPI_REMAP_RUSTFLAGS"):
         h.update(var.lower().encode() + b" " + neutral_paths(os.environ.get(var, "")).encode() + b"\n")
     return h.hexdigest()
 

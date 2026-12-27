@@ -1288,7 +1288,11 @@ export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-lgcc"
 # image does not name the build user or the build host's layout, and the same
 # package is byte for byte the same from every clone (#1029). The last
 # matching map wins (rustc and gcc), so the most specific comes last.
-# CPPFLAGS, not CFLAGS: the cookbook adds CPPFLAGS to every C and C++ build
+# Rust: through RUSTC_WRAPPER, not RUSTFLAGS. redoxer moves RUSTFLAGS to the
+# aarch64-unknown-redox target only, so the kernel (aarch64-unknown-none) and
+# the bootloader (UEFI) never see it, and relibc's Makefile sets RUSTFLAGS
+# itself; the wrapper reaches every rustc that cargo runs.
+# C: CPPFLAGS, not CFLAGS: the cookbook adds CPPFLAGS to every C and C++ build
 # (configure, cmake, meson, the cc crate), and a CFLAGS from the environment
 # would replace the -O2 that configure scripts default to.
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
@@ -1299,7 +1303,11 @@ for map in "$HOME=/build" "$ROOT=/redox-rpi" "$cargo_home=/cargo"; do
     remap_rust+=" --remap-path-prefix=$map"
     remap_c+=" -ffile-prefix-map=$map"
 done
-export RUSTFLAGS="$RUSTFLAGS$remap_rust"
+export REDOX_RPI_REMAP_RUSTFLAGS="${remap_rust# }"
+if [ "${RUSTC_WRAPPER:-}" != "$ROOT/scripts/rustc-remap.sh" ]; then
+    export REDOX_RPI_NEXT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"  # sccache and the like
+fi
+export RUSTC_WRAPPER="$ROOT/scripts/rustc-remap.sh"
 export CPPFLAGS="${CPPFLAGS:+$CPPFLAGS}$remap_c"
 unset cargo_home remap_rust remap_c map
 
