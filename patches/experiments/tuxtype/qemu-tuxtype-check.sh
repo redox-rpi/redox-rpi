@@ -94,8 +94,9 @@ def keys(names, wait=0.5):
 keys(["meta_l-tab"] * 7, 3); time.sleep(3)
 m.sendall(f"screendump {sys.argv[2]}.7\n".encode()); time.sleep(3)
 # Esc leaves the exercise (its result screen), then the lesson and the
-# lesson menu (FreeBothBkgds), back to the main menu.
-for _ in range(4):
+# lesson menu (FreeBothBkgds), back to the main menu; a fourth Esc
+# would quit tuxtype.
+for _ in range(3):
     keys(["esc"]); time.sleep(5)
 m.sendall(f"screendump {sys.argv[2]}.8\n".encode()); time.sleep(3)
 keys(["meta_l-tab"] * 5, 3); time.sleep(5)
