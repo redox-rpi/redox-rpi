@@ -12,6 +12,9 @@
 #                  much faster than TFTP, which waits for every block;
 #                  "none" loads everything over TFTP
 #   redox_dir      directory on the TFTP server, with a trailing slash
+#   redox_card_root  yes: the root filesystem is on the SD card; the image has
+#                  only the kernel, the initfs and the bootloader to start
+#                  (scripts/netboot.sh --card-root)
 #   redox_img_addr RAM address for the disk image
 #   redox_gz_addr  RAM address for the compressed image, after the disk image
 #   redox_netdiag  optional command run after each failed load, e.g. a dump of
@@ -81,6 +84,14 @@ blkmap map redox 0 ${redox_blocks} mem ${redox_img_addr}
 # Reading the partition table probes the device, which makes U-Boot register
 # it and its partitions as UEFI block devices for the Redox bootloader.
 part list blkmap 0
+
+# Root on the SD card: the bootloader in the image. Started from there, it
+# takes the kernel from the image and not one that is installed on the card.
+if test "${redox_card_root}" = yes; then
+    load blkmap 0:1 ${kernel_addr_r} EFI/BOOT/BOOTAA64.EFI || exit
+    bootefi ${kernel_addr_r} ${fdtcontroladdr}
+    exit
+fi
 
 setenv redox_loaded no
 for try in 1 2 3; do

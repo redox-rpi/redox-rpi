@@ -1,0 +1,27 @@
+Open a local file given as a path on the command line (#1230): the
+launcher passes paths (accept=*.html), and Redox's shell turns a
+"file:///..." word into "///...". The GTK frontend does the same.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -33,6 +33,7 @@
+ #include "utils/nsoption.h"
+ #include "utils/filepath.h"
+ #include "utils/log.h"
++#include "utils/file.h"
+ #include "utils/messages.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/keypress.h"
+@@ -2256,7 +2257,11 @@
+ 
+ 	NSLOG(netsurf, INFO, "calling browser_window_create");
+ 
+-	ret = nsurl_create(feurl, &url);
++	if (feurl[0] == '/') {
++		ret = netsurf_path_to_nsurl(feurl, &url);
++	} else {
++		ret = nsurl_create(feurl, &url);
++	}
+ 	if (ret == NSERROR_OK) {
+ 		ret = browser_window_create(BW_CREATE_HISTORY,
+ 					      url,

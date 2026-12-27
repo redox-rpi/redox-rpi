@@ -2,7 +2,7 @@
 # bcm2835-sdiod and its init service. The driver source is in base (patches
 # 0188-0203), but base neither builds nor starts it; this recipe builds that
 # one crate from base's source. `pkg install wifi` also pulls in the
-# firmware (wifi-firmware) and net-setup with wifi-set.
+# firmware (wifi-firmware) and net-setup.
 [source]
 same_as = "../../core/base"
 

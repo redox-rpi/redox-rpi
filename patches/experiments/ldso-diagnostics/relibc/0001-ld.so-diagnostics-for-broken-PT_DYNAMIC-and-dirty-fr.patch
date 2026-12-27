@@ -1,19 +1,19 @@
-From 084809b617ae94d2e9b2a5513e0fc0573f12bbc7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Mon, 26 Oct 2026 17:44:10 +0100
 Subject: [PATCH] ld.so: diagnostics for broken PT_DYNAMIC and dirty fresh
  memory (redox-rpi, temporary)
 
 ---
- src/ld_so/dso.rs    | 181 +++++++++++++++++++++++++++++++++++++++++++-
- src/ld_so/linker.rs |   2 +-
+ src/ld_so/dso.rs  | 181 +++++++++++++++++++++++++++++++++++++++++++++-
+ src/ld_so/file.rs |   2 +-
  2 files changed, 181 insertions(+), 2 deletions(-)
 
 diff --git a/src/ld_so/dso.rs b/src/ld_so/dso.rs
-index b840714..6acdf43 100644
+index bfdf4c58..70b06189 100644
 --- a/src/ld_so/dso.rs
 +++ b/src/ld_so/dso.rs
-@@ -716,7 +716,7 @@ impl DSO {
+@@ -772,7 +772,7 @@ impl DSO {
                      0,
                  )
                  .map_err(|e| format!("failed to map {}. errno: {}", path, e.0))?;
@@ -22,7 +22,7 @@ index b840714..6acdf43 100644
  
                  if !(start as *mut c_void).is_null() {
                      assert_eq!(
-@@ -817,6 +817,7 @@ impl DSO {
+@@ -874,6 +874,7 @@ impl DSO {
                          .dynamic(endian, data)
                          .map_err(|err| err.to_string())?
                          .ok_or_else(|| "Unable to parse PT_DYNAMIC section".to_string())?;
@@ -30,7 +30,7 @@ index b840714..6acdf43 100644
                      dynamic = Some((ph, entries));
                  }
                  _ => (),
-@@ -1685,3 +1686,181 @@ pub(crate) fn populate(ptr: *const u8, len: usize) {
+@@ -1824,3 +1825,181 @@ pub(crate) fn populate(ptr: *const u8, len: usize) {
          unsafe { ptr.add(offset).read_volatile() };
      }
  }
@@ -212,11 +212,11 @@ index b840714..6acdf43 100644
 +        &mem[first..end]
 +    );
 +}
-diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
-index 77c9607..db76eb0 100644
---- a/src/ld_so/linker.rs
-+++ b/src/ld_so/linker.rs
-@@ -106,7 +106,7 @@ impl MmapFile {
+diff --git a/src/ld_so/file.rs b/src/ld_so/file.rs
+index 2550294d..dcf79da4 100644
+--- a/src/ld_so/file.rs
++++ b/src/ld_so/file.rs
+@@ -79,7 +79,7 @@ impl MmapFile {
          // contents (redox-rpi docs/debugging-random-crashes.md).
          let anonymous = Self::anonymous(size.max(1))?;
          let ptr = anonymous.ptr;

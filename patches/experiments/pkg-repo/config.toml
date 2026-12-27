@@ -13,6 +13,12 @@
 # Built from source, with patches/pkgutils/: pkg also reads a flat
 # repository, the assets of a GitHub release (a "flat <url>" line, #1020).
 pkgutils = "source"
+# The packages of our repository need libz.so.1. A program built from source
+# that uses zlib (sshd, tcc, a patched curl) would bring zlib from source too,
+# which has only the static library, and pkg does not replace an installed
+# package that another one only depends on (#1319; "pkg install zlib" by name
+# does). Checked by scripts/check-pkg-libs.py.
+zlib = "binary"
 
 [[files]]
 path = "/etc/pkg.d/40_redox-rpi"

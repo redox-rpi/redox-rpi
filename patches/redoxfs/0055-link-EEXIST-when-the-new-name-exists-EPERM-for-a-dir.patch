@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:09:41 +0000
+Subject: [PATCH] link: EEXIST when the new name exists, EPERM for a directory
+
+flink used the checks of rename: a new name that is a directory gave
+EACCES or ENOTEMPTY, and an existing file was only refused later by
+link_node. link(2) never replaces a name: EEXIST for any existing name,
+and EPERM when the source is a directory (redox-rpi WASI path_link
+test).
+---
+ src/mount/redox/scheme.rs | 33 ++++++++-------------------------
+ 1 file changed, 8 insertions(+), 25 deletions(-)
+
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+index 7622cf3..76b493c 100644
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -772,6 +772,10 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+             // println!("orig_node not owned by caller {}", uid);
+             return Err(Error::new(EACCES));
+         }
++        // link(2): a directory cannot get a second name.
++        if orig_node.data().is_dir() {
++            return Err(Error::new(EPERM));
++        }
+         let mut new_nodes = SmallVec::new();
+         let new_node_opt = Self::path_nodes(
+             scheme_name,
+@@ -791,31 +795,10 @@ impl<'sock, D: Disk> FileScheme<'sock, D> {
+             // println!("new_parent not owned by caller {}", uid);
+             return Err(Error::new(EACCES));
+         }
+-        if let Some((ref new_node, _)) = new_node_opt {
+-            if !new_node.data().owner(uid) {
+-                // println!("new dir not owned by caller {}", uid);
+-                return Err(Error::new(EACCES));
+-            }
+-
+-            if new_node.data().is_dir() {
+-                if !orig_node.data().is_dir() {
+-                    // println!("orig_node is file, new is dir");
+-                    return Err(Error::new(EACCES));
+-                }
+-
+-                let mut children = Vec::new();
+-                block_on(tx.child_nodes(new_node.ptr(), &mut children))?;
+-
+-                if !children.is_empty() {
+-                    // println!("new dir not empty");
+-                    return Err(Error::new(ENOTEMPTY));
+-                }
+-            } else {
+-                if orig_node.data().is_dir() {
+-                    // println!("orig_node is dir, new is file");
+-                    return Err(Error::new(ENOTDIR));
+-                }
+-            }
++        // link(2) never replaces an existing name, a file or a directory
++        // (EEXIST). The checks this replaced were those of rename(2).
++        if new_node_opt.is_some() {
++            return Err(Error::new(EEXIST));
+         }
+         Ok((orig_parent_ptr, orig_node, new_parent, new_name))
+     }
+-- 
+2.53.0
+

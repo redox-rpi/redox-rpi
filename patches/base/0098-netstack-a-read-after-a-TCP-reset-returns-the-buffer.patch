@@ -1,4 +1,4 @@
-From fd1405bd6c56d517dfa0adac55877c0a4f63baa7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sun, 15 Nov 2026 18:13:33 +0000
 Subject: [PATCH] netstack: a read after a TCP reset returns the buffered data
@@ -18,10 +18,10 @@ such a socket as readable.
  1 file changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index fdd50f71..6e51975a 100644
+index 378e7069..c33c1ccc 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
-@@ -212,11 +212,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -360,11 +360,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
      ) -> SyscallResult<usize> {
          if !file.read_enabled {
              Ok(0)

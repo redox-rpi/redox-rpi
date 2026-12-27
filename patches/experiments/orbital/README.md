@@ -18,10 +18,13 @@ whole core on polling the keyboard.
   `orbdata` (3 MB of fonts, icons and backgrounds), taken as binary
   packages from `static.redox-os.org` like the rest of the image. Orbital
   runs on VT 3 with `orblogin` and then the launcher; the switch to the
-  text console on VT 2 is turned off. The serial console keeps its login.
-- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
-  56620bba; the upstream recipe has no rev and today's master needs
-  libxkbcommon.
+  text console on VT 2 is turned off (`30_console_switch`, upstream's
+  config file). The start file comes from the package `orbital-boot` ([`tools/orbital-boot/`](../../../tools/orbital-boot/),
+  #1487), so `pkg update` can fix them. The serial console keeps its login.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849, #1574): Orbital
+  pinned to 2e3a4157 and built without its default feature `wayland`
+  (smithay, libxkbcommon); the upstream recipe has no rev. Before #1574,
+  56620bba.
 - [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
   (`orblogin`, the launcher) built from source, pinned, with
   [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
@@ -86,7 +89,7 @@ into the bootloader's editor, helper `build/fbgui.py` on the build server
   `inputd -A 4`): 160 to 280 frames of 512x512 in 5 s, all blitted by DMA,
   so 30 to 57 frames per second, set by QEMU's slow DMA model; not a Pi
   number. Back on Orbital with `inputd -A 3`.
-- QEMU shows red and blue swapped (its pixel order quirk, as before).
+- Red and blue are swapped (not QEMU's error but ours, #1313).
 - `v0.3.0-dev-195-g671b427+xdf3e` (terminal and keyboard round):
   - **Keyboard:** `dwc2d`'s keyboard events reach Orbital and the focused
     window without changes: `echo Hi` (with Shift) typed into `orbterm`
@@ -96,7 +99,7 @@ into the bootloader's editor, helper `build/fbgui.py` on the build server
     Super works as Orbital's Super key; `dwc2d` sends right Super as a
     different code, which Orbital ignores.
   - **Terminal:** the launcher's Super-T starts `cosmic-term`, which is
-    not in the image; `config.toml` links `/usr/bin/cosmic-term` to
+    not in the image; package `orbital-boot` links `/usr/bin/cosmic-term` to
     `orbterm` (not yet seen working in QEMU: no run reached a ready
     desktop in time). `orbterm` started from the serial shell works.
   - **Terminal speed:** `ls -R /usr` (679 lines) takes 5.6 s in `orbterm`

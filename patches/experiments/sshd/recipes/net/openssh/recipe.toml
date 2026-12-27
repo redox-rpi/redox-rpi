@@ -1,16 +1,24 @@
-# Upstream's recipes/net/openssh with OpenSSH 10.6p1 instead of 10.5p1 (#190,
-# security fixes). Checked against the release notes' SHA256 and Damien
-# Miller's signature. build-image.sh copies this recipe and the patches in
-# its folder under their own names into recipes/net/openssh, so the list
-# below names them itself: a new patch here must go into it too.
+# Our own recipe for OpenSSH 10.6p2 (#190, #1366), based on upstream's
+# recipes/net/openssh at our pin. Checked against the release notes' SHA256
+# and Damien Miller's signature. Upstream's newer redox.patch is not taken:
+# it switches off what Redox cannot do yet (setitimer, setgroups, the PTY
+# owner, the login shell); the fixes for those are in our default relibc,
+# base and ion patches. redox-headers.patch is upstream's redox.patch at
+# redox e079d707, which only fixes headers; it is kept here, so a newer
+# redox pin does not bring the other one in (#1365).
+# sshd_config keeps AddressFamily any (IPv6 is in the default patches).
+# build-image.sh copies this recipe and the patches in its folder under
+# their own names into recipes/net/openssh, so the list below names them
+# itself: a new patch here must go into it too.
 [source]
-tar = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p1.tar.gz"
-blake3 = "5b27910392630fe98eaef74e2ed72ad3416e108ee4234f1be7228c681e515137"
+tar = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz"
+blake3 = "5ac4ab37a02f6185f9cfb6373d29a8aac2dad021b16bfc810482780b2c105004"
 patches = [
-    "redox.patch",
+    "redox-headers.patch",
     "0001-sshd-auth-no-chroot-on-Redox.patch",
     "0002-sshpty-go-on-when-the-PTY-has-no-owner-Redox.patch",
     "0003-sshpty-no-dev-tty-checks-on-Redox-828.patch",
+    "0004-session-set-TTY-to-the-session-pty-on-Redox-1147.patch",
 ]
 [build]
 template = "custom"
@@ -35,15 +43,69 @@ cookbook_configure
 mv "${COOKBOOK_STAGE}"/usr/sbin/sshd "${COOKBOOK_STAGE}"/usr/bin/sshd
 rmdir "${COOKBOOK_STAGE}"/usr/sbin
 
+# sshd runs after `pkg install openssh` with no steps by hand (redox-rpi
+# #1365). The trigger below makes the host key and starts sshd at once; the
+# boot unit makes the key if it is still missing and runs sshd at every
+# boot (also on images whose pkg runs no triggers, v0.10.0 and older).
+# Only ed25519: ssh-keygen -A also makes RSA, which takes minutes on a Pi
+# Zero; `ssh-keygen -A` by hand adds the other types, and sshd uses every
+# default key that exists.
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/openssh" "${COOKBOOK_STAGE}/usr/lib/init.d"
+cat > "${COOKBOOK_STAGE}/usr/lib/openssh/sshd-boot" <<'SCRIPT'
+#!/usr/bin/ion
+# Started by /usr/lib/init.d/92_sshd.service: make the ed25519 host key
+# if it is missing, then run sshd (with its absolute path: it starts
+# itself again for each connection). If sshd runs already (the package
+# trigger started it at first boot), there is nothing to do.
+if not test -f /etc/ssh/ssh_host_ed25519_key
+    ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+end
+if ps | grep -q /usr/bin/sshd
+    exit 0
+end
+exec /usr/bin/sshd -D -e
+SCRIPT
+chmod 755 "${COOKBOOK_STAGE}/usr/lib/openssh/sshd-boot"
+cat > "${COOKBOOK_STAGE}/usr/lib/openssh/sshd-postinstall" <<'SCRIPT'
+#!/usr/bin/ion
+# pkg trigger after install or update, and init's 40_pkg_trigger at boot
+# for packages an image was built with. Only when there is no host key yet
+# (a first install): make it and start sshd now, as a daemon, because pkg
+# waits for the trigger's output. A failed start (port 22 in use, say) is
+# not an error: the boot unit runs sshd at the next boot. An image whose
+# 92_sshd.service is not this package's (the sshd experiment) starts sshd
+# its own way, with its own options: there the trigger only makes the key.
+if not test -f /etc/ssh/ssh_host_ed25519_key
+    ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+    if grep -q /usr/lib/openssh/sshd-boot /usr/lib/init.d/92_sshd.service
+        /usr/bin/sshd ^> /dev/null || true
+    end
+end
+test -f /etc/ssh/ssh_host_ed25519_key
+SCRIPT
+chmod 755 "${COOKBOOK_STAGE}/usr/lib/openssh/sshd-postinstall"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/92_sshd.service" <<'SERVICE'
+[unit]
+description = "OpenSSH server on TCP port 22"
+requires_weak = ["10_net.target"]
+
+[service]
+cmd = "/usr/lib/openssh/sshd-boot"
+type = "oneshot_async"
+SERVICE
+chmod 644 "${COOKBOOK_STAGE}/usr/lib/init.d/92_sshd.service"
+
 # Extracted from `make host-key-force`
 # TODO: Postscript to generate this
 # ssh-keygen -t dsa -f "${COOKBOOK_STAGE}"/etc/ssh/ssh_host_dsa_key -N ""
 # ssh-keygen -t rsa -f "${COOKBOOK_STAGE}"/etc/ssh/ssh_host_rsa_key -N ""
 # ssh-keygen -t ed25519 -f "${COOKBOOK_STAGE}"/etc/ssh/ssh_host_ed25519_key -N ""
 # ssh-keygen -t ecdsa -f "${COOKBOOK_STAGE}"/etc/ssh/ssh_host_ecdsa_key -N ""
-
-CONFIG_FILE="${COOKBOOK_STAGE}"/etc/ssh/sshd_config
-
-# ipv6 is not working yet
-sed -i "s/#AddressFamily any/AddressFamily inet/g" "${CONFIG_FILE}"
 """
+
+# After `pkg install` and `pkg update` on the running system (pkgutils runs
+# triggers on Redox when the root is /). The script checks for the key
+# itself: listing the key under `files` would make the package own it, and
+# `pkg remove openssh` would delete the host key.
+[[package.triggers]]
+action = ["usr/lib/openssh/sshd-postinstall"]

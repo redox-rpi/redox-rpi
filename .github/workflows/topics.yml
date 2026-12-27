@@ -4,6 +4,9 @@ name: Topic pages
 # (config/topics.map) without touching that topic's docs/topics/ page.
 # On pushes to main and once a week it also lists closed issues and merged
 # PRs still under In progress or Next (scripts/check-topic-issues.py).
+# Weekly and by hand: experiments that name only closed issues, candidates
+# to fold into the default patches or drop (scripts/report-closed-experiments.py,
+# #693), in the job summary.
 # Only warnings: the job stays green either way.
 
 on:
@@ -47,3 +50,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/check-topic-issues.py
+
+      - name: Experiments that name only closed issues (#693)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/report-closed-experiments.py | tee -a "$GITHUB_STEP_SUMMARY"

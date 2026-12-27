@@ -19,4 +19,8 @@ It must come after experiment pi400, whose patches change the same file:
 scripts/build-image.sh --experiment pi400 --experiment v3d-power --experiment v3dd ...
 ```
 
+Test only (`test-only`, #693), like `v3dd`: no V3D client runs on the Pi
+400 yet. Both fold into the default together with `vc4d` once one does,
+or are dropped together.
+
 Pi tests: 547 (power off at boot), 584 onwards with experiment v3dd.

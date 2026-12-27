@@ -1,0 +1,52 @@
+From 06f44aaa309938fa7f4534620ecba3463d0514ad Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:19:51 +0000
+Subject: [PATCH] aarch64 UEFI: reproducible EFI files (/Brepro, no PDB)
+
+lld-link wrote the link time into the PE header and the debug
+directory, and a CodeView signature that hashes the PDB, which holds
+rustc's temporary file names. So two builds of the same source gave
+different bootloader.efi files.
+
+rustc builds aarch64-unknown-uefi with its built-in target, so
+targets/aarch64-unknown-uefi.json does not reach the linker; the options
+go into RUSTFLAGS in mk/aarch64-unknown-uefi.mk: /Brepro and
+/DEBUG:NONE. No change to the code.
+---
+ mk/aarch64-unknown-uefi.mk | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/mk/aarch64-unknown-uefi.mk b/mk/aarch64-unknown-uefi.mk
+index 2dfca9d..01f4d15 100644
+--- a/mk/aarch64-unknown-uefi.mk
++++ b/mk/aarch64-unknown-uefi.mk
+@@ -3,9 +3,16 @@ export QEMU?=qemu-system-aarch64
+ 
+ all: $(BUILD)/bootloader.efi
+ 
++# Reproducible output (redox-rpi #1072): rustc uses its built-in
++# aarch64-unknown-uefi target, not targets/*.json, so the link options go
++# here. /Brepro: a hash of the output instead of the link time in the PE
++# header. /DEBUG:NONE: no PDB and no debug directory, whose hash took in
++# rustc's temporary file names. The EFI file never used the PDB.
++REPRO_LINK_ARGS=-C link-arg=/Brepro -C link-arg=/DEBUG:NONE
++
+ $(BUILD)/bootloader.efi: $(SOURCE)/Cargo.toml $(SOURCE)/Cargo.lock $(shell find $(SOURCE)/src -type f)
+ 	mkdir -p "$(BUILD)"
+-	env RUSTFLAGS="--cfg aes_force_soft -Zunstable-options" \
++	env RUSTFLAGS="--cfg aes_force_soft -Zunstable-options $(REPRO_LINK_ARGS)" \
+ 	cargo rustc \
+ 		--manifest-path="$<" \
+ 		$(CARGO_ARGS) \
+@@ -15,7 +22,7 @@ $(BUILD)/bootloader.efi: $(SOURCE)/Cargo.toml $(SOURCE)/Cargo.lock $(shell find
+ 
+ $(BUILD)/bootloader-live.efi: $(SOURCE)/Cargo.toml $(SOURCE)/Cargo.lock $(shell find $(SOURCE)/src -type f)
+ 	mkdir -p "$(BUILD)"
+-	env RUSTFLAGS="--cfg aes_force_soft -Zunstable-options" \
++	env RUSTFLAGS="--cfg aes_force_soft -Zunstable-options $(REPRO_LINK_ARGS)" \
+ 	cargo rustc \
+ 		--manifest-path="$<" \
+ 		$(CARGO_ARGS) \
+-- 
+2.53.0
+

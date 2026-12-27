@@ -16,7 +16,7 @@ returns the error.
  1 file changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/redox-rt/src/proc.rs b/redox-rt/src/proc.rs
-index 9119fc62..37e75b31 100644
+index 31fe71bc..aa9235f4 100644
 --- a/redox-rt/src/proc.rs
 +++ b/redox-rt/src/proc.rs
 @@ -7,7 +7,7 @@ use crate::{

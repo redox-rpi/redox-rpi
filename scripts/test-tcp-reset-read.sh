@@ -15,12 +15,14 @@
 #
 # Usage:
 #   scripts/test-tcp-reset-read.sh [qemu-raspi3b.sh options, e.g. --image <img>]
-# TCP_RESET_SOCKET=<group:port> picks another multicast group (parallel runs).
+# Each run takes its own random multicast group and port: with a fixed one,
+# runs in two clones at the same time saw each other's guest (same MAC,
+# address and port) and failed (#1066). TCP_RESET_SOCKET=<group:port> sets one.
 
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-sock=${TCP_RESET_SOCKET:-239.255.77.78:17778}
+sock=${TCP_RESET_SOCKET:-239.255.$((RANDOM % 254 + 1)).$((RANDOM % 254 + 1)):$((20000 + RANDOM % 20000))}
 mkdir -p "$ROOT/images"
 peer_log="$ROOT/images/tcp-reset-peer.log"
 log="$ROOT/images/qemu-test.log"

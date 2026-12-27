@@ -56,13 +56,17 @@
 
 ## In progress
 
-- [#25](https://github.com/redox-rpi/redox-rpi/issues/25) USB sticks,
-  branch [`usb-storage`](https://github.com/redox-rpi/redox-rpi/tree/usb-storage)
-  (on `usb-hotplug`), experiment `usb-storage` (base `0038` there).
-  `dwc2d` serves a stick (bulk-only transport, SCSI) as the driver-block
-  disk scheme `disk.usb-dwc2+<ports>-scsi`; the boot session's `fatfsd`
-  mounts it. **QEMU test passes** (`scripts/test-usb-storage.sh`: read,
-  write, unplug, plug in again); not yet on the Pi.
+- [#25](https://github.com/redox-rpi/redox-rpi/issues/25) USB sticks:
+  `dwc2d` serves each stick (bulk-only transport, SCSI) as the driver-block
+  disk scheme `disk.usb-dwc2+<ports>-scsi` (base `0265`): `0` is the whole
+  stick, `0p0`, `0p1`, … its partitions. `<ports>` are the hub ports from
+  the root, e.g. `1.3`, or `0` for a stick on the root port. It shares host
+  channel 0 with the control transfers, so the input functions keep theirs.
+  Writing `storage` to `/tmp/dwc2d-cycle` switches the first stick's port
+  off and on. Full-speed sticks behind a high-speed hub are not supported
+  (no split bulk transfers). Test: `scripts/test-usb-storage.sh`. The
+  image mounts FAT sticks as `/scheme/usb0` ([USB sticks](../usb-sticks.md)),
+  except on the Pi 400.
 
 - [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
   and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)
@@ -126,6 +130,35 @@
   hotplug 15/15, keyboard), but sticks are slower there (128 instead of
   182 MB/s), since QEMU finishes a chunk at once; the real check is Pi test
   #135, like for like against #71's image, no person needed.
+
+- [#835](https://github.com/redox-rpi/redox-rpi/issues/835) stuck controller. In test 189 the controller itself got stuck
+  (channels that do not halt, every request timing out). Branch
+  [`usb-restart`](https://github.com/redox-rpi/redox-rpi/tree/usb-restart)
+  (on `usb-hub-drop`), experiment `dwc2d-restart` (`0084`): after four
+  timeouts in a row dwc2d logs the registers, resets the controller, powers
+  the root port and finds the devices again (up to 5 tries, 10 s apart).
+  **Pi 191: forced restarts recover**; a real stall did not come in 6
+  downloads.
+  The same stall came back after hours on the Zero 2 W (#835): base
+  `0234` replaces the experiment. It waits for every timed-out channel to
+  halt, counts timeouts per device, restarts a stuck controller with a
+  growing pause (2 s up to 5 minutes, never giving up, one summary line per
+  minute), and switches the hub port of a single stuck device off and on
+  (3 tries, then dropped until replugged). Counts in `/tmp/dwc2d-wakeups`
+  (line `usb`); test hooks `restart`, `restart core` and `stall ...` in
+  `/tmp/dwc2d-cycle`. A restart resets the core when a channel does not
+  halt, else only every fourth time in a row: the reset can lose the
+  onboard hub of the 3B+ (base `0260`,
+  [#1300](https://github.com/redox-rpi/redox-rpi/issues/1300)). When it
+  does, more core resets do not help (Pi test 1144); dwc2d then has the hub
+  chip reset through its LAN_RUN line (base `0261`, `reset` to
+  `/scheme/rpi-firmware/usb_hub`).
+  When USB works again after a restart, dwc2d logs the registers and
+  channels from the first timeout (`dwc2d: drop: ...`, also in
+  `/tmp/dwc2d-drop`): the lines printed during the drop do not reach a log
+  server behind the same adapter (base `0262`,
+  [#1305](https://github.com/redox-rpi/redox-rpi/issues/1305)).
+  Details in [`dwc2d-restart`](../../patches/experiments/dwc2d-restart/README.md).
 
 ## Next
 

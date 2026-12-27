@@ -1,0 +1,12 @@
+[package]
+name = "sbc-check"
+description = "Host checks of tools/sbc: decode with mini_sbc and libsbc, measure SNR (not packaged)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+sbc = { path = "../sbc" }
+# Independent SBC decoder (MIT OR Apache-2.0), used only to check our frames.
+mini_sbc = "=0.1.7"

@@ -1,9 +1,11 @@
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 # The cross toolchain of this checkout (scripts/build-image.sh builds it);
-# -DREDOX_TC=<dir> uses another one.
+# -DREDOX_TC=<dir> uses another one. sysroot/bin, not gcc-install/bin: only
+# the sysroot has our relibc (headers, libc, crt*.o); gcc-install keeps the
+# copy from Redox's prebuilt archive (#1479).
 if(NOT DEFINED REDOX_TC)
-  set(REDOX_TC ${CMAKE_CURRENT_LIST_DIR}/../../../upstream/redox/prefix/aarch64-unknown-redox/gcc-install/bin)
+  set(REDOX_TC ${CMAKE_CURRENT_LIST_DIR}/../../../upstream/redox/prefix/aarch64-unknown-redox/sysroot/bin)
 endif()
 set(TC ${REDOX_TC})
 set(CMAKE_C_COMPILER ${TC}/aarch64-unknown-redox-gcc)

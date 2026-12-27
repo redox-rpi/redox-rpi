@@ -1,8 +1,8 @@
-From f12332ab89257a185d1c7b3eec478bd146bb5102 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 24 Nov 2026 20:19:27 +0000
-Subject: [PATCH 22/22] usbhubd: a port status request that fails is tried
- again, not fatal (#710)
+Subject: [PATCH] usbhubd: a port status request that fails is tried again, not
+ fatal (#710)
 
 usbhubd ended with "Failed to retrieve port status" when one GetStatus
 request failed, here with ETIMEDOUT from xhcid (pi-tests row 623). Then
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 28 insertions(+), 20 deletions(-)
 
 diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
-index f213966f..71ccf936 100644
+index 701ac211..dd87b9b8 100644
 --- a/drivers/usb/usbhubd/src/main.rs
 +++ b/drivers/usb/usbhubd/src/main.rs
 @@ -209,29 +209,37 @@ fn main() {
@@ -28,7 +28,7 @@ index f213966f..71ccf936 100644
 -                        PortReqRecipient::Other,
 -                        usb::SetupReq::GetStatus as u8,
 -                        0,
--                        port as u16,
+-                        u16::from(port),
 -                        DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut port_sts) }),
 -                    )
 -                    .expect("Failed to retrieve port status");
@@ -37,7 +37,7 @@ index f213966f..71ccf936 100644
 +                    PortReqRecipient::Other,
 +                    usb::SetupReq::GetStatus as u8,
 +                    0,
-+                    port as u16,
++                    u16::from(port),
 +                    DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut port_sts) }),
 +                ) {
 +                    // One failed or timed-out request must not end the hub
@@ -55,7 +55,7 @@ index f213966f..71ccf936 100644
 -                        PortReqRecipient::Other,
 -                        usb::SetupReq::GetStatus as u8,
 -                        0,
--                        port as u16,
+-                        u16::from(port),
 -                        DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut port_sts) }),
 -                    )
 -                    .expect("Failed to retrieve port status");
@@ -64,7 +64,7 @@ index f213966f..71ccf936 100644
 +                    PortReqRecipient::Other,
 +                    usb::SetupReq::GetStatus as u8,
 +                    0,
-+                    port as u16,
++                    u16::from(port),
 +                    DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut port_sts) }),
 +                ) {
 +                    // One failed or timed-out request must not end the hub
@@ -77,5 +77,5 @@ index f213966f..71ccf936 100644
              };
              if state.port_sts != port_sts {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

@@ -24,7 +24,7 @@ Per `[interface.<name>]` section:
 | `dns` | `["192.168.1.1"]` | with `ipv4 = "static"`: optional; the first entry is the name server |
 | `wifi` | `"on"`, `"off"` (default `"off"`) | Wi-Fi interfaces only, experiment `wifi` (#927): whether the Wi-Fi driver powers the chip and joins; off, it prints one line and leaves the chip without power. `net-setup` applies a change at once (#956) |
 | `ssid` | `"<network name>"` | with `wifi = "on"`: the network to join; empty: the driver takes `/etc/net/wifi` or waits |
-| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` (as root) offers the networks the driver sees and asks for the passphrase without showing it; `wifi-set` asks for both without echo; both write all three keys |
+| `psk` | `"<passphrase>"` | with `wifi = "on"`: WPA2 passphrase, 8 to 63 characters; empty or missing: an open network. `net-setup wifi` (as root) offers the networks the driver sees and asks for the passphrase without showing it, and writes all three keys |
 
 A file with `ssid` and `psk` is readable by root only (the experiment image ships it with mode 600). Any other key is an error: dhcpd prints one line and starts nothing from
 the file, so a key from a newer image is not silently ignored.
@@ -49,18 +49,22 @@ While Wi-Fi is on, the driver offers a scan list (`/scheme/wifi.wlan0`,
 #942): `net-setup wifi` shows it numbered, strongest first, and takes a
 number or a typed name; an open network from the list needs no
 passphrase. With Wi-Fi off the chip has no power and there is no list:
-switch Wi-Fi on first (`net-setup wifi on`), or type the name. `net-setup` also shows the driver's state (radio on and waiting,
+enter `0` to switch Wi-Fi on and list the networks, or type the name
+(#1267). `net-setup` also shows the driver's state (radio on and waiting,
 or joined and the link).
 
 `net-setup` shows the network name, which is not secret; Enter at the
 name question keeps the current one. For that same network, Enter at the
 passphrase question keeps the passphrase too (Test 915). The passphrase
 is never shown.
-`wifi-set`, for scripts over the serial console, asks for both without
-echo (#942). It only writes the file; `net-setup apply` puts it to use
-without a reboot.
 
-Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`, `wifi-set`)
+`net-setup wifi hidden` is for scripts over the serial console, which is
+often logged (#1311): no list of networks, both questions without echo,
+and it prints only the length of both, never the name.
+[`wifi-config.py`](../patches/experiments/wifi/wifi-config.py) uses it.
+Until v0.10.0 this was a command of its own, which only wrote the file.
+
+Switching Wi-Fi on (`net-setup wifi`, `net-setup wifi on`)
 also sets `ipv4 = "dhcp"` on wlan0 when it has no IPv4 setting or has it
 off, so the join gets an address (#952). A static address stays.
 
@@ -70,8 +74,8 @@ the file, `net-setup` asks dhcpd and the Wi-Fi driver to read it again
 starts the reload, opening it alone does not, #1004), waits until the
 change has taken effect (at most 15 s, 45 s when Wi-Fi comes on) and
 prints the new state. It does that also when the file already says
-what was asked, since the running setup may not follow it yet (after
-`wifi-set`, #994):
+what was asked, since the running setup may not follow it yet (after an
+edit by hand, #994):
 
 - Wi-Fi off: the driver leaves the network and powers the chip down;
   dhcpd drops the wlan0 lease when the link goes down.

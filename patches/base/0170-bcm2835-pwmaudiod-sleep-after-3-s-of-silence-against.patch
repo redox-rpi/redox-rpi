@@ -1,4 +1,4 @@
-From e3da09972cdb1ab5dd46709b7b08763a86bcbab6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 3 Dec 2026 18:15:04 +0000
 Subject: [PATCH] bcm2835-pwmaudiod: sleep after 3 s of silence, against the

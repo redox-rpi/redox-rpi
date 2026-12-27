@@ -1,0 +1,18 @@
+# Experiment desktop-autologin: the desktop starts at boot, logged in as
+# `user`, with no login window (Pi 400 daily card). Build after desktop.
+#
+# Everything is in the package desktop-autologin (tools/desktop-autologin/),
+# so `pkg update` can fix it on cards already written (#1487).
+
+[packages]
+desktop-autologin = "source"
+
+# No console switch at boot: upstream's `inputd -A 2` (kept by the desktop
+# experiment) showed the console login on VT 2 for a moment before Orbital
+# took VT 3 (pi-tests Test 1270). desktop-autologin itself switches to VT 2
+# when the desktop ends. A config file, not part of the package: pkg does not
+# replace a file a config already wrote (#1487).
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+"""

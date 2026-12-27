@@ -1,4 +1,4 @@
-From 608b2ca29e7c92436c95a1d1c7dd41b5b3c1c766 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 14:37:26 +0000
 Subject: [PATCH] inputd, fbbootlogd: the boot log gives back its display while
@@ -22,10 +22,10 @@ that activation too.
  3 files changed, 83 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/graphics/console-draw/src/lib.rs b/drivers/graphics/console-draw/src/lib.rs
-index 8e58e8d..b8fa926 100644
+index 441b5dee..8a44367a 100644
 --- a/drivers/graphics/console-draw/src/lib.rs
 +++ b/drivers/graphics/console-draw/src/lib.rs
-@@ -422,6 +422,14 @@ impl TextScreen {
+@@ -423,6 +423,14 @@ impl TextScreen {
          map.dirty_fb(damage).unwrap();
      }
  
@@ -41,7 +41,7 @@ index 8e58e8d..b8fa926 100644
          let mut min_changed_x = map.width / self.font.width;
          let mut max_changed_x = 0;
 diff --git a/drivers/graphics/fbbootlogd/src/main.rs b/drivers/graphics/fbbootlogd/src/main.rs
-index f6240ef..b349f1f 100644
+index 0d7c0f52..021e2be4 100644
 --- a/drivers/graphics/fbbootlogd/src/main.rs
 +++ b/drivers/graphics/fbbootlogd/src/main.rs
 @@ -92,10 +92,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
@@ -66,7 +66,7 @@ index f6240ef..b349f1f 100644
                          ConsumerHandleEvent::Events(&[]) => break,
                          ConsumerHandleEvent::Events(events) => {
                              for event in events {
-@@ -171,6 +178,13 @@ impl Fbbootlog {
+@@ -173,6 +180,13 @@ impl Fbbootlog {
          eprintln!("fbbootlogd: mapped display");
      }
  
@@ -80,7 +80,7 @@ index f6240ef..b349f1f 100644
      fn handle_input(&mut self, ev: &Event) {
          match ev.to_option() {
              EventOption::Key(key_event) => {
-@@ -229,6 +243,8 @@ impl Fbbootlog {
+@@ -230,6 +244,8 @@ impl Fbbootlog {
      fn handle_logs(&mut self, buf: &[u8]) {
          if let Some(map) = &mut self.display_map {
              self.text_screen.write(map, buf, &mut VecDeque::new());
@@ -90,7 +90,7 @@ index f6240ef..b349f1f 100644
      }
  }
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
-index 8fe6c44..a6d5926 100644
+index 8fe6c440..a6d59266 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
 @@ -86,6 +86,12 @@ struct InputScheme<'a> {

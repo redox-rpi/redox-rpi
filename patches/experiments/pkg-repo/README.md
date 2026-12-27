@@ -22,7 +22,10 @@ This experiment adds `/etc/pkg.d/40_redox-rpi` with
 line is `flat https://github.com/redox-rpi/pkg/releases/download/<tag>`
 instead, the assets of the GitHub release with the release's tag (a
 candidate's `-rcN` dropped), and the hold list names `github.com`: a
-release image never names the build server (#1020). `pkg` reads the files in
+release image never names the build server (#1020). With
+`--pkg-repo <name>` the line is `flat http://<build-server>:8080/pkg/<name>`,
+a card family's own repository on the build host (the Pi 400 min cards
+take `pi400-min`, Pi test 1353). `pkg` reads the files in
 `/etc/pkg.d` in name order, so it asks our repository before
 `50_redox`:
 
@@ -43,6 +46,12 @@ Use it together with `pkg-hold`, listed after it:
 scripts/build-image.sh --experiment timesync --experiment pkg-hold --experiment pkg-repo
 scripts/publish-pkg-repo.sh
 ```
+
+The experiment also takes `zlib` as a binary package. Built from source it
+has only the static library, and packages from our repository would install
+but not start ([#1319](https://github.com/redox-rpi/redox-rpi/issues/1319)).
+`scripts/check-pkg-libs.py --image <image> <repository>` checks that every
+shared library our packages need is on such an image or comes with them.
 
 Publish again after each build that should reach the Pis; the index keeps
 packages published earlier. `pkg update` compares checksums, not versions

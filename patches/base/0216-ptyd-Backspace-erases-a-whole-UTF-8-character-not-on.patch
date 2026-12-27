@@ -1,4 +1,4 @@
-From ada70625148f49883e38fb7c7514c36e9c0a0ac0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 10 Dec 2026 20:11:29 +0000
 Subject: [PATCH] ptyd: Backspace erases a whole UTF-8 character, not one byte
@@ -14,7 +14,7 @@ since the console shows one cell per character.
  1 file changed, 63 insertions(+), 1 deletion(-)
 
 diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
-index 638419d..b99c08a 100644
+index 8ec5c9fb..6dbe6c27 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
 @@ -130,7 +130,7 @@ impl Pty {
@@ -26,7 +26,7 @@ index 638419d..b99c08a 100644
                          if echoe {
                              self.output(&[8, b' ', 8]);
                          }
-@@ -352,3 +352,65 @@ impl Pty {
+@@ -358,3 +358,65 @@ impl Pty {
              .map(|_| ())?)
      }
  }
@@ -92,3 +92,6 @@ index 638419d..b99c08a 100644
 +        assert_eq!(cooked, b"a");
 +    }
 +}
+-- 
+2.53.0
+

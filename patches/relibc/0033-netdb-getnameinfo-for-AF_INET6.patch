@@ -1,4 +1,4 @@
-From e3a84b35e64660735a2f558078f2ed4cd19a5dea Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Tue, 8 Dec 2026 22:12:16 +0000
 Subject: [PATCH] netdb: getnameinfo for AF_INET6
@@ -18,10 +18,10 @@ Test: tests/netdb/getnameinfo.
  create mode 100644 tests/netdb/getnameinfo.c
 
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index 0c9c41a2..a1b7fce8 100644
+index 110ad642..bea27183 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -1135,7 +1135,23 @@ pub unsafe extern "C" fn getaddrinfo(
+@@ -716,7 +716,23 @@ pub unsafe extern "C" fn getaddrinfo(
      }
  }
  
@@ -45,7 +45,7 @@ index 0c9c41a2..a1b7fce8 100644
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn getnameinfo(
      addr: *const sockaddr,
-@@ -1146,27 +1162,35 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -727,27 +743,35 @@ pub unsafe extern "C" fn getnameinfo(
      servlen: socklen_t,
      flags: c_int,
  ) -> c_int {
@@ -96,7 +96,7 @@ index 0c9c41a2..a1b7fce8 100644
          } else {
              // TODO: Implement service name lookup (e.g., from /etc/services)
              unsafe { *serv = 0 };
-@@ -1174,57 +1198,20 @@ pub unsafe extern "C" fn getnameinfo(
+@@ -755,57 +779,20 @@ pub unsafe extern "C" fn getnameinfo(
      }
  
      if !host.is_null() && hostlen > 0 {
@@ -168,17 +168,17 @@ index 0c9c41a2..a1b7fce8 100644
      }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index e8252964..9d13f342 100644
+index 98345e2d..02a491c5 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -341,6 +341,7 @@ VARIED_NAMES=\
+@@ -345,6 +345,7 @@ VARIED_NAMES=\
  	net/if \
  	netdb/getaddrinfo \
  	netdb/getaddrinfo_null \
 +	netdb/getnameinfo \
+ 	netdb/netdb \
  	waitpid \
  	waitpid_multiple \
- 	$(FAILING_TESTS)
 diff --git a/tests/netdb/getnameinfo.c b/tests/netdb/getnameinfo.c
 new file mode 100644
 index 00000000..44678b92

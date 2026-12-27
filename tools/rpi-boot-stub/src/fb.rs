@@ -17,12 +17,14 @@ use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::Uart;
 
-/// VideoCore mailbox of the BCM2837 (Pi 3, 3B+, Zero 2 W).
-const MBOX: usize = 0x3F00_B880;
-const MBOX_READ: usize = MBOX;
-const MBOX_STATUS: usize = MBOX + 0x18;
-const MBOX_WRITE: usize = MBOX + 0x20;
-const MBOX_WRITE_STATUS: usize = MBOX + 0x38;
+/// VideoCore mailbox 0, at the same offset on the BCM2837 and the BCM2711.
+fn mbox(register: usize) -> usize {
+    crate::peripheral(0xB880 + register)
+}
+const MBOX_READ: usize = 0;
+const MBOX_STATUS: usize = 0x18;
+const MBOX_WRITE: usize = 0x20;
+const MBOX_WRITE_STATUS: usize = 0x38;
 const MBOX_FULL: u32 = 1 << 31;
 const MBOX_EMPTY: u32 = 1 << 30;
 /// Property channel, ARM to VideoCore.
@@ -51,9 +53,10 @@ pub const POWER_USB_HCD: u32 = 3;
 /// SET_POWER_STATE: bit 0 on, bit 1 wait until the domain is stable.
 const POWER_ON_AND_WAIT: u32 = 3;
 
-/// Pixel order 1 ("RGB" in the firmware's words) gives the byte order
-/// B, G, R, x in memory: a little-endian 0x00RRGGBB, what Redox draws.
-const PIXEL_ORDER_RGB: u32 = 1;
+/// Pixel order 0 ("BGR" in the firmware's words) puts blue in the lowest
+/// byte: a little-endian 0x00RRGGBB, what Redox draws. Order 1 puts red
+/// there and shows red and blue exchanged (redox-rpi#1313).
+const PIXEL_ORDER_BGR: u32 = 0;
 /// The top byte of a pixel is not alpha: Redox leaves it at any value.
 const ALPHA_IGNORED: u32 = 2;
 /// When the firmware reports no display size.
@@ -111,17 +114,40 @@ impl Message {
         // The MMU and caches are still off: no cache maintenance needed.
         let addr = addr_of!(BUF) as u32;
         unsafe {
-            while read_volatile(MBOX_WRITE_STATUS as *const u32) & MBOX_FULL != 0 {}
-            write_volatile(MBOX_WRITE as *mut u32, (addr | BUS_ALIAS) | CHANNEL);
+            while read_volatile(mbox(MBOX_WRITE_STATUS) as *const u32) & MBOX_FULL != 0 {}
+            write_volatile(mbox(MBOX_WRITE) as *mut u32, (addr | BUS_ALIAS) | CHANNEL);
             loop {
-                while read_volatile(MBOX_STATUS as *const u32) & MBOX_EMPTY != 0 {}
-                if read_volatile(MBOX_READ as *const u32) & 0xF == CHANNEL {
+                while read_volatile(mbox(MBOX_STATUS) as *const u32) & MBOX_EMPTY != 0 {}
+                if read_volatile(mbox(MBOX_READ) as *const u32) & 0xF == CHANNEL {
                     break;
                 }
             }
         }
         buf[1] == RESPONSE_OK
     }
+}
+
+/// Tag 0x000f0002 of our open firmware (rpi-open-firmware #43): one step on
+/// its boot screen, the same tag rpi-firmwared sends later (quiet-boot).
+const TAG_BOOT_STEP: u32 = 0x000f_0002;
+
+/// Sends the boot step `text` with progress `pct` (0 to 100 of Redox's own
+/// boot). True only when the firmware drew it: bit 31 of the tag's length
+/// word set, a length of at least 4 and word 0 = 1, as rpi-firmwared checks.
+/// start.elf and QEMU don't answer it that way, and nothing is shown.
+pub fn boot_step(pct: u32, text: &str) -> bool {
+    let mut v = [0u32; 22];
+    v[0] = pct;
+    for (k, &c) in text.as_bytes().iter().take(79).enumerate() {
+        v[2 + k / 4] |= (c as u32) << (8 * (k % 4));
+    }
+    let mut msg = Message::new();
+    let i = msg.tag(TAG_BOOT_STEP, &v, 1);
+    if !msg.call() {
+        return false;
+    }
+    let len = word(i - 1);
+    len & (1 << 31) != 0 && len & 0x7fff_ffff >= 4 && word(i) == 1
 }
 
 fn word(i: usize) -> u32 {
@@ -208,7 +234,7 @@ pub fn setup(request: Request) -> Option<Framebuffer> {
     msg.tag(TAG_SET_VIRTUAL_SIZE, &[width, height], 2);
     msg.tag(TAG_SET_VIRTUAL_OFFSET, &[0, 0], 2);
     let depth = msg.tag(TAG_SET_DEPTH, &[32], 1);
-    let order = msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_RGB], 1);
+    let order = msg.tag(TAG_SET_PIXEL_ORDER, &[PIXEL_ORDER_BGR], 1);
     msg.tag(TAG_SET_ALPHA_MODE, &[ALPHA_IGNORED], 1);
     let alloc = msg.tag(TAG_ALLOCATE, &[4096], 2);
     let pitch = msg.tag(TAG_GET_PITCH, &[], 1);
@@ -223,7 +249,7 @@ pub fn setup(request: Request) -> Option<Framebuffer> {
     if word(depth) != 32 || base == 0 || width == 0 || height == 0 || pitch < width * 4 {
         return None;
     }
-    if word(order) != PIXEL_ORDER_RGB {
+    if word(order) != PIXEL_ORDER_BGR {
         println!("rpi-boot-stub: framebuffer pixel order {}, colours swapped", word(order));
     }
     if base % 4096 != 0 || size < pitch as u64 * height as u64 {
