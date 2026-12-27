@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:25:12 +0000
+Subject: [PATCH] usbhubd: usb-trace test trigger, now with a fail mode (test
+ only, #749, #1654)
+
+"<port> disable" or "<port> power" in /tmp/usbhubd-cycle disables or
+powers off a hub port once. "<port> fail" disables the port and makes its
+next 3 reset requests fail, as a hub that refuses them (#1654). The
+trigger is read before the given-up check, so a given-up port can be
+power cycled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/usbhubd/src/main.rs | 71 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 69 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
+index c5cecf14..95cdd692 100644
+--- a/drivers/usb/usbhubd/src/main.rs
++++ b/drivers/usb/usbhubd/src/main.rs
+@@ -5,6 +5,15 @@ use xhcid_interface::{
+     XhciClientHandle,
+ };
+ 
++/// Test only (experiment usb-trace): wHubCharacteristics bits 1:0.
++fn power_switching(characteristics: u16) -> &'static str {
++    match characteristics & 0b11 {
++        0b00 => "ganged",
++        0b01 => "per port",
++        _ => "none",
++    }
++}
++
+ fn main() {
+     common::init();
+     let mut args = env::args().skip(1);
+@@ -74,6 +83,7 @@ fn main() {
+                 DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut hub_desc) }),
+             )
+             .expect("Failed to read hub descriptor");
++        log::info!("usb-trace: hub characteristics {:#06x} (power switching {})", { hub_desc.characteristics }, power_switching({ hub_desc.characteristics }));
+         (hub_desc.ports, true)
+     } else {
+         // USB 2.0 and earlier hubs
+@@ -88,6 +98,7 @@ fn main() {
+                 DeviceReqData::In(unsafe { plain::as_mut_bytes(&mut hub_desc) }),
+             )
+             .expect("Failed to read hub descriptor");
++        log::info!("usb-trace: hub characteristics {:#06x} (power switching {})", { hub_desc.characteristics }, power_switching({ hub_desc.characteristics }));
+         (hub_desc.ports, false)
+     };
+ 
+@@ -234,6 +245,10 @@ fn main() {
+     // Address Device fail with a transaction error on a Pi 400.
+     let mut at_default_address: Option<u8> = None;
+ 
++    // Test only (experiment usb-trace, #1654): port and number of reset
++    // requests left that fail on purpose.
++    let mut usb_trace_fail: Option<(u8, u32)> = None;
++
+     //TODO: use change flags?
+     loop {
+         for port in 1..=ports {
+@@ -280,6 +295,45 @@ fn main() {
+                 log::info!("port {} status {:X?}", port, port_sts);
+             }
+ 
++            // Test only (experiment usb-trace, #749, #1654): simulate an unplug.
++            // `echo "1.1 disable" > /tmp/usbhubd-cycle` disables the port; the
++            // pass below resets it, detaches the device (its driver ends) and
++            // attaches it again, as after a replug. `echo "1.1 power"` switches
++            // the port power off for 3 s instead; the check below powers it on.
++            if let Ok(want) = std::fs::read_to_string("/tmp/usbhubd-cycle") {
++                let mut words = want.split_whitespace();
++                if words.next() == Some(state.port_id.to_string().as_str()) {
++                    let mode = words.next().unwrap_or("disable").to_string();
++                    let _ = std::fs::remove_file("/tmp/usbhubd-cycle");
++                    //  (#1654): disable
++                    // the port and make its next MAX_REQUEST_FAILURES reset
++                    // requests fail, as a hub that refuses them.
++                    if mode == "fail" {
++                        usb_trace_fail = Some((port, MAX_REQUEST_FAILURES));
++                    }
++                    let feature = if mode == "power" {
++                        usb::HubPortFeature::PortPower
++                    } else {
++                        usb::HubPortFeature::PortEnable
++                    };
++                    log::info!("usb-trace: port {} {} off (test)", state.port_id, mode);
++                    if let Err(err) = handle.device_request(
++                        PortReqTy::Class,
++                        PortReqRecipient::Other,
++                        usb::SetupReq::ClearFeature as u8,
++                        feature as u16,
++                        port as u16,
++                        DeviceReqData::NoData,
++                    ) {
++                        log::warn!("usb-trace: port {}: {} off failed: {:?}", state.port_id, mode, err);
++                    }
++                    if mode == "power" {
++                        thread::sleep(time::Duration::from_secs(3));
++                    }
++                    continue;
++                }
++            }
++
+             if let Some(what) = state.given_up {
+                 // A port whose reset kept failing gets a new chance when its
+                 // device is unplugged (or the port loses power). A port that
+@@ -345,14 +399,27 @@ fn main() {
+                 }
+                 at_default_address = Some(port);
+                 log::info!("reset port {port}");
+-                match handle.device_request(
++                let inject = match usb_trace_fail {
++                    Some((p, n)) if p == port && n > 0 => {
++                        usb_trace_fail = Some((p, n - 1));
++                        true
++                    }
++                    _ => false,
++                };
++                match if inject {
++                    Err(xhcid_interface::XhciClientHandleError::IoError(
++                        std::io::Error::other("usb-trace: injected reset failure"),
++                    ))
++                } else {
++                    handle.device_request(
+                     PortReqTy::Class,
+                     PortReqRecipient::Other,
+                     usb::SetupReq::SetFeature as u8,
+                     usb::HubPortFeature::PortReset as u16,
+                     u16::from(port),
+                     DeviceReqData::NoData,
+-                ) {
++                )
++                } {
+                     Ok(_) => state.request_failures = 0,
+                     Err(err) => request_failed(state, port, "reset", err),
+                 }
+-- 
+2.53.0
+
