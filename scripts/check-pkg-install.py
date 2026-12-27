@@ -57,12 +57,18 @@ spec.loader.exec_module(pi_test)
 # Commands that change the system: run only --help/--version, never bare.
 SYSTEM = {"reboot", "shutdown", "poweroff", "halt", "pkg", "redoxfs-mkfs",
           "redoxfs-ar", "redoxfs", "install", "fdisk", "mkfs", "dd", "rm"}
+# Packages that ARE the running system: reinstalling them live over the booted
+# image corrupts it (and kills devsh). Never install these in the check.
+SKIP_INSTALL = {"base", "kernel", "bootloader", "relibc", "libgcc", "libstdcxx",
+                "redox-fatfs2", "ion", "pkgutils"}
 # A program did not start (its interpreter or a shared library is missing).
 NO_START = re.compile(r"command not found|not found|No such file or directory|"
                       r"cannot (open|find|load)|error while loading shared", re.I)
-# It started but could not do its job without a file/config it did not set up.
-NEEDS_CFG = re.compile(r"No such file|cannot open|does not exist|/etc/|"
-                       r"not configured|missing|EDID|edid", re.I)
+# It started but could not do its job without a file/config it did not set up
+# (a file/path reference, not a "missing <arg>" usage message like `[` or
+# basenc, which mean the program ran and just wants arguments).
+NEEDS_CFG = re.compile(r"No such file|cannot open|does not exist|not configured|"
+                       r"/etc/\S|/dev/\S|\.conf\b|[eE][dD][iI][dD]", re.I)
 
 
 def run_once(sh, cmd, timeout=25):
@@ -74,7 +80,9 @@ def run_once(sh, cmd, timeout=25):
 
 
 def listing(sh, path="/usr/bin"):
-    return {l.strip() for l in sh.run(f"ls {path}", 60) if l.strip()}
+    # Redox's ls columnises (several names per line) and does not reliably
+    # honour -1, so split every line on whitespace and take all tokens.
+    return {tok for l in sh.run(f"ls {path}", 60) for tok in l.split()}
 
 
 def probe(sh, prog):
@@ -142,7 +150,7 @@ def load_allow(args):
     return allow
 
 
-def check(sh, packages, allow, out, repo_url=None):
+def check(sh, packages, allow, out, repo_url=None, remove=False):
     rows = []
     if repo_url:
         # Install from the repo the card names (the one we enumerate from), so
@@ -150,20 +158,53 @@ def check(sh, packages, allow, out, repo_url=None):
         sh.run(f"echo 'flat {repo_url}' > /etc/pkg.d/50_check-pkg-install", 30)
         sh.run("pkg --yes list ^>/dev/null; echo done", 120)
     for pkg in packages:
-        before = listing(sh, "/usr/bin")
-        pre = pkg in {l.split()[0] for l in sh.run("pkg list", 60) if l.strip()}
-        rc, text = run_once(sh, f"pkg --yes install {pkg}", 600)
-        if rc != "0" and not pre:
-            rows.append((pkg, "", "install-fail", f"pkg install rc {rc}: " + " ".join(text.split()[:20])))
+        if pkg in SKIP_INSTALL:
+            rows.append((pkg, "", "skip", "system/base package, not reinstalled live"))
             continue
-        after = listing(sh, "/usr/bin")
-        new = sorted(after - before) or ([pkg] if pkg in after else [])
-        if not new:
-            rows.append((pkg, "", "no-bin", "preinstalled" if pre else "adds nothing to /usr/bin"))
-            continue
-        for prog in new:
-            verdict, detail = probe(sh, prog)
-            rows.append((pkg, prog, verdict, detail))
+        installed_now = []
+        pre = False
+        try:
+            before = listing(sh, "/usr/bin")
+            pre = pkg in {t for l in sh.run("pkg list", 60) for t in l.split()}
+            rc, text = run_once(sh, f"pkg --yes install {pkg}", 600)
+            # Packages this install pulled in ("... to install: + a + b"), so we
+            # can remove them afterwards and not fill the small guest root.
+            installed_now = re.findall(r"\+\s+(\S+)", text)
+            if rc != "0" and not pre:
+                rows.append((pkg, "", "install-fail", f"pkg install rc {rc}: " + " ".join(text.split()[:20])))
+                continue
+            after = listing(sh, "/usr/bin")
+            new = sorted(after - before)
+            if not new:
+                rows.append((pkg, "", "no-bin", "preinstalled" if pre else "adds nothing to /usr/bin"))
+                continue
+            for prog in new:
+                verdict, detail = probe(sh, prog)
+                rows.append((pkg, prog, verdict, detail))
+        except (RuntimeError, OSError) as e:
+            # devsh hiccup or a package that broke the shell: record and go on.
+            rows.append((pkg, "", "error", f"{type(e).__name__}: {str(e).splitlines()[0][:150]}"))
+            try:
+                sh.close()
+            except OSError:
+                pass
+            sh.login()
+        finally:
+            # Optional: remove what this install pulled in, to reset per package
+            # on a small root. Off by default — on a big root (--sdcard, 1 GiB)
+            # cumulative install is clean, and pkg remove under space pressure
+            # corrupted the pkgar state ("Entry size") in the 256 MiB netboot
+            # root (#1652). Use --remove only with a root that has headroom.
+            drop = [n for n in dict.fromkeys(reversed(installed_now)) if n not in SKIP_INSTALL] if remove else []
+            if drop and not pre:
+                try:
+                    sh.run(f"pkg --yes remove {' '.join(drop)} ^>/dev/null; echo removed", 300)
+                except (RuntimeError, OSError):
+                    try:
+                        sh.close()
+                    except OSError:
+                        pass
+                    sh.login()
     return rows
 
 
@@ -171,7 +212,7 @@ def report(rows, allow, outdir):
     os.makedirs(outdir, exist_ok=True)
     bad = []
     for pkg, prog, verdict, detail in rows:
-        if verdict in ("no-start", "needs-cfg", "install-fail", "check"):
+        if verdict in ("no-start", "needs-cfg", "install-fail", "check", "error"):
             key_p, key_pp = pkg, f"{pkg}:{prog}"
             if key_p not in allow and key_pp not in allow and prog not in allow:
                 bad.append((pkg, prog, verdict, detail))
@@ -210,6 +251,8 @@ def main():
     ap.add_argument("--allow", help="allow-list file (default config/pkg-install-allow.txt)")
     ap.add_argument("--allow-inline", default="", help="extra comma-separated allow entries")
     ap.add_argument("--out", default="build/pkg-install/" + time.strftime("%Y%m%dT%H%M%S", time.gmtime()))
+    ap.add_argument("--qemu-timeout", type=int, default=5400, help="seconds for the QEMU run (--image)")
+    ap.add_argument("--remove", action="store_true", help="pkg remove each package after probing (per-package reset; only safe on a root with headroom)")
     args = ap.parse_args()
 
     packages = [p for p in args.packages.split(",") if p] or (packages_from_repo(args.repo) if args.repo else [])
@@ -224,9 +267,12 @@ def main():
     if args.host:
         sh = pi_test.Shell(args.host, args.port)
         try:
-            rows = check(sh, packages, allow, args.out, repo_url)
+            rows = check(sh, packages, allow, args.out, repo_url, args.remove)
         finally:
-            sh.close()
+            try:
+                sh.close()
+            except OSError:
+                pass
         return report(rows, allow, args.out)
 
     # QEMU: boot the image, like scripts/desktop-check.py.
@@ -237,7 +283,7 @@ def main():
     console = os.path.join(args.out, "console.log")
     env = dict(os.environ, DEVSH_PORT=str(port), SSH_PORT=str(port + 1))
     qemu = subprocess.Popen(
-        ["timeout", "2400", os.path.join(HERE, "qemu-raspi3b.sh"), "--usb-net", "--data", "--image", copy],
+        ["timeout", str(args.qemu_timeout), os.path.join(HERE, "qemu-raspi3b.sh"), "--usb-net", "--data", "--image", copy],
         stdout=open(console, "w"), stderr=subprocess.STDOUT, env=env)
     try:
         t0 = time.time()
@@ -257,9 +303,12 @@ def main():
             sys.stderr.write("no devsh\n")
             return 2
         try:
-            rows = check(sh, packages, allow, args.out, repo_url)
+            rows = check(sh, packages, allow, args.out, repo_url, args.remove)
         finally:
-            sh.close()
+            try:
+                sh.close()
+            except OSError:
+                pass
     finally:
         subprocess.run(["pkill", "-f", f"[h]ostfwd=tcp::{port}-"])
         qemu.wait()
