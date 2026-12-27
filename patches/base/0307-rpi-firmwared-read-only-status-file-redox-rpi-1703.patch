@@ -54,7 +54,7 @@ index c046b2d2..d352adc0 100644
                  inode: i as u64,
                  name,
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 85b06e98..b862d181 100644
+index 85b06e98..0f611dc6 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -5,7 +5,9 @@
@@ -68,49 +68,7 @@ index 85b06e98..b862d181 100644
  use std::time::{Duration, Instant};
  
  use common::dma::Dma;
-@@ -30,6 +32,41 @@ const TIMEOUT: Duration = Duration::from_secs(1);
- /// Message buffer size in 32-bit words.
- const BUF_WORDS: usize = 64;
- 
-+// Counters for the status file (#1703). Atomics and a small mutex of their
-+// own, so reading the status never waits for a mailbox call.
-+static CALLS: AtomicU64 = AtomicU64::new(0);
-+static CALL_TIME_US: AtomicU64 = AtomicU64::new(0);
-+static CALL_TIME_MAX_US: AtomicU64 = AtomicU64::new(0);
-+static ERR_FULL: AtomicU64 = AtomicU64::new(0);
-+static ERR_TIMEOUT: AtomicU64 = AtomicU64::new(0);
-+static ERR_FIRMWARE: AtomicU64 = AtomicU64::new(0);
-+static ERR_UNSUPPORTED: AtomicU64 = AtomicU64::new(0);
-+static ERR_OTHER: AtomicU64 = AtomicU64::new(0);
-+static LAST_ERROR: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-+
-+/// The mailbox counters as `name: value` lines.
-+pub fn stats(text: &mut String) {
-+    let calls = CALLS.load(Ordering::Relaxed);
-+    let time = CALL_TIME_US.load(Ordering::Relaxed);
-+    let _ = writeln!(text, "calls: {calls}");
-+    let _ = writeln!(text, "call_time_avg_us: {}", if calls == 0 { 0 } else { time / calls });
-+    let _ = writeln!(text, "call_time_max_us: {}", CALL_TIME_MAX_US.load(Ordering::Relaxed));
-+    let _ = writeln!(text, "errors_mailbox_full: {}", ERR_FULL.load(Ordering::Relaxed));
-+    let _ = writeln!(text, "errors_timeout: {}", ERR_TIMEOUT.load(Ordering::Relaxed));
-+    let _ = writeln!(text, "errors_firmware: {}", ERR_FIRMWARE.load(Ordering::Relaxed));
-+    let _ = writeln!(text, "errors_unsupported_tag: {}", ERR_UNSUPPORTED.load(Ordering::Relaxed));
-+    let _ = writeln!(text, "errors_other: {}", ERR_OTHER.load(Ordering::Relaxed));
-+    match &*LAST_ERROR.lock().unwrap() {
-+        Some((err, at)) => {
-+            let _ = writeln!(text, "last_error: {err}");
-+            let _ = writeln!(text, "last_error_age_s: {}", at.elapsed().as_secs());
-+        }
-+        None => {
-+            let _ = writeln!(text, "last_error: none");
-+        }
-+    }
-+}
-+
- // Property tags.
- pub const TAG_FIRMWARE_REVISION: u32 = 0x0000_0001;
- pub const TAG_BOARD_MODEL: u32 = 0x0001_0001;
-@@ -119,12 +156,48 @@ impl Mailbox {
+@@ -119,12 +121,48 @@ impl Mailbox {
          self.call(tag, request, request.len(), false)
      }
  
@@ -159,6 +117,45 @@ index 85b06e98..b862d181 100644
      ) -> Result<Vec<u32>, String> {
          let value_words = request.len().max(response_words);
          let total = 6 + value_words;
+@@ -201,3 +239,38 @@ impl Mailbox {
+         }
+     }
+ }
++
++// Counters for the status file (#1703). Atomics and a small mutex of their
++// own, so reading the status never waits for a mailbox call.
++static CALLS: AtomicU64 = AtomicU64::new(0);
++static CALL_TIME_US: AtomicU64 = AtomicU64::new(0);
++static CALL_TIME_MAX_US: AtomicU64 = AtomicU64::new(0);
++static ERR_FULL: AtomicU64 = AtomicU64::new(0);
++static ERR_TIMEOUT: AtomicU64 = AtomicU64::new(0);
++static ERR_FIRMWARE: AtomicU64 = AtomicU64::new(0);
++static ERR_UNSUPPORTED: AtomicU64 = AtomicU64::new(0);
++static ERR_OTHER: AtomicU64 = AtomicU64::new(0);
++static LAST_ERROR: Mutex<Option<(String, Instant)>> = Mutex::new(None);
++
++/// The mailbox counters as `name: value` lines.
++pub fn stats(text: &mut String) {
++    let calls = CALLS.load(Ordering::Relaxed);
++    let time = CALL_TIME_US.load(Ordering::Relaxed);
++    let _ = writeln!(text, "calls: {calls}");
++    let _ = writeln!(text, "call_time_avg_us: {}", if calls == 0 { 0 } else { time / calls });
++    let _ = writeln!(text, "call_time_max_us: {}", CALL_TIME_MAX_US.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_mailbox_full: {}", ERR_FULL.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_timeout: {}", ERR_TIMEOUT.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_firmware: {}", ERR_FIRMWARE.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_unsupported_tag: {}", ERR_UNSUPPORTED.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_other: {}", ERR_OTHER.load(Ordering::Relaxed));
++    match &*LAST_ERROR.lock().unwrap() {
++        Some((err, at)) => {
++            let _ = writeln!(text, "last_error: {err}");
++            let _ = writeln!(text, "last_error_age_s: {}", at.elapsed().as_secs());
++        }
++        None => {
++            let _ = writeln!(text, "last_error: none");
++        }
++    }
++}
 diff --git a/drivers/rpi-firmwared/src/status.rs b/drivers/rpi-firmwared/src/status.rs
 new file mode 100644
 index 00000000..a4ef314c
