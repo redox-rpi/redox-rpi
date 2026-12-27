@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:03:50 +0000
+Subject: [PATCH] netstack: wait again when a signal interrupts the event read
+ (redox-rpi #1728)
+
+EventQueue hands EINTR to the caller. netstack ended on it with an
+error, and all networking stopped: kill -s CONT on netstack was enough.
+Now it reads the queue again; other errors still end it.
+---
+ netstack/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/netstack/src/main.rs b/netstack/src/main.rs
+index 2d7b629f..f7ae2cea 100644
+--- a/netstack/src/main.rs
++++ b/netstack/src/main.rs
+@@ -175,7 +175,13 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+ 
+     for event_res in all
+         .into_iter()
+-        .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
++        .chain(event_queue.iter().filter_map(|r| match r {
++            Ok(e) => Some(Ok(e.user_data)),
++            // A signal (SIGCONT, a thread's end) interrupts the blocking
++            // read: wait again. Only other errors end netstack (#1728).
++            Err(err) if err.errno() == syscall::EINTR => None,
++            Err(err) => Some(Err(err)),
++        }))
+     {
+         let _ = match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
+             EventSource::Network => smolnetd.on_network_scheme_event(),
+-- 
+2.53.0
+

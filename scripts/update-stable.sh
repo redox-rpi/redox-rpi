@@ -7,6 +7,7 @@
 # started nightly by a timer on the build server (set up by the admins), or by hand:
 #
 #   scripts/update-stable.sh [--force] [--taken <N>] [--no-push] [--ref <ref>]
+#                            [--queue-only]
 #
 #   --force     build and test even if nothing that goes into the image
 #               changed since the current stable image
@@ -15,12 +16,16 @@
 #               the script
 #   --no-push   do not commit, push or open an issue; print what would be done
 #   --ref       build this ref instead of origin/main (for testing the script)
+#   --queue-only  only step 2: say whether the Pi 3B+ is free, then exit
+#               (0 free, 3 taken), for testing the queue check
 #
 # Steps:
 #   1. Exit if patches/, config/, scripts/ and tools/ on origin/main are the
 #      same as in the commit of the current stable image.
 #   2. Exit if a row in the test queue (queue.md on main of
-#      redox-rpi/pi-tests) is marked "on the Pi".
+#      redox-rpi/pi-tests) has the lab Pi 3B+: marked **on the Pi**, as
+#      scripts/pi-board-busy.py reads it (#1335). Rows on other boards do not
+#      count, nor a mark older than $STALE_MARK_HOURS hours (logged as stale).
 #   3. Build with the options in config/stable-image.conf.
 #   4. Stage the image on TFTP, reset the Pi, wait for the login prompt on the
 #      serial console and run the regression set's oom and end checks
@@ -120,23 +125,46 @@ BOOT_TIMEOUT=1500
 # Network soak after pi-test.py (#259): ping every 10 s, devsh login every
 # minute.
 SOAK_MINUTES=15
+# A Pi 3B+ mark in the test queue older than this is a leftover: logged, it
+# no longer stops the night (#1335). Long tests on the 3B+ run in the day.
+STALE_MARK_HOURS="${STALE_MARK_HOURS:-12}"
 
 args=("$@")
 force=0
 push=1
 ref=origin/main
 taken=""
+queue_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --force) force=1; shift ;;
         --no-push) push=0; shift ;;
         --ref) ref="$2"; shift 2 ;;
         --taken) taken="$2"; shift 2 ;;
+        --queue-only) queue_only=1; shift ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
+
+# pi3_busy [<ignore row>]: true while a row of the test queue has the lab Pi
+# 3B+, printing those rows; notes on rows on other boards and on stale marks
+# go to the log (#1335). Exit 2 of the helper (no queue) counts as taken.
+pi3_busy() {
+    local out notes rc=0
+    [ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS" || return 0
+    git -C "$TESTS" fetch -q origin 2> /dev/null || true
+    notes="$(mktemp)"
+    out="$(python3 "$ROOT/scripts/pi-board-busy.py" --clone "$TESTS" --board 3b+ \
+        --ignore "${1:-}" --stale-hours "$STALE_MARK_HOURS" 2> "$notes")" || rc=$?
+    while read -r l; do log "queue: $l" >&2; done < "$notes"
+    rm -f "$notes"
+    if [ -n "$out" ]; then echo "$out"; fi
+    [ "$rc" = 0 ] && return 1
+    [ "$rc" = 2 ] && log "cannot read the test queue from $TESTS_REPO, counting the Pi as taken"
+    return 0
+}
 
 # True when the file holds the signature of an upstream fetch that failed for a
 # network reason (DNS, a refused or dropped connection, TLS, the low-speed
@@ -176,6 +204,10 @@ if [ -z "${UPDATE_STABLE_REEXEC:-}" ] && ! cmp -s "$0" "$ROOT/scripts/update-sta
     cp "$ROOT/scripts/update-stable.sh" "$copy"
     rm -f "$0"
     UPDATE_STABLE_REEXEC=1 exec bash "$copy" "${args[@]}"
+fi
+if [ "$queue_only" = 1 ]; then
+    if pi3_busy "$taken"; then log "the Pi 3B+ is taken (queue.md in $TESTS_REPO)"; exit 3; fi
+    log "the Pi 3B+ is free"; exit 0
 fi
 head="$(git rev-parse HEAD)"
 log "$ref is $(git describe --tags --match 'v[0-9]*') ($head)"
@@ -363,8 +395,7 @@ run_tcc_track() {
         log "TCC track: host part failed: $(tail -n 1 "$dir/run.log")"
     if [ -x scripts/tcc-track-pi.py ] && [ -s "$dir/G.bin" ] && [ -s "$dir/T.bin" ]; then
         # The night's own check (step 2) did not run on a night without changes.
-        if ! queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh 2> /dev/null)" ||
-            grep -q '^| .*\*\*on the Pi\*\*' <<< "$queue"; then
+        if pi3_busy > /dev/null; then
             log "TCC track: a test is on the Pi (or no queue), no Pi part"
         else
             log "TCC track: Pi part"
@@ -487,9 +518,7 @@ fi
 [ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS"
 queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)" ||
     { log "cannot read the test queue from $TESTS_REPO, not touching the Pi"; exit 1; }
-on_pi="$(grep '^| .*\*\*on the Pi\*\*' <<< "$queue" || true)"
-[ -n "$taken" ] && on_pi="$(grep -v "^| $taken |" <<< "$on_pi" || true)"
-if [ -n "$on_pi" ]; then
+if on_pi="$(pi3_busy "$taken")"; then
     log "a test is on the Pi (queue.md in $TESTS_REPO), not touching it"
     echo "$on_pi" | cut -c1-200
     exit 0
