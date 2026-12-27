@@ -81,7 +81,7 @@ PY
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
     --run "sopwith &> /tmp/sop.log &" \
     --run "echo SOP-STARTED; sleep 210" \
-    --run "echo SIZE-RUNNING \$(wc -c < '$F'); grep -c ABC '$F'; echo READ-DONE" \
+    --run "echo SIZE-RUNNING \$(wc -c < '$F'); echo ABC-RUNNING \$(grep -c ABC '$F'); echo READ-DONE" \
     --run "sleep 15; echo SOP-PS \$(ps | grep -c /usr/bin/sopwith)" \
     --run "echo SIZE-AFTER-EXIT \$(wc -c < '$F'); cat '$F'" \
     --run "sopwith &> /tmp/sop2.log &" \
@@ -98,7 +98,8 @@ check "seeded table" "^SED -99999 0 0$"
 check "Sopwith opened a window" "Initializing orbital window"
 # The table is on disk as soon as the name is entered, before Sopwith ends.
 check "file written while Sopwith runs" "^SIZE-RUNNING [1-9][0-9]*$"
-check "the new score is in it" "^ABC +-?[0-9]+ "
+check "the new score is in it while Sopwith runs" "^ABC-RUNNING [1-9]"
+check "the new score is kept after the quit" "^ABC +-?[0-9]+ "
 check "Sopwith quit from its menu" "^SOP-PS 0$"
 check "file not empty after the quit" "^SIZE-AFTER-EXIT [1-9][0-9]*$"
 grep -aE "^SIZE-(RUNNING|AFTER-EXIT) " <<< "$out"
