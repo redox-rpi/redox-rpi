@@ -1334,7 +1334,7 @@ DRIVER_STATUS = [
     ("dwc2d", "network.usb*", None),
     ("bcm2835-sdiod", "wifi.wlan0", None),
     ("bcm2835-btuartd", "btuart", None),
-    ("rpi-firmwared", "rpi-firmware", 1703),
+    ("rpi-firmwared", "rpi-firmware", None),
     ("bcm2835-gpiod", "gpio", 1704),
     ("bcm2835-i2cd", "i2c", 1705),
     ("bcm2835-spid", "spi", 1706),
@@ -1344,7 +1344,7 @@ DRIVER_STATUS = [
     ("bcm2835-sdiod", "network.wlan0", 1710),
     ("rpi-fbd", "display.rpi", 1711),
     ("xhcid", "usb.pci*", 1712),
-    ("dwc2d", "disk.usb*", 1713),
+    ("dwc2d", "disk.usb*", None),
 ]
 
 
