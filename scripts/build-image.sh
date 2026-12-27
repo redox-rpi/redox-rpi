@@ -1097,6 +1097,13 @@ manifest_head="$(mktemp)"
             [ -e "$file" ] && echo "\"${file#"$ROOT/patches/"}\" = \"$(sha256sum < "$file" | cut -c1-16)\""
         done
     done
+    # Pins (upstream.lock + the selected experiments' recipe revs) that differ
+    # from origin/main: a branch behind main builds from an old revision with
+    # nothing saying so (#1753, Test 1420 ran old Orbital). Best-effort: prints
+    # nothing when origin/main is not fetched, so an offline build still builds.
+    drift="$(python3 "$ROOT/scripts/pin-drift.py" --repo "$ROOT" --base origin/main \
+             --experiments "${experiments[*]}" 2>/dev/null)" || drift=""
+    [ -n "$drift" ] && { echo; echo "$drift"; }
 } > "$manifest_head"
 
 mkdir -p "$ROOT/build"
