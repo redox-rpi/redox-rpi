@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 06:03:10 +0000
+Subject: [PATCH] math.h: XSI Bessel functions and signgam, POSIX.1-2024
+ constants
+
+openlibm_math.h declares j0, j1, jn, y0, y1, yn and signgam only when
+__XSI_VISIBLE is set, and nothing set it, so they were undeclared
+although libm has them. include/math.h now sets __XSI_VISIBLE unless the
+program asked for POSIX without XSI (__RELIBC_HIDE_XSI).
+
+Add the POSIX.1-2024 constants M_1_SQRTPI, M_EGAMMA, M_PHI, M_SQRT3 and
+M_SQRT1_3, and their long double forms with the l suffix.
+
+Test math_xsi, its expected output from glibc (which lacks the new
+constants before 2.42; the test then defines them with the same values).
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ include/math.h                 | 53 ++++++++++++++++++++++++++++++++++
+ tests/Makefile.tests.mk        |  1 +
+ tests/expected/math_xsi.stdout | 14 +++++++++
+ tests/math_xsi.c               | 39 +++++++++++++++++++++++++
+ 4 files changed, 107 insertions(+)
+ create mode 100644 tests/expected/math_xsi.stdout
+ create mode 100644 tests/math_xsi.c
+
+diff --git a/include/math.h b/include/math.h
+index 4d1d1eae..431e4763 100644
+--- a/include/math.h
++++ b/include/math.h
+@@ -1,3 +1,12 @@
++#include <features.h>
++
++// openlibm_math.h shows its XSI part (j0, j1, jn, y0, y1, yn, signgam)
++// only with __XSI_VISIBLE, which nothing else sets. Show it unless the
++// program asked for POSIX without XSI.
++#if !defined(__XSI_VISIBLE) && !defined(__RELIBC_HIDE_XSI)
++#define __XSI_VISIBLE 1
++#endif
++
+ #include <openlibm_math.h>
+ 
+ // Missing typedefs
+@@ -61,6 +70,28 @@ typedef double double_t;
+ #define M_SQRT1_2	0.70710678118654752440	/* 1/sqrt(2) */
+ #endif
+ 
++/* POSIX.1-2024 */
++
++#ifndef M_1_SQRTPI
++#define M_1_SQRTPI	0.56418958354775628695	/* 1/sqrt(pi) */
++#endif
++
++#ifndef M_EGAMMA
++#define M_EGAMMA	0.57721566490153286061	/* Euler-Mascheroni constant */
++#endif
++
++#ifndef M_PHI
++#define M_PHI		1.61803398874989484820	/* (1+sqrt(5))/2 */
++#endif
++
++#ifndef M_SQRT3
++#define M_SQRT3		1.73205080756887729353	/* sqrt(3) */
++#endif
++
++#ifndef M_SQRT1_3
++#define M_SQRT1_3	0.57735026918962576451	/* 1/sqrt(3) */
++#endif
++
+ /* long double */
+ 
+ #ifndef M_El
+@@ -113,4 +144,26 @@ typedef double double_t;
+ 
+ #ifndef M_SQRT1_2l
+ #define M_SQRT1_2l  0.707106781186547524400844362104849039L /* 1/sqrt(2) */
++#endif
++
++/* POSIX.1-2024 */
++
++#ifndef M_1_SQRTPIl
++#define M_1_SQRTPIl 0.564189583547756286948079451560772586L /* 1/sqrt(pi) */
++#endif
++
++#ifndef M_EGAMMAl
++#define M_EGAMMAl   0.577215664901532860606512090082402431L /* Euler-Mascheroni constant */
++#endif
++
++#ifndef M_PHIl
++#define M_PHIl      1.618033988749894848204586834365638118L /* (1+sqrt(5))/2 */
++#endif
++
++#ifndef M_SQRT3l
++#define M_SQRT3l    1.732050807568877293527446341505872367L /* sqrt(3) */
++#endif
++
++#ifndef M_SQRT1_3l
++#define M_SQRT1_3l  0.577350269189625764509148780501957456L /* 1/sqrt(3) */
+ #endif
+\ No newline at end of file
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..5f44c937 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -50,6 +50,7 @@ EXPECT_NAMES=\
+ 	crypt/pbkdf2 \
+ 	crypt/scrypt \
+ 	crypt/sha256 \
++	math_xsi \
+ 	crypt/sha512 \
+ 	dirent/fdopendir \
+ 	dirent/scandir \
+diff --git a/tests/expected/math_xsi.stdout b/tests/expected/math_xsi.stdout
+new file mode 100644
+index 00000000..d3813f9a
+--- /dev/null
++++ b/tests/expected/math_xsi.stdout
+@@ -0,0 +1,14 @@
++j0(1) = 0.7651976866
++j1(1) = 0.4400505857
++jn(2, 1) = 0.1149034849
++y0(1) = 0.0882569642
++y1(1) = -0.7812128213
++yn(2, 1) = -1.6506826068
++lgamma(-0.5) = 1.2655121235, signgam -1
++lgamma(3.5) = 1.2009736023, signgam 1
++M_1_SQRTPI = 0.564189583547756, M_1_SQRTPI^2 * M_PI = 1.000000000000000
++M_EGAMMA = 0.577215664901533
++M_PHI = 1.618033988749895, M_PHI^2 - M_PHI = 1.000000000000000
++M_SQRT3 = 1.732050807568877, M_SQRT3 * M_SQRT1_3 = 1.000000000000000
++long double: 0.564189583547756 0.577215664901533 1.618033988749895 1.732050807568877 0.577350269189626
++long double types: 1
+diff --git a/tests/math_xsi.c b/tests/math_xsi.c
+new file mode 100644
+index 00000000..b045c856
+--- /dev/null
++++ b/tests/math_xsi.c
+@@ -0,0 +1,39 @@
++// math.h: the XSI Bessel functions and signgam, and the POSIX.1-2024
++// constants (redox-rpi #1478).
++#include <math.h>
++#include <stdio.h>
++
++// glibc before 2.42 lacks the POSIX.1-2024 constants; same values here so
++// that the expected output can come from it.
++#ifndef M_1_SQRTPI
++#define M_1_SQRTPI 0.56418958354775628695
++#define M_EGAMMA 0.57721566490153286061
++#define M_PHI 1.61803398874989484820
++#define M_SQRT3 1.73205080756887729353
++#define M_SQRT1_3 0.57735026918962576451
++#define M_1_SQRTPIl 0.564189583547756286948079451560772586L
++#define M_EGAMMAl 0.577215664901532860606512090082402431L
++#define M_PHIl 1.618033988749894848204586834365638118L
++#define M_SQRT3l 1.732050807568877293527446341505872367L
++#define M_SQRT1_3l 0.577350269189625764509148780501957456L
++#endif
++
++int main(void) {
++    printf("j0(1) = %.10f\n", j0(1.0));
++    printf("j1(1) = %.10f\n", j1(1.0));
++    printf("jn(2, 1) = %.10f\n", jn(2, 1.0));
++    printf("y0(1) = %.10f\n", y0(1.0));
++    printf("y1(1) = %.10f\n", y1(1.0));
++    printf("yn(2, 1) = %.10f\n", yn(2, 1.0));
++    double lg = lgamma(-0.5);
++    printf("lgamma(-0.5) = %.10f, signgam %d\n", lg, signgam);
++    lg = lgamma(3.5);
++    printf("lgamma(3.5) = %.10f, signgam %d\n", lg, signgam);
++    printf("M_1_SQRTPI = %.15f, M_1_SQRTPI^2 * M_PI = %.15f\n", M_1_SQRTPI, M_1_SQRTPI * M_1_SQRTPI * M_PI);
++    printf("M_EGAMMA = %.15f\n", M_EGAMMA);
++    printf("M_PHI = %.15f, M_PHI^2 - M_PHI = %.15f\n", M_PHI, M_PHI * M_PHI - M_PHI);
++    printf("M_SQRT3 = %.15f, M_SQRT3 * M_SQRT1_3 = %.15f\n", M_SQRT3, M_SQRT3 * M_SQRT1_3);
++    printf("long double: %.15Lf %.15Lf %.15Lf %.15Lf %.15Lf\n", M_1_SQRTPIl, M_EGAMMAl, M_PHIl, M_SQRT3l, M_SQRT1_3l);
++    printf("long double types: %d\n", sizeof(M_PHIl) == sizeof(long double) && sizeof(M_EGAMMAl) == sizeof(long double));
++    return 0;
++}
+-- 
+2.53.0
+
