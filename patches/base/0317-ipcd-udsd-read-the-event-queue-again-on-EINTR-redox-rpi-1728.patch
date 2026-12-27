@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:35:28 +0000
+Subject: [PATCH] ipcd, udsd: read the event queue again on EINTR (redox-rpi
+ #1728)
+
+Both daemons ended with an error when a signal interrupted the blocking
+event read: ipcd took chan: and shm: with it, udsd every Unix socket.
+On EINTR, read again, as vesad (0293) and dwc2d (#1724) do; other
+errors still end the daemon. Reproduce: kill -s CONT on the daemon.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ipcd/src/main.rs | 10 +++++++---
+ udsd/src/main.rs | 10 +++++++---
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/ipcd/src/main.rs b/ipcd/src/main.rs
+index b6e8c34e..eace46d9 100644
+--- a/ipcd/src/main.rs
++++ b/ipcd/src/main.rs
+@@ -72,9 +72,13 @@ fn inner(daemon: daemon::Daemon) -> anyhow::Result<()> {
+     libredox::call::setrens(0, 0)?;
+ 
+     loop {
+-        let event = event_queue
+-            .next_event()
+-            .map_err(|e| anyhow::anyhow!("error occured in event queue: {e}"))?;
++        let event = match event_queue.next_event() {
++            Ok(event) => event,
++            // A signal (SIGCONT, for one) interrupts the blocking read:
++            // read again, as vesad does (redox-rpi #1728).
++            Err(err) if err.errno() == syscall::EINTR => continue,
++            Err(err) => return Err(anyhow::anyhow!("error occured in event queue: {err}")),
++        };
+ 
+         match event.user_data {
+             EventSource::ChanSocket => {
+diff --git a/udsd/src/main.rs b/udsd/src/main.rs
+index bd1c20b6..3e80cd11 100644
+--- a/udsd/src/main.rs
++++ b/udsd/src/main.rs
+@@ -76,9 +76,13 @@ fn inner(daemon: daemon::Daemon) -> anyhow::Result<()> {
+     libredox::call::setrens(0, 0)?;
+ 
+     loop {
+-        let event = event_queue
+-            .next_event()
+-            .map_err(|e| anyhow::anyhow!("error occured in event queue: {e}"))?;
++        let event = match event_queue.next_event() {
++            Ok(event) => event,
++            // A signal (SIGCONT, for one) interrupts the blocking read:
++            // read again, as vesad does (redox-rpi #1728).
++            Err(err) if err.errno() == syscall::EINTR => continue,
++            Err(err) => return Err(anyhow::anyhow!("error occured in event queue: {err}")),
++        };
+ 
+         match event.user_data {
+             EventSource::UdsStreamSocket => {
+-- 
+2.53.0
+
