@@ -68,6 +68,7 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`desktop`](../patches/experiments/desktop/) | P | `orbital` (usually with `orbital-apps`, `cosmic-apps-source`) | the `desktop` command: Orbital started from the console, not at boot |
 | [`desktop-autologin`](../patches/experiments/desktop-autologin/) | P | `desktop` | the desktop at boot, logged in as `user` without a login window (Pi 400 daily card) |
 | [`desktop-via-pkg`](../patches/experiments/desktop-via-pkg/) | P | – | login text: install the desktop and games with `pkg` (release card without them, #1134) |
+| [`devshd-check`](../patches/experiments/devshd-check/) | P | a card image (e.g. `--sdcard`) | adds devshd (TCP 2323) so `check-pkg-install.py` can drive a big-root card over devsh (#1652); test only, never a release card |
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
@@ -88,7 +89,6 @@ Wi-Fi or compiler.
 | [`video-plane`](../patches/experiments/video-plane/) | P | `vc4d` | video frames on an overlay plane: the HVS converts YUV and scales (#1261); test only |
 | [`video-player`](../patches/experiments/video-player/) | P | – (the window with `orbital` `desktop`, the console with a `vc4d` that has YUV planes, sound with `sound`) | the package `video-player`: `vidplay` in a desktop window with a file list and a bar, or on the console (#1261) |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
-| [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer), for the SDL 1.2 programs below |
@@ -106,7 +106,7 @@ Wi-Fi or compiler.
 |---|---|---|---|
 | [`pi400`](../patches/experiments/pi400/) | K B | – | first test version on the Pi 400 (BCM2711) |
 | [`pi400-mem`](../patches/experiments/pi400-mem/) | K | – | all RAM on the Pi 4 and 400 |
-| [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711 |
+| [`v3d-power`](../patches/experiments/v3d-power/) | B | `pi400` | powers the V3D on the BCM2711; test only (with `v3dd`, #693) |
 | [`v3d-vc4`](../patches/experiments/v3d-vc4/) | P | – | V3D 2.1 probe on the Pi 3 family (#664); test only |
 | [`v3d21d`](../patches/experiments/v3d21d/) | P | `v3d-vc4` | V3D 2.1 daemon behind `/scheme/v3d` with the vc4 ioctls (#664); test only |
 | [`vc4-ioctl`](../patches/experiments/vc4-ioctl/) | L P | `v3d21d` | relibc passes the vc4 ioctls on to `v3d21d`; C test `vc4tri` (#1104); test only |
@@ -160,6 +160,7 @@ Wi-Fi or compiler.
 | [`redox-fatfs2`](../patches/experiments/redox-fatfs2/) | P | – | the FAT boot partition from Redox |
 | [`cputop`](../patches/experiments/cputop/) | K P | – | shows who uses the CPU |
 | [`mkcard`](../patches/experiments/mkcard/) | P | – | `mkcard`: writes a card image on Redox (boot FAT, RedoxFS) |
+| [`no-growfs`](../patches/experiments/no-growfs/) | B | – | the SD card keeps its partition sizes: no growfs, no restart on the first boot (#1262); for the firmware release card |
 
 ### Packages
 
@@ -182,7 +183,7 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
+| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | P | – (its check needs `tcc`) | check that scanf keeps its look-ahead character on a pipe (the fix is relibc 0089) |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
@@ -197,6 +198,7 @@ Wi-Fi or compiler.
 |---|---|---|---|
 | [`relibc-tests`](../patches/experiments/relibc-tests/) | L P | – | relibc's test suite on Redox |
 | [`chaos`](../patches/experiments/chaos/) | P | – | fault injection and recovery checks |
+| [`os-test`](../patches/experiments/os-test/) | P | – | the os-test POSIX suite in the image, iconv and libintl tests linked (#1395); test only |
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry; test only |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
@@ -228,7 +230,7 @@ they knowingly do not apply on the pinned upstream commits.
 These are in every image. The name is still accepted and adds nothing, so
 old build commands keep working; the README keeps the history.
 
-`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `dwc2-interrupts`,
+`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,

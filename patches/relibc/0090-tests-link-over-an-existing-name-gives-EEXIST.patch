@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 01:59:39 +0000
+Subject: [PATCH] tests: link over an existing name gives EEXIST
+
+unistd/link_exists: link(2) onto an existing file, the same file and an
+existing directory gives EEXIST and leaves the existing name alone; a
+directory as the source gives EPERM; a new name works and shares the
+inode. Expected output from glibc. On Redox this is redoxfs's answer
+(redox-rpi redoxfs patch 0055); before it, the first case gave EACCES.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1415
+---
+ tests/Makefile.tests.mk                  |  1 +
+ tests/expected/unistd/link_exists.stdout |  7 +++
+ tests/unistd/link_exists.c               | 63 ++++++++++++++++++++++++
+ 3 files changed, 71 insertions(+)
+ create mode 100644 tests/expected/unistd/link_exists.stdout
+ create mode 100644 tests/unistd/link_exists.c
+
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..6c37f566 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -190,6 +190,7 @@ EXPECT_NAMES=\
+ 	unistd/ftruncate \
+ 	unistd/getopt \
+ 	unistd/getopt_long \
++	unistd/link_exists \
+ 	unistd/nice \
+ 	unistd/pipe \
+ 	unistd/readlinkat \
+diff --git a/tests/expected/unistd/link_exists.stdout b/tests/expected/unistd/link_exists.stdout
+new file mode 100644
+index 00000000..4326fd99
+--- /dev/null
++++ b/tests/expected/unistd/link_exists.stdout
+@@ -0,0 +1,7 @@
++link(link_exists.a, link_exists.b): -1 EEXIST
++link(link_exists.a, link_exists.a): -1 EEXIST
++link(link_exists.a, link_exists.d): -1 EEXIST
++link(link_exists.d, link_exists.c): -1 EPERM
++link_exists.b size: 1
++link(link_exists.a, link_exists.c): 0 ok
++same inode: yes, links: 2
+diff --git a/tests/unistd/link_exists.c b/tests/unistd/link_exists.c
+new file mode 100644
+index 00000000..972723c3
+--- /dev/null
++++ b/tests/unistd/link_exists.c
+@@ -0,0 +1,63 @@
++// link(2) never replaces an existing name: EEXIST, for a file, the same
++// file and a directory as the new name; a directory cannot get a second
++// name (EPERM). A new name works and shares the inode (redox-rpi #1415).
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++static const char *errno_name(int e) {
++    switch (e) {
++    case 0: return "ok";
++    case EEXIST: return "EEXIST";
++    case EPERM: return "EPERM";
++    case EACCES: return "EACCES";
++    case EINVAL: return "EINVAL";
++    case ENOENT: return "ENOENT";
++    default: return "other";
++    }
++}
++
++static void try_link(const char *from, const char *to) {
++    errno = 0;
++    int r = link(from, to);
++    printf("link(%s, %s): %d %s\n", from, to, r, errno_name(r == 0 ? 0 : errno));
++}
++
++int main(void) {
++    const char *a = "link_exists.a", *b = "link_exists.b";
++    const char *c = "link_exists.c", *d = "link_exists.d";
++    unlink(a); unlink(b); unlink(c); rmdir(d);
++
++    int fd = open(a, O_CREAT | O_WRONLY | O_TRUNC, 0644);
++    ERROR_IF(open, fd, == -1);
++    close(fd);
++    fd = open(b, O_CREAT | O_WRONLY | O_TRUNC, 0644);
++    ERROR_IF(open, fd, == -1);
++    ERROR_IF(write, write(fd, "b", 1), != 1);
++    close(fd);
++    ERROR_IF(mkdir, mkdir(d, 0755), == -1);
++
++    try_link(a, b);  // existing file: EEXIST
++    try_link(a, a);  // the same file: EEXIST
++    try_link(a, d);  // existing directory: EEXIST
++    try_link(d, c);  // a directory: EPERM
++
++    // b is unchanged.
++    struct stat sb;
++    ERROR_IF(stat, stat(b, &sb), == -1);
++    printf("%s size: %lld\n", b, (long long)sb.st_size);
++
++    // A new name works and is the same file.
++    try_link(a, c);
++    struct stat sa, sc;
++    ERROR_IF(stat, stat(a, &sa), == -1);
++    ERROR_IF(stat, stat(c, &sc), == -1);
++    printf("same inode: %s, links: %ld\n", sa.st_ino == sc.st_ino ? "yes" : "no", (long)sa.st_nlink);
++
++    unlink(a); unlink(b); unlink(c); rmdir(d);
++    return 0;
++}
+-- 
+2.53.0
+

@@ -197,6 +197,10 @@ def stamp(args):
                 f.write(origin(rel, rules) + "\n")
 
 
+# redox-rpi's tools/, next to this script's scripts/.
+TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+
+
 def ours(recipe):
     """Our patches: core recipes (.redox-rpi-patches) or experiment patches (exp-*.patch)."""
     stamp = os.path.join(recipe, ".redox-rpi-patches")
@@ -243,6 +247,9 @@ def manifest(args):
         if rel in exp_of:
             where = f"experiment {exp_of[rel]}"
         elif path_src and os.path.basename(os.path.dirname(path_src.rstrip("/"))) == "tools":
+            where = f"tools/{name}"
+        elif os.path.isfile(os.path.join(TOOLS, name, "recipe.toml")):
+            # Our recipe for another redox-rpi repository (tools/ddc).
             where = f"tools/{name}"
         elif ours(recipe):
             where = "upstream with our patches"
