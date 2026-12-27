@@ -182,7 +182,6 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | P | – (its check needs `tcc`) | check that scanf keeps its look-ahead character on a pipe (the fix is relibc 0089) |
-| [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
 | [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
 | [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |

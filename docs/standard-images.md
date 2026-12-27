@@ -93,7 +93,6 @@ miss a use that was not written down.
 | Experiment | Why | Last test |
 |---|---|---|
 | `ldso-diagnostics` | result: nothing found | 216 |
-| `t1-memmap` | diagnosis for #1, closed | none found |
 | `usb-hub-drop` | diagnosis for #151, closed | 343 |
 | `sdhost-stats` | only sets one switch of the driver | 230 |
 | `sigentry-x1x2-revert` | puts a fixed bug back, to check a test | none found |
