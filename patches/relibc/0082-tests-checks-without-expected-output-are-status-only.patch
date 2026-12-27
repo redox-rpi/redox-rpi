@@ -1,0 +1,71 @@
+From 98ac1ae3945d26c5fd2ffcd4a07778048546f76d Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Fri, 25 Dec 2026 20:58:22 +0000
+Subject: [PATCH] tests: checks without expected output are status-only tests
+
+fnmatch_posix, header_default_ext, header_param_names,
+header_strict_posix, regex_posix and sys_socket/unix_listen report
+their result in the exit status (0 all passed, 1 a check failed) and
+have no expected output file. In EXPECT_NAMES the verifier fails them
+with "expected file not found". Move them to VARIED_NAMES, where only
+the exit status counts.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/Makefile.tests.mk | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 49407204..d0a9568f 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -62,11 +62,7 @@ EXPECT_NAMES=\
+ 	fcntl/posix_fallocate \
+ 	features \
+ 	fnmatch \
+-	fnmatch_posix \
+ 	glob \
+-	header_default_ext \
+-	header_param_names \
+-	header_strict_posix \
+ 	iso646 \
+ 	libgen \
+ 	locale/duplocale \
+@@ -76,7 +72,6 @@ EXPECT_NAMES=\
+ 	math \
+ 	poll/pollnval \
+ 	regex \
+-	regex_posix \
+ 	semaphore/lock \
+ 	setjmp \
+ 	sigaction \
+@@ -154,7 +149,6 @@ EXPECT_NAMES=\
+ 	sys_socket/getsockname_unbound \
+ 	sys_socket/recv \
+ 	sys_socket/recvfrom \
+-	sys_socket/unix_listen \
+ 	sys_socket/unixnonblock \
+ 	sys_socket/unixrecv \
+ 	sys_socket/unixrecvfrom \
+@@ -381,6 +375,16 @@ VARIED_NAMES+=\
+ 	redox_ring_ramfs
+ endif
+ 
++# Tests whose exit status is the result: 0 when all checks pass, 1 when
++# one fails. They have no expected output file (redox-rpi/redox-rpi#1478)
++VARIED_NAMES+=\
++	fnmatch_posix \
++	header_default_ext \
++	header_param_names \
++	header_strict_posix \
++	regex_posix \
++	sys_socket/unix_listen
++
+ # Tests that only working with when ld.so exist
+ DYNAMIC_ONLY_EXPECT_NAMES=\
+ 	dlfcn \
+-- 
+2.53.0
+

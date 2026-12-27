@@ -1,9 +1,10 @@
 name: QEMU boot test
 
-# Checks that all patches apply to the upstream commits pinned in
-# config/upstream.lock, builds the pinned kernel with our patches and boots it
-# with the latest daily server image in QEMU's Raspberry Pi 3 machine.
-# upstream-weekly.yml does the same with the latest upstream sources.
+# Builds the pinned kernel (config/upstream.lock) with our patches and boots
+# it with the latest daily server image in QEMU's Raspberry Pi 3 machine.
+# That the patches apply to the pinned commits is checked separately in
+# patches.yml (git apply, no fuzz); it still reports whether they apply to the
+# newest upstream below. upstream-weekly.yml boots the newest upstream kernel.
 # The full image from the pinned sources is built and tested on the real Pi
 # every night on the build host (scripts/update-stable.sh).
 
@@ -101,12 +102,15 @@ jobs:
         id: boot
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           run=1
-          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ] &&
-             git fetch -q --depth=1 origin "$BASE_SHA" &&
-             files="$(git diff --name-only "$BASE_SHA" HEAD)" && [ -n "$files" ]; then
+          # HEAD is the merge commit GitHub made for the run; its first
+          # parent is the base it was merged onto. The event's base SHA can be
+          # older (a reopened pull request), and a diff against it would also
+          # list what main changed since (#1476).
+          if [ "$EVENT" = pull_request ] &&
+             git rev-parse -q --verify HEAD^2 > /dev/null &&
+             files="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$files" ]; then
             echo "$files"
             grep -qE '^(patches/(kernel|fdt|u-boot)/|config/(upstream\.lock|u-boot\.config)|scripts/(build-kernel|build-uboot|qemu-raspi3b)\.sh$|scripts/kconfig/|tools/redoxfs-file/|\.github/workflows/qemu-boot\.yml$)' <<< "$files" || run=0
           fi
@@ -120,13 +124,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm zstd
 
-      # Pull requests: also against the base, so a change that breaks an
-      # experiment which applies on the base fails here (#672). Parked
-      # experiments (patches/experiments/parked.txt) never fail.
-      - name: Check patches on the pinned commits
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/check-patches.sh ${BASE_SHA:+--base "$BASE_SHA"}
+      # The strict "do the patches apply to the pinned commits" check moved to
+      # its own workflow (patches.yml), so a release-day burst of pushes to
+      # main cannot cancel it before it finishes (#1510). This job still needs
+      # the patches to apply to build the kernel below, which fails loudly if
+      # they do not.
 
       # The per-experiment recipe-list check below (139 invocations) is the
       # slowest part of this job (#1421). Its result can only change when the
@@ -189,12 +191,16 @@ jobs:
         if: steps.reclist.outputs.run_experiments == '1'
         run: |
           for exp in patches/experiments/*/; do
-            # With the experiments it needs first (its needs file), as an
-            # image would be built (#841).
+            # Its needs resolved transitively and in build order, the
+            # experiment itself last, as an image would be built (#841, #1476:
+            # a two-level chain, desktop-autologin needs desktop needs orbital,
+            # left orbital out when only direct needs were added).
             args=()
-            for n in $(cat "$exp/needs" 2> /dev/null); do args+=(--experiment "$n"); done
+            for n in $(scripts/experiment-needs.sh "$(basename "$exp")"); do
+              args+=(--experiment "$n")
+            done
             scripts/build-image.sh --list-recipes --no-test-experiments \
-              "${args[@]}" --experiment "$(basename "$exp")" > /dev/null
+              "${args[@]}" > /dev/null
           done
 
       # What one build does to the recipes must not change the next one

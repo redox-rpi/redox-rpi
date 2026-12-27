@@ -9,7 +9,6 @@ interrupted code could continue with a wrong x18. Restore every register and
 end with svc #0x5352 instead; the kernel sets pc and x0 from the sigcontrol
 struct and enables delivery again. This also closes the window in which a
 second signal could arrive while the end of the signal entry ran.
-
 ---
  redox-rt/src/arch/aarch64.rs | 106 ++++++++++++++++++-----------------
  redox-rt/src/signal.rs       |  23 ++++++++
@@ -186,5 +185,5 @@ index dec340a5..157eda59 100644
      unsafe { inner(&mut *(stack as *mut SigStack)) }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,12 +1,15 @@
 //! TrouBLE on the chip's port: the commands the chip may lack, the port as
-//! TrouBLE reads and writes it, and the loop that runs both.
+//! TrouBLE reads and writes it (with the classic side split off below it,
+//! [`crate::classic`]), and the loop that runs both.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -22,7 +25,8 @@ use embassy_crypto_rustcrypto as _;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use trouble_host::prelude::*;
 
-use crate::hci::error;
+use crate::classic::{Classic, Out};
+use crate::hci::{error, take_packet};
 use crate::store::Device;
 
 pub type Pool = DefaultPacketPool;
@@ -92,10 +96,13 @@ impl<C: AsyncCmd> ControllerCmdAsync<C> for Chip<'_> {
     }
 }
 
-/// The chip behind its port, which does not wait in a read or write.
-pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>) -> io::Result<Chip<'a>> {
-    let reader = Reader(port.try_clone()?);
-    Ok(Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(port))), unknown })
+/// The chip behind its port, which does not wait in a read or write, and
+/// the classic side next to TrouBLE.
+pub fn chip<'a>(port: File, unknown: &'a Cell<Option<Opcode>>) -> io::Result<(Chip<'a>, Rc<RefCell<Classic>>)> {
+    let out = Rc::new(Out::new(port.try_clone()?));
+    let classic = Rc::new(RefCell::new(Classic::new(out.clone())));
+    let reader = Reader { port, pending: Vec::new(), le: VecDeque::new(), classic: classic.clone() };
+    Ok((Chip { port: ExternalController::new(SerialTransport::new(reader, Writer(out))), unknown }, classic))
 }
 
 /// Why TrouBLE ended.
@@ -171,10 +178,18 @@ pub fn block_on<F: Future>(port: &File, bell: &Arc<Bell>, future: F) -> F::Outpu
     }
 }
 
-/// The non-blocking port as TrouBLE reads it. [`block_on`] asks again when
-/// data came, so a read that has to wait needs no waker.
-pub struct Reader(File);
-pub struct Writer(File);
+/// The non-blocking port as TrouBLE reads it: only TrouBLE's packets; the
+/// classic ones go to [`Classic`]. [`block_on`] asks again when data came,
+/// so a read that has to wait needs no waker.
+pub struct Reader {
+    port: File,
+    /// Bytes of a packet not yet whole.
+    pending: Vec<u8>,
+    /// TrouBLE's bytes not yet read.
+    le: VecDeque<u8>,
+    classic: Rc<RefCell<Classic>>,
+}
+pub struct Writer(Rc<Out>);
 
 impl embedded_io::ErrorType for Reader {
     type Error = io::Error;
@@ -182,10 +197,29 @@ impl embedded_io::ErrorType for Reader {
 
 impl embedded_io_async::Read for Reader {
     async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        std::future::poll_fn(|_| match self.0.read(buf) {
-            Ok(0) => Poll::Ready(Err(ErrorKind::UnexpectedEof.into())),
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Poll::Pending,
-            result => Poll::Ready(result),
+        std::future::poll_fn(|cx| loop {
+            if !self.le.is_empty() {
+                let len = buf.len().min(self.le.len());
+                buf.iter_mut().zip(self.le.drain(..len)).for_each(|(b, l)| *b = l);
+                return Poll::Ready(Ok(len));
+            }
+            let mut chunk = [0u8; 1100];
+            let len = match self.port.read(&mut chunk) {
+                Ok(0) => return Poll::Ready(Err(ErrorKind::UnexpectedEof.into())),
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return Poll::Pending,
+                Err(err) => return Poll::Ready(Err(err)),
+                Ok(len) => len,
+            };
+            self.pending.extend_from_slice(&chunk[..len]);
+            while let Some(packet) = take_packet(&mut self.pending) {
+                let (le, classic) = self.classic.borrow_mut().take(packet);
+                self.le.extend(le.unwrap_or_default());
+                if classic {
+                    // The classic side waits in another future of the same
+                    // poll: poll again.
+                    cx.waker().wake_by_ref();
+                }
+            }
         })
         .await
     }
@@ -197,11 +231,8 @@ impl embedded_io::ErrorType for Writer {
 
 impl embedded_io_async::Write for Writer {
     async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        std::future::poll_fn(|_| match self.0.write(buf) {
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Poll::Pending,
-            result => Poll::Ready(result),
-        })
-        .await
+        self.0.feed(buf)?;
+        Ok(buf.len())
     }
 
     async fn flush(&mut self) -> io::Result<()> {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 29 Nov 2026 11:43:04 +0000
-Subject: [PATCH 1/2] dwc2d: restart a stuck controller, reset a stuck device
+Subject: [PATCH] dwc2d: restart a stuck controller, reset a stuck device
  (#835)
 
 After hours every transfer timed out ("channel halt") until a power
@@ -48,7 +48,7 @@ index 21b74a60..7ca2f643 100644
              *CYCLE.lock().unwrap() = Some(request);
          }
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index fd2ae059..0618d0b5 100644
+index 4730e404..03801d59 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
@@ -59,7 +59,7 @@ index fd2ae059..0618d0b5 100644
  
  /// The Pi's DMA masters see RAM through the VideoCore bus, where it is
  /// aliased (uncached) at 0xC000_0000. QEMU's raspi machines alias it there too.
-@@ -132,7 +133,12 @@ impl Dwc2 {
+@@ -158,7 +159,12 @@ impl Dwc2 {
              })?;
              delay(Duration::from_millis(1));
          }
@@ -72,7 +72,7 @@ index fd2ae059..0618d0b5 100644
          // Force host mode; the switch takes up to 25 ms.
          let usbcfg = self.read(GUSBCFG);
          self.write(
-@@ -180,15 +186,91 @@ impl Dwc2 {
+@@ -206,15 +212,91 @@ impl Dwc2 {
          self.write(GAHBCFG, self.read(GAHBCFG) | GAHBCFG_GLBL_INTR_EN);
      }
  
@@ -167,7 +167,7 @@ index fd2ae059..0618d0b5 100644
          }
          self.write(hcint(ch), u32::MAX);
      }
-@@ -204,6 +286,7 @@ impl Dwc2 {
+@@ -230,6 +312,7 @@ impl Dwc2 {
      /// get it too. On real hardware it is harmless: the device is about to
      /// be reset, or is gone and the packet times out.
      pub fn halt_device(&self, address: u8) {
@@ -175,7 +175,7 @@ index fd2ae059..0618d0b5 100644
          let mut setup = None;
          for ch in 0..self.channels {
              let value = self.read(hcchar(ch));
-@@ -331,6 +414,9 @@ impl Dwc2 {
+@@ -357,6 +440,9 @@ impl Dwc2 {
      /// Program a host channel for one transfer and enable it. The channel
      /// works on its own from here; see [`Dwc2::poll`].
      pub fn start(&self, ch: usize, phase: &Phase) {
@@ -185,7 +185,7 @@ index fd2ae059..0618d0b5 100644
          let mps = phase.max_packet as usize;
          let packets = phase.len.div_ceil(mps).max(1) as u32;
  
-@@ -354,13 +440,14 @@ impl Dwc2 {
+@@ -380,13 +466,14 @@ impl Dwc2 {
          let start = Instant::now();
          loop {
              let status = self.read(hcint(ch));
@@ -203,7 +203,7 @@ index fd2ae059..0618d0b5 100644
                  return Err(Error::Timeout("channel halt"));
              }
              std::hint::spin_loop();
-@@ -370,6 +457,9 @@ impl Dwc2 {
+@@ -396,6 +483,9 @@ impl Dwc2 {
      /// Program and enable a channel for a single packet, as [`Dwc2::packet`]
      /// does, without waiting for it.
      fn start_packet(&self, ch: usize, phase: &Phase, hcsplt_value: u32) {
@@ -213,7 +213,7 @@ index fd2ae059..0618d0b5 100644
          self.write(hcint(ch), u32::MAX);
          self.write(hcsplt(ch), hcsplt_value);
          self.write(
-@@ -551,7 +641,12 @@ impl Dwc2 {
+@@ -577,7 +667,12 @@ impl Dwc2 {
          if status & HCINT_CH_HLTD == 0 {
              return None;
          }
@@ -226,7 +226,7 @@ index fd2ae059..0618d0b5 100644
  
          if status & HCINT_STALL != 0 {
              return Some(Err(Error::Stall));
-@@ -578,8 +673,8 @@ impl Dwc2 {
+@@ -604,8 +699,8 @@ impl Dwc2 {
              }
              if start.elapsed() > timeout {
                  // Halt the channel so it can be reused.
@@ -637,10 +637,10 @@ index 3c39ee7e..852a6e62 100644
                      self.pending = None;
                      self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 05a1c406..d85954be 100644
+index 48311c6c..cd5c250c 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -20,6 +20,7 @@ mod dwc2;
+@@ -21,6 +21,7 @@ mod dwc2;
  mod wakeups;
  mod ecm;
  mod enumerate;
@@ -648,7 +648,7 @@ index 05a1c406..d85954be 100644
  mod hid;
  mod hidreport;
  mod inputs;
-@@ -474,6 +475,21 @@ impl Timer {
+@@ -494,6 +495,21 @@ impl Timer {
  /// reads on the LAN7800, a few control transfers each (#126).
  const LINK_INTERVAL: Duration = Duration::from_secs(5);
  
@@ -670,7 +670,7 @@ index 05a1c406..d85954be 100644
  /// How often to look for devices plugged in or removed.
  const HOTPLUG_INTERVAL: Duration = Duration::from_secs(1);
  /// A test without a person writes a port to this file; the next rescan
-@@ -642,6 +658,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -687,6 +703,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
      if !inputs.is_empty() || irq_file.is_none() {
          timer.arm(Duration::ZERO);
      }
@@ -683,7 +683,7 @@ index 05a1c406..d85954be 100644
      let mut hotplug = Timer::new().expect("dwc2d: failed to open /scheme/time");
      events
          .subscribe(hotplug.0.as_raw_fd() as usize, Source::Hotplug, event::EventFlags::READ)
-@@ -693,11 +715,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -743,11 +765,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::Hotplug => {
                  hotplug.fired();
                  let mut cycled = Vec::new();
@@ -701,7 +701,7 @@ index 05a1c406..d85954be 100644
                          "network" => net.active.and_then(|a| bus.port_of(a)),
                          "keyboard" => inputs.first_keyboard().and_then(|a| bus.port_of(a)),
                          "mouse" => inputs.first_mouse().and_then(|a| bus.port_of(a)),
-@@ -720,16 +748,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -770,16 +798,128 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                                  println!("dwc2d: cycle: {err:?}");
                              }
                          }

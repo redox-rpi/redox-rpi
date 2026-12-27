@@ -1,0 +1,450 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 05:05:31 +0000
+Subject: [PATCH] netstack: look up each neighbor on its own (redox-rpi #1571)
+
+The Ethernet link looked up one neighbor at a time: one ARP or neighbor
+solicitation state for the whole link and one queue of waiting packets.
+A packet for a neighbor that never answers (a dead name server, a
+powered-off printer) held the lookup of every other new neighbor for
+its 3 tries, about 3 s, and their packets waited behind it. An ARP
+packet from any other host also reset the dead neighbor's tries to 0.
+
+Now each neighbor has its own tries and silent time, all are asked
+at once, and a reply sends that neighbor's waiting packets right away.
+Up to 10 packets wait per neighbor, 32 in all.
+---
+ netstack/src/link/ethernet.rs | 323 +++++++++++++++++-----------------
+ 1 file changed, 165 insertions(+), 158 deletions(-)
+
+diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
+index 10851fe3..ab5e0baa 100644
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -1,12 +1,11 @@
+ use std::collections::btree_map::Entry;
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, VecDeque};
+ use std::fs::File;
+ use std::io::{ErrorKind, Read, Write};
+ use std::os::unix::fs::FileExt;
+ use std::rc::Rc;
+ 
+ use smoltcp::phy::ChecksumCapabilities;
+-use smoltcp::storage::PacketMetadata;
+ use smoltcp::time::{Duration, Instant};
+ use smoltcp::wire::{
+     ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
+@@ -23,20 +22,14 @@ struct Neighbor {
+     expires_at: Instant,
+ }
+ 
+-/// Neighbor discovery: ARP for IPv4, NDP neighbor solicitations for IPv6.
+-#[derive(Debug, Default)]
+-enum ArpState {
+-    #[default]
+-    Discovered,
+-    Discovering {
+-        target: IpAddress,
+-        tries: u32,
+-        silent_until: Instant,
+-    },
++/// A neighbor being looked up: ARP for IPv4, an NDP neighbor solicitation for
++/// IPv6. Each neighbor has its own tries and silent time, so one that never
++/// answers does not hold up the others (redox-rpi #1571).
++struct Discovery {
++    tries: u32,
++    silent_until: Instant,
+ }
+ 
+-type PacketBuffer = smoltcp::storage::PacketBuffer<'static, IpAddress>;
+-
+ const EMPTY_MAC: EthernetAddress = EthernetAddress([0; 6]);
+ 
+ /// IPv6 state of the link: the link-local address from the MAC address, and
+@@ -72,8 +65,9 @@ impl Default for Ipv6State {
+ pub struct EthernetLink {
+     name: Rc<str>,
+     neighbor_cache: BTreeMap<IpAddress, Neighbor>,
+-    arp_state: ArpState,
+-    waiting_packets: PacketBuffer,
++    discovering: BTreeMap<IpAddress, Discovery>,
++    /// Packets waiting for their next hop's MAC address, in order.
++    waiting_packets: VecDeque<(IpAddress, Vec<u8>)>,
+     input_buffer: Vec<u8>,
+     output_buffer: Vec<u8>,
+     network_file: File,
+@@ -217,10 +211,10 @@ fn ip_protocol_of(packet: &[u8]) -> EthernetProtocol {
+ }
+ 
+ impl EthernetLink {
+-    // TODO: Review these constants
++    /// Packets that may wait for one neighbor, and for all neighbors.
+     const MAX_WAITING_PACKET_COUNT: usize = 10;
++    const MAX_WAITING_TOTAL: usize = 32;
+     const MTU: usize = 1500;
+-    const WAITING_PACKET_BUFFER_SIZE: usize = Self::MTU * Self::MAX_WAITING_PACKET_COUNT;
+ 
+     const NEIGHBOR_LIVE_TIME: Duration = Duration::from_secs(60);
+     // After NEIGHBOR_LIVE_TIME an entry is stale: packets still go to the old
+@@ -235,23 +229,18 @@ impl EthernetLink {
+     const ROUTER_SOLICITATION_INTERVAL: Duration = Duration::from_secs(4);
+ 
+     pub fn new(name: &str, network_file: File) -> Self {
+-        let waiting_packets = PacketBuffer::new(
+-            vec![PacketMetadata::EMPTY; Self::MAX_WAITING_PACKET_COUNT],
+-            vec![0u8; Self::WAITING_PACKET_BUFFER_SIZE],
+-        );
+-
+         Self {
+             name: name.into(),
+             network_file,
+             multicast_file: None,
+             link_file: None,
+-            waiting_packets,
++            waiting_packets: VecDeque::new(),
+             hardware_address: None,
+             ip_address: None,
+             gone: false,
+             input_buffer: vec![0u8; Self::MTU],
+             output_buffer: Vec::with_capacity(Self::MTU),
+-            arp_state: Default::default(),
++            discovering: BTreeMap::new(),
+             neighbor_cache: Default::default(),
+             ipv6: Default::default(),
+             multicast_groups: Vec::new(),
+@@ -524,11 +513,7 @@ impl EthernetLink {
+                 expires_at: now + Self::NEIGHBOR_LIVE_TIME,
+             },
+         );
+-        if let ArpState::Discovering { target, .. } = self.arp_state {
+-            if target == ip {
+-                self.check_waiting_packets(ip, mac, now);
+-            }
+-        }
++        self.check_waiting_packets(ip, mac, now);
+     }
+ 
+     fn send_router_solicitation(&mut self, now: Instant) {
+@@ -557,163 +542,146 @@ impl EthernetLink {
+         );
+     }
+ 
+-    fn check_waiting_packets(&mut self, ip: IpAddress, mac: EthernetAddress, now: Instant) {
+-        let mut waiting_packets =
+-            std::mem::replace(&mut self.waiting_packets, PacketBuffer::new(vec![], vec![]));
+-        loop {
+-            match waiting_packets.peek() {
+-                Ok((dst, _)) if dst == &ip => {}
+-                Ok((dst, _)) => {
+-                    self.arp_state = ArpState::Discovering {
+-                        target: *dst,
+-                        tries: 0,
+-                        silent_until: Instant::ZERO,
+-                    };
+-                    self.send_arp(now);
+-                    break;
+-                }
+-                Err(_) => {
+-                    self.arp_state = ArpState::Discovered;
+-                    break;
+-                }
++    /// The neighbor answered: send the packets that wait for it, in order.
++    fn check_waiting_packets(&mut self, ip: IpAddress, mac: EthernetAddress, _now: Instant) {
++        self.discovering.remove(&ip);
++        if !self.waiting_packets.iter().any(|(dst, _)| *dst == ip) {
++            return;
++        }
++        let waiting = std::mem::take(&mut self.waiting_packets);
++        for (dst, packet) in waiting {
++            if dst == ip {
++                self.send_to(
++                    mac,
++                    packet.len(),
++                    |buf| buf.copy_from_slice(&packet),
++                    ip_protocol_of(&packet),
++                );
++            } else {
++                self.waiting_packets.push_back((dst, packet));
+             }
+-
+-            let (_, packet) = waiting_packets.dequeue().unwrap();
+-            self.send_to(
+-                mac,
+-                packet.len(),
+-                |buf| buf.copy_from_slice(packet),
+-                ip_protocol_of(packet),
+-            );
+         }
+-
+-        self.waiting_packets = waiting_packets;
+     }
+ 
+-    fn drop_waiting_packets(&mut self, ip: IpAddress, now: Instant) {
+-        loop {
+-            match self.waiting_packets.peek() {
+-                Ok((dst, _)) if dst == &ip => {}
+-                Ok((dst, _)) => {
+-                    self.arp_state = ArpState::Discovering {
+-                        target: *dst,
+-                        tries: 0,
+-                        silent_until: Instant::ZERO,
+-                    };
+-
+-                    self.send_arp(now);
+-
+-                    return;
+-                }
+-                Err(_) => {
+-                    self.arp_state = ArpState::Discovered;
+-                    return;
+-                }
+-            }
+-
+-            let _ = self.waiting_packets.dequeue();
++    /// The neighbor did not answer: drop the packets that wait for it.
++    fn drop_waiting_packets(&mut self, ip: IpAddress) {
++        self.discovering.remove(&ip);
++        let before = self.waiting_packets.len();
++        self.waiting_packets.retain(|(dst, _)| *dst != ip);
++        let dropped = before - self.waiting_packets.len();
++        if dropped > 0 {
+             debug!(
+-                "Dropped packet on {} because neighbor was not found",
++                "Dropped {dropped} packets on {} because neighbor was not found",
+                 self.name
+             )
+         }
+     }
+ 
+     fn handle_missing_neighbor(&mut self, next_hop: IpAddress, packet: &[u8], now: Instant) {
+-        let Ok(buf) = self.waiting_packets.enqueue(packet.len(), next_hop) else {
++        let for_hop = self
++            .waiting_packets
++            .iter()
++            .filter(|(dst, _)| *dst == next_hop)
++            .count();
++        if for_hop >= Self::MAX_WAITING_PACKET_COUNT
++            || self.waiting_packets.len() >= Self::MAX_WAITING_TOTAL
++        {
+             if let Some(more) = self.queue_full.note(now) {
+                 warn!("Dropped packet on {} because waiting queue was full{more}", self.name);
+             }
+             return;
+-        };
+-        buf.copy_from_slice(packet);
+-
+-        if let ArpState::Discovered = self.arp_state {
+-            self.arp_state = ArpState::Discovering {
+-                target: next_hop,
+-                tries: 0,
+-                silent_until: Instant::ZERO,
+-            };
+-
+-            self.send_arp(now)
+         }
++        self.waiting_packets.push_back((next_hop, packet.to_vec()));
++        self.start_discovery(next_hop, now);
+     }
+ 
+-    // Ask again for a stale neighbor, unless an ARP request is already going.
++    // Ask again for a stale neighbor, unless a request for it is already going.
+     fn refresh_neighbor(&mut self, next_hop: IpAddress, now: Instant) {
+-        if let ArpState::Discovered = self.arp_state {
+-            self.arp_state = ArpState::Discovering {
+-                target: next_hop,
++        self.start_discovery(next_hop, now);
++    }
++
++    fn start_discovery(&mut self, target: IpAddress, now: Instant) {
++        if self.discovering.contains_key(&target) {
++            return;
++        }
++        self.discovering.insert(
++            target,
++            Discovery {
+                 tries: 0,
+                 silent_until: Instant::ZERO,
+-            };
+-            self.send_arp(now)
+-        }
++            },
++        );
++        self.send_arp(now);
+     }
+ 
+-    /// Asks for the MAC address of the current target: ARP for IPv4, a
+-    /// neighbor solicitation for IPv6.
++    /// Asks for the MAC address of every neighbor being looked up whose silent
++    /// time is over: ARP for IPv4, a neighbor solicitation for IPv6. A
++    /// neighbor that did not answer 3 requests is given up.
+     fn send_arp(&mut self, now: Instant) {
+         let Some(hardware_address) = self.hardware_address else {
+             return;
+         };
+ 
+-        match self.arp_state {
+-            ArpState::Discovered => {}
+-            ArpState::Discovering { silent_until, .. } if silent_until > now => {}
+-            ArpState::Discovering { target, tries, .. } if tries >= 3 => {
+-                self.drop_waiting_packets(target, now)
++        let due: Vec<(IpAddress, u32)> = self
++            .discovering
++            .iter()
++            .filter(|(_, d)| d.silent_until <= now)
++            .map(|(target, d)| (*target, d.tries))
++            .collect();
++        for (target, tries) in due {
++            if tries >= 3 {
++                self.drop_waiting_packets(target);
++                continue;
+             }
+-            ArpState::Discovering {
+-                target,
+-                ref mut tries,
+-                ref mut silent_until,
+-            } => {
+-                *tries += 1;
+-                *silent_until = now + Self::ARP_SILENCE_TIME;
+-
+-                match target {
+-                    IpAddress::Ipv4(target) => {
+-                        let Some(ip_address) = self.ip_address else {
+-                            return;
+-                        };
+-                        let arp_repr = ArpRepr::EthernetIpv4 {
+-                            operation: ArpOperation::Request,
+-                            source_hardware_addr: hardware_address,
+-                            source_protocol_addr: ip_address.address(),
+-                            target_hardware_addr: EthernetAddress::BROADCAST,
+-                            target_protocol_addr: target,
+-                        };
+-
+-                        self.send_to(
+-                            EthernetAddress::BROADCAST,
+-                            arp_repr.buffer_len(),
+-                            |buf| arp_repr.emit(&mut ArpPacket::new_unchecked(buf)),
+-                            EthernetProtocol::Arp,
+-                        );
+-                    }
+-                    IpAddress::Ipv6(target) => {
+-                        let on_link_global = self
+-                            .ipv6
+-                            .addrs
+-                            .iter()
+-                            .find(|cidr| cidr.contains_addr(&target))
+-                            .map(|cidr| cidr.address());
+-                        let Some(src) = on_link_global.or(self.ipv6.link_local) else {
+-                            return;
+-                        };
+-                        let group = solicited_node(target);
+-                        self.send_ndisc(
+-                            ipv6_multicast_mac(group),
+-                            src,
+-                            group,
+-                            NdiscRepr::NeighborSolicit {
+-                                target_addr: target,
+-                                lladdr: Some(hardware_address.into()),
+-                            },
+-                        );
+-                    }
+-                }
++            if let Some(d) = self.discovering.get_mut(&target) {
++                d.tries += 1;
++                d.silent_until = now + Self::ARP_SILENCE_TIME;
++            }
++            self.solicit(target, hardware_address);
++        }
++    }
++
++    fn solicit(&mut self, target: IpAddress, hardware_address: EthernetAddress) {
++        match target {
++            IpAddress::Ipv4(target) => {
++                let Some(ip_address) = self.ip_address else {
++                    return;
++                };
++                let arp_repr = ArpRepr::EthernetIpv4 {
++                    operation: ArpOperation::Request,
++                    source_hardware_addr: hardware_address,
++                    source_protocol_addr: ip_address.address(),
++                    target_hardware_addr: EthernetAddress::BROADCAST,
++                    target_protocol_addr: target,
++                };
++
++                self.send_to(
++                    EthernetAddress::BROADCAST,
++                    arp_repr.buffer_len(),
++                    |buf| arp_repr.emit(&mut ArpPacket::new_unchecked(buf)),
++                    EthernetProtocol::Arp,
++                );
++            }
++            IpAddress::Ipv6(target) => {
++                let on_link_global = self
++                    .ipv6
++                    .addrs
++                    .iter()
++                    .find(|cidr| cidr.contains_addr(&target))
++                    .map(|cidr| cidr.address());
++                let Some(src) = on_link_global.or(self.ipv6.link_local) else {
++                    return;
++                };
++                let group = solicited_node(target);
++                self.send_ndisc(
++                    ipv6_multicast_mac(group),
++                    src,
++                    group,
++                    NdiscRepr::NeighborSolicit {
++                        target_addr: target,
++                        lladdr: Some(hardware_address.into()),
++                    },
++                );
+             }
+         }
+     }
+@@ -1036,4 +1004,43 @@ mod tests {
+         assert!(prefix_infos(&msg).is_empty());
+         assert!(prefix_infos(&msg[..10]).is_empty());
+     }
++
++    fn ipv4_link() -> EthernetLink {
++        let null = File::options().write(true).open("/dev/null").unwrap();
++        let mut link = EthernetLink::new("eth0", null);
++        link.set_mac_address(MAC);
++        link.set_ip_address(IpCidr::Ipv4(Ipv4Cidr::new(
++            smoltcp::wire::Ipv4Address::new(192, 0, 2, 10),
++            24,
++        )));
++        link
++    }
++
++    /// redox-rpi #1571: a neighbor that never answers holds up neither the
++    /// lookup of another neighbor nor its packets.
++    #[test]
++    fn dead_neighbor_does_not_hold_up_others() {
++        let mut link = ipv4_link();
++        let dead = IpAddress::Ipv4(smoltcp::wire::Ipv4Address::new(192, 0, 2, 99));
++        let alive = IpAddress::Ipv4(smoltcp::wire::Ipv4Address::new(192, 0, 2, 1));
++        let t0 = Instant::from_millis(10_000);
++
++        link.send(dead, &[0x45; 28], t0);
++        link.send(alive, &[0x45; 28], t0 + Duration::from_millis(100));
++        // Asked at once, not after the dead neighbor's 3 tries.
++        assert_eq!(link.discovering[&alive].tries, 1);
++
++        let alive_mac = EthernetAddress([0x02, 0, 0, 0, 0, 0x01]);
++        link.learn_neighbor(alive, alive_mac, t0 + Duration::from_millis(150));
++        assert!(!link.discovering.contains_key(&alive));
++        assert_eq!(link.waiting_packets.len(), 1);
++        assert_eq!(link.waiting_packets[0].0, dead);
++
++        // The dead neighbor is asked 3 times, 1 s apart; then its packets go.
++        for s in 1..=3 {
++            link.send_arp(t0 + Duration::from_secs(s));
++        }
++        assert!(link.waiting_packets.is_empty());
++        assert!(link.discovering.is_empty());
++    }
+ }
+-- 
+2.53.0
+

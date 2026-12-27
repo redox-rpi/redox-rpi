@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 19:20:41 +0000
-Subject: [PATCH 248/249] netstack: give an automatic port back when its socket
- closes (redox-rpi #1219)
+Subject: [PATCH] netstack: give an automatic port back when its socket closes
+ (redox-rpi #1219)
 
 get_port() stored the place of a port in the range (0, 1, 2, ...), while
 claim_port() and release_port() use the port number. So the entry of an
@@ -14,23 +14,25 @@ Store the port number, and stay inside the range.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- netstack/src/port_set.rs | 85 ++++++++++++++++++++++++++++++++++------
- 1 file changed, 72 insertions(+), 13 deletions(-)
+ netstack/src/port_set.rs | 87 +++++++++++++++++++++++++++++++++-------
+ 1 file changed, 73 insertions(+), 14 deletions(-)
 
 diff --git a/netstack/src/port_set.rs b/netstack/src/port_set.rs
-index 88011ec3..5beaa0d5 100644
+index e3a7dfcc..5beaa0d5 100644
 --- a/netstack/src/port_set.rs
 +++ b/netstack/src/port_set.rs
-@@ -3,7 +3,9 @@ use std::collections::btree_map::{BTreeMap, Entry};
+@@ -3,8 +3,10 @@ use std::collections::btree_map::{BTreeMap, Entry};
  pub struct PortSet {
      from: u16,
      range: u16,
 +    /// Where `get_port` looks next, counted from `from`.
      next: u16,
+-    ports: BTreeMap<u16 /* port */, usize /* refcnt */>,
 +    /// Port number (not its place in the range) → open handles.
-     ports: BTreeMap<u16, usize>,
++    ports: BTreeMap<u16, usize>,
  }
  
+ impl PortSet {
 @@ -20,22 +22,18 @@ impl PortSet {
          })
      }

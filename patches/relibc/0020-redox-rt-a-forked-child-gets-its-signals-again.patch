@@ -14,7 +14,6 @@ loops in user code, getpid or pipe I/O got 0 signals (redox-rpi #205).
 
 fork_impl now notes the caller's depth before forking, and the child
 sets the depth and INHIBIT_DELIVERY back to it.
-
 ---
  redox-rt/src/proc.rs   |  4 ++++
  redox-rt/src/signal.rs | 32 ++++++++++++++++++++++++++++++++
@@ -86,5 +85,5 @@ index 18f835d3..b84c2d75 100644
  pub fn tmp_disable_signals() -> TmpDisableSignalsGuard {
      if !crate::TLS_ACTIVATED.load(Ordering::Relaxed) {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,4 +1,4 @@
-From 40057a055bde1108ac1f0b78b81dd89a070ab360 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 30 Oct 2026 21:35:55 +0000
 Subject: [PATCH] pkg: say when the clock makes a certificate look invalid
@@ -8,10 +8,10 @@ Subject: [PATCH] pkg: say when the clock makes a certificate look invalid
  1 file changed, 12 insertions(+)
 
 diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
-index 9ca1863..81a2434 100644
+index 552cd37..dfb40e0 100644
 --- a/pkg-cli/src/main.rs
 +++ b/pkg-cli/src/main.rs
-@@ -171,6 +171,18 @@ fn main() {
+@@ -226,6 +226,18 @@ fn main() {
              // TODO: ask to rerun as sudo
              eprintln!("Hint: You may need root privileges. Try running with 'sudo'.");
          }

@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 16:00:23 +0000
+Subject: [PATCH] netstack: a TCP reset gives ECONNRESET once, then end of file
+ (redox-rpi #1600)
+
+A read or write on a connection that had ended failed with ENOTCONN,
+whether the peer had reset it or it had closed normally. Linux gives
+ECONNRESET once after a reset, then 0 on a read and EPIPE on a write,
+and 0 after a normal close; ENOTCONN only for a socket that never got
+connected. ureq, and with it pkg, takes a reset at the end of a response
+as the server closing the connection, but ENOTCONN as a failed download.
+
+smoltcp's Closed follows both a reset and the end of TIME-WAIT, so each
+connection keeps the last state seen (events, read, write): Closed right
+after an open state is a reset. Data that arrived before the reset is
+still read first (#141).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/scheme/tcp.rs | 108 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 105 insertions(+), 3 deletions(-)
+
+diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
+index eadcb729..81190dde 100644
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -176,6 +176,66 @@ pub struct TcpData {
+     state: TcpState,
+     /// Set while listening (redox-rpi #1269).
+     listener: Option<Listener>,
++    /// How the connection went, for the error once it has ended (#1600).
++    progress: TcpProgress,
++}
++
++/// What a connection went through, for the answer to a read or write once
++/// it has ended (redox-rpi #1600). smoltcp's Closed follows both a reset and
++/// the end of TIME-WAIT, so the state seen before it tells them apart. As on
++/// Linux: after a reset the next read or write fails with ECONNRESET, once;
++/// then a read gives end of file and a write EPIPE. A socket that never got
++/// connected (refused, no answer) gives ENOTCONN as before. ureq, and with
++/// it pkg, takes a reset or end of file at the end of a response as the
++/// server closing the connection, but any other error as a failed download.
++#[derive(Default)]
++pub struct TcpProgress {
++    last: Cell<Option<SmolTcpState>>,
++    connected: Cell<bool>,
++    reset: Cell<bool>,
++    reported: Cell<bool>,
++}
++
++impl TcpProgress {
++    /// Takes in the socket's state now.
++    fn note(&self, now: SmolTcpState) {
++        use SmolTcpState::*;
++        let open = |state| matches!(state, Established | FinWait1 | FinWait2 | Closing | CloseWait);
++        if open(now) || matches!(now, LastAck | TimeWait) {
++            self.connected.set(true);
++        }
++        // From LAST-ACK and TIME-WAIT, Closed is the normal end.
++        if now == Closed && self.last.get().is_some_and(open) {
++            self.reset.set(true);
++        }
++        self.last.set(Some(now));
++    }
++
++    fn reset_once(&self) -> bool {
++        self.reset.get() && !self.reported.replace(true)
++    }
++
++    /// A read on a connection that has ended, with nothing left to read.
++    fn read_end(&self) -> SyscallResult<usize> {
++        if self.reset_once() {
++            Err(SyscallError::new(syscall::ECONNRESET))
++        } else if self.connected.get() {
++            Ok(0)
++        } else {
++            Err(SyscallError::new(syscall::ENOTCONN))
++        }
++    }
++
++    /// A write on a connection that has ended.
++    fn write_end(&self) -> SyscallResult<usize> {
++        if self.reset_once() {
++            Err(SyscallError::new(syscall::ECONNRESET))
++        } else if self.connected.get() {
++            Err(SyscallError::new(syscall::EPIPE))
++        } else {
++            Err(SyscallError::new(syscall::ENOTCONN))
++        }
++    }
+ }
+ 
+ impl TcpData {
+@@ -417,6 +477,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         let mut events = EventFlags::empty();
+         match data.state {
+             TcpState::Connected { .. } => {
++                data.progress.note(self.state());
+                 events.set(
+                     EventFlags::EVENT_READ,
+                     self.can_recv(data) /* non-empty RX buffer and RX half of the full-duplex connection is open */
+@@ -492,6 +553,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                     local_endpoint: None,
+                 },
+                 listener: None,
++                progress: TcpProgress::default(),
+             },
+         ))
+     }
+@@ -515,10 +577,11 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         file: &mut SocketFile<Self::DataT>,
+         buf: &[u8],
+     ) -> SyscallResult<usize> {
++        file.data.progress.note(self.state());
+         if !file.write_enabled {
+             Err(SyscallError::new(syscall::EPIPE))
+         } else if !self.is_active() {
+-            Err(SyscallError::new(syscall::ENOTCONN))
++            file.data.progress.write_end()
+         } else if self.can_send() {
+             Ok(self.send_slice(buf).expect("Can't send slice"))
+         } else if file.flags & syscall::O_NONBLOCK == syscall::O_NONBLOCK {
+@@ -533,16 +596,18 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         file: &mut SocketFile<Self::DataT>,
+         buf: &mut [u8],
+     ) -> SyscallResult<usize> {
++        file.data.progress.note(self.state());
+         if !file.read_enabled {
+             Ok(0)
+         } else if self.can_recv(&file.data) {
+             // Data that arrived before a reset stays in the receive buffer
+             // (smoltcp keeps it when the socket closes), so hand it out first
+-            // and fail with ENOTCONN only once the buffer is empty (#141).
++            // and give the reset only once the buffer is empty (#141).
+             let length = self.recv_slice(buf).expect("Can't receive slice");
+             Ok(length)
+         } else if !self.is_active() {
+-            Err(SyscallError::new(syscall::ENOTCONN))
++            // ECONNRESET once after a reset, else end of file (#1600)
++            file.data.progress.read_end()
+         } else if !<Self as SchemeSocket>::may_recv(self) {
+             // The scheme's may_recv, not smoltcp's: still connecting is not EOF
+             Ok(0)
+@@ -599,6 +664,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                                         .expect("connection should be established"),
+                                 },
+                                 listener: None,
++                                progress: TcpProgress::default(),
+                             };
+                             port_set.acquire_port(local_endpoint.port);
+                             return Ok(Some((
+@@ -623,6 +689,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                                     remote_endpoint.expect("connection should be established"),
+                             },
+                             listener: None,
++                            progress: TcpProgress::default(),
+                         }));
+ 
+                     // The file goes on with its oldest spare, so that the
+@@ -644,6 +711,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                             TcpData {
+                                 state: TcpState::Listening { local_endpoint },
+                                 listener: Some(listener),
++                                progress: TcpProgress::default(),
+                             },
+                         )),
+                     )));
+@@ -928,6 +996,40 @@ mod tests {
+         assert_eq!((socket.state(), socket.timeout()), (SmolTcpState::Established, None));
+     }
+ 
++    fn ended(states: &[SmolTcpState]) -> (SyscallResult<usize>, SyscallResult<usize>, SyscallResult<usize>) {
++        let progress = TcpProgress::default();
++        states.iter().for_each(|&state| progress.note(state));
++        (progress.read_end(), progress.read_end(), progress.write_end())
++    }
++
++    #[test]
++    fn a_reset_is_said_once_then_end_of_file() {
++        use SmolTcpState::*;
++        let errno = |r: SyscallResult<usize>| r.map_err(|e| e.errno);
++        // Reset while open: ECONNRESET once, then end of file and EPIPE.
++        for open in [Established, CloseWait, FinWait1, FinWait2] {
++            let (first, second, write) = ended(&[SynSent, Established, open, Closed]);
++            assert_eq!(errno(first), Err(syscall::ECONNRESET), "{open:?}");
++            assert_eq!(errno(second), Ok(0));
++            assert_eq!(errno(write), Err(syscall::EPIPE));
++        }
++        // A normal end: no error, end of file.
++        for end in [&[Established, FinWait2, TimeWait][..], &[Established, FinWait2, TimeWait, Closed], &[Established, CloseWait, LastAck, Closed]] {
++            let (first, _, write) = ended(end);
++            assert_eq!(errno(first), Ok(0), "{end:?}");
++            assert_eq!(errno(write), Err(syscall::EPIPE));
++        }
++        // Never connected (refused): ENOTCONN as before.
++        let (first, _, write) = ended(&[SynSent, Closed]);
++        assert_eq!(errno(first), Err(syscall::ENOTCONN));
++        assert_eq!(errno(write), Err(syscall::ENOTCONN));
++        // The write is the first to see the reset.
++        let progress = TcpProgress::default();
++        [Established, Closed].iter().for_each(|&state| progress.note(state));
++        assert_eq!(errno(progress.write_end()), Err(syscall::ECONNRESET));
++        assert_eq!(errno(progress.read_end()), Ok(0));
++    }
++
+     #[test]
+     fn a_quiet_port_has_one_socket() {
+         let mut set = SocketSet::new(vec![]);
+-- 
+2.53.0
+

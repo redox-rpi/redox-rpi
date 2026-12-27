@@ -36,6 +36,10 @@
 #                 scripts/publish-pkg-repo.sh, and its files are left out.
 #                 For packages a card installs later with pkg (#1134). Shown
 #                 as <name>(pkg) in the experiment list
+#   --pkg-repo    with pkg-repo: the image names the flat repository
+#                 <build server>:8080/pkg/<name> instead of /pkg, for a card
+#                 family with a repository of its own (pi400-min, Pi test
+#                 1353). Not with --release, which names the GitHub release
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
 #                 and as release in the manifest (docs/release-process.md);
@@ -104,6 +108,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="$ROOT/upstream"
 REDOX="$UPSTREAM/redox"
 FDT="$UPSTREAM/fdt-crate"
+RSCHEME="$UPSTREAM/redox-scheme-crate"
 KERNEL_RECIPE="$REDOX/recipes/core/kernel"
 LOCK="$ROOT/config/upstream.lock"
 MANIFESTS="$ROOT/build/manifests"
@@ -115,6 +120,7 @@ experiments=()
 pkg_only=()
 allow_dirty=0
 release=""
+pkg_repo_name=""
 log_server="${LOG_SERVER:-}"
 log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
@@ -146,6 +152,10 @@ while [ $# -gt 0 ]; do
             [ -d "$ROOT/patches/experiments/$2" ] || { echo "no patches/experiments/$2" >&2; exit 1; }
             experiments+=("$2")
             pkg_only+=("$2")
+            shift 2 ;;
+        --pkg-repo)
+            [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "--pkg-repo needs the name of a repository under /pkg, like pi400-min" >&2; exit 1; }
+            pkg_repo_name="$2"
             shift 2 ;;
         --release)
             [[ "${2:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || { echo "--release needs a name like v0.3.0 or v0.3.0-rc2" >&2; exit 1; }
@@ -359,6 +369,17 @@ if [ ! -d "$REDOX" ]; then
 fi
 if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q -- recipes/core
+    # Experiments also change recipe.toml files outside recipes/core: they
+    # patch an upstream recipe (recipe_dirs, listed in .redox-rpi-recipes) or
+    # replace one with their own (e.g. tests/relibc-tests-bins). Both are put
+    # back only later, after this pin checkout, which would otherwise stop on
+    # them ("local changes would be overwritten by checkout") on the first
+    # build in a clone after a pin change (#1597). Put every recipe.toml an
+    # earlier build changed back first; a recipe's source and target are not
+    # tracked, so this never touches them.
+    git -C "$REDOX" diff --name-only -z | while IFS= read -r -d '' f; do
+        case "$f" in */recipe.toml | recipe.toml) git -C "$REDOX" checkout -q -- "$f" ;; esac
+    done
     git -C "$REDOX" fetch -q --depth 1 origin "$redox_rev" || {
         echo "fetching redox $redox_rev from gitlab.redox-os.org failed or stalled (#1079)" >&2
         exit 1
@@ -366,19 +387,57 @@ if [ "$(git -C "$REDOX" rev-parse HEAD)" != "$redox_rev" ]; then
     git -C "$REDOX" checkout -q "$redox_rev"
 fi
 
-fdt_rev="$(pin fdt)"
-mapfile -t fdt_patches < <(patch_files fdt)
-if [ ! -d "$FDT" ]; then
-    git init -q "$FDT"
-    git -C "$FDT" fetch -q --depth 1 https://github.com/repnop/fdt.git "$fdt_rev"
-    git -C "$FDT" checkout -q FETCH_HEAD
-    git -C "$FDT" apply "${fdt_patches[@]}"
-fi
-[ "$(git -C "$FDT" rev-parse HEAD)" = "$fdt_rev" ] || {
-    echo "$FDT is not at $fdt_rev from $LOCK: remove it to clone it again" >&2
-    exit 1
+# A crate pinned in upstream.lock (fdt, redox-scheme), fetched shallow and
+# patched with patches/<name>/*.patch. Unlike a cookbook recipe it has no cook
+# step that re-materialises it, so this does: the crate is removed and cloned
+# and patched again from scratch whenever it is absent, not at the pinned
+# commit, or its patch set changed since the last build (a stamp beside the
+# dir, like prepare_recipe's). So a source an interrupted run or a patch-set
+# change left half-patched is rebuilt, not failed on by check_drift every later
+# build (#1235 covered only cookbook recipes, which self-heal through
+# reset_source/the recipe stamp; a pinned crate has neither, which left the
+# stable nightly stuck on redox-scheme). Never reset or cleaned in place
+# (#1235): removed and cloned again. If our patches do not apply to a fresh
+# checkout the dir is removed again, so a bad patch set stops the build without
+# leaving a half-patched source behind.
+prepare_pinned_crate() {
+    local name="$1" dir="$2" url="$3"
+    local rev stamp sum patch
+    rev="$(pin "$name")"
+    local -a patches
+    mapfile -t patches < <(patch_files "$name")
+    stamp="$dir.patches"
+    sum="$(for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done | sha256sum | cut -d' ' -f1)"
+    if [ -d "$dir" ] && { [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$rev" ] ||
+                          [ "$(cat "$stamp" 2>/dev/null)" != "$sum" ]; }; then
+        rm -rf "$dir" "$stamp"
+    fi
+    if [ ! -d "$dir" ]; then
+        git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 "$url" "$rev" || {
+            echo "fetching $name $rev from $url failed or stalled (#1079)" >&2
+            rm -rf "$dir"; exit 1
+        }
+        git -C "$dir" checkout -q FETCH_HEAD
+        if [ "${#patches[@]}" -gt 0 ] && ! git -C "$dir" apply "${patches[@]}"; then
+            echo "$name: our patches do not apply to $rev; not leaving a half-patched source (#1235)" >&2
+            rm -rf "$dir"; exit 1
+        fi
+        echo "$sum" > "$stamp"
+    fi
+    [ "$(git -C "$dir" rev-parse HEAD)" = "$rev" ] || {
+        echo "$dir is not at $rev from $LOCK: remove it to clone it again" >&2
+        exit 1
+    }
+    check_drift "$name" "$dir" "${patches[@]}"
 }
-check_drift fdt "$FDT" "${fdt_patches[@]}"
+
+prepare_pinned_crate fdt "$FDT" https://github.com/repnop/fdt.git
+
+# The redox-scheme crate, the library most schemes are built on, with our
+# patches (patches/redox-scheme, #1457): pinned like fdt, and used by the
+# recipes in SCHEME_CRATE_USERS (below) through [patch.crates-io].
+prepare_pinned_crate redox-scheme "$RSCHEME" https://gitlab.redox-os.org/redox-os/redox-scheme.git
 
 # A recipe whose target/ is gone (removed by hand, by `repo clean-target` or
 # `make c.<name>`) has no source_info.toml: cook then resets its source with
@@ -397,6 +456,40 @@ reset_source() {
     [ -f "$recipe/target/aarch64-unknown-redox/source_info.toml" ] && return 0
     rm -rf "$recipe/source"
     return 1
+}
+
+# A recipe with a tarball source (a `tar =` line in [source]) keeps its
+# download as source.tar and its unpacked tree as source/. Cook fetches and
+# checks the tarball only when source.tar is missing: it does not notice when a
+# pin bump gave the recipe a different tar URL or blake3, so an earlier build's
+# tarball stays and the new recipe's patches fail against the wrong version
+# (gettext 0.22.5 vs 1.0 after the v0.11.0 bump, #1610). Record the tarball the
+# recipe asks for next to it; when it changes, drop the stale download, tree,
+# build and package so cook fetches and checks it again. The first build in a
+# clone only records it: a clone left with a stale tarball from before this
+# change is cleared by hand once (as the v0.11.0 clones were), and every later
+# bump is caught here. Git sources are left to cook, which checks out the
+# pinned rev on an existing clone; a recipe with no source.tar is skipped.
+refetch_changed_tarball_sources() {
+    local t recipe toml name spec stamp old
+    while IFS= read -r -d '' t; do
+        recipe="$(dirname "$t")"
+        toml="$recipe/recipe.toml"
+        [ -f "$toml" ] || continue
+        spec="$(awk '/^\[source\]/ { s = 1; next } /^\[/ { s = 0 }
+                     s && /^(tar|blake3)[[:space:]]*=/ { print }' "$toml")"
+        [ -n "$spec" ] || continue
+        stamp="$recipe/.redox-rpi-source"
+        old="$(cat "$stamp" 2>/dev/null || true)"
+        if [ -n "$old" ] && [ "$old" != "$spec" ]; then
+            name="$(basename "$recipe")"
+            echo "recipes/${recipe#"$REDOX"/recipes/}: the recipe asks for a different tarball; dropping the stale download, tree and package so cook fetches it again (#1610)" >&2
+            rm -rf "$recipe/source" "$recipe/source.tar" "$recipe/target"
+            rm -f "$REDOX/repo/aarch64-unknown-redox/$name.pkgar" \
+                  "$REDOX/repo/aarch64-unknown-redox/$name.toml"
+        fi
+        printf '%s\n' "$spec" > "$stamp"
+    done < <(find "$REDOX/recipes" -name source.tar -print0 2>/dev/null)
 }
 
 # Remove the patch files this script copied into a recipe folder: the
@@ -493,10 +586,11 @@ fi
 # then have a lock line. A new one needs no change here. The first three
 # keep their old order (it decides the order in the manifest). pkgutils
 # and netutils only when patches/<recipe>/ or an experiment has patches for
-# them and this build asks for them from source (netutils, pkg-hold,
-# pkg-repo); otherwise the image takes the upstream binary, without our
-# patches, and the manifest must not list them (#1041).
+# them and this build asks for them from source (config/raspi3bp-sdcard.toml
+# asks for both in every image, #1500); otherwise the image takes the upstream
+# binary, without our patches, and the manifest must not list them (#1041).
 # patches/u-boot/ is for scripts/build-uboot.sh, not a Redox recipe (#394).
+# installer is the host tool, built by build_host_installer (#1620).
 asks_for_source() {
     local exp
     local -a confs=("$CONFIG" "$ROOT/config/raspi3bp-sdcard.toml")
@@ -505,7 +599,7 @@ asks_for_source() {
 }
 recipes=(bootloader base relibc)
 while read -r name; do
-    case " ${recipes[*]} redox kernel fdt experiments recipes u-boot " in *" $name "*) continue ;; esac
+    case " ${recipes[*]} redox kernel fdt redox-scheme installer experiments recipes u-boot " in *" $name "*) continue ;; esac
     case "$name" in pkgutils|netutils)
         [ -n "$(patch_files "$name")" ] && asks_for_source "$name" || continue ;;
     esac
@@ -531,7 +625,7 @@ done < <(
 # --recipes-only and a real build keep it.
 if [ "$list_recipes" != 1 ]; then
 # A core recipe an earlier run patched (it has our stamp) but this run does
-# not, for example pkgutils after a build with pkg-hold (#789): back to
+# not, for example a recipe only an experiment patches (#789): back to
 # upstream's recipe, without our patch files, stamps, build or package, so
 # the image takes upstream's binary or builds it unpatched. Its source is
 # removed, not reset: cook fetches it again.
@@ -561,6 +655,20 @@ for name in "${recipes[@]}"; do
         "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
     sed -i "/^git = /a rev = \"$(pin "$name")\"\npatches = [ $recipe_patches]" "$recipe_toml"
 done
+
+# uutils leaves sync out of its Redox feature set, as rustix has no sync()
+# there. patches/uutils/0003 calls relibc's sync(), which writes out every
+# file system (#1449): build it and link /usr/bin/sync.
+uutils_toml="$REDOX/recipes/core/uutils/recipe.toml"
+if [ -f "$uutils_toml" ]; then
+    if ! grep -q -- '--features feat_os_unix_redox,kill,nice,nproc ' "$uutils_toml" ||
+        ! grep -q '^    nproc$' "$uutils_toml"; then
+        echo "uutils: the recipe changed, cannot add sync (#1449)" >&2
+        exit 1
+    fi
+    sed -i -e 's/--features feat_os_unix_redox,kill,nice,nproc /--features feat_os_unix_redox,kill,nice,nproc,sync /' \
+        -e 's/^    nproc$/    nproc\n    sync/' "$uutils_toml"
+fi
 
 # Recipes in config/static-recipes.conf are linked statically: their build
 # runs without DYNAMIC_INIT, so Rust keeps crt-static and the program does
@@ -592,6 +700,46 @@ for name in "${recipes[@]}"; do
         rm -rf "$recipe/target"
         echo "$mode" > "$recipe/.redox-rpi-link"
     fi
+done
+
+# Recipes built against our redox-scheme crate (#1457). Their script gets,
+# before cookbook_cargo, a [patch.crates-io] for redox-scheme in the source's
+# .cargo/config.toml (cargo install takes its config from the working
+# directory), and a cargo update of the lock entry: cookbook_cargo builds
+# with --locked. Cargo ignores a [patch] whose version does not match the
+# lock without an error, so the build stops on "was not used" and on a
+# redox-scheme 0.12.0 still taken from crates.io.
+SCHEME_CRATE_USERS=(redoxfs)
+for name in "${SCHEME_CRATE_USERS[@]}"; do
+    recipe_toml="$REDOX/recipes/core/$name/recipe.toml"
+    grep -qx 'cookbook_cargo' "$recipe_toml" || {
+        echo "$name: no cookbook_cargo line for the redox-scheme patch" >&2
+        exit 1
+    }
+    snippet="$(mktemp)"
+    cat > "$snippet" <<SNIPPET
+cd "\${COOKBOOK_SOURCE}"
+mkdir -p .cargo
+cat > .cargo/config.toml <<END
+[patch.crates-io]
+redox-scheme = { path = "$RSCHEME" }
+END
+log="\${COOKBOOK_BUILD}/redox-scheme-update.log"
+cargo update --offline -p redox-scheme@0.12.0 > "\$log" 2>&1 || { cat "\$log" >&2; exit 1; }
+if grep -q "was not used" "\$log"; then
+    cat "\$log" >&2
+    echo "$name: the redox-scheme patch was not used (#1457)" >&2
+    exit 1
+fi
+if grep -A2 '^name = "redox-scheme"' Cargo.lock | grep -A1 '^version = "0.12.0"' | grep -q '^source = "registry'; then
+    echo "$name: Cargo.lock still takes redox-scheme 0.12.0 from crates.io (#1457)" >&2
+    exit 1
+fi
+cookbook_cargo
+SNIPPET
+    awk -v f="$snippet" '$0 == "cookbook_cargo" { while ((getline l < f) > 0) print l; next } { print }' \
+        "$recipe_toml" > "$recipe_toml.new" && mv "$recipe_toml.new" "$recipe_toml"
+    rm -f "$snippet"
 done
 
 # Other recipes patched by an experiment: patches/experiments/<name>/recipes/
@@ -668,6 +816,10 @@ while read -r rel; do
         "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").pkgar" "$REDOX/repo/aarch64-unknown-redox/$(basename "$rel").toml"
 done <<< "$old_extra"
 
+# A pin bump can give a tarball recipe a different source; drop a stale
+# download so cook fetches the new one (#1610).
+refetch_changed_tarball_sources
+
 # Every core recipe must now have its pin, our patches, the experiments' and
 # its static linking; one that lost them would build without a message (#1041).
 check_core_recipes() {
@@ -705,22 +857,29 @@ if [ "$recipes_only" = 1 ]; then
     exit 0
 fi
 
-# Our own packages, built from this repository: every tools/<name>/ with a
-# recipe.toml, which holds the [build] part of its recipe. Host tools
-# (redoxfs-file) have none.
+# Our own packages: every tools/<name>/ with a recipe.toml. Most are built
+# from this repository, and their recipe.toml holds only the [build] part.
+# One with its own [source] builds a pinned commit of another redox-rpi
+# repository (ddc: redox-rpi/vc4d, GPL-2.0-only, no source in this one).
+# Host tools (redoxfs-file) have none.
 for file in "$ROOT"/tools/*/recipe.toml; do
     tool="$(basename "$(dirname "$file")")"
-    # The cookbook copies a path source into source/ without removing files
-    # that are gone from tools/, so a file from another branch's build can
-    # break this one. Start from a fresh copy; target/ stays for speed.
-    rm -rf "$REDOX/recipes/other/$tool/source"
     mkdir -p "$REDOX/recipes/other/$tool"
-    {
-        echo "[source]"
-        echo "path = \"$ROOT/tools/$tool\""
-        echo
-        cat "$file"
-    } > "$REDOX/recipes/other/$tool/recipe.toml"
+    if grep -q '^\[source\]' "$file"; then
+        cp "$file" "$REDOX/recipes/other/$tool/recipe.toml"
+    else
+        # The cookbook copies a path source into source/ without removing
+        # files that are gone from tools/, so a file from another branch's
+        # build can break this one. Start from a fresh copy; target/ stays
+        # for speed.
+        rm -rf "$REDOX/recipes/other/$tool/source"
+        {
+            echo "[source]"
+            echo "path = \"$ROOT/tools/$tool\""
+            echo
+            cat "$file"
+        } > "$REDOX/recipes/other/$tool/recipe.toml"
+    fi
     # A changed recipe (static or dynamic linking, #799) builds from scratch.
     sum="$(sha256sum < "$file" | cut -d' ' -f1)"
     if [ "$(cat "$REDOX/recipes/other/$tool/.redox-rpi-recipe" 2>/dev/null)" != "$sum" ]; then
@@ -754,6 +913,11 @@ for exp in "${experiments[@]}"; do
         # place.
         for patch in "$(dirname "$file")"/*.patch; do
             [ -e "$patch" ] && cp "$patch" "$destdir/"
+        done
+        # Plain data the recipe reads from ${COOKBOOK_RECIPE} (relibc-tests'
+        # skip.txt).
+        for data in "$(dirname "$file")"/*.txt; do
+            [ -e "$data" ] && cp "$data" "$destdir/"
         done
         # Every patch the recipe names must now be next to it, or the cook
         # would stop much later with a blake3 "No such file"; a half-built or
@@ -790,6 +954,8 @@ if [ "$dirty" = 1 ] && [ "$allow_dirty" = 0 ]; then
         for src in "${dirty_names[@]}"; do
             case "$src" in
                 "$REDOX"/recipes/*) echo "  rm -rf ${src%/source}/source ${src%/source}/target" >&2 ;;
+                # Pinned crates: the next build clones and patches them again.
+                "$FDT" | "$RSCHEME") echo "  rm -rf $src" >&2 ;;
             esac
         done
         echo "  then build again." >&2
@@ -833,9 +999,16 @@ for exp in "${experiments[@]}"; do
         pkg_host="github.com"
     else
         pkg_repo="http://$build_server:8080/pkg"
+        # A family's own flat repository (--pkg-repo): same host, so the
+        # hold list's @PKG_HOST@ still allows it
+        [ -n "$pkg_repo_name" ] && pkg_repo="flat http://$build_server:8080/pkg/$pkg_repo_name"
         pkg_host="$build_server"
     fi
 done
+if [ -n "$pkg_repo_name" ]; then
+    [ -z "$release" ] || { echo "--pkg-repo is not for --release builds: they name the GitHub release" >&2; exit 1; }
+    [ -n "$pkg_repo" ] || { echo "--pkg-repo needs --experiment pkg-repo (pkg-hold first)" >&2; exit 1; }
+fi
 
 # Log server for internal images (#842): the image sends its system log
 # there (logsink). Release images never name one. Without --log-server the
@@ -907,7 +1080,7 @@ manifest_head="$(mktemp)"
     awk '!/^#/ && NF == 2 { printf "%s = \"%s\"\n", $1, $2 }' "$LOCK"
     echo
     echo "[patches]"
-    for name in fdt kernel "${recipes[@]}"; do
+    for name in fdt redox-scheme kernel "${recipes[@]}"; do
         patch_files "$name" | while read -r patch; do
             echo "\"${patch#"$ROOT/patches/"}\" = \"$(sha256sum < "$patch" | cut -c1-16)\""
         done
@@ -1066,6 +1239,39 @@ make_vars=(
     REPO_BINARY=1
     FILESYSTEM_CONFIG="$fs_config"
 )
+
+# The prebuilt toolchain (gcc, rust, clang) comes from config/toolchain.lock,
+# not from whatever static.redox-os.org has today: Redox replaces those
+# archives in place, and on 2026-12-26 a new set broke every fresh clone
+# (its rustc no longer links -lgcc for aarch64-unknown-redox, so libgcc_eh's
+# outline atomics stayed undefined, #1624). A new prefix gets the pinned
+# archives from the toolchain cache before make would download them; a
+# prefix already made from other archives stops the build, since recipes
+# may have been built with that toolchain too.
+prime_toolchain() {
+    local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
+    local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
+    local file sum have
+    while read -r file sum; do
+        if [ -f "$dst/$file" ]; then
+            have="$(sha256sum < "$dst/$file" | cut -d' ' -f1)"
+            [ "$have" = "$sum" ] && continue
+            echo "$REDOX/$dst/$file is not the toolchain in config/toolchain.lock" >&2
+            echo "(sha256 ${have:0:12}, pinned ${sum:0:12}; #1624). Build in a fresh clone, or remove" >&2
+            echo "upstream/redox/prefix and every recipe target/ built with it." >&2
+            exit 1
+        fi
+        if [ ! -f "$src/$file" ] || [ "$(sha256sum < "$src/$file" | cut -d' ' -f1)" != "$sum" ]; then
+            echo "toolchain cache: $src/$file is missing or not the pinned one (config/toolchain.lock, #1624)" >&2
+            exit 1
+        fi
+        mkdir -p "$dst"
+        cp -p "$src/$file" "$dst/$file.partial"
+        mv "$dst/$file.partial" "$dst/$file"
+        echo "toolchain: $file from $src" >&2
+    done < <(awk '!/^#/ && NF == 2' "$ROOT/config/toolchain.lock")
+}
+prime_toolchain
 
 # The prefix's sysroot gets a copy of relibc (libc.a, crt*.o, headers) when
 # it is first built, and make never builds it again. Statically linked
@@ -1262,6 +1468,90 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# make fstools fetches redoxfs for the host (host:redoxfs) into the same
+# recipes/core/redoxfs/source and applies our patches. The cookbook keeps its
+# fetch record per target, so the aarch64 cook then sees an unknown source,
+# resets it with `git reset --hard` (which keeps new, untracked files) and
+# applies the patches again; a patch that creates a file (redoxfs 0054,
+# src/record_cache.rs) then fails, and so did every fresh clone (#1624). So
+# when this run builds the host tools, it removes that source afterwards and
+# the cook clones it again. Never reset or cleaned in place (#1235). So the
+# host tools are built first (before the package-store restore, which would
+# build them itself, #1385), and a redoxfs source without an aarch64 build
+# next to it is removed: the one make fstools left, or one a failed build left.
+# A warm clone has both and skips this.
+if [ "${1:-all}" = all ] && [ ! -d build/fstools ]; then
+    make fstools "${make_vars[@]}"
+fi
+if [ "${1:-all}" = all ] && [ -d recipes/core/redoxfs/source ] &&
+   [ ! -d recipes/core/redoxfs/target/aarch64-unknown-redox ]; then
+    rm -rf recipes/core/redoxfs/source recipes/core/redoxfs/source.tmp
+fi
+
+# The host installer writes the image's list of installed packages
+# (etc/pkg/packages.toml) with its own copy of redox-pkg. make fstools builds
+# it from crates.io, unpinned, and only when build/fstools is missing, so a
+# clone kept the installer of its first build, and the image's packages had
+# no version in `pkg list` (#1620). Build it here instead: the installer at
+# its pin in upstream.lock, with [patch.crates-io] for redox-pkg, pkgar,
+# pkgar-core and pkgar-keys onto pkgutils at its pin plus patches/pkgutils/
+# (not the experiments' patches, so every image gets the same installer). A
+# stamp of both pins, the patch set and the binary builds it again when one
+# changes. Default features, as make fstools (FUSE mount; FSTOOLS_NO_MOUNT is
+# not used here). make fstools still builds redoxfs, and never touches an
+# existing build/fstools.
+build_host_installer() {
+    local inst_rev pkg_rev sum stamp patch src
+    local dir="$REDOX/build/host-installer" bin="$REDOX/build/fstools/bin/redox_installer"
+    inst_rev="$(pin installer)"
+    pkg_rev="$(pin pkgutils)"
+    local -a patches=("$ROOT"/patches/pkgutils/*.patch)
+    # "2": bump when this function builds differently, so the stamp changes.
+    sum="$({ echo "2 $inst_rev $pkg_rev"; for patch in "${patches[@]}"; do basename "$patch"; cat "$patch"; done; } |
+        sha256sum | cut -d' ' -f1)"
+    stamp="$REDOX/build/fstools.redox-rpi"
+    if [ -x "$bin" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" ]; then
+        return 0
+    fi
+    [ -d "$REDOX/build/fstools" ] || make fstools "${make_vars[@]}"
+    echo "building the host installer $inst_rev with pkgutils $pkg_rev and patches/pkgutils (#1620)" >&2
+    rm -rf "$dir" "$stamp"
+    mkdir -p "$dir"
+    for src in "pkgutils $pkg_rev" "installer $inst_rev"; do
+        set -- $src
+        git init -q "$dir/$1"
+        git -C "$dir/$1" fetch -q --depth 1 "https://gitlab.redox-os.org/redox-os/$1.git" "$2" &&
+            git -C "$dir/$1" checkout -q FETCH_HEAD || {
+            echo "fetching $1 $2 for the host installer failed" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    for patch in "${patches[@]}"; do
+        git -C "$dir/pkgutils" -c user.name=redox-rpi -c user.email=build@redox-rpi am -q "$patch" || {
+            echo "host installer: $(basename "$patch") does not apply to pkgutils $pkg_rev" >&2
+            rm -rf "$dir"; exit 1
+        }
+    done
+    # The installer's Cargo.toml ends with its [patch.crates-io] (ring).
+    grep -q '^\[patch.crates-io\]' "$dir/installer/Cargo.toml" ||
+        echo '[patch.crates-io]' >> "$dir/installer/Cargo.toml"
+    sed -i '/^\[patch.crates-io\]/a\
+redox-pkg = { path = "'"$dir"'/pkgutils/pkg-lib" }\
+pkgar = { path = "'"$dir"'/pkgutils/pkgar" }\
+pkgar-core = { path = "'"$dir"'/pkgutils/pkgar-core" }\
+pkgar-keys = { path = "'"$dir"'/pkgutils/pkgar-keys" }' "$dir/installer/Cargo.toml"
+    (
+        cd "$dir/installer" &&
+        env -u RUSTUP_TOOLCHAIN -u CC -u TARGET cargo update -q -p redox-pkg -p pkgar -p pkgar-core -p pkgar-keys &&
+        CARGO_TARGET_DIR="$REDOX/build/host-installer-target" env -u RUSTUP_TOOLCHAIN -u CC -u TARGET \
+            cargo install -q --root "$REDOX/build/fstools" --path . --locked --force
+    ) || { echo "building the host installer failed" >&2; exit 1; }
+    echo "$sum $(sha256sum < "$bin" | cut -d' ' -f1)" > "$stamp"
+}
+if [ "${1:-all}" = all ]; then
+    build_host_installer
+fi
+
 # The restore uses the cookbook `repo` tool (cook-list, find, fetch). That
 # binary is built by the cook below (make fstools), not before the restore,
 # so on a fresh clone it does not exist yet and the first build fails in
@@ -1429,6 +1719,15 @@ if [ "$packages_source" = "installed in the image (/var/lib/packages)" ]; then
         echo "(check their entries in $REDOX/repo/aarch64-unknown-redox/repo.toml)" >&2
         exit 1
     fi
+fi
+# pkg must be ours, built with patches/pkgutils/, not Redox's prebuilt one:
+# that one cannot read a flat repository and exits 0 when it fails. A config
+# that loses pkgutils = "source" would ship it without a word (#1500). The
+# message is from patches/pkgutils/0001.
+if grep -qx pkgutils <<< "$packages" && ! grep -qaF "comes earlier in /etc/pkg.d" "$image"; then
+    echo "$image: its pkg is not built from patches/pkgutils/ (Redox's prebuilt pkg, #1500)" >&2
+    echo "(config/raspi3bp-sdcard.toml must have pkgutils = \"source\")" >&2
+    exit 1
 fi
 
 mkdir -p "$MANIFESTS"
