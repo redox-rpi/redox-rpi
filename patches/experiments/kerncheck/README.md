@@ -21,6 +21,7 @@ kerncheck scheme-dead-poll; echo $? # #1222: poll() on a file of a service that 
 kerncheck orphan-reap; echo $?    # #1221: init collects every orphan, 0 expected
 kerncheck futex-fork; echo $?     # #1196: futex waiters are woken after a fork, 0 expected
 kerncheck kill-sleep; echo $?     # #1201: a SIGKILL as the child goes to sleep ends it, 0 expected
+kerncheck lent-unmap; echo $?     # #1216, #1644: a lent payload unmapped or made read-only mid-call, 0 expected
 ```
 
 `futex-fork` and `kill-sleep` were C programs that `scripts/regression-set.py`

@@ -55,6 +55,13 @@
 //!   Both were C programs that the regression set built with tcc, which the
 //!   test images do not have; here they run in every test image.
 //!
+//! - `lent-unmap` (redox-rpi#1216, #1644): a service made here holds a
+//!   `read()` of four pages while a thread of the caller unmaps them, 50
+//!   times: every call ends and no page stays mapped in the caller (the
+//!   kernel once panicked on the next call with "cannot add_ref to free
+//!   frame"); then 50 times the thread makes them read-only instead: the
+//!   pages stay unwritten; then 50 normal calls work. Prints `LENT ...`.
+//!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
 //! failed, 64 for a wrong mode. A kernel panic stops the system instead.
@@ -810,6 +817,193 @@ fn futex_fork(mode: &str) -> i32 {
     if ok { 0 } else { 1 }
 }
 
+/// `lent-unmap` (#1216, #1644). This process creates the scheme and serves
+/// it (the kernel wakes the context that created the socket); a child makes
+/// the calls. Prints the lines the regression set reads.
+fn lent_unmap(mode: &str) -> i32 {
+    const LEN: usize = 16384;
+    let (mut a, mut b, mut t) = ([0i32; 2], [0i32; 2], [0i32; 2]);
+    unsafe {
+        if libc::pipe(a.as_mut_ptr()) != 0 || libc::pipe(b.as_mut_ptr()) != 0 || libc::pipe(t.as_mut_ptr()) != 0 {
+            say(mode, "setup: pipe failed");
+            return 2;
+        }
+    }
+    use std::os::fd::IntoRawFd;
+    let cap = match std::fs::File::open("/scheme/namespace/scheme-creation-cap") {
+        Ok(f) => f.into_raw_fd() as usize,
+        Err(e) => {
+            say(mode, &format!("setup: scheme-creation-cap: {e}"));
+            return 2;
+        }
+    };
+    let sock = dup(cap, b"create-scheme");
+    unsafe { libc::close(cap as i32) };
+    // NewFdParams, all zero.
+    let file = sock.and_then(|s| dup(s, &[0u8; 32]).map(|f| (s, f)));
+    let (sock, file) = match file {
+        Ok(sf) => sf,
+        Err(e) => {
+            say(mode, &format!("setup: scheme: {e}"));
+            return 2;
+        }
+    };
+    let caller = unsafe { libc::fork() };
+    if caller == 0 {
+        unsafe {
+            libc::close(sock as i32);
+            libc::close(a[1]);
+            libc::alarm(30);
+        }
+        let ok = lent_caller(file, LEN, a[0], b, t);
+        let _ = std::io::stdout().flush();
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    unsafe {
+        libc::close(file as i32);
+        libc::close(a[0]);
+        libc::close(b[1]);
+    }
+    // Serve until the caller closes its file. A read (opcode 5) first lets
+    // the caller's thread act, then fills the lent buffer.
+    loop {
+        let mut q = [0u8; 64];
+        if syscall::Error::demux(unsafe { redox_read_v1(sock, q.as_mut_ptr(), q.len()) }) != Ok(64) {
+            break;
+        }
+        if q[0] == 27 || q[0] == 3 {
+            break;
+        }
+        if q[1] & 1 != 0 {
+            continue;
+        }
+        let mut r = [0u8; 16];
+        r[4..8].copy_from_slice(&q[4..8]);
+        let mut v = 0u64;
+        if q[0] == 5 {
+            let m = u64::from_ne_bytes(q[16..24].try_into().unwrap()) as usize as *mut u8;
+            v = u64::from_ne_bytes(q[24..32].try_into().unwrap());
+            let mut c = [0u8];
+            unsafe {
+                libc::write(a[1], c.as_ptr().cast(), 1);
+                libc::read(b[0], c.as_mut_ptr().cast(), 1);
+                std::ptr::write_bytes(m, 85, v as usize);
+            }
+        }
+        r[8..16].copy_from_slice(&v.to_ne_bytes());
+        unsafe { redox_write_v1(sock, r.as_ptr(), r.len()) };
+    }
+    let mut status = -1;
+    unsafe { libc::waitpid(caller, &mut status, 0) };
+    println!("LENT done {status}");
+    let ok = status == 0;
+    say(mode, if ok { "every call ended, nothing stayed mapped or was written" } else { "FAIL: see the LENT lines" });
+    if ok { 0 } else { 1 }
+}
+
+/// The calling side of `lent_unmap`: 50 calls whose payload a thread unmaps,
+/// 50 whose payload it makes read-only, 50 normal calls. True when all
+/// counts are as they should be.
+fn lent_caller(file: usize, len: usize, a0: i32, b: [i32; 2], t: [i32; 2]) -> bool {
+    let b1 = b[1];
+    let mut all_ok = true;
+    let call = |p: *mut u8| syscall::Error::demux(unsafe { redox_read_v1(file, p, len) });
+    let map = || unsafe {
+        libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)
+    };
+    for readonly in [false, true] {
+        let (mut bad, mut left) = (0, 0);
+        let mut leftover = None;
+        for _ in 0..50 {
+            let p = map();
+            if p == libc::MAP_FAILED {
+                bad += 1;
+                continue;
+            }
+            let addr = p as usize;
+            let thread = std::thread::spawn(move || {
+                let mut c = [0u8];
+                unsafe {
+                    libc::read(a0, c.as_mut_ptr().cast(), 1);
+                    if readonly {
+                        libc::mprotect(addr as *mut libc::c_void, len, libc::PROT_READ);
+                    } else {
+                        libc::munmap(addr as *mut libc::c_void, len);
+                    }
+                    libc::write(b1, c.as_ptr().cast(), 1);
+                }
+            });
+            let r = call(p.cast());
+            let _ = thread.join();
+            if !matches!(r, Ok(n) if n == len) && !matches!(r, Err(ref e) if e.errno == syscall::EFAULT) {
+                bad += 1;
+            }
+            if readonly {
+                let page = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
+                if page.iter().any(|&x| x != 0) {
+                    left += 1;
+                }
+                unsafe { libc::munmap(p, len) };
+            } else {
+                // A write from a page that is no longer mapped fails.
+                let mut here = 0;
+                for k in 0..len / 4096 {
+                    let mut c = [0u8];
+                    if unsafe { libc::write(t[1], (addr + k * 4096) as *const libc::c_void, 1) } == 1 {
+                        unsafe { libc::read(t[0], c.as_mut_ptr().cast(), 1) };
+                        here += 1;
+                    }
+                }
+                left += here;
+                if here > 0 {
+                    leftover = Some(addr);
+                }
+            }
+        }
+        if let Some(addr) = leftover {
+            // A page that stayed mapped is lent once more. The kernel
+            // panicked here once ("cannot add_ref to free frame", #1216); on
+            // a kernel without the fix the call now fails, since no grant is
+            // behind the page.
+            let mut c = [0u8];
+            unsafe { libc::write(b1, c.as_ptr().cast(), 1) };
+            if call(addr as *mut u8).is_ok() {
+                unsafe { libc::read(a0, c.as_mut_ptr().cast(), 1) };
+            } else {
+                // The service never got the call: take back the byte.
+                unsafe { libc::read(b[0], c.as_mut_ptr().cast(), 1) };
+                bad += 1;
+            }
+        }
+        all_ok &= bad == 0 && left == 0;
+        if readonly {
+            println!("LENT readonly calls=50 bad={bad} written={left}");
+        } else {
+            println!("LENT unmapped calls=50 bad={bad} pages-left={left}");
+        }
+        let _ = std::io::stdout().flush();
+    }
+    let mut bad = 0;
+    for _ in 0..50 {
+        let p = map();
+        if p == libc::MAP_FAILED {
+            bad += 1;
+            continue;
+        }
+        let mut c = [0u8];
+        unsafe { libc::write(b1, c.as_ptr().cast(), 1) };
+        let r = call(p.cast());
+        unsafe { libc::read(a0, c.as_mut_ptr().cast(), 1) };
+        let page = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
+        if r != Ok(len) || page[0] != 85 || page[len - 1] != 85 {
+            bad += 1;
+        }
+        unsafe { libc::munmap(p, len) };
+    }
+    println!("LENT normal calls=50 bad={bad}");
+    all_ok && bad == 0
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
@@ -826,12 +1020,13 @@ fn main() {
             ms(1000);
             0
         }
+        "lent-unmap" => lent_unmap(&mode),
         "orphan-reap" => {
             let rounds = std::env::args().nth(2).and_then(|r| r.parse().ok()).unwrap_or(25);
             orphan_reap(&mode, rounds)
         }
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]|futex-fork|kill-sleep");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]|futex-fork|kill-sleep|lent-unmap");
             64
         }
     };

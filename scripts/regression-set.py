@@ -94,8 +94,10 @@ Checks, in this order:
   lent-unmap    #1216, #1644: a thread unmaps the payload of a read() while
                 the service has it, 50 times: the call ends and no page
                 stays mapped; then 50 times it makes the payload read-only:
-                the pages stay unwritten; then 50 normal calls work
-                (compiled with tcc; skip without the experiment tcc)
+                the pages stay unwritten; then 50 normal calls work.
+                Runs `kerncheck lent-unmap` (every test image); an older
+                image without that mode builds the C program with tcc, and
+                skips without either
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -632,11 +634,13 @@ LENT_UNMAP_WANT = ["unmapped calls=50 bad=0 pages-left=0", "readonly calls=50 ba
 
 
 def check_lent_unmap(sh, check, tcc):
-    if not tcc:
-        check("lent-unmap", None, "no tcc in the image (experiment tcc)")
-        return
-    out = sh.run(f"echo '{LENT_UNMAP_C}' > /tmp/regr-lent-unmap.c; "
-                 "tcc -o /tmp/regr-lent-unmap /tmp/regr-lent-unmap.c && /tmp/regr-lent-unmap", 60)
+    out = kerncheck_mode(sh, "lent-unmap", 60)
+    if out is None:
+        if not tcc:
+            check("lent-unmap", None, "no kerncheck lent-unmap and no tcc in the image")
+            return
+        out = sh.run(f"echo '{LENT_UNMAP_C}' > /tmp/regr-lent-unmap.c; "
+                     "tcc -o /tmp/regr-lent-unmap /tmp/regr-lent-unmap.c && /tmp/regr-lent-unmap", 60)
     got = [l.strip()[len("LENT "):] for l in out if l.strip().startswith("LENT ")]
     check("lent-unmap", got == LENT_UNMAP_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
