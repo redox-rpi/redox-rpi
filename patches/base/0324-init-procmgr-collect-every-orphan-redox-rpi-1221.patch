@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 20:23:55 +0000
+Subject: [PATCH] init, procmgr: collect every orphan (redox-rpi #1221)
+
+A process that ended after its parent, or before it without being waited
+for, was never collected, and procmgr kept its entry for good (about
+4.7 KB each).
+
+- init waited with waitpid(0), for its own process group only. Orphans
+  started from a shell are in their own groups. init now waits with
+  waitpid(-1), for any child.
+- When a process exits, procmgr gives its children to init but kept the
+  exit statuses of those that had already ended in the exiting process,
+  where nobody could collect them. They now go to init with the
+  children.
+- The same loop moved each living child's own table of statuses to init,
+  so a living child could lose the statuses of its own children. Each
+  child now keeps its table.
+---
+ bootstrap/src/procmgr.rs | 11 ++++++++++-
+ init/src/main.rs         |  5 ++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
+index bea3227b..8e3c2da1 100644
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -2312,9 +2312,18 @@ impl<'a> ProcScheme<'a> {
+                                     INIT_PID
+                                 );
+                                 child.ppid = INIT_PID;
+-                                init_rc.borrow_mut().waitpid.append(&mut child.waitpid);
++                                // The child keeps the statuses of its own
++                                // children (redox-rpi #1221).
+                                 drop(child);
+                             }
++                            // The statuses of this process's children that
++                            // ended before it go to init with the children,
++                            // or nobody could ever collect them (redox-rpi
++                            // #1221).
++                            if let Some(proc_rc) = self.processes.get(&current_pid) {
++                                let mut ended = core::mem::take(&mut proc_rc.borrow_mut().waitpid);
++                                init_rc.borrow_mut().waitpid.append(&mut ended);
++                            }
+                             // Check if any process group ID would become orphaned as a result of
+                             // this exit.
+                             for (affected_pgid, was_orphaned) in affected_pgids {
+diff --git a/init/src/main.rs b/init/src/main.rs
+index 33505cc8..ca4574d0 100644
+--- a/init/src/main.rs
++++ b/init/src/main.rs
+@@ -203,8 +203,11 @@ fn main() {
+ 
+     libredox::call::setrens(0, 0).expect("init: failed to enter null namespace");
+ 
++    // Collect every child that ends, orphans included: they are in their own
++    // process groups (a shell's jobs), which waitpid(0) would never collect,
++    // so procmgr would keep them for good (redox-rpi #1221).
+     loop {
+         let mut status = 0;
+-        libredox::call::waitpid(0, &mut status, 0).unwrap();
++        libredox::call::waitpid(usize::MAX, &mut status, 0).unwrap();
+     }
+ }
+-- 
+2.53.0
+
