@@ -1,0 +1,65 @@
+name: Patch numbers
+
+# A pull request's patch numbers against main and the other open pull
+# requests (#1470). Its own CI runs once; a number main or an older open pull
+# request takes later is not seen there. scripts/check-patch-numbers.py reads
+# the pull requests through the API only: it never checks out or runs their
+# code.
+# - pull_request: this pull request; the job fails on a taken number.
+# - push to main, twice a day, by hand: every open pull request; each gets the
+#   commit status "patch-numbers" on its head and, while a number is taken,
+#   one comment that says which and the next free number.
+#
+# No pull_request_target (#1188): a fork's pull request gets the read-only
+# check of its own run, and the status and comment from the next push to main
+# or scheduled run.
+
+on:
+  pull_request:
+    paths:
+      - "patches/**"
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+  schedule:
+    - cron: "41 7,19 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: patch-numbers-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'all' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  this-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch numbers of this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: scripts/check-patch-numbers.py --pr "$PR"
+
+  open-prs:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch numbers of every open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-patch-numbers.py --all --report
