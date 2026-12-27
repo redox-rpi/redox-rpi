@@ -234,7 +234,7 @@ old build commands keep working; the README keeps the history.
 `cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
-`no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
+`no-backtrace`, `ns-list-snapshot`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
