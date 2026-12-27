@@ -1,6 +1,6 @@
 # Complete /scheme listings (was experiment `ns-list-snapshot`)
 
-**Default since PR #80:** base `0036` (moved to `patches/base/`) is in
+**Default since PR #80:** base `0321` (moved to `patches/base/`) is in
 every image. `--experiment ns-list-snapshot` is still accepted and does
 nothing, so older commands keep working. This page stays as the patch's
 documentation.
@@ -10,9 +10,10 @@ request #68: in 1 of 36 QEMU boots, netstack
 said "no network adapter found" although `dwc2d` had registered
 `network.usb` before it reported ready.
 
-- **base `0036`:** `initnsmgr` (the namespace manager in `bootstrap`) keeps
-  a namespace's scheme names in a hash map, and `getdents` on `/scheme`
-  paged through that map by position. relibc reads a directory 512 bytes
+- **base `0321`:** `initnsmgr` (the namespace manager in `bootstrap`) keeps
+  a namespace's scheme names in hash maps (its own, and since base `0266`
+  those it inherits from its parent), and `getdents` on `/scheme` paged
+  through them by position. relibc reads a directory 512 bytes
   at a time, so listing about 40 schemes takes several `getdents` calls.
   When a scheme is registered between two of them and the map grows, it is
   rebuilt in another order, and the listing skips or repeats names. At
