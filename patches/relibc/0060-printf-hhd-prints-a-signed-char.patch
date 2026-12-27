@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 21:00:00 +0000
+Subject: [PATCH] printf: %hhd prints a signed char (redox-rpi #1396)
+
+%hhd and %hhi printed the argument as plain char. On aarch64 plain char
+is unsigned, so printf("%hhd", 737) printed 225 instead of -31 (os-test
+stdio/printf-d-hh). The value is now converted to signed char first, as
+C requires. New test stdio/printf_hhd.
+---
+ src/header/stdio/printf.rs |  4 +++-
+ tests/Makefile.tests.mk    |  1 +
+ tests/stdio/printf_hhd.c   | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 35 insertions(+), 1 deletion(-)
+ create mode 100644 tests/stdio/printf_hhd.c
+
+diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
+index bb509245..c60a3f94 100644
+--- a/src/header/stdio/printf.rs
++++ b/src/header/stdio/printf.rs
+@@ -887,7 +887,9 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+                 let string = match unsafe {
+                     varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
+                 } {
+-                    VaArg::c_char(i) => i.to_string(),
++                    // %hhd converts to signed char; plain char is unsigned on
++                    // aarch64 (redox-rpi #1396).
++                    VaArg::c_char(i) => (i as i8).to_string(),
+                     VaArg::c_double(_) => panic!("this should not be possible"),
+                     VaArg::c_longdouble(_) => panic!("this should not be possible"),
+                     VaArg::c_int(i) => i.to_string(),
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index b090f2a2..f07c7080 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -242,6 +242,7 @@ VARIED_NAMES=\
+ 	limits_cpp \
+ 	locale/setlocale-env \
+ 	poll/poll \
++	stdio/printf_hhd \
+ 	pthread/timedwait \
+ 	pty/forkpty \
+ 	psignal \
+diff --git a/tests/stdio/printf_hhd.c b/tests/stdio/printf_hhd.c
+new file mode 100644
+index 00000000..b503543b
+--- /dev/null
++++ b/tests/stdio/printf_hhd.c
+@@ -0,0 +1,31 @@
++/*
++ * %hhd and %hhi print a signed char, also where plain char is unsigned
++ * (aarch64, redox-rpi #1396).
++ */
++#include <stdio.h>
++#include <string.h>
++
++static int failed = 0;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok %s\n", #cond); } \
++    else { printf("FAIL %s: ", #cond); printf(__VA_ARGS__); printf("\n"); failed = 1; } \
++} while (0)
++
++int main(void)
++{
++    char buf[64];
++
++    snprintf(buf, sizeof(buf), "%hhd", 737);          /* os-test printf-d-hh */
++    CHECK(strcmp(buf, "-31") == 0, "got %s", buf);
++    snprintf(buf, sizeof(buf), "%hhd %hhi", -1, 200);
++    CHECK(strcmp(buf, "-1 -56") == 0, "got %s", buf);
++    snprintf(buf, sizeof(buf), "%hhd %hhd", 127, 128);
++    CHECK(strcmp(buf, "127 -128") == 0, "got %s", buf);
++    snprintf(buf, sizeof(buf), "%+hhd|%5hhd|%-5hhd|", 5, -5, -5);
++    CHECK(strcmp(buf, "+5|   -5|-5   |") == 0, "got %s", buf);
++    snprintf(buf, sizeof(buf), "%hhu %hhx %hho", -1, 0x1ff, 511);
++    CHECK(strcmp(buf, "255 ff 377") == 0, "got %s", buf);
++
++    return failed;
++}
+-- 
+2.53.0
+

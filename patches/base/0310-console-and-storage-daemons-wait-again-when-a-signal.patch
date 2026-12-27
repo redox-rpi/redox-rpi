@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 09:03:39 +0000
+Subject: [PATCH] console and storage daemons: wait again when a signal
+ interrupts the event wait (redox-rpi#1728)
+
+bcm2835-sdhostd, lived, fbcond, fbbootlogd, ptyd and getty took every
+error of their event wait as fatal. A signal (SIGCONT, for example)
+interrupts the wait with EINTR, so the daemon panicked and its scheme
+was gone: the SD card, the live disk, the text console, every terminal.
+Wait again on EINTR, as vesad, driver-block and virtio-fsd do; other
+errors still panic.
+---
+ drivers/graphics/fbbootlogd/src/main.rs     | 8 +++++++-
+ drivers/graphics/fbcond/src/main.rs         | 7 ++++++-
+ drivers/storage/bcm2835-sdhostd/src/main.rs | 7 ++++++-
+ drivers/storage/lived/src/main.rs           | 8 +++++++-
+ getty/src/main.rs                           | 9 ++++++---
+ ptyd/src/main.rs                            | 7 ++++++-
+ 6 files changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/graphics/fbbootlogd/src/main.rs b/drivers/graphics/fbbootlogd/src/main.rs
+index 021e2be4..36fc8922 100644
+--- a/drivers/graphics/fbbootlogd/src/main.rs
++++ b/drivers/graphics/fbbootlogd/src/main.rs
+@@ -79,7 +79,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     libredox::call::setns(0).expect("fbbootlogd: failed to enter null namespace");
+ 
+     for event in event_queue.iter() {
+-        match event.expect("fbbootlogd: failed to get event").user_data {
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("fbbootlogd: failed to get event: {err}"),
++        };
++        match event.user_data {
+             Source::LogPipe => loop {
+                 let mut buf = [0; 4096];
+                 let n = match log_reader.read(&mut buf) {
+diff --git a/drivers/graphics/fbcond/src/main.rs b/drivers/graphics/fbcond/src/main.rs
+index 57c30a75..bf699da1 100644
+--- a/drivers/graphics/fbcond/src/main.rs
++++ b/drivers/graphics/fbcond/src/main.rs
+@@ -71,7 +71,12 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     handle_event(&mut scheme, &mut readiness, &event_queue, Source::Vt);
+ 
+     for event in event_queue.iter() {
+-        let event = event.expect("fbcond: failed to read event from event queue");
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("fbcond: failed to read event from event queue: {err}"),
++        };
+         handle_event(&mut scheme, &mut readiness, &event_queue, event.user_data);
+     }
+ 
+diff --git a/drivers/storage/bcm2835-sdhostd/src/main.rs b/drivers/storage/bcm2835-sdhostd/src/main.rs
+index 1e0ad7e9..46d72f3b 100644
+--- a/drivers/storage/bcm2835-sdhostd/src/main.rs
++++ b/drivers/storage/bcm2835-sdhostd/src/main.rs
+@@ -174,7 +174,12 @@ fn daemon(daemon: Option<daemon::Daemon>) -> ! {
+     libredox::call::setrens(0, 0).expect("bcm2835-sdhostd: failed to enter null namespace");
+ 
+     for event in event_queue {
+-        let event = event.unwrap();
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("bcm2835-sdhostd: failed to get an event: {err}"),
++        };
+         if event.fd == scheme.event_handle().raw() {
+             TrivialExecutor.block_on(scheme.tick()).unwrap();
+         }
+diff --git a/drivers/storage/lived/src/main.rs b/drivers/storage/lived/src/main.rs
+index 6cf29eba..e0a286bf 100644
+--- a/drivers/storage/lived/src/main.rs
++++ b/drivers/storage/lived/src/main.rs
+@@ -144,7 +144,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         .unwrap();
+ 
+     for event in event_queue {
+-        match event.unwrap().user_data {
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("lived: failed to get an event: {err}"),
++        };
++        match event.user_data {
+             Event::Scheme => TrivialExecutor.block_on(scheme.tick()).unwrap(),
+         }
+     }
+diff --git a/getty/src/main.rs b/getty/src/main.rs
+index 5bd25d97..a2b44521 100644
+--- a/getty/src/main.rs
++++ b/getty/src/main.rs
+@@ -119,9 +119,12 @@ pub fn handle(event_queue: &mut mio::Poll, tty: &mut File, master: &mut File, pr
+         let mut events = mio::Events::with_capacity(2);
+         // With input pending, retry it soon even without an event
+         let timeout = input_pending.then(|| Duration::from_millis(10));
+-        event_queue
+-            .poll(&mut events, timeout)
+-            .expect("getty: failed to read event file");
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        match event_queue.poll(&mut events, timeout) {
++            Ok(()) => {}
++            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue 'events,
++            Err(err) => panic!("getty: failed to read event file: {err}"),
++        }
+         for event in events.iter() {
+             input_pending = handle_event(event.token());
+         }
+diff --git a/ptyd/src/main.rs b/ptyd/src/main.rs
+index 32b8f5d9..5eb67335 100644
+--- a/ptyd/src/main.rs
++++ b/ptyd/src/main.rs
+@@ -72,7 +72,12 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     issue_events(handler.socket(), &mut scheme);
+ 
+     for event_res in event_queue {
+-        let event = event_res.expect("pty: failed to read from event queue");
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event_res {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("pty: failed to read from event queue: {err}"),
++        };
+ 
+         match event.user_data {
+             EventSource::Socket => scan_requests(&mut handler, &mut scheme),
+-- 
+2.53.0
+

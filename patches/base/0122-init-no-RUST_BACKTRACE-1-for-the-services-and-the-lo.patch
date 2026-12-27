@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/init/src/main.rs b/init/src/main.rs
-index 4c173160..3df707bc 100644
+index f7a243e7..87c03feb 100644
 --- a/init/src/main.rs
 +++ b/init/src/main.rs
 @@ -44,7 +44,7 @@ impl InitConfig {
@@ -34,5 +34,5 @@ index 4c173160..3df707bc 100644
          }
      }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

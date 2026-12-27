@@ -1,4 +1,4 @@
-From 836220c78ff2f781be8db80e23345d28801fd438 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 29 Oct 2026 13:47:56 +0000
 Subject: [PATCH] init: report units that take 100 ms or more to start

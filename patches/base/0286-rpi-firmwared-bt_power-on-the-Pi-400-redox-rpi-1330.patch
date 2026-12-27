@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 15:45:35 +0000
+Subject: [PATCH] rpi-firmwared: bt_power on the Pi 400 (redox-rpi #1330)
+
+BT_ON is pin 0 of the firmware GPIO expander on the Pi 400 too, as on
+the Pi 3B+ (shutdown-gpios of the bluetooth node in Linux's
+bcm2711-rpi-400 devicetree). Board type 0x13 gets bt_power.
+---
+ drivers/rpi-firmwared/src/bluetooth.rs | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/rpi-firmwared/src/bluetooth.rs b/drivers/rpi-firmwared/src/bluetooth.rs
+index 1a13479d..5f1b6b5c 100644
+--- a/drivers/rpi-firmwared/src/bluetooth.rs
++++ b/drivers/rpi-firmwared/src/bluetooth.rs
+@@ -53,11 +53,12 @@ fn core_clock(mbox: &mut Mailbox) -> Result<String> {
+ }
+ 
+ /// The firmware GPIO of BT_ON: pin 0 of the GPIO expander (128 + 0) on the
+-/// Pi 3B+ (`shutdown-gpios` of the bluetooth node in Linux's devicetree).
++/// Pi 3B+ and the Pi 400 (`shutdown-gpios` of the bluetooth node in
++/// Linux's devicetrees, redox-rpi #1330).
+ fn power_gpio(mbox: &mut Mailbox) -> Result<u32> {
+     match mbox.property(TAG_BOARD_REVISION, &[], 1).as_deref() {
+-        // New-style code (bit 23), type 0x0d: Pi 3 Model B+.
+-        Ok(&[revision]) if revision & (1 << 23) != 0 && (revision >> 4) & 0xff == 0x0d => Ok(128),
++        // New-style code (bit 23), type 0x0d: Pi 3 Model B+; 0x13: Pi 400.
++        Ok(&[revision]) if revision & (1 << 23) != 0 && matches!((revision >> 4) & 0xff, 0x0d | 0x13) => Ok(128),
+         _ => Err(Error::new(ENOENT)),
+     }
+ }
+-- 
+2.53.0
+

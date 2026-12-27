@@ -21,10 +21,11 @@ cd "$ROOT"
 # test does.
 args_for() {
     local exp="$1" n
-    for n in $(cat "patches/experiments/$exp/needs" 2> /dev/null); do
+    # Needs resolved transitively and in build order, the experiment itself
+    # last, so a two-level chain is complete (#1476; scripts/experiment-needs.sh).
+    for n in $(scripts/experiment-needs.sh "$exp"); do
         printf -- '--experiment\n%s\n' "$n"
     done
-    printf -- '--experiment\n%s\n' "$exp"
 }
 
 bad=0

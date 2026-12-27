@@ -33,7 +33,7 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   `rpi-fbd`, with a log line. No switch at run time: fbcond, Orbital and
   the boot log hold the display.
 - DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
-  package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
+  package `ddc` ([`tools/ddc/`](../../../tools/ddc/recipe.toml), in every image since #693; a
   pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),
   GPL-2.0-only) brings `ddcd`, the `ddc` tool and `ddcd`'s init service.
   `ddcd` serves `/scheme/ddc` as vc4d does (RFC 0008: address 0x37 only,

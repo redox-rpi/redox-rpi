@@ -1,0 +1,18 @@
+[package]
+name = "sbc"
+description = "SBC encoder for Bluetooth A2DP, written from the specification (no dependencies)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "sbc-encode"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

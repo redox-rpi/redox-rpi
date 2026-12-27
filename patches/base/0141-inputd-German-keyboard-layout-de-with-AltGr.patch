@@ -9,7 +9,6 @@ Content-Transfer-Encoding: 8bit
 inputd -K de switches to it. AltGr gives @ € { [ ] } \ ~ | ² ³ µ; the
 dead keys ^ ´ ` type their character at once. Layouts without an AltGr
 table ignore AltGr as before.
-
 ---
  drivers/inputd/src/keymap.rs | 102 +++++++++++++++++++++++++++++++++--
  drivers/inputd/src/main.rs   |   9 +++-
@@ -220,5 +219,5 @@ index a6d59266..5cf1e78f 100644
                  }
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -14,6 +14,20 @@ not here.
 
 ## Getting it
 
+`tcc` is only in the redox-rpi package repository, the GitHub release of
+[redox-rpi/pkg](https://github.com/redox-rpi/pkg), not upstream. An image
+whose `/etc/pkg.d` has no `flat` line for it needs that line first:
+
+```
+echo "flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0" > /etc/pkg.d/30_flat
+pkg update
+```
+
+The `flat` line needs our patched `pkg`; see
+[Flat repository](../packages.md#flat-repository-github-release) and, for a
+plain build, [An image you built yourself](../packages.md#an-image-you-built-yourself).
+Then:
+
 ```
 pkg install tcc
 pkg install tcc-bench

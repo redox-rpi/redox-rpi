@@ -1,0 +1,19 @@
+# Test-only (#1652): add the development shell (devshd, TCP 2323) to a card
+# image, so scripts/check-pkg-install.py can drive it over devsh on a root with
+# headroom (the --sdcard image's 1 GiB, vs the netboot image's 256 MiB where big
+# packages do not fit). Never for a release card — a release card ships no dev
+# shell (T-SEC); this is only for the automated package-install check in QEMU.
+[packages]
+devshd = "source"
+
+[[files]]
+path = "/usr/lib/init.d/11_devshd.service"
+data = """
+[unit]
+description = "Development shell on TCP port 2323"
+requires_weak = ["10_net.target"]
+
+[service]
+cmd = "devshd"
+type = "oneshot_async"
+"""
