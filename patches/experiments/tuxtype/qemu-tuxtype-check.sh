@@ -17,7 +17,7 @@
 # 6. focus changes (#921): opens a second window (orbterm), switches
 #    between it and tuxtype with Super+Tab, leaves the lesson and its
 #    menu with Esc in between (where the background was freed twice),
-#    and checks that tuxtype still runs (images/tuxtype.ppm.7 and .8).
+#    and checks that tuxtype still runs (images/tuxtype.ppm.7 to .9).
 # Build with the desktop experiments (../desktop/README.md), keyboard-de,
 # sdl1-orbital and tuxtype.
 # Usage: qemu-tuxtype-check.sh [image]
@@ -93,12 +93,13 @@ def keys(names, wait=0.5):
 # orbterm has the focus: seven switches end on tuxtype.
 keys(["meta_l-tab"] * 7, 3); time.sleep(3)
 m.sendall(f"screendump {sys.argv[2]}.7\n".encode()); time.sleep(3)
-# Esc leaves the exercise, Esc again the lesson menu (FreeBothBkgds).
-keys(["esc"]); time.sleep(5)
-keys(["esc"]); time.sleep(5)
-keys(["meta_l-tab"] * 4, 3); time.sleep(3)
-keys(["meta_l-tab"], 3); time.sleep(5)
+# Esc leaves the exercise (its result screen), then the lesson and the
+# lesson menu (FreeBothBkgds), back to the main menu.
+for _ in range(4):
+    keys(["esc"]); time.sleep(5)
 m.sendall(f"screendump {sys.argv[2]}.8\n".encode()); time.sleep(3)
+keys(["meta_l-tab"] * 5, 3); time.sleep(5)
+m.sendall(f"screendump {sys.argv[2]}.9\n".encode()); time.sleep(3)
 PY
 ) &
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 900 --monitor "$mon" \
