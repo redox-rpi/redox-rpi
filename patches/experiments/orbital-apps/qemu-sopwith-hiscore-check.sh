@@ -7,9 +7,9 @@
 # leaves 0 bytes. With the fclose() the file is complete as soon as the name
 # is entered.
 #
-# 1. seeds hiscores.txt with one entry of -1000 points, so any game counts;
-# 2. starts Sopwith, "single player versus computer" (C), ends the game at
-#    once with Ctrl+Q, enters the name ABC;
+# 1. seeds hiscores.txt with one entry of -99999 points, so any game counts;
+# 2. starts Sopwith, "single player versus computer" (C), flies the plane
+#    into the ground until the 5 lives are gone, enters the name ABC;
 # 3. reads the file while Sopwith still runs (the check: not empty, has ABC);
 # 4. quits Sopwith (Q in the menu), reads the file again, starts Sopwith
 #    once more and takes screenshots (images/sopwith-*.ppm).
@@ -50,8 +50,17 @@ def keys(names, wait=0.5):
 shot("1-title")
 keys(["c"]); time.sleep(8)
 shot("2-game")
-keys(["ctrl-q"]); time.sleep(8)
+# Each life: speed up (X), take off, then hold "/" (pull down) until the
+# nose points at the ground. A crash costs 50 points; 5 crashes end the
+# game. A sixth round is spare: its keys land in the name prompt and the
+# backspaces below clear them.
+for life in range(6):
+    keys(["x"] * 6, 0.3); time.sleep(3)
+    m.sendall(b"sendkey slash 1500\n"); time.sleep(8)
+    shot(f"3-life{life}")
+time.sleep(8)
 shot("3-newscore")
+keys(["backspace"] * 12, 0.2)
 keys(["a", "b", "c", "ret"]); time.sleep(6)
 shot("4-after-name")
 PY
@@ -67,11 +76,11 @@ PY
     python3 -c 'import socket,sys,time; m=socket.socket(socket.AF_UNIX); m.connect(sys.argv[1]); m.sendall(("screendump %s-6-again.ppm\n" % sys.argv[2]).encode()); time.sleep(3)' "$mon" "$ROOT/images/sopwith"
 ) &
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 900 --monitor "$mon" \
-    --run "mkdir -p '$D'; echo 'SED -1000 0 0' > '$F'; cat '$F'" \
+    --run "mkdir -p '$D'; echo 'SED -99999 0 0' > '$F'; cat '$F'" \
     --run "desktop --yes" \
     --run "sleep 20; echo CLOSE-WELCOME; sleep 15" \
     --run "sopwith &> /tmp/sop.log &" \
-    --run "echo SOP-STARTED; sleep 70" \
+    --run "echo SOP-STARTED; sleep 210" \
     --run "echo SIZE-RUNNING \$(wc -c < '$F'); grep -c ABC '$F'; echo READ-DONE" \
     --run "sleep 15; echo SOP-PS \$(ps | grep -c /usr/bin/sopwith)" \
     --run "echo SIZE-AFTER-EXIT \$(wc -c < '$F'); cat '$F'" \
@@ -85,7 +94,7 @@ check() {
     if grep -qaE "$2" <<< "$out"; then echo "PASS: $1"; else echo "FAIL: $1"; failed=1; fi
 }
 [ $status -eq 0 ] || { echo "FAIL: QEMU run ($status)"; failed=1; }
-check "seeded table" "^SED -1000 0 0$"
+check "seeded table" "^SED -99999 0 0$"
 check "Sopwith opened a window" "Initializing orbital window"
 # The table is on disk as soon as the name is entered, before Sopwith ends.
 check "file written while Sopwith runs" "^SIZE-RUNNING [1-9][0-9]*$"
