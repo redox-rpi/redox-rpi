@@ -6,7 +6,7 @@
 
 # DDC/CI without vc4d (#958): ddcd serves /scheme/ddc (RFC 0008) for the
 # `ddc` tool, the monitor app and the hot key service; package ddc has
-# ddcd, the tool and ddcd's init service (recipes/other/ddc/).
+# ddcd, the tool and ddcd's init service (tools/ddc; in every image since #693).
 [packages]
 ddc = "source"
 # vc4d as the display driver chosen at boot (#967, recipes/other/vc4d/).

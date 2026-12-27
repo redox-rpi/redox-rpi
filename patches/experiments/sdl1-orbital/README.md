@@ -24,5 +24,9 @@ and through `tuxtype` also `tuxpaint`. Give it before them, for example
 `--pkg-only sdl1-orbital --pkg-only tuxtype --pkg-only netsurf`.
 build-image.sh refuses a build that leaves it out.
 
-Not covered: `orbital-apps` (Ri-li) still builds with upstream's SDL 1.2
-unless this experiment is in the build too.
+`orbital-apps` has the same recipe (`recipes/libs/sdl1`, a copy that
+`scripts/check-experiments.py` keeps equal, #1701), so an image with
+`orbital-apps` has this SDL 1.2 too, in any order. Before, such an image
+without this experiment kept upstream's SDL 1.2, and a Tux Paint or Tux
+Typing installed from a package repository then failed there: pkg keeps
+the installed `sdl1` (Tux Paint: "Invalid width or height").
