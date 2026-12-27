@@ -10,6 +10,7 @@
 #   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
 #                          [--experiment <name>]... [--pkg-only <name>]...
 #                          [--release <name>] [--no-test-experiments]
+#                          [--no-pkg-repo]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--keymap <name>]
 #                          [--allow-dirty] [--recipes-only] [--list-recipes]
@@ -61,6 +62,11 @@
 #                 leave out the experiments in config/test-experiments.conf,
 #                 which every other build gets (diagnostics such as
 #                 netstack-watch); for benchmark rows and A/B comparisons
+#   --no-pkg-repo leave out the default experiment pkg-repo
+#                 (config/default-experiments.conf): /etc/pkg.d then names
+#                 only upstream's repository. Without --release, pkg-repo
+#                 needs REDOX_BUILD_SERVER (lab.env); a build without it
+#                 (CI, a PC outside the lab) leaves pkg-repo out by itself
 #   --allow-dirty build even with uncommitted changes to patches/, config/,
 #                 scripts/ or tools/, or with recipe sources that differ from
 #                 their pinned commit plus patches; the differences are saved
@@ -126,6 +132,7 @@ log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
 keymap=""
 test_experiments=1
+default_pkg_repo=1
 recipes_only=0
 list_recipes=0
 use_store=1
@@ -167,6 +174,7 @@ while [ $# -gt 0 ]; do
             keymap="$2"
             shift 2 ;;
         --no-test-experiments) test_experiments=0; shift ;;
+        --no-pkg-repo) default_pkg_repo=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
         --list-recipes) recipes_only=1; list_recipes=1; shift ;;
@@ -209,6 +217,35 @@ conflict_of() {
     done
     return 1
 }
+
+# Default experiments (config/default-experiments.conf, #1746): every image
+# gets them, releases included, before the chosen experiments (others need
+# them). pkg-hold and pkg-repo: /etc/pkg.d names our package repository, so
+# `pkg install tcc` works on every image without a line by hand. pkg-repo
+# names the GitHub release on --release and the build server otherwise; a
+# build without REDOX_BUILD_SERVER (CI, a PC outside the lab) leaves it out
+# with a note instead of failing, and --no-pkg-repo leaves it out on purpose.
+defaults=()
+pkg_repo_by_default=0
+while read -r exp _; do
+    case "$exp" in ''|'#'*) continue ;; esac
+    [ -d "$ROOT/patches/experiments/$exp" ] || { echo "config/default-experiments.conf: no patches/experiments/$exp" >&2; exit 1; }
+    has_experiment "$exp" && continue
+    if [ "$exp" = pkg-repo ] && [ -z "$release" ]; then
+        [ "$default_pkg_repo" = 1 ] || continue
+        if [ -z "$(. "$ROOT/scripts/lab-env.sh"; echo "${REDOX_BUILD_SERVER:-}")" ]; then
+            echo "note: no REDOX_BUILD_SERVER (lab.env): pkg-repo left out, /etc/pkg.d names only upstream's repository" >&2
+            continue
+        fi
+    fi
+    if c="$(conflict_of "$exp")"; then
+        echo "default experiment $exp left out: it conflicts with $c" >&2
+        continue
+    fi
+    defaults+=("$exp")
+    [ "$exp" != pkg-repo ] || pkg_repo_by_default=1
+done < "$ROOT/config/default-experiments.conf"
+experiments=("${defaults[@]}" "${experiments[@]}")
 
 # Test experiments: diagnostics every image gets, after the chosen
 # experiments, except releases and --no-test-experiments. One that conflicts
@@ -1002,6 +1039,20 @@ if [ -n "$pkg_repo_name" ]; then
     [ -z "$release" ] || { echo "--pkg-repo is not for --release builds: they name the GitHub release" >&2; exit 1; }
     [ -n "$pkg_repo" ] || { echo "--pkg-repo needs --experiment pkg-repo (pkg-hold first)" >&2; exit 1; }
 fi
+# Packages the build server's repository does not have (tcc, the desktop,
+# games: they are published with a release) come from the GitHub release of
+# the newest release tag at this commit, a second line after ours (#1746).
+# The hold list still takes our patched base, kernel, relibc and pkgutils
+# from the build server only. A release image has the release line already.
+pkg_release_repo=""
+if [ -z "$release" ] && [ -n "$pkg_repo" ]; then
+    last_release="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]' HEAD 2>/dev/null || true)"
+    if [[ "$last_release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        pkg_release_repo="flat https://github.com/redox-rpi/pkg/releases/download/$last_release"
+    else
+        echo "note: no release tag at HEAD: /etc/pkg.d names no GitHub release" >&2
+    fi
+fi
 
 # Log server for internal images (#842): the image sends its system log
 # there (logsink). Release images never name one. Without --log-server the
@@ -1057,6 +1108,7 @@ manifest_head="$(mktemp)"
     echo "dirty = \"${dirty_sum:-no}\""
     [ -n "$build_server" ] && echo "build_server = \"$build_server\""
     [ -n "$pkg_repo" ] && echo "pkg_repo = \"$pkg_repo\""
+    [ -n "$pkg_release_repo" ] && echo "pkg_release_repo = \"$pkg_release_repo\""
     [ -n "$log_server" ] && echo "log_server = \"$log_server\""
     [ -n "$keymap" ] && echo "keymap = \"$keymap\""
     printf 'experiments = ['
@@ -1175,6 +1227,44 @@ LOG_HOSTNAME=rpi-$image_name-{mac}
 """
 EOF
     exp_configs+=("$ROOT/build/experiments/log-server.toml")
+fi
+# pkg-repo's hold list (`kernel <build server>`) lets `pkg update` take new
+# builds of our patched packages from the build server; pkg compares
+# checksums, not versions, so an image newer than that repository would get
+# an older base, kernel or relibc. An image that has pkg-repo only by default
+# keeps pkg-hold's plain list instead: pkg never replaces those packages
+# (#1746). A build that chooses pkg-repo, or another experiment with a hold
+# list of its own (pkg-persist), keeps that list.
+if [ "$pkg_repo_by_default" = 1 ]; then
+    own_hold=""
+    for exp in "${experiments[@]}"; do
+        case "$exp" in pkg-hold|pkg-repo) continue ;; esac
+        grep -q '"/etc/pkg/hold"' "$ROOT/patches/experiments/$exp/config.toml" 2>/dev/null && own_hold="$exp"
+    done
+    if [ -z "$own_hold" ]; then
+        mkdir -p "$ROOT/build/experiments"
+        {
+            echo "# Generated by scripts/build-image.sh (#1746): pkg-hold's plain hold list,"
+            echo "# after pkg-repo's: pkg never replaces our patched packages."
+            awk '/^\[\[files\]\]/{p=1} p' "$ROOT/patches/experiments/pkg-hold/config.toml"
+        } > "$ROOT/build/experiments/pkg-hold-plain.toml"
+        grep -q '"/etc/pkg/hold"' "$ROOT/build/experiments/pkg-hold-plain.toml" ||
+            { echo "pkg-hold's config.toml has no /etc/pkg/hold" >&2; exit 1; }
+        exp_configs+=("$ROOT/build/experiments/pkg-hold-plain.toml")
+    fi
+fi
+if [ -n "$pkg_release_repo" ]; then
+    mkdir -p "$ROOT/build/experiments"
+    cat > "$ROOT/build/experiments/pkg-release-repo.toml" <<EOF
+# Generated by scripts/build-image.sh (#1746): the GitHub release as the
+# second package repository, after 40_redox-rpi, before upstream's 50_redox.
+[[files]]
+path = "/etc/pkg.d/45_redox-rpi-release"
+data = """
+$pkg_release_repo
+"""
+EOF
+    exp_configs+=("$ROOT/build/experiments/pkg-release-repo.toml")
 fi
 if [ -n "$keymap" ]; then
     # The keyboard layout as system configuration (#1089), in the format

@@ -12,9 +12,10 @@ own PC, with your own key and repository, for a normal release card.
 
 - A clone of redox-rpi of your own on the build host. Never build in a
   clone another session uses.
-- An image with the `pkg-repo` experiment on the Pi. That image has
-  `/etc/pkg.d/40_redox-rpi`, so `pkg` asks the redox-rpi repository before
-  the upstream one.
+- An image built on the build host. Every image has the experiment
+  `pkg-repo` ([#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)),
+  so `/etc/pkg.d/40_redox-rpi` names the redox-rpi repository, and `pkg`
+  asks it before the upstream one.
 - The program's source in a git repository the build host can reach, at a
   fixed commit.
 
@@ -295,14 +296,31 @@ type = "oneshot_async"
 
 ### An image you built yourself
 
-`pkg install rpi-desktop` on a plain build says `Package
-PackageName("rpi-desktop") not found`. A plain build only knows
-`static.redox-os.org`, which does not have our packages, and its `pkg` is
-the upstream one, which cannot read a `flat` line. So adding the line to
-`/etc/pkg.d` by hand is not enough.
+Every build gets the experiments `pkg-hold` and `pkg-repo`
+(`config/default-experiments.conf`,
+[#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)): our patched
+`pkg`, which reads `flat` lines, and `/etc/pkg.d` lines for our
+repositories, ahead of upstream's `50_redox`:
 
-The experiments `pkg-hold` and `pkg-repo` bring both, and `--release`
-makes them name the GitHub release. From the tag whose packages you want:
+| Build | `/etc/pkg.d` | `/etc/pkg/hold` |
+|---|---|---|
+| `--release vX.Y.Z` | `40_redox-rpi`: the GitHub release `vX.Y.Z` | the names alone |
+| on the build host (lab, internal) | `40_redox-rpi`: the build server's repository; `45_redox-rpi-release`: the GitHub release of the newest release tag at the commit | the names alone |
+| no `REDOX_BUILD_SERVER` and no `--release` (CI, your PC) | only `50_redox`, with a note in the build log | the names alone |
+| `--no-pkg-repo` | only `50_redox` | the names alone |
+
+- "The names alone" means `base`, `base-initfs`, `bootloader`, `kernel`,
+  `relibc` and `pkgutils` without a host: `pkg install` and `pkg update`
+  never replace them. `pkg` compares checksums, not versions, so an image
+  newer than the repository would otherwise get an older kernel or relibc.
+- A build that names `--experiment pkg-repo` itself keeps the old hold list
+  (`kernel <host>`): `pkg update` takes those packages from our repository.
+- Images from before #1746 have only `50_redox`; `pkg install rpi-desktop`
+  then says `Package PackageName("rpi-desktop") not found`. If the image has
+  our `pkg`, a `flat` line by hand helps (as in
+  [docs/topics/tcc.md](topics/tcc.md)); upstream's `pkg` cannot read one.
+
+To build a card yourself, from the tag whose packages you want:
 
 ```
 git checkout v0.10.0
