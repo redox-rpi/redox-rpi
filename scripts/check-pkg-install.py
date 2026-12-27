@@ -243,7 +243,7 @@ def desktop_start(sh, out, host_ip, size, qemu):
 def desktop_probe(sh, prog, out, host_ip, base, serial_path):
     """Launch a GUI program under Orbital, screenshot, and classify:
     window / no-window / crash. Kills the program afterwards."""
-    log = f"/tmp/pkgchk-app.log"
+    log = "/tmp/pkgchk-app.log"
     serial_before = os.path.getsize(serial_path) if serial_path and os.path.exists(serial_path) else 0
     sh.run(f"rm -f {log}; echo '{prog} &> {log} &!' > /tmp/pkgchk-app.ion; ion /tmp/pkgchk-app.ion; sleep 2", 60)
     # Give the window time to map.
