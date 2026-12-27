@@ -8,7 +8,7 @@ For Wi-Fi firmware without a supplicant, such as the Pi 400's CYW43456
 (redox-rpi #1203): EAPOL frames go in, answers and keys come out. WPA2-PSK
 with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
 ---
- Cargo.lock                                 | 295 ++++++-
+ Cargo.lock                                 | 289 ++++++-
  Cargo.toml                                 |   1 +
  drivers/net/wpa2-psk/Cargo.toml            |  16 +
  drivers/net/wpa2-psk/src/crypto.rs         | 145 ++++
@@ -19,7 +19,7 @@ with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
  drivers/net/wpa2-psk/tests/freed-memory.rs | 139 ++++
  drivers/net/wpa2-psk/tests/handshakes.rs   |  77 ++
  drivers/net/wpa2-psk/tests/handshakes.txt  | 265 ++++++
- 11 files changed, 2532 insertions(+), 7 deletions(-)
+ 11 files changed, 2528 insertions(+), 5 deletions(-)
  create mode 100644 drivers/net/wpa2-psk/Cargo.toml
  create mode 100644 drivers/net/wpa2-psk/src/crypto.rs
  create mode 100644 drivers/net/wpa2-psk/src/frame.rs
@@ -31,7 +31,7 @@ with CCMP only. The crypto is RustCrypto's. No driver uses it yet.
  create mode 100644 drivers/net/wpa2-psk/tests/handshakes.txt
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 038172e1..786fcefe 100644
+index 7c543b8a..3ba8c72e 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -57,6 +57,29 @@ dependencies = [
@@ -111,15 +111,8 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "bcm2835-sdhcid"
  version = "0.1.0"
-@@ -254,12 +317,53 @@ dependencies = [
-  "common",
-  "daemon",
-  "driver-block",
-- "fdt",
-+ "fdt 0.2.0-alpha3",
-  "libredox 0.2.0",
-  "redox_event",
-  "redox_syscall 0.9.5",
+@@ -260,6 +323,47 @@ dependencies = [
+  "redox_syscall 0.10.0",
  ]
  
 +[[package]]
@@ -293,8 +286,8 @@ index 038172e1..786fcefe 100644
 +
  [[package]]
  name = "display-types"
- version = "0.5.1"
-@@ -724,7 +901,10 @@ dependencies = [
+ version = "0.7.1"
+@@ -725,7 +902,10 @@ dependencies = [
   "daemon",
   "driver-network",
   "fdt 0.2.0-alpha1",
@@ -306,7 +299,7 @@ index 038172e1..786fcefe 100644
   "redox_syscall 0.9.5",
  ]
  
-@@ -882,6 +1062,11 @@ dependencies = [
+@@ -883,6 +1063,11 @@ dependencies = [
   "toml",
  ]
  
@@ -318,7 +311,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "fdt"
  version = "0.2.0-alpha3"
-@@ -1045,6 +1230,10 @@ dependencies = [
+@@ -1046,6 +1231,10 @@ dependencies = [
   "libc",
  ]
  
@@ -329,7 +322,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "hash32"
  version = "0.3.1"
-@@ -1102,6 +1291,15 @@ dependencies = [
+@@ -1103,6 +1292,15 @@ dependencies = [
   "thiserror",
  ]
  
@@ -345,15 +338,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "home"
  version = "0.5.12"
-@@ -1124,13 +1322,22 @@ dependencies = [
-  "amlserde",
-  "common",
-  "daemon",
-- "fdt",
-+ "fdt 0.2.0-alpha3",
-  "libredox 0.2.0",
-  "log",
-  "redox_syscall 0.9.5",
+@@ -1132,6 +1330,15 @@ dependencies = [
   "ron",
  ]
  
@@ -369,7 +354,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "iana-time-zone"
  version = "0.1.65"
-@@ -1245,6 +1452,15 @@ dependencies = [
+@@ -1246,6 +1453,15 @@ dependencies = [
   "toml",
  ]
  
@@ -385,15 +370,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "inputd"
  version = "0.1.0"
-@@ -1252,6 +1468,7 @@ dependencies = [
-  "anyhow",
-  "common",
-  "daemon",
-+ "fdt 0.2.0-alpha1",
-  "libredox 0.2.0",
-  "log",
-  "orbclient",
-@@ -1674,6 +1891,16 @@ version = "0.2.3"
+@@ -1677,6 +1893,16 @@ version = "0.2.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
  
@@ -410,35 +387,33 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "pci_types"
  version = "0.10.1"
-@@ -1690,7 +1917,7 @@ version = "0.1.0"
+@@ -1693,7 +1919,7 @@ version = "0.1.0"
  dependencies = [
   "common",
   "daemon",
 - "fdt",
 + "fdt 0.2.0-alpha3",
   "libc",
-  "libredox 0.2.0",
+  "libredox 0.2.3",
   "log",
-@@ -1937,7 +2164,9 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+@@ -1940,6 +2166,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
  name = "randd"
  version = "0.1.0"
  dependencies = [
 + "common",
   "daemon",
-+ "fdt 0.2.0-alpha1",
-  "libredox 0.2.0",
+  "libredox 0.2.3",
   "rand_chacha",
-  "rand_core 0.5.1",
-@@ -2069,7 +2298,7 @@ version = "0.1.0"
+@@ -2081,7 +2308,7 @@ version = "0.1.0"
  dependencies = [
   "anyhow",
   "common",
 - "fdt",
 + "fdt 0.2.0-alpha3",
   "libc",
-  "libredox 0.2.0",
+  "libredox 0.2.3",
   "qemu-exit",
-@@ -2131,6 +2360,19 @@ dependencies = [
+@@ -2143,6 +2370,19 @@ dependencies = [
   "unicode-ident",
  ]
  
@@ -458,7 +433,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "rtcd"
  version = "0.1.0"
-@@ -2331,14 +2573,25 @@ dependencies = [
+@@ -2343,14 +2583,25 @@ dependencies = [
   "serde_core",
  ]
  
@@ -486,7 +461,7 @@ index 038172e1..786fcefe 100644
   "fake-simd",
   "opaque-debug",
  ]
-@@ -2485,6 +2738,17 @@ dependencies = [
+@@ -2497,6 +2748,17 @@ dependencies = [
   "numtoa",
  ]
  
@@ -504,7 +479,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "thiserror"
  version = "2.0.21"
-@@ -3040,6 +3304,17 @@ version = "1.0.5"
+@@ -3052,6 +3314,17 @@ version = "1.0.5"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
  
@@ -522,7 +497,7 @@ index 038172e1..786fcefe 100644
  [[package]]
  name = "xhcid"
  version = "0.1.0"
-@@ -3098,6 +3373,12 @@ dependencies = [
+@@ -3110,6 +3383,12 @@ dependencies = [
   "scheme-utils",
  ]
  
@@ -536,10 +511,10 @@ index 038172e1..786fcefe 100644
  name = "zmij"
  version = "1.0.23"
 diff --git a/Cargo.toml b/Cargo.toml
-index 79e59b34..6f870fb1 100644
+index 2f457777..d48a765d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -54,6 +54,7 @@
+@@ -54,6 +54,7 @@ members = [
      "drivers/net/ixgbed",
      "drivers/net/rtl8139d",
      "drivers/net/testnetd",

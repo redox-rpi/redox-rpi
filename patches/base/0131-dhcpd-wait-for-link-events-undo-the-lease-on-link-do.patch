@@ -13,7 +13,6 @@ without a link, so the server lets the lease run out. A fixed address
 stays. /tmp/dhcpd.status has one line per interface: no link, asking,
 no answer, bound <address> via <router>, fixed <address>. Fixes the
 address and route that stayed after link down (#763).
-
 ---
  dhcpd/Cargo.toml  |   4 +
  dhcpd/src/main.rs | 201 ++++++++++++++++++++++++++++++++++++++++++----
@@ -306,5 +305,5 @@ index 16c81944..3c125382 100644
  }
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

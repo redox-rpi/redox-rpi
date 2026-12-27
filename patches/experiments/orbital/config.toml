@@ -12,28 +12,21 @@ orbterm = "source"
 # recipes/gui/orbutils/).
 orbutils = "source"
 
-# Orbital on VT 3, with the login window and then the launcher.
-[[files]]
-path = "/usr/lib/init.d/20_orbital"
-data = """
-requires_weak 10_net.target 20_audiod.service
-nowait VT=3 orbital orblogin launcher
-"""
-
-# Stay on Orbital's VT instead of switching to the text console on VT 2.
-[[files]]
-path = "/usr/lib/init.d/30_console_switch"
-data = """
-"""
-
-# The launcher opens a terminal with Super-T, but asks for cosmic-term,
-# which is large (iced) and not in this image. Give it orbterm instead.
-[[files]]
-path = "/usr/bin/cosmic-term"
-data = "orbterm"
-symlink = true
+# Orbital at boot on VT 3 with the login window and then the launcher, and
+# cosmic-term as orbterm for the launcher's Super-T: package orbital-boot
+# (tools/orbital-boot/), so pkg update can fix these files (#1487).
+orbital-boot = "source"
 
 # Light desktop (#56): a plain colour instead of the background picture,
 # and `background` only runs true. Both files are part of orbdata and
 # orbutils built from source here (recipes/gui/), not written over them
 # afterwards, so the rpi-desktop package has no file conflict (#1019).
+
+# Stay on Orbital's VT instead of switching to the text console on VT 2.
+# A file of the image config, not of orbital-boot: upstream's
+# config/minimal.toml writes it, and pkg does not replace a file a config
+# wrote (#1487).
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+"""

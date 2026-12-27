@@ -9,16 +9,15 @@ brackets. getaddrinfo asks for AAAA records too (A first for AF_UNSPEC)
 and returns sockaddr_in6. The resolver tries every name server, IPv4 or
 IPv6 from /etc/net/dns, then those from /scheme/netcfg/resolv/nameserver6,
 with a 5 s timeout each, and closes its socket.
-
 ---
- src/header/netdb/lookup.rs   | 317 +++++++++++++++++++++--------------
- src/header/netdb/mod.rs      |  54 ++++--
+ src/header/netdb/lookup.rs   | 314 +++++++++++++++++++++--------------
+ src/header/netdb/mod.rs      |  50 ++++--
  src/header/netdb/redox.rs    |  21 ++-
- src/platform/redox/socket.rs |  67 +++++++-
- 4 files changed, 313 insertions(+), 146 deletions(-)
+ src/platform/redox/socket.rs |  59 ++++++-
+ 4 files changed, 303 insertions(+), 141 deletions(-)
 
 diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
-index cdf9e664..26e5c023 100644
+index 474ae26d..8276376a 100644
 --- a/src/header/netdb/lookup.rs
 +++ b/src/header/netdb/lookup.rs
 @@ -3,7 +3,7 @@ use alloc::{
@@ -27,10 +26,10 @@ index cdf9e664..26e5c023 100644
  };
 -use core::cell::{Cell, RefCell};
 +use core::{cell::RefCell, net::IpAddr};
+ use zerocopy::IntoBytes;
  
  use crate::{
-     error::Errno,
-@@ -14,9 +14,9 @@ use crate::{
+@@ -15,9 +15,9 @@ use crate::{
  use crate::header::{
      bits_arpainet::htons,
      errno::{EINVAL, ETIMEDOUT},
@@ -42,7 +41,7 @@ index cdf9e664..26e5c023 100644
      time::{self, timespec},
  };
  
-@@ -27,12 +27,40 @@ use super::{
+@@ -28,12 +28,40 @@ use super::{
  
  pub type LookupHost = Vec<in_addr>;
  
@@ -86,7 +85,7 @@ index cdf9e664..26e5c023 100644
  #[thread_local]
  #[expect(clippy::type_complexity)]
  static ADDR_CACHE: RefCell<BTreeMap<u32, (Vec<Vec<u8>>, i64)>> = RefCell::new(BTreeMap::new());
-@@ -43,18 +71,6 @@ fn time_monotonic() -> timespec {
+@@ -44,18 +72,6 @@ fn time_monotonic() -> timespec {
      ts
  }
  
@@ -105,7 +104,7 @@ index cdf9e664..26e5c023 100644
  fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl: u32, now: i64) {
      if ttl == 0 || ttl == u32::MAX {
          return;
-@@ -69,50 +85,58 @@ fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl:
+@@ -70,50 +86,58 @@ fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl:
  }
  
  pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
@@ -189,7 +188,7 @@ index cdf9e664..26e5c023 100644
      }
  
      // A name without a dot is tried in the local domain first (DHCP option
-@@ -132,81 +156,138 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
+@@ -133,80 +157,136 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
          }
          names.push(host.to_string());
      }
@@ -319,8 +318,7 @@ index cdf9e664..26e5c023 100644
      };
      let packet_data = packet.compile();
  
--    let mut dest = [0_u8; size_of::<sockaddr_in>()];
--    *plain::from_mut_bytes(&mut dest).unwrap() = sockaddr_in {
+-    let dest = sockaddr_in {
 -        sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
 -        sin_port: htons(53),
 -        sin_addr: in_addr { s_addr: dns_addr },
@@ -345,8 +343,7 @@ index cdf9e664..26e5c023 100644
 +fn query_server(server: IpAddr, packet_data: &[u8], tid: u16) -> Result<Dns, Errno> {
 +    let (domain, dest) = match server {
 +        IpAddr::V4(addr) => {
-+            let mut dest = vec![0_u8; size_of::<sockaddr_in>()];
-+            *plain::from_mut_bytes(&mut dest).unwrap() = sockaddr_in {
++            let dest = sockaddr_in {
 +                sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
 +                sin_port: htons(53),
 +                sin_addr: in_addr {
@@ -354,11 +351,10 @@ index cdf9e664..26e5c023 100644
 +                },
 +                ..Default::default()
 +            };
-+            (AF_INET, dest)
++            (AF_INET, dest.as_bytes().to_vec())
 +        }
 +        IpAddr::V6(addr) => {
-+            let mut dest = vec![0_u8; size_of::<sockaddr_in6>()];
-+            *plain::from_mut_bytes(&mut dest).unwrap() = sockaddr_in6 {
++            let dest = sockaddr_in6 {
 +                sin6_family: u16::try_from(AF_INET6).expect("AF_INET6 is positive"),
 +                sin6_port: htons(53),
 +                sin6_flowinfo: 0,
@@ -367,19 +363,19 @@ index cdf9e664..26e5c023 100644
 +                },
 +                sin6_scope_id: 0,
 +            };
-+            (AF_INET6, dest)
++            (AF_INET6, dest.as_bytes().to_vec())
 +        }
      };
  
 -    let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
 +    let sock = Sys::socket(domain, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
      let result = (|| {
--        Sys::connect(sock, &dest)?;
-+        let _ = Sys::connect(sock, &dest)?;
+-        Sys::connect(sock, dest.as_bytes())?;
++        Sys::connect(sock, &dest)?;
          let mut buf = vec![0u8; 65536];
          for timeout_ms in QUERY_TIMEOUTS_MS {
              let timeout = timeval {
-@@ -216,7 +297,7 @@ fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
+@@ -216,7 +296,7 @@ fn query(dns_addr: u32, name: String, q_type: u16) -> Result<Dns, Errno> {
              // SAFETY: timeval is plain data (repr(C), impl Plain).
              let timeout = unsafe { plain::as_bytes(&timeout) };
              Sys::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, timeout)?;
@@ -388,7 +384,7 @@ index cdf9e664..26e5c023 100644
              // Replies to an earlier query (another id) are skipped; a
              // timeout or error ends this try.
              while let Ok((count, _)) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None) {
-@@ -244,46 +325,23 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
+@@ -244,46 +324,23 @@ pub fn lookup_addr(addr: &in_addr) -> Result<Vec<Vec<u8>>, Errno> {
              cache.remove(&addr.s_addr);
          }
      }
@@ -441,7 +437,7 @@ index cdf9e664..26e5c023 100644
                  min_ttl = min_ttl.min(answer.ttl());
                  // answer.data is encoded kinda weird.
                  // Basically length-prefixed strings for each
-@@ -296,7 +354,16 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
+@@ -296,7 +353,16 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
              }
          })
          .collect();
@@ -460,10 +456,10 @@ index cdf9e664..26e5c023 100644
  
  fn parse_revdns_answer(data: &[u8]) -> Vec<u8> {
 diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
-index ac208c2a..6d8deff0 100644
+index a5cffaaa..110ad642 100644
 --- a/src/header/netdb/mod.rs
 +++ b/src/header/netdb/mod.rs
-@@ -15,7 +15,7 @@ use crate::{
+@@ -16,7 +16,7 @@ use crate::{
          bits_arpainet::htons,
          bits_safamily_t::sa_family_t,
          errno::{ENOENT, ETIMEDOUT},
@@ -472,7 +468,7 @@ index ac208c2a..6d8deff0 100644
          sys_socket::{
              constants::{AF_INET, AF_INET6, AF_UNSPEC},
              sockaddr, socklen_t,
-@@ -588,12 +588,20 @@ fn getaddrinfo_inner(
+@@ -589,12 +589,20 @@ fn getaddrinfo_inner(
      });
      let node = str::from_utf8(node_cstr.to_bytes()).map_err(|_| AddrInfoErr::EAI_NONAME)?;
  
@@ -497,7 +493,7 @@ index ac208c2a..6d8deff0 100644
              Ok(hosts) => hosts,
              Err(Errno(ETIMEDOUT)) => {
                  return Err(AddrInfoErr::EAI_AGAIN);
-@@ -605,17 +613,35 @@ fn getaddrinfo_inner(
+@@ -606,15 +614,33 @@ fn getaddrinfo_inner(
      let mut first_info: Option<Box<addrinfo>> = None;
      let mut last_info: Option<&mut addrinfo> = None;
  
@@ -506,9 +502,7 @@ index ac208c2a..6d8deff0 100644
 +    for host_addr in lookuphost {
          ai_protocol = 0;
  
--        let mut sockaddr = vec![0_u8; size_of::<sockaddr_in>()].into_boxed_slice();
--
--        *plain::from_mut_bytes(&mut sockaddr).unwrap() = sockaddr_in {
+-        let sockaddr = sockaddr_in {
 -            sin_family: sa_family_t::try_from(ai_family).expect("AF_INET is positive"),
 -            sin_port: htons(port),
 -            sin_addr: in_addr,
@@ -518,26 +512,24 @@ index ac208c2a..6d8deff0 100644
 +            HostAddr::V6(_) if family_hint == AF_INET => continue,
 +            HostAddr::V4(in_addr) => {
 +                ai_family = AF_INET;
-+                let mut sockaddr = vec![0_u8; size_of::<sockaddr_in>()].into_boxed_slice();
-+                *plain::from_mut_bytes(&mut sockaddr).unwrap() = sockaddr_in {
++                let sockaddr = sockaddr_in {
 +                    sin_family: sa_family_t::try_from(ai_family).expect("AF_INET is positive"),
 +                    sin_port: htons(port),
 +                    sin_addr: in_addr,
 +                    sin_zero: [0; 8],
 +                };
-+                sockaddr
++                sockaddr.as_bytes().to_vec()
 +            }
 +            HostAddr::V6(in6_addr) => {
 +                ai_family = AF_INET6;
-+                let mut sockaddr = vec![0_u8; size_of::<sockaddr_in6>()].into_boxed_slice();
-+                *plain::from_mut_bytes(&mut sockaddr).unwrap() = sockaddr_in6 {
++                let sockaddr = sockaddr_in6 {
 +                    sin6_family: sa_family_t::try_from(ai_family).expect("AF_INET6 is positive"),
 +                    sin6_port: htons(port),
 +                    sin6_flowinfo: 0,
 +                    sin6_addr: in6_addr,
 +                    sin6_scope_id: 0,
 +                };
-+                sockaddr
++                sockaddr.as_bytes().to_vec()
 +            }
          };
  
@@ -579,11 +571,11 @@ index e213c627..f5fc5702 100644
 +        .collect()
 +}
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 4cad01c6..e6f2e2cb 100644
+index 66dcb410..c5bce439 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -22,7 +22,7 @@ use crate::{
-             EPIPE, EPROTONOSUPPORT,
+@@ -23,7 +23,7 @@ use crate::{
+             EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
 -        netinet_in::{IPPROTO_IP, IPPROTO_TCP, in_addr, in_port_t, sockaddr_in},
@@ -591,15 +583,14 @@ index 4cad01c6..e6f2e2cb 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -71,6 +71,26 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
+@@ -70,6 +70,25 @@ fn bind_or_connect(op: SocketCall, socket: c_int, address_raw: &[u8]) -> Result<
                  _ => unreachable!(),
              }
          }
 +        AF_INET6 => {
-+            let data: &sockaddr_in6 = address_raw
-+                .get(..mem::size_of::<sockaddr_in6>())
-+                .and_then(|raw| plain::from_bytes(raw).ok())
-+                .ok_or(Errno(EINVAL))?;
++            let Ok((data, _)) = sockaddr_in6::read_from_prefix(address_raw) else {
++                return Err(Errno(EINVAL));
++            };
 +            let addr = core::net::Ipv6Addr::from(data.sin6_addr.s6_addr);
 +            let port = in_port_t::from_be(data.sin6_port);
 +
@@ -618,23 +609,26 @@ index 4cad01c6..e6f2e2cb 100644
          AF_UNIX => {
              log::warn!("bind/connect with AF_UNIX were replaced with SYS_CALL.");
              return Err(Errno(EAFNOSUPPORT));
-@@ -139,6 +159,37 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
-     // base path (netstack's Handle::Null, e.g. "/scheme/tcp/"): its name is
-     // the unspecified address, as on other systems.
-     let part = parts.next().filter(|p| p.contains(&b':')).unwrap_or(&b"0.0.0.0:0"[..]);
+@@ -151,6 +170,34 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
+             return Err(Errno(ENOTCONN));
+         }
+     };
 +
 +    // IPv6: [addr]:port
 +    if let Some(rest) = part.strip_prefix(b"[") {
-+        let end = memchr::memchr(b']', rest).expect("missing ]");
-+        let addr: core::net::Ipv6Addr = str::from_utf8(&rest[..end])
-+            .ok()
-+            .and_then(|addr| addr.parse().ok())
-+            .expect("invalid IPv6 address from netstack");
-+        let port = str::from_utf8(&rest[end + 1..])
-+            .ok()
-+            .and_then(|port| port.strip_prefix(':'))
-+            .and_then(|port| port.parse().ok())
-+            .expect("invalid port");
++        let parsed = memchr::memchr(b']', rest).and_then(|end| {
++            let addr: core::net::Ipv6Addr = str::from_utf8(&rest[..end]).ok()?.parse().ok()?;
++            let port: in_port_t = str::from_utf8(&rest[end + 1..])
++                .ok()?
++                .strip_prefix(':')?
++                .parse()
++                .ok()?;
++            Some((addr, port))
++        });
++        let Some((addr, port)) = parsed else {
++            log::warn!("inner_af_inet: invalid IPv6 address (local={local}, buf={buf:?})");
++            return Err(Errno(EIO));
++        };
 +        let ret = sockaddr_in6 {
 +            sin6_family: AF_INET6 as sa_family_t,
 +            sin6_port: in_port_t::to_be(port),
@@ -644,37 +638,13 @@ index 4cad01c6..e6f2e2cb 100644
 +            },
 +            sin6_scope_id: 0,
 +        };
-+        // TODO: safe transmute
-+        let address_src = unsafe {
-+            core::slice::from_raw_parts((&raw const ret).cast::<u8>(), size_of::<sockaddr_in6>())
-+        };
-+        let to_copy = address_src.len().min(address_dst.len());
-+        address_dst[..to_copy].copy_from_slice(&address_src[..to_copy]);
-+        return size_of::<sockaddr_in6>().try_into().unwrap();
++        return Ok(address_dst.copy_common_length_from_slice(ret.as_bytes()));
 +    }
 +
      let mut unparsed_addr = Vec::from(part);
  
-     let sep = memchr::memchr(b':', &unparsed_addr).expect("missing port");
-@@ -587,7 +638,7 @@ impl PalSocket for Sys {
-     fn bind(socket: c_int, address_raw: &[u8]) -> Result<()> {
-         let _siglock = tmp_disable_signals();
-         match extract_sa_family(address_raw)? {
--            AF_INET => {
-+            AF_INET | AF_INET6 => {
-                 (bind_or_connect_into(SocketCall::Bind, socket, address_raw))?;
-             }
-             AF_UNIX => {
-@@ -659,7 +710,7 @@ impl PalSocket for Sys {
- 
-     fn connect(socket: c_int, address_raw: &[u8]) -> Result<c_int> {
-         match extract_sa_family(address_raw)? {
--            AF_INET => bind_or_connect_into(SocketCall::Connect, socket, address_raw),
-+            AF_INET | AF_INET6 => bind_or_connect_into(SocketCall::Connect, socket, address_raw),
-             AF_UNIX => {
-                 let path_bytes = address_raw
-                     .get(mem::offset_of!(sockaddr_un, sun_path)..)
-@@ -1116,7 +1167,7 @@ impl PalSocket for Sys {
+     let Some(sep) = memchr::memchr(b':', &unparsed_addr) else {
+@@ -1142,7 +1189,7 @@ impl PalSocket for Sys {
  
      // FIXME use protocol variable
      fn socket(domain: c_int, kind: c_int, _protocol: c_int) -> Result<c_int> {
@@ -683,7 +653,7 @@ index 4cad01c6..e6f2e2cb 100644
              return Err(Errno(EAFNOSUPPORT));
          }
          // if protocol != 0 {
-@@ -1129,8 +1180,12 @@ impl PalSocket for Sys {
+@@ -1155,8 +1202,12 @@ impl PalSocket for Sys {
          // The tcp: and udp: schemes allow using no path,
          // and later specifying one using `dup`.
          Ok(match (domain, kind) {
@@ -699,5 +669,5 @@ index 4cad01c6..e6f2e2cb 100644
                  redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)? as c_int
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

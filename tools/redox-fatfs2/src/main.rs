@@ -10,12 +10,23 @@
 //! sequential reads and writes do not walk the cluster chain again. fatfsd
 //! stays in the foreground, start it with `&`.
 //!
+//! An exFAT partition (sticks over 32 GB) is served read only, by
+//! [`exfat`] and [`exfat_scheme`]; the crate has no exFAT.
+//!
+//! Writes collect in memory and reach the disk in runs of up to 64 KiB:
+//! when 1 MiB is waiting, when a file is closed or synced, after a change
+//! to a directory, and at the latest 2 s after the first unwritten change
+//! (SIGALRM). A USB stick needs about as long for one small write as for
+//! 64 KiB, so writing after every request made copies slow (#1426).
+//!
 //! SIGTERM unmounts: the FAT32 free-space info and the volume's dirty flag
 //! are updated, the device writes out its cache, and fatfsd ends (status 0).
 //! A disk that goes away ends it too (status 2, [`GONE`]). Either way it
 //! removes its scheme name, so a stick plugged in again can use it.
 
 mod dates;
+mod exfat;
+mod exfat_scheme;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -40,7 +51,7 @@ use syscall::flag::{
     O_TRUNC,
 };
 use syscall::schemev2::NewFdFlags;
-use syscall::data::{Stat, TimeSpec};
+use syscall::data::{Stat, StatVfs, TimeSpec};
 
 /// The disk device with byte access on top of whole-block reads and writes.
 /// The block size is the device's `st_blksize` (512 on SD cards and most USB
@@ -79,7 +90,7 @@ struct Dirty {
     part: bool,
 }
 
-const CLEAN: usize = 64;
+const CLEAN: usize = 256;
 /// `dirty` goes to the disk when it holds this many bytes.
 const DIRTY_BYTES: usize = 1 << 20;
 /// Longest single write, and what a file read in order is read ahead: the
@@ -98,6 +109,18 @@ static UNMOUNT: AtomicBool = AtomicBool::new(false);
 extern "C" fn on_sigterm(_: libc::c_int) {
     UNMOUNT.store(true, Ordering::SeqCst);
 }
+
+/// Set by SIGALRM: time to write what is waiting.
+static WRITE_DUE: AtomicBool = AtomicBool::new(false);
+/// An alarm is set and has not rung yet.
+static ALARM_SET: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_alarm(_: libc::c_int) {
+    WRITE_DUE.store(true, Ordering::SeqCst);
+}
+
+/// How long a change may wait in memory before it goes to the disk.
+const WRITE_DELAY_S: u32 = 2;
 
 /// Removes the scheme name from the namespace and exits. The name stays
 /// there after the scheme's socket is closed until it is unlinked (unlinking
@@ -151,13 +174,36 @@ impl Disk {
             return Ok(&self.dirty[&n].data);
         }
         if !self.clean.contains_key(&n) {
-            let mut data = vec![0; self.size];
-            let start = SeekFrom::Start(n * self.size as u64);
-            Disk::check(self.file.seek(start).and_then(|_| self.file.read_exact(&mut data)))?;
-            if self.clean.len() >= CLEAN {
+            // Parts of blocks (FAT entries, directory entries) are mostly
+            // read in order, and each read is one request to the driver: a
+            // count of the free clusters on a USB stick, block by block,
+            // took 10 s (#1449). So the blocks that follow come along, up to
+            // RUN_BYTES; dirty ones stay out, `dirty` has them.
+            let size = self.size;
+            let left = if self.len == 0 { u64::MAX } else { self.len / size as u64 - n.min(self.len / size as u64) };
+            let count = ((RUN_BYTES / size).min(CLEAN / 2) as u64).min(left).max(1) as usize;
+            let mut data = vec![0; count * size];
+            let start = SeekFrom::Start(n * size as u64);
+            #[cfg(test)]
+            self.reads.set(self.reads.get() + 1);
+            let run = self.file.seek(start).and_then(|_| self.file.read_exact(&mut data));
+            let count = if run.is_ok() {
+                count
+            } else {
+                // A bad block further on is no error of this read.
+                data.truncate(size);
+                Disk::check(self.file.seek(start).and_then(|_| self.file.read_exact(&mut data)))?;
+                1
+            };
+            if self.clean.len() + count > CLEAN {
                 self.clean.clear();
             }
-            self.clean.insert(n, data);
+            for (i, block) in data.chunks(size).take(count).enumerate() {
+                let m = n + i as u64;
+                if !self.dirty.contains_key(&m) {
+                    self.clean.insert(m, block.to_vec());
+                }
+            }
         }
         Ok(&self.clean[&n])
     }
@@ -296,12 +342,20 @@ impl Write for Disk {
         Ok(done)
     }
 
+    /// The crate flushes after each file write and directory change; that
+    /// no longer goes to the disk by itself. fatfsd calls `write_back` when
+    /// it is time (see the top of this file).
     fn flush(&mut self) -> io::Result<()> {
-        self.write_back()
+        Ok(())
     }
 }
 
 impl Disk {
+    /// Changes not on the disk yet.
+    fn waiting(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
     /// Writes what is left and has the device write out its cache.
     fn sync(&mut self) -> io::Result<()> {
         self.write_back()?;
@@ -665,7 +719,17 @@ impl FatScheme {
     /// Writes what the crate changed to the disk; its files do this
     /// themselves in their own flush.
     fn flush(&mut self) -> Result<()> {
-        self.disk.0.borrow_mut().flush().map_err(io_err)
+        self.disk.0.borrow_mut().write_back().map_err(io_err)
+    }
+
+    /// Writes the open files' directory entries and everything waiting.
+    fn write_all_waiting(&mut self) -> Result<()> {
+        for handle in self.handles.values_mut() {
+            if let Handle::File { open: Some((file, _)), .. } = handle {
+                file.flush().map_err(io_err)?;
+            }
+        }
+        self.flush()
     }
 
     /// The first cluster in the directory entry at `pos`, as its four bytes
@@ -933,9 +997,26 @@ impl SchemeSync for FatScheme {
         Ok(n)
     }
 
+    /// Sizes in clusters. With this, `df` and `sync()` (which looks for
+    /// schemes that answer `fstatvfs`, redox-rpi #1449) find the volume.
+    /// FAT32 keeps the free count; on FAT12/16 the crate counts it on the
+    /// first call and keeps it.
+    fn fstatvfs(&mut self, id: usize, stat: &mut StatVfs, _ctx: &CallerCtx) -> Result<()> {
+        self.path(id)?;
+        let stats = self.fs.stats().map_err(io_err)?;
+        stat.f_bsize = stats.cluster_size();
+        stat.f_blocks = u64::from(stats.total_clusters());
+        stat.f_bfree = u64::from(stats.free_clusters());
+        stat.f_bavail = stat.f_bfree;
+        Ok(())
+    }
+
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
         self.path(id)?;
-        // Finished requests are on the disk; what is left is its own cache.
+        // The file's entry, what waits in memory, then the device's cache.
+        if let Some(Handle::File { open: Some((file, _)), .. }) = self.handles.get_mut(&id) {
+            file.flush().map_err(io_err)?;
+        }
         self.disk.0.borrow_mut().sync().map_err(io_err)
     }
 
@@ -1003,9 +1084,29 @@ impl FatScheme {
     }
 }
 
+/// SIGTERM sets [`UNMOUNT`].
+fn catch_sigterm() {
+    // SAFETY: an all-zero sigaction is valid, and the handler only stores to
+    // an atomic. Without SA_RESTART, so that waiting for a request returns
+    // EINTR.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigterm as *const () as usize;
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        action.sa_sigaction = on_alarm as *const () as usize;
+        libc::sigaction(libc::SIGALRM, &action, std::ptr::null_mut());
+    }
+}
+
 fn run(disk: &str, name: &str) -> io::Result<()> {
     let start = std::time::Instant::now();
-    let disk_file = Disk::open(disk)?;
+    let mut disk_file = Disk::open(disk)?;
+    let mut head = [0u8; 512];
+    disk_file.read_exact(&mut head)?;
+    disk_file.seek(SeekFrom::Start(0))?;
+    if exfat::is_exfat(&head) {
+        return exfat_scheme::run(disk_file, disk, name, start);
+    }
     let block = disk_file.size;
     let mut scheme = FatScheme::new(disk_file, name)?;
     let fs = scheme.fs;
@@ -1016,22 +1117,33 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
     register_sync_scheme(&socket, name, &mut scheme).map_err(io::Error::from)?;
     let _ = SCHEME_NAME.set(name.to_string());
     eprintln!("fatfsd: serving /scheme/{name} after {} ms", start.elapsed().as_millis());
+    catch_sigterm();
 
-    // SAFETY: an all-zero sigaction is valid, and the handler only stores to
-    // an atomic. Without SA_RESTART, so that waiting for a request returns
-    // EINTR.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_sigterm as *const () as usize;
-        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    let served = serve(&mut scheme, &socket, &mut state);
+    if served.is_ok() && UNMOUNT.load(Ordering::SeqCst) {
+        eprintln!("fatfsd: unmounting /scheme/{name}");
+        scheme.unmount()?;
+        eprintln!("fatfsd: unmounted, the disk can be removed");
+        return Ok(());
     }
+    // The socket ended or failed: what waits still goes to the disk.
+    if let Err(err) = scheme.write_all_waiting() {
+        eprintln!("fatfsd: writing at the end: {err}");
+    }
+    served
+}
 
+/// Answers requests until SIGTERM or the end of the socket.
+fn serve(scheme: &mut FatScheme, socket: &Socket, state: &mut SchemeState) -> io::Result<()> {
     loop {
         if UNMOUNT.load(Ordering::SeqCst) {
-            eprintln!("fatfsd: unmounting /scheme/{name}");
-            scheme.unmount()?;
-            eprintln!("fatfsd: unmounted, the disk can be removed");
             return Ok(());
+        }
+        if WRITE_DUE.swap(false, Ordering::SeqCst) {
+            ALARM_SET.store(false, Ordering::SeqCst);
+            if let Err(err) = scheme.write_all_waiting() {
+                eprintln!("fatfsd: writing: {err}");
+            }
         }
         let next = match socket.next_request(SignalBehavior::Interrupt) {
             Err(err) if err.errno == EINTR => continue,
@@ -1042,6 +1154,8 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
             Some(req) => match req.kind() {
                 RequestKind::Call(req) => req,
                 RequestKind::OnClose { id } => {
+                    // Dropping the handle writes the file's entry; then the
+                    // file is on the disk.
                     scheme.on_close(id);
                     state.on_close(id);
                     if let Err(err) = scheme.flush() {
@@ -1052,10 +1166,11 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
                 _ => continue,
             },
         };
-        let response: Response = req.handle_sync(&mut scheme, &mut state);
-        // Left only when the request failed half way.
-        if let Err(err) = scheme.flush() {
-            eprintln!("fatfsd: writing after a failed request: {err}");
+        let response: Response = req.handle_sync(scheme, state);
+        // Something waits: written when the alarm rings, unless sooner.
+        if scheme.disk.0.borrow().waiting() && !ALARM_SET.swap(true, Ordering::SeqCst) {
+            // SAFETY: alarm has no memory effects.
+            unsafe { libc::alarm(WRITE_DELAY_S) };
         }
         if !socket.write_response(response, SignalBehavior::Restart)? {
             return Ok(());
@@ -1066,7 +1181,7 @@ fn run(disk: &str, name: &str) -> io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {
-        eprintln!("usage: fatfsd <disk> <scheme>   e.g. fatfsd /scheme/disk.mmc/0p0 boot");
+        eprintln!("usage: fatfsd <disk> <scheme>   e.g. fatfsd /scheme/disk.mmc/0p0 boot (FAT, or exFAT read only)");
         process::exit(1);
     }
     if let Err(err) = run(&args[1], &args[2]) {
@@ -1112,6 +1227,7 @@ mod tests {
             scheme.set_modified(name, dates::from_unix(date(n))).unwrap();
         }
         scheme.set_modified("", dates::from_unix(0)).unwrap();
+        scheme.write_all_waiting().unwrap();
         drop(scheme);
 
         let scheme = FatScheme::new(open(), "t").unwrap();
@@ -1188,7 +1304,7 @@ mod tests {
         assert_eq!(cluster(&s, "full/moved/.."), cluster(&s, "full"));
         s.unmount().unwrap();
 
-        let s = FatScheme::new(open(), "t").unwrap();
+        let mut s = FatScheme::new(open(), "t").unwrap();
         let read = |name: &str| {
             let mut data = Vec::new();
             s.fs.root_dir().open_file(name).unwrap().read_to_end(&mut data).unwrap();
@@ -1200,6 +1316,7 @@ mod tests {
             assert_eq!(s.lookup(name).err().map(|e| e.errno), Some(ENOENT), "{name}");
         }
         assert!(!s.fs.read_status_flags().unwrap().dirty(), "clean after the unmount");
+        s.write_all_waiting().unwrap();
         drop(s);
         // fsck.vfat (dosfstools), where installed, finds nothing to repair.
         if let Ok(fsck) = process::Command::new("fsck.vfat").arg("-n").arg(&path).output() {
@@ -1235,10 +1352,11 @@ mod tests {
                 file.write_all(part).unwrap();
                 file.flush().unwrap();
             }
-            let requests = data.len().div_ceil(piece);
-            // The data, both FATs (two blocks at most each) and the entry,
-            // plus one per request for a cluster that is not a neighbour.
-            assert!(writes.get() <= 8 * requests, "{name}: {} writes, {requests} requests", writes.get());
+            s.disk.0.borrow_mut().write_back().unwrap();
+            // Runs of 64 KiB for the data, one run per FAT copy and the
+            // entry: not a write per request (#1426).
+            let runs = data.len().div_ceil(RUN_BYTES);
+            assert!(writes.get() <= runs + 6, "{name}: {} writes, {runs} runs", writes.get());
             check(&s, name);
         }
         s.disk.0.borrow_mut().flush().unwrap();
@@ -1248,6 +1366,32 @@ mod tests {
         assert!(reads.get() <= 2 * data.len().div_ceil(RUN_BYTES), "{} reads", reads.get());
         check(&s, "odd pieces");
         s.unmount().unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The free-cluster count (`fstatvfs`, which `sync()` asks) reads the FAT
+    /// in runs, not block by block (#1449). FAT16 keeps no count, so the
+    /// crate counts.
+    #[test]
+    fn free_count_reads_the_fat_in_runs() {
+        let path = std::env::temp_dir().join(format!("fatfsd-free-{}", process::id()));
+        File::create(&path).unwrap().set_len(32 << 20).unwrap();
+        let open = || Disk::open(path.to_str().unwrap()).unwrap();
+        let options = fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat16).bytes_per_cluster(512);
+        fatfs::format_volume(open(), options).unwrap();
+        let s = FatScheme::new(open(), "t").unwrap();
+        s.fs.root_dir().create_file("one").unwrap().write_all(&[7; 5000]).unwrap();
+        s.unmount().unwrap();
+
+        let s = FatScheme::new(open(), "t").unwrap();
+        let reads = s.disk.0.borrow().reads.clone();
+        reads.set(0);
+        let stats = s.fs.stats().unwrap();
+        // 5000 bytes are 10 clusters of 512.
+        assert_eq!(stats.total_clusters() - stats.free_clusters(), 10);
+        let fat_blocks = (stats.total_clusters() as usize + 2) * 2 / 512;
+        assert!(fat_blocks > 200, "{fat_blocks} FAT blocks");
+        assert!(reads.get() <= fat_blocks.div_ceil(RUN_BYTES / 512) + 2, "{} reads", reads.get());
         std::fs::remove_file(&path).unwrap();
     }
 

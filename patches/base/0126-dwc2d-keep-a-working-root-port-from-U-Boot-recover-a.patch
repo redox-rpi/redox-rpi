@@ -18,7 +18,6 @@ before. When the port still stays empty or its device fails, start_bus
 resets the port without waiting for a connection, then switches the
 port power off and on, and tries again each time, logging HPRT0,
 GUSBCFG, GOTGCTL, PCGCCTL and GINTSTS.
-
 ---
  drivers/usb/dwc2d/src/dwc2.rs | 75 ++++++++++++++++++++++++++++++-----
  drivers/usb/dwc2d/src/main.rs | 57 ++++++++++++++++++--------
@@ -208,5 +207,5 @@ index afca2ca5..54825659 100644
  pub const GUSBCFG: usize = 0x00C;
  pub const GRSTCTL: usize = 0x010;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

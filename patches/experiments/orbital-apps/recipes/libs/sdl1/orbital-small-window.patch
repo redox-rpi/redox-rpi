@@ -1,0 +1,94 @@
+Orbital fits a resizable window into the screen (scheme.rs window_new), so
+the window SDL gets can be smaller than the mode asked for. The program
+still draws the whole mode into the window's buffer and writes past it
+(NetSurf's 800x600 window on a 640x480 display, #1230). When the window
+is smaller, the surface gets a buffer of its own and UpdateRects copies
+the visible part into the window.
+
+
+--- a/src/video/orbital/SDL_orbitalvideo.c
++++ b/src/video/orbital/SDL_orbitalvideo.c
+@@ -83,6 +83,8 @@
+             orb_window_destroy(device->hidden->window);
+             device->hidden->window = NULL;
+         }
++        SDL_free(device->hidden->shadow);
++        device->hidden->shadow = NULL;
+         SDL_free(device->hidden);
+         device->hidden = NULL;
+     }
+@@ -232,7 +234,27 @@
+     current->w = width;
+     current->h = height;
+     current->pitch = width * (bpp / 8);
+-    current->pixels = orb_window_data(this->hidden->window);
++
++    /* Orbital fits a resizable window into the screen, so the window can
++       be smaller than asked for. The program draws width x height pixels,
++       more than the window's buffer holds: give it a buffer of its own. */
++    SDL_free(this->hidden->shadow);
++    this->hidden->shadow = NULL;
++    if ((int)orb_window_width(this->hidden->window) < width ||
++        (int)orb_window_height(this->hidden->window) < height) {
++        fprintf(stderr, "Orbital window %ux%u is smaller than %dx%d: drawing into a buffer\n",
++                orb_window_width(this->hidden->window),
++                orb_window_height(this->hidden->window), width, height);
++        this->hidden->shadow = (Uint32 *)SDL_calloc((size_t)width * height, sizeof(Uint32));
++        if (!this->hidden->shadow) {
++            SDL_OutOfMemory();
++            current = NULL;
++            goto done;
++        }
++        current->pixels = this->hidden->shadow;
++    } else {
++        current->pixels = orb_window_data(this->hidden->window);
++    }
+ 
+ done:
+ 	/* Release the event thread */
+@@ -277,11 +299,28 @@
+         int32_t *orbital_rects = (int32_t *)malloc(numrects * 4 * sizeof(int32_t));
+         if (!orbital_rects) return;
+ 
++        int win_w = (int)orb_window_width(this->hidden->window);
++        int win_h = (int)orb_window_height(this->hidden->window);
++        Uint32 *win_data = orb_window_data(this->hidden->window);
++
+         for (int i = 0; i < numrects; i++) {
+-            orbital_rects[i * 4 + 0] = (int32_t)rects[i].x;
+-            orbital_rects[i * 4 + 1] = (int32_t)rects[i].y;
+-            orbital_rects[i * 4 + 2] = (int32_t)rects[i].w;
+-            orbital_rects[i * 4 + 3] = (int32_t)rects[i].h;
++            int x = rects[i].x, y = rects[i].y, w = rects[i].w, h = rects[i].h;
++            if (this->hidden->shadow) {
++                /* Copy the part inside the window from the buffer. */
++                if (x + w > win_w) w = win_w - x;
++                if (y + h > win_h) h = win_h - y;
++                if (w < 0) w = 0;
++                if (h < 0) h = 0;
++                for (int row = 0; row < h; row++) {
++                    SDL_memcpy(win_data + (size_t)(y + row) * win_w + x,
++                               this->hidden->shadow + (size_t)(y + row) * this->screen->w + x,
++                               (size_t)w * sizeof(Uint32));
++                }
++            }
++            orbital_rects[i * 4 + 0] = (int32_t)x;
++            orbital_rects[i * 4 + 1] = (int32_t)y;
++            orbital_rects[i * 4 + 2] = (int32_t)w;
++            orbital_rects[i * 4 + 3] = (int32_t)h;
+         }
+ 
+         orb_window_update_rects(this->hidden->window, orbital_rects, (uint32_t)numrects);
+--- a/src/video/orbital/SDL_orbitalvideo.h
++++ b/src/video/orbital/SDL_orbitalvideo.h
+@@ -38,6 +38,10 @@
+     bool mouse_cursor;
+     bool mouse_grab;
+     bool mouse_relative;
++    /* The surface's pixels when Orbital gave a smaller window than asked
++       for (it fits resizable windows into the screen): the program draws
++       here and ORBITAL_UpdateRects copies the visible part. */
++    Uint32 *shadow;
+ };
+ 
+ #endif /* _SDL_orbitalvideo_h */

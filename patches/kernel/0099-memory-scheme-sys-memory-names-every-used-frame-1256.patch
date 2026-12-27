@@ -1,4 +1,4 @@
-From 0a246e0ce4defb0a4f67dc8fe51a8df91c3a800d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 09:16:12 +0000
 Subject: [PATCH] memory: /scheme/sys/memory names every used frame (#1256)
@@ -41,10 +41,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 251 insertions(+), 13 deletions(-)
 
 diff --git a/src/context/context.rs b/src/context/context.rs
-index 7fe5d1b2..4cf39b7e 100644
+index 2572b155..6e134448 100644
 --- a/src/context/context.rs
 +++ b/src/context/context.rs
-@@ -626,6 +626,7 @@ impl Kstack {
+@@ -654,6 +654,7 @@ impl Kstack {
              allocate_p2frame(4, must_be_zero)
          }
          .ok_or(Enomem)?;
@@ -52,7 +52,7 @@ index 7fe5d1b2..4cf39b7e 100644
          Ok(Self { base })
      }
      pub fn initial_top(&self) -> *mut u8 {
-@@ -658,6 +659,7 @@ impl Drop for Kstack {
+@@ -686,6 +687,7 @@ impl Drop for Kstack {
          );
  
          unsafe { deallocate_p2frame(self.base, 4) }

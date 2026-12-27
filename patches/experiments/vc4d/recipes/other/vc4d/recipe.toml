@@ -1,8 +1,35 @@
 # vc4d (#667) is GPL-2.0-only and lives in its own repository; this recipe
-# only builds a pinned commit of it. No vc4d source in redox-rpi.
+# only builds a pinned commit of it. No vc4d source in redox-rpi. The
+# start file and the launcher entry are part of the package, so pkg update
+# can fix them (#1487).
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
 rev = "f02124ff43c7576adcadaad9d2fdc498fe5ffbcb"
 
 [build]
-template = "cargo"
+template = "custom"
+script = """
+cookbook_cargo
+# Before Orbital (20_orbital), so Orbital opens vc4d's display.
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/15_vc4d.service" <<'SERVICE'
+[unit]
+description = "VideoCore display: HVS planes and flips (vc4d)"
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "vc4d"
+inherit_envs = ["VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
+type = "notify"
+SERVICE
+# The monitor app in the desktop launcher (#917). No display icon in
+# orbdata yet; the photo viewer's stands in.
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/40_monitor" <<'APP'
+name=Monitor
+binary=/usr/bin/monitor
+icon=/usr/share/icons/apps/multimedia-photo-viewer.png
+author=redox-rpi
+description=Switch the monitor's input, set brightness and volume, standby (DDC/CI)
+APP
+"""

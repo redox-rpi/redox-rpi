@@ -17,12 +17,14 @@ use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::Uart;
 
-/// VideoCore mailbox of the BCM2837 (Pi 3, 3B+, Zero 2 W).
-const MBOX: usize = 0x3F00_B880;
-const MBOX_READ: usize = MBOX;
-const MBOX_STATUS: usize = MBOX + 0x18;
-const MBOX_WRITE: usize = MBOX + 0x20;
-const MBOX_WRITE_STATUS: usize = MBOX + 0x38;
+/// VideoCore mailbox 0, at the same offset on the BCM2837 and the BCM2711.
+fn mbox(register: usize) -> usize {
+    crate::peripheral(0xB880 + register)
+}
+const MBOX_READ: usize = 0;
+const MBOX_STATUS: usize = 0x18;
+const MBOX_WRITE: usize = 0x20;
+const MBOX_WRITE_STATUS: usize = 0x38;
 const MBOX_FULL: u32 = 1 << 31;
 const MBOX_EMPTY: u32 = 1 << 30;
 /// Property channel, ARM to VideoCore.
@@ -112,11 +114,11 @@ impl Message {
         // The MMU and caches are still off: no cache maintenance needed.
         let addr = addr_of!(BUF) as u32;
         unsafe {
-            while read_volatile(MBOX_WRITE_STATUS as *const u32) & MBOX_FULL != 0 {}
-            write_volatile(MBOX_WRITE as *mut u32, (addr | BUS_ALIAS) | CHANNEL);
+            while read_volatile(mbox(MBOX_WRITE_STATUS) as *const u32) & MBOX_FULL != 0 {}
+            write_volatile(mbox(MBOX_WRITE) as *mut u32, (addr | BUS_ALIAS) | CHANNEL);
             loop {
-                while read_volatile(MBOX_STATUS as *const u32) & MBOX_EMPTY != 0 {}
-                if read_volatile(MBOX_READ as *const u32) & 0xF == CHANNEL {
+                while read_volatile(mbox(MBOX_STATUS) as *const u32) & MBOX_EMPTY != 0 {}
+                if read_volatile(mbox(MBOX_READ) as *const u32) & 0xF == CHANNEL {
                     break;
                 }
             }

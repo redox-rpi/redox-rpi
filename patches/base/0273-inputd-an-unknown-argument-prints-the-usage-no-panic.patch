@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:23:02 +0000
+Subject: [PATCH] inputd: an unknown argument prints the usage, no panic
+
+inputd --version (or any argument it does not know) panicked and aborted
+with SIGTRAP. Print "inputd: invalid argument: X" and the usage to
+stderr and exit 1. -h is the same as --help, and the usage says that no
+argument runs the daemon.
+
+redox-rpi/redox-rpi#1464
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/inputd/src/main.rs | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index bf593d67..5aa7f63f 100644
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -815,7 +815,8 @@ fn daemon_runner(redox_daemon: daemon::SchemeDaemon) -> ! {
+ }
+ 
+ const HELP: &str = r#"
+-inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keymaps]
++inputd [-K keymap|--keymap-file file|--keymap-boot [file]|--keymap|-A vt|--keymaps|--help]
++   (no argument: run the input daemon)
+    -A vt       : set current virtual display
+    -K keymap   : set keyboard mapping
+    --keymap-file file
+@@ -979,11 +980,17 @@ fn main() {
+                     println!("{}", key);
+                 }
+             }
+-            "--help" => {
++            "--help" | "-h" => {
+                 println!("{}", HELP);
+             }
+ 
+-            _ => panic!("inputd: invalid argument: {}", val),
++            // An unknown argument is the caller's mistake, not a crash
++            // (redox-rpi#1464: `inputd --version` panicked and aborted).
++            _ => {
++                eprintln!("inputd: invalid argument: {val}");
++                eprintln!("{HELP}");
++                std::process::exit(1);
++            }
+         }
+     } else {
+         common::setup_logging(
+-- 
+2.53.0
+
