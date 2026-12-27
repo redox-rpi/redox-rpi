@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:33:26 +0000
+Subject: [PATCH] dwc2d: read the event queue again on EINTR (redox-rpi#1723)
+
+A signal interrupts the blocking event read of dwc2d. The main loop took
+every error as fatal, so dwc2d panicked ("failed to get event:
+Interrupted system call") and USB, USB networking included, was gone.
+Read again on EINTR, as vesad, driver-block and virtio-fsd do; other
+errors still panic.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/dwc2d/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 4692a93..ebee99a 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -858,7 +858,13 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+     disks.start_ready(&bus, &events);
+     let mut wake = wakeups::Wakeups::new();
+     let mut last_links = Instant::now();
+-    for event in events.iter().map(|e| e.expect("dwc2d: failed to get event")) {
++    for event in events.iter().filter_map(|e| match e {
++        Ok(e) => Some(e),
++        // A signal interrupts the blocking read: read again, as vesad,
++        // driver-block and virtio-fsd do (redox-rpi#1723).
++        Err(err) if err.errno() == syscall::EINTR => None,
++        Err(err) => panic!("dwc2d: failed to get event: {err}"),
++    }) {
+         let source = event.user_data;
+         let woke = Instant::now();
+         match event.user_data {
+-- 
+2.53.0
+
