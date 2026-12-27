@@ -98,8 +98,8 @@ for _ in range(3):
     keys(["esc"]); time.sleep(5)
 m.sendall(f"screendump {sys.argv[2]}.8\n".encode()); time.sleep(3)
 # Two switches there (away and back), then Esc leaves the lesson list:
-# FreeBothBkgds, where the background was freed twice (free() crashed).
-# tuxtype then ends by itself (exit 0).
+# FreeBothBkgds, where the background was freed twice. tuxtype then ends
+# through SDL_Quit (exit 0); without the fix it hung on the lesson list.
 keys(["meta_l-tab"] * 2, 3); time.sleep(3)
 keys(["esc"]); time.sleep(10)
 m.sendall(f"screendump {sys.argv[2]}.9\n".encode()); time.sleep(3)
@@ -151,8 +151,13 @@ else
 fi
 # #921: tuxtype survives focus changes and leaving the lesson menu.
 check "focus phase ran" "^FOCUS-NOW"
-# Leaving the lesson list from there ends tuxtype by itself, so only a
-# crash counts (below); FOCUS-PS says whether it still runs.
+# Leaving the lesson list from there ends tuxtype through SDL_Quit. With
+# the background freed twice it hung on the lesson list instead.
+if grep -qa "orbital video driver quit" <<< "$(awk '/^FOCUS-NOW/{f=1} f' <<< "$out")"; then
+    echo "PASS: tuxtype left the lesson list and ended normally"
+else
+    echo "FAIL: tuxtype left the lesson list and ended normally"; failed=1
+fi
 grep -aE "^FOCUS-PS [0-9]+" <<< "$out" | head -1
 if grep -qaE "UNHANDLED EXCEPTION.*tuxtype|tuxtype.*(panicked|Segmentation)|ended by signal|free\(\)" <<< "$out"; then
     echo "FAIL: no tuxtype crash"; failed=1
