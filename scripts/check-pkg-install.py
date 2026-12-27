@@ -287,9 +287,21 @@ def check_desktop(sh, packages, allow, out, host_ip, size, qemu, repo_url, seria
     if base is None:
         return [("(desktop)", "", "error", "Orbital did not come up on vc4d")]
     print(f"desktop up: empty desktop has {base[3]} colours", flush=True)
-    for pkg in packages:
-        if pkg in SKIP_INSTALL:
-            continue
+
+    def reconnect():
+        """Bring the devsh session back; return False if the guest is gone."""
+        try:
+            sh.close()
+        except OSError:
+            pass
+        try:
+            sh.login()
+            return True
+        except OSError:
+            return False
+
+    todo = [p for p in packages if p not in SKIP_INSTALL]
+    for i, pkg in enumerate(todo):
         try:
             before = listing(sh, "/usr/bin")
             pre = pkg in {t for l in sh.run("pkg list", 60) for t in l.split()}
@@ -302,20 +314,28 @@ def check_desktop(sh, packages, allow, out, host_ip, size, qemu, repo_url, seria
             if not launchable:
                 rows.append((pkg, "", "no-bin", "preinstalled" if pre else "adds no launchable program"))
                 continue
-            for prog in launchable:
-                if not is_gui(pkg, prog, allow):
-                    # A CLI tool that came along: probe it the ordinary way.
-                    verdict, detail = probe(sh, prog)
-                else:
-                    verdict, detail = desktop_probe(sh, prog, out, host_ip, base, serial_path)
-                rows.append((pkg, prog, verdict, detail))
+            # Launch only the package's own GUI app, not the CLI tools its
+            # dependencies drag in (cosmic-edit pulls in cjpeg, gettext, iconv
+            # ...): the app is the new program named like the package.
+            app = (next((p for p in launchable if p == pkg), None)
+                   or next((p for p in launchable if pkg in p or p in pkg), None)
+                   or launchable[0])
+            extra = f" (+{len(launchable) - 1} other new programs)" if len(launchable) > 1 else ""
+            if is_gui(pkg, app, allow):
+                verdict, detail = desktop_probe(sh, app, out, host_ip, base, serial_path)
+            else:  # a non-GUI package passed to --desktop: probe it on the CLI
+                verdict, detail = probe(sh, app)
+            rows.append((pkg, app, verdict, detail + extra))
         except (RuntimeError, OSError) as e:
             rows.append((pkg, "", "error", f"{type(e).__name__}: {str(e).splitlines()[0][:150]}"))
-            try:
-                sh.close()
-            except OSError:
-                pass
-            sh.login()
+        # A GUI app may be left running or may have taken the session down;
+        # reconnect for the next package, and stop (recording the rest) if the
+        # guest no longer answers.
+        if not reconnect():
+            print(f"guest unreachable after {pkg}; stopping with {len(rows)} rows", flush=True)
+            for rest in todo[i + 1:]:
+                rows.append((rest, "", "error", "guest unreachable (devsh refused); earlier app or churn took it down"))
+            break
     return rows
 
 
