@@ -17,13 +17,13 @@ None, so vesad, ihdgd and virtio-gpud have no status file) and serves
 it read-only as "status" in the scheme root, as driver-block does for
 the disk drivers (redox-rpi #1689).
 ---
- drivers/graphics/driver-graphics/src/lib.rs |  64 +++++++-
+ drivers/graphics/driver-graphics/src/lib.rs |  65 +++++++-
  drivers/graphics/rpi-fbd/src/main.rs        |   1 +
  drivers/graphics/rpi-fbd/src/scheme.rs      | 165 +++++++++++++++++++-
- 3 files changed, 221 insertions(+), 9 deletions(-)
+ 3 files changed, 222 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/graphics/driver-graphics/src/lib.rs b/drivers/graphics/driver-graphics/src/lib.rs
-index d2545be..414e67d 100644
+index d2545be..e1dd5b9 100644
 --- a/drivers/graphics/driver-graphics/src/lib.rs
 +++ b/drivers/graphics/driver-graphics/src/lib.rs
 @@ -17,7 +17,7 @@ use redox_scheme::scheme::{SchemeSync, register_scheme_inner};
@@ -58,7 +58,7 @@ index d2545be..414e67d 100644
      }
  }
  
-@@ -413,6 +422,16 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+@@ -413,6 +422,17 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
              return Err(Error::new(EINVAL));
          }
  
@@ -68,14 +68,15 @@ index d2545be..414e67d 100644
 +            let text = scheme_data.adapter.status().ok_or(Error::new(ENOENT))?;
 +            return Ok(ResourceOpenResult::ThisScheme {
 +                data: GraphicsResource::Status(Status(text.into_bytes(), PhantomData)),
-+                flags: NewFdFlags::empty(),
++                // read() gets the file position as its offset.
++                flags: NewFdFlags::POSITIONED,
 +            });
 +        }
 +
          let vt = path.parse::<usize>().map_err(|_| Error::new(EINVAL))?;
  
          // Ensure the VT exists such that the rest of the methods can freely access it.
-@@ -427,6 +446,49 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+@@ -427,6 +447,49 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
      }
  }
  
