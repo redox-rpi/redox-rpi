@@ -1,4 +1,4 @@
-From b74cd996dd524b1fe88d4090da9775d2245158b6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 16:39:27 +0000
 Subject: [PATCH] pkg: remove keeps a dependency that another package still
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 45 insertions(+), 1 deletion(-)
 
 diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
-index 2daaaa4..0a47f86 100644
+index fcc83cd..88292d3 100644
 --- a/pkg-lib/src/package_state.rs
 +++ b/pkg-lib/src/package_state.rs
-@@ -222,7 +222,15 @@ impl PackageState {
+@@ -330,7 +330,15 @@ impl PackageState {
                  .dependencies
                  .iter()
                  .filter(|&dep| {
@@ -37,7 +37,7 @@ index 2daaaa4..0a47f86 100644
                  })
                  .cloned()
                  .collect();
-@@ -522,6 +530,42 @@ mod tests {
+@@ -905,6 +913,42 @@ mod tests {
          assert_eq!(db.get_installed_list(), vec![cpkg("libiconv")]);
      }
  

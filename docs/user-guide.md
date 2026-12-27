@@ -153,6 +153,7 @@ today:
 | Built-in Ethernet (LAN7800 on the 3B+) | the network at boot |
 | USB Ethernet adapter with an RTL8152 or RTL8153 (e.g. Zero 2 W Ethernet HATs, the Anker 565 hub) | used as soon as it has a link; the network moves to it and keeps its address |
 | USB hubs | devices behind them work like the others |
+| USB stick with FAT (not on the Pi 400) | its files are in `/scheme/usb0`; `sudo usbmountd eject usb0` before you pull it out ([USB sticks](usb-sticks.md)) |
 
 When several network adapters are plugged in, the network uses an RTL815x
 with a cable first, then the built-in LAN7800, then an RTL815x without a
@@ -173,9 +174,8 @@ The network adapter in use also shows in `ls /scheme`, as
 `network.usb_lan78xx`, `network.usb_rtl8152` or, in QEMU,
 `network.usb_ecm`.
 
-**Not in the image yet**, each in a pull request: USB sticks and card
-readers ([#25](https://github.com/redox-rpi/redox-rpi/issues/25),
-[#52](https://github.com/redox-rpi/redox-rpi/issues/52)), USB serial
+**Not in the image yet**, each in a pull request: card readers
+([#52](https://github.com/redox-rpi/redox-rpi/issues/52)), USB serial
 adapters for Zigbee or Thread sticks and Arduinos
 ([#50](https://github.com/redox-rpi/redox-rpi/issues/50)), gamepads and
 several keyboards or mice at once

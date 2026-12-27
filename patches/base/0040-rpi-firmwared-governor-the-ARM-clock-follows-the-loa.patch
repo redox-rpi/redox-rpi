@@ -407,5 +407,5 @@ index 4a7a018a..2961555b 100644
  
      let socket = Socket::create().expect("rpi-firmwared: failed to create the rpi-firmware scheme");
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

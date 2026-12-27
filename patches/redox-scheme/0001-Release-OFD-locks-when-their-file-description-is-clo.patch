@@ -1,0 +1,82 @@
+From 5ebc6dee913f926984599e4e4ff2446e83ba5d55 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:24:02 +0000
+Subject: [PATCH 1/5] Release OFD locks when their file description is closed
+
+An OFD lock (F_OFD_SETLK) belongs to the file description and must go
+when its last handle is closed. SchemeState::on_close was empty, and no
+detach notice is asked for such locks, so they stayed: a later handle
+with the same id, or a later file with the same inode, was locked.
+on_close now removes every lock of that handle.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/advisory_flock.rs | 26 ++++++++++++++++++++++++++
+ src/scheme.rs         |  9 ++++++++-
+ 2 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/src/advisory_flock.rs b/src/advisory_flock.rs
+index cc3a13f..ad0da45 100644
+--- a/src/advisory_flock.rs
++++ b/src/advisory_flock.rs
+@@ -93,6 +93,15 @@ impl MountLockSet {
+         // only possible error on unlock is passing an invalid range
+         assert!(ret.is_ok());
+     }
++
++    /// Removes every lock of `owner`, on every file.
++    pub fn unlock_owner(&mut self, owner: LockOwner) {
++        self.file_locks.retain(|_, locks| {
++            let ret = locks.unlock(owner, 0, 0);
++            assert!(ret.is_ok());
++            !locks.is_empty()
++        });
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -427,4 +436,21 @@ mod tests {
+         assert!(set.lock(LockKind::Exclusive, PID2, 90, 1).is_ok());
+         assert!(set.lock(LockKind::Exclusive, PID2, 89, 1).is_err());
+     }
++
++    #[test]
++    fn unlock_owner_removes_its_locks_on_every_file() {
++        let mut set = MountLockSet::new();
++        let (a, b) = (LockTarget::Inode { inode: 1 }, LockTarget::Inode { inode: 2 });
++        let fd1 = LockOwner::Resource { fd: 1 };
++        let fd2 = LockOwner::Resource { fd: 2 };
++        set.lock(LockKind::Exclusive, fd1, a, 0, 0).unwrap();
++        set.lock(LockKind::Exclusive, fd1, b, 5, 5).unwrap();
++        set.lock(LockKind::Shared, fd2, b, 20, 5).unwrap();
++        set.unlock_owner(fd1);
++        assert!(set.get_lock(LockKind::Exclusive, fd2, a, 0, 0).is_none());
++        assert!(set.lock(LockKind::Exclusive, fd2, b, 0, 10).is_ok());
++        // fd2's own lock on b stays.
++        assert!(set.get_lock(LockKind::Exclusive, fd1, b, 20, 1).is_some());
++        assert!(set.file_locks.get(&a).is_none());
++    }
+ }
+diff --git a/src/scheme.rs b/src/scheme.rs
+index 030c9fd..85c1517 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1907,7 +1907,14 @@ impl SchemeState {
+         }
+     }
+ 
+-    pub fn on_close(&mut self, _id: usize) {}
++    pub fn on_close(&mut self, id: usize) {
++        // An OFD lock (F_OFD_SETLK) belongs to the file description, which
++        // ends when its last handle is closed. No detach notice is asked for
++        // such locks, so they go here; without this they stayed, and a later
++        // handle with the same id or a later file with the same inode was
++        // locked.
++        self.flocks.unlock_owner(LockOwner::Resource { fd: id });
++    }
+ 
+     pub fn on_detach(&mut self, id: usize, inode: usize, pid: usize) {
+         // Remove both F_SETLK locks for the pid and F_ORD_SETLK locks
+-- 
+2.53.0
+

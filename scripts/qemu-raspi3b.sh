@@ -22,12 +22,22 @@
 #   --uboot ours      our U-Boot from scripts/build-uboot.sh (default if built),
 #                     with the mainline devicetree adjusted like the config.txt
 #                     overlays on a real Pi (PL011 console, SD on Arasan)
-#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox
-#   --direct <dir>    no U-Boot: kernel8.img and initramfs from
+#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox (the mirror now
+#                     returns 403; use "ours", the default, built by
+#                     scripts/build-uboot.sh)
+#   --direct <dir|card>
+#                     no U-Boot: kernel8.img and initramfs from
 #                     scripts/fw-direct-boot.sh in <dir> (issue #15), loaded
 #                     the way the Pi firmware does; --image is then only the
 #                     SD card, e.g. build/sdcard-direct.img; a cmdline.txt in
-#                     <dir> (from a --card-root card) goes to the kernel too
+#                     <dir> (from a --card-root card) goes to the kernel too.
+#                     <card> is a whole card image from make-sdcard.sh
+#                     --direct (.img): kernel8.img, initramfs and cmdline.txt
+#                     come from its FAT partition, and the card is the SD
+#                     card unless --image names another (#839)
+#   --append <words>  more kernel command line words with --direct, after
+#                     those of cmdline.txt (NAME=value become Redox
+#                     environment variables, as on a Pi)
 #   --usb-net         attach QEMU's USB network card (CDC Ethernet), with
 #                     user networking: guest 10.0.2.15, host 10.0.2.2;
 #                     host port 12323 forwards to devshd in the guest,
@@ -102,6 +112,7 @@ expect=()
 timeout=900
 uboot=""
 direct=""
+append=""
 run=()
 sd_size=""
 data=no
@@ -125,7 +136,11 @@ while [ $# -gt 0 ]; do
         --sd-size) sd_size="$2"; shift 2 ;;
         --data) data=yes; shift ;;
         --uboot) uboot="$2"; shift 2 ;;
-        --direct) uboot=direct; direct="$(cd "$2" && pwd)"; shift 2 ;;
+        --direct)
+            uboot=direct
+            if [ -f "$2" ]; then direct_card="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; else direct="$(cd "$2" && pwd)"; fi
+            shift 2 ;;
+        --append) append="$2"; shift 2 ;;
         --usb-net) usb_net=yes; shift ;;
         --usb-net-socket) usb_net=yes; usb_net_socket="$2"; shift 2 ;;
         --usb-host) usb_host="$2"; shift 2 ;;
@@ -142,13 +157,32 @@ done
 mkdir -p "$IMAGES"
 cd "$IMAGES"
 
+# A whole direct card: its boot files from the FAT partition (partition 1),
+# the card itself as the SD card.
+if [ -n "${direct_card:-}" ]; then
+    command -v mcopy >/dev/null || { echo "--direct <card> needs mtools (mcopy)" >&2; exit 1; }
+    p1=$(sfdisk -d "$direct_card" 2>/dev/null | sed -n 's/.*[^0-9]1 : start= *\([0-9]*\),.*/\1/p')
+    [ -n "$p1" ] || { echo "$direct_card: no partition 1 (not a card image?)" >&2; exit 1; }
+    direct="$IMAGES/direct-card"
+    rm -rf "$direct"
+    mkdir -p "$direct"
+    for f in kernel8.img initramfs cmdline.txt; do
+        mcopy -n -i "$direct_card@@$((p1 * 512))" "::$f" "$direct/$f" 2>/dev/null || [ "$f" = cmdline.txt ] ||
+            { echo "$direct_card: no $f on the FAT partition" >&2; exit 1; }
+    done
+    [ -n "$image" ] || image="$direct_card"
+fi
+
 sha256() {
     if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
 our_uboot="$ROOT/build/u-boot/u-boot.bin"
 if [ -z "$uboot" ]; then
-    if [ -f "$our_uboot" ]; then uboot=ours; else uboot=redox; fi
+    # Default to our own U-Boot. A missing build/u-boot/u-boot.bin then gives a
+    # clear "run scripts/build-uboot.sh" message below, rather than silently
+    # falling back to the prebuilt download, which now returns 403 (#1386).
+    uboot=ours
 fi
 case "$uboot" in
     ours|direct)
@@ -162,8 +196,11 @@ case "$uboot" in
         if [ "$uboot" = direct ]; then
             firmware=(-kernel "$direct/kernel8.img" -initrd "$direct/initramfs" -dtb qemu-3bp.dtb)
             # A card-root card names its root in cmdline.txt (REDOXFS_UUID),
-            # which the Pi firmware passes in the devicetree.
-            [ ! -f "$direct/cmdline.txt" ] || firmware+=(-append "$(cat "$direct/cmdline.txt")")
+            # which the Pi firmware passes in the devicetree; --append adds
+            # more words.
+            words="$( [ ! -f "$direct/cmdline.txt" ] || tr -d '\r\n' < "$direct/cmdline.txt")"
+            words="$words${append:+${words:+ }$append}"
+            [ -z "$words" ] || firmware+=(-append "$words")
         else
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi
@@ -171,7 +208,11 @@ case "$uboot" in
         extra_serial=(-serial null)
         ;;
     redox)
-        [ -f u-boot-rpi-3-b-plus.bin ] || curl -fsSLO "$UBOOT_URL"
+        if [ ! -f u-boot-rpi-3-b-plus.bin ] && ! curl -fsSLO "$UBOOT_URL"; then
+            echo "downloading the prebuilt U-Boot failed: $UBOOT_URL" >&2
+            echo "(the Redox mirror returns 403). Build our own with scripts/build-uboot.sh and use --uboot ours (the default)." >&2
+            exit 1
+        fi
         firmware=(-kernel u-boot-rpi-3-b-plus.bin)
         extra_serial=()
         ;;

@@ -1,4 +1,4 @@
-From 76fc62e45036406acf992218fb4b1a3572cfcba2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sun, 20 Dec 2026 17:12:09 +0000
 Subject: [PATCH] rootcheck: say when there is no root filesystem or it is from
@@ -13,22 +13,38 @@ initfs now, and rootcheck prints one line when they differ.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ Cargo.lock                            |  4 ++
  Cargo.toml                            |  1 +
  Makefile                              | 10 ++++
  drivers/storage/rootcheck/Cargo.toml  |  8 +++
  drivers/storage/rootcheck/src/main.rs | 71 +++++++++++++++++++++++++++
  init.initfs.d/55_rootcheck.service    |  8 +++
  init.initfs.d/90_initfs.target        |  2 +-
- 6 files changed, 99 insertions(+), 1 deletion(-)
+ 7 files changed, 103 insertions(+), 1 deletion(-)
  create mode 100644 drivers/storage/rootcheck/Cargo.toml
  create mode 100644 drivers/storage/rootcheck/src/main.rs
  create mode 100644 init.initfs.d/55_rootcheck.service
 
+diff --git a/Cargo.lock b/Cargo.lock
+index 3ba8c72e..f7f42891 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2370,6 +2370,10 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "rootcheck"
++version = "0.1.0"
++
+ [[package]]
+ name = "rpi-firmwared"
+ version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 79e59b3..212ba58 100644
+index d48a765d..5235f66e 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -73,6 +73,7 @@ members = [
+@@ -74,6 +74,7 @@ members = [
      "drivers/storage/lived",          # TODO: not really a driver...
      "drivers/storage/nbdd",
      "drivers/storage/nvmed",
@@ -37,7 +53,7 @@ index 79e59b3..212ba58 100644
      "drivers/storage/virtio-blkd",
      "drivers/storage/virtio-fsd",
 diff --git a/Makefile b/Makefile
-index 32f58d3..b3c6975 100644
+index 32f58d34..b3c69751 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -70,6 +70,10 @@ endif
@@ -66,7 +82,7 @@ index 32f58d3..b3c6975 100644
  		"$(BUILD_DIR)/initfs" "$(TARGET_DIR)/bootstrap" -o "$(BUILD_DIR)/initfs.img"
 diff --git a/drivers/storage/rootcheck/Cargo.toml b/drivers/storage/rootcheck/Cargo.toml
 new file mode 100644
-index 0000000..6cf01e4
+index 00000000..6cf01e49
 --- /dev/null
 +++ b/drivers/storage/rootcheck/Cargo.toml
 @@ -0,0 +1,8 @@
@@ -80,7 +96,7 @@ index 0000000..6cf01e4
 +workspace = true
 diff --git a/drivers/storage/rootcheck/src/main.rs b/drivers/storage/rootcheck/src/main.rs
 new file mode 100644
-index 0000000..467db0e
+index 00000000..467db0e5
 --- /dev/null
 +++ b/drivers/storage/rootcheck/src/main.rs
 @@ -0,0 +1,71 @@
@@ -157,7 +173,7 @@ index 0000000..467db0e
 +}
 diff --git a/init.initfs.d/55_rootcheck.service b/init.initfs.d/55_rootcheck.service
 new file mode 100644
-index 0000000..ff8abcf
+index 00000000..ff8abcfe
 --- /dev/null
 +++ b/init.initfs.d/55_rootcheck.service
 @@ -0,0 +1,8 @@
@@ -170,7 +186,7 @@ index 0000000..ff8abcf
 +cmd = "rootcheck"
 +type = "oneshot"
 diff --git a/init.initfs.d/90_initfs.target b/init.initfs.d/90_initfs.target
-index 8b56798..de61f30 100644
+index 8b567986..de61f305 100644
 --- a/init.initfs.d/90_initfs.target
 +++ b/init.initfs.d/90_initfs.target
 @@ -1,3 +1,3 @@

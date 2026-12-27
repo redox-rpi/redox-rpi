@@ -104,11 +104,16 @@ STAMP = ".redox-rpi-origin"
 
 
 def listed_patches(recipe):
+    """The basenames of the patches the recipe lists. An entry may carry a
+    leading ./ (recipe.toml allows it, netsurf writes it); the patch files sit
+    flat in the recipe directory, so reduce each to its basename to match the
+    file on disk, as the keep check in clean() compares basenames (#1361)."""
     try:
         with open(os.path.join(recipe, "recipe.toml"), "rb") as f:
-            return set(tomllib.load(f).get("source", {}).get("patches", []))
+            listed = tomllib.load(f).get("source", {}).get("patches", [])
     except (OSError, tomllib.TOMLDecodeError):
         return set()
+    return {os.path.basename(os.path.normpath(p)) for p in listed}
 
 
 def clean(rel):
@@ -192,6 +197,10 @@ def stamp(args):
                 f.write(origin(rel, rules) + "\n")
 
 
+# redox-rpi's tools/, next to this script's scripts/.
+TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+
+
 def ours(recipe):
     """Our patches: core recipes (.redox-rpi-patches) or experiment patches (exp-*.patch)."""
     stamp = os.path.join(recipe, ".redox-rpi-patches")
@@ -238,6 +247,9 @@ def manifest(args):
         if rel in exp_of:
             where = f"experiment {exp_of[rel]}"
         elif path_src and os.path.basename(os.path.dirname(path_src.rstrip("/"))) == "tools":
+            where = f"tools/{name}"
+        elif os.path.isfile(os.path.join(TOOLS, name, "recipe.toml")):
+            # Our recipe for another redox-rpi repository (tools/ddc).
             where = f"tools/{name}"
         elif ours(recipe):
             where = "upstream with our patches"

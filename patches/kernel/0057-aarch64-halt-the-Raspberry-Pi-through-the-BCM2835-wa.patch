@@ -91,5 +91,5 @@ index 42b9cb20..f3ada339 100644
          Ok(()) => unreachable!(),
          Err(error) => halt_after_failed_psci("SYSTEM_OFF", error),
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

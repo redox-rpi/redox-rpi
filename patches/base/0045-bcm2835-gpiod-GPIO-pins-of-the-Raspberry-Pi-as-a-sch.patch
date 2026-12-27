@@ -16,7 +16,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 Writing a pull spins for the 10 µs the pull setting needs instead of
 sleeping: a 10 µs nanosleep never came back in QEMU.
-
 ---
  Cargo.toml                             |   1 +
  Makefile                               |   2 +-
@@ -32,7 +31,7 @@ sleeping: a 10 µs nanosleep never came back in QEMU.
  create mode 100644 init.initfs.d/40_bcm2835-gpiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index a92ee949..c2a4ae24 100644
+index 63ab76e9..9d8b5b6b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -56,6 +56,7 @@ members = [
@@ -622,5 +621,5 @@ index 89351d05..286d5fa0 100644
      "40_dwc2d.service",
      "40_hwd.service",
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

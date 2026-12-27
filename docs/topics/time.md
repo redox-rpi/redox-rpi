@@ -20,8 +20,8 @@ User docs, with examples: [docs/time.md](../time.md).
 - [#51](https://github.com/redox-rpi/redox-rpi/issues/51) `clock_settime`
   / `settimeofday` in relibc (patch `0011`) and `timesync -s` to set the
   clock by hand. Branch `clock-settime` (based on `timerd`); Pi test #66
-  passed; merged with #98. Upstream relibc does not have it yet (#51 stays
-  open, `waiting-upstream`), so `timesync -s` needs our patch.
+  passed; merged with #98. Upstream relibc does not have it yet, so
+  `timesync -s` needs our patch; the upstream pointers are in #51 (closed).
 - `timesync` checks NTP answers (origin time, leap indicator, stratum,
   kiss-of-death) and uses the median of up to three servers: PR
   [#875](https://github.com/redox-rpi/redox-rpi/pull/875) (replaces #135),

@@ -13,7 +13,6 @@ back only at the top of a heap segment.
 CpuBackedBuffer now keeps its shadow buffer in an anonymous mapping that
 is unmapped on drop, and handle_connector_hotplug releases the old shadow
 buffers before it allocates the new ones.
-
 ---
  Cargo.lock                               |  1 +
  drivers/graphics/console-draw/src/lib.rs |  7 +++
@@ -22,10 +21,10 @@ buffers before it allocates the new ones.
  4 files changed, 76 insertions(+), 2 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index ec6355e4..038172e1 100644
+index c3353c70..7c543b8a 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1042,6 +1042,7 @@ version = "0.1.0"
+@@ -1043,6 +1043,7 @@ version = "0.1.0"
  dependencies = [
   "drm",
   "drm-sys",
@@ -34,10 +33,10 @@ index ec6355e4..038172e1 100644
  
  [[package]]
 diff --git a/drivers/graphics/console-draw/src/lib.rs b/drivers/graphics/console-draw/src/lib.rs
-index b8fa926b..6d6fdb4f 100644
+index 8a44367a..b7f0c912 100644
 --- a/drivers/graphics/console-draw/src/lib.rs
 +++ b/drivers/graphics/console-draw/src/lib.rs
-@@ -586,6 +586,13 @@ impl TextScreen {
+@@ -587,6 +587,13 @@ impl TextScreen {
              return Ok(());
          }
  
@@ -158,5 +157,5 @@ index 54a31565..6b6d554c 100644
          self.shadow.is_some()
      }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
