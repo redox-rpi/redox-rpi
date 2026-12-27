@@ -61,10 +61,10 @@ index 6e8b82b7..cbdd3a23 100644
  #include <bits/time-t.h>
  #include <bits/suseconds-t.h>
 diff --git a/src/header/mod.rs b/src/header/mod.rs
-index 640d08a0..b7400ee1 100644
+index 07aea921..5265c04b 100644
 --- a/src/header/mod.rs
 +++ b/src/header/mod.rs
-@@ -203,6 +203,7 @@ pub mod unistd;
+@@ -206,6 +206,7 @@ pub mod unistd;
  #[deprecated]
  pub mod utime;
  pub mod utmp;
@@ -444,17 +444,17 @@ index 00000000..dee0ab16
 +    0
 +}
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 81da65cd..7ef8c331 100644
+index 5defbf52..b35f42b9 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -188,6 +188,7 @@ EXPECT_NAMES=\
+@@ -196,6 +196,7 @@ EXPECT_NAMES=\
  	unistd/fork \
  	unistd/fsync \
  	unistd/ftruncate \
 +	utmpx \
  	unistd/getopt \
  	unistd/getopt_long \
- 	unistd/nice \
+ 	unistd/link_exists \
 diff --git a/tests/expected/utmpx.stdout b/tests/expected/utmpx.stdout
 new file mode 100644
 index 00000000..a5e5a8a4
