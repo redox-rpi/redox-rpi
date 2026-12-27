@@ -198,6 +198,7 @@ Wi-Fi or compiler.
 |---|---|---|---|
 | [`relibc-tests`](../patches/experiments/relibc-tests/) | L P | – | relibc's test suite on Redox |
 | [`chaos`](../patches/experiments/chaos/) | P | – | fault injection and recovery checks |
+| [`os-test`](../patches/experiments/os-test/) | P | – | the os-test POSIX suite in the image, iconv and libintl tests linked (#1395); test only |
 | [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
