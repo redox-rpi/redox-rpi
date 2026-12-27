@@ -175,18 +175,13 @@ Wi-Fi or compiler.
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | – | – | no patches left: base `0234` restarts a stuck USB controller in every image (#835) |
 | [`usb-hub-drop`](../patches/experiments/usb-hub-drop/) | B | `dwc2d-netstats` | USB hub drop: diagnosis and recovery |
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
 | [`clock-states`](../patches/experiments/clock-states/) | B | – | which firmware clocks run at idle |
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
-| [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | P | – (its check needs `tcc`) | check that scanf keeps its look-ahead character on a pipe (the fix is relibc 0089) |
-| [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
-| [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
-| [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
 | [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
 | [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
 | [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
@@ -208,7 +203,6 @@ Wi-Fi or compiler.
 | [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |
-| [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
 | [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
 | [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check |
@@ -232,7 +226,7 @@ These are in every image. The name is still accepted and adds nothing, so
 old build commands keep working; the README keeps the history.
 
 `cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
-`dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
+`dwc2d-boottime`, `dwc2d-restart`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
