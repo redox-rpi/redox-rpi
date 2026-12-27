@@ -244,12 +244,19 @@ libldns, openssl3, terminfo, zlib, zstd). The user `sshd` and
 `/var/empty`, which the server's privilege separation needs, are on every
 image.
 
-Host keys, once after the install (takes up to a few minutes, mostly for
-the RSA key):
+The package starts the server itself, with no steps by hand
+([#1365](https://github.com/redox-rpi/redox-rpi/issues/1365)):
 
-```
-ssh-keygen -A
-```
+- Right after `pkg install`, a package trigger makes the ed25519 host key
+  and starts `sshd`.
+- At every boot, `/usr/lib/init.d/92_sshd.service` (from the package) makes
+  the key if it is missing and runs `/usr/bin/sshd -D -e` on port 22.
+- On v0.10.0 and older cards, `pkg` runs no triggers. There `sshd` starts
+  at the next boot.
+- Only the ed25519 key is made, because RSA takes minutes on a Pi Zero.
+  `ssh-keygen -A` adds the other types, and `sshd` uses every key that
+  exists.
+- `pkg remove openssh` keeps the host keys in `/etc/ssh`.
 
 Root logs in with a key only (`PermitRootLogin prohibit-password`, the
 OpenSSH default). Put the public key of the machine you connect from into
@@ -262,33 +269,13 @@ echo 'ssh-ed25519 AAAA... you@laptop' > /home/root/.ssh/authorized_keys
 
 Other users with a password can log in with it.
 
-Start the server by hand, with its absolute path (sshd starts itself
-again for each connection):
+From another machine: `ssh root@<address of the Pi>`; `scp` and `sftp`
+work the same way. The login shell is Ion, so stderr is redirected with
+`^>`, not `2>`.
 
-```
-/usr/bin/sshd -E /tmp/sshd.log
-```
-
-It listens on port 22. From another machine: `ssh root@<address of the Pi>`;
-`scp` and `sftp` work the same way. The login shell is Ion, so stderr is
-redirected with `^>`, not `2>`.
-
-To start it at boot, write a unit `/usr/lib/init.d/92_sshd.service`:
-
-```toml
-[unit]
-description = "OpenSSH server on TCP port 22"
-requires_weak = ["10_net.target"]
-
-[service]
-cmd = "/usr/bin/sshd"
-args = ["-D", "-e"]
-type = "oneshot_async"
-```
-
-- The host keys, `authorized_keys` and the unit live on the root
-  partition. A network-boot image has its root in memory, so there they
-  are gone after a reset. The `sshd` experiment keeps the keys on the SD
+- The host keys and `authorized_keys` live on the root partition. A
+  network-boot image has its root in memory, so there they are gone
+  after a reset. The `sshd` experiment keeps the keys on the SD
   card's data partition instead.
 - No `chroot` on Redox: the server's pre-authentication part runs as user
   `sshd` in `/var/empty`, but sees the whole file system.

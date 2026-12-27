@@ -17,6 +17,8 @@ sdl2 = "source"
 # Ri-li (#528): a toy train puzzle game with SDL 1.2 and SDL_mixer, from
 # source (recipes/games/ri-li in this experiment).
 ri-li = "source"
+# SDL 1.2 with the Orbital driver fixes of experiment sdl1-orbital
+# (recipes/libs/sdl1 here, the same recipe, #1701).
 sdl1 = "source"
 sdl1-mixer = "source"
 # MOD/XM music in SDL_mixer (#533, recipes/libs/sdl1-mixer here).
