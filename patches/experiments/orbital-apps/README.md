@@ -79,3 +79,12 @@ both entries would be gone. Do not use the two old names again.
 
 `recipes/games/sopwith/recipe.toml` is upstream's recipe with our patch and
 the entry.
+
+**SDL 1.2** (`recipes/libs/sdl1`, [#1701](https://github.com/redox-rpi/redox-rpi/issues/1701)):
+the same recipe as experiment [`sdl1-orbital`](../sdl1-orbital/README.md),
+with its fixes to the Orbital video driver. An image with this experiment
+has that SDL 1.2 whether or not `sdl1-orbital` is in the build, so SDL 1.2
+programs installed later from a package repository (Tux Paint, Tux
+Typing, NetSurf) find the SDL they were built for. pkg does not replace
+an installed `sdl1`. `scripts/check-experiments.py` keeps the two copies
+equal.

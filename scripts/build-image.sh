@@ -894,22 +894,29 @@ if [ "$recipes_only" = 1 ]; then
     exit 0
 fi
 
-# Our own packages, built from this repository: every tools/<name>/ with a
-# recipe.toml, which holds the [build] part of its recipe. Host tools
-# (redoxfs-file) have none.
+# Our own packages: every tools/<name>/ with a recipe.toml. Most are built
+# from this repository, and their recipe.toml holds only the [build] part.
+# One with its own [source] builds a pinned commit of another redox-rpi
+# repository (ddc: redox-rpi/vc4d, GPL-2.0-only, no source in this one).
+# Host tools (redoxfs-file) have none.
 for file in "$ROOT"/tools/*/recipe.toml; do
     tool="$(basename "$(dirname "$file")")"
-    # The cookbook copies a path source into source/ without removing files
-    # that are gone from tools/, so a file from another branch's build can
-    # break this one. Start from a fresh copy; target/ stays for speed.
-    rm -rf "$REDOX/recipes/other/$tool/source"
     mkdir -p "$REDOX/recipes/other/$tool"
-    {
-        echo "[source]"
-        echo "path = \"$ROOT/tools/$tool\""
-        echo
-        cat "$file"
-    } > "$REDOX/recipes/other/$tool/recipe.toml"
+    if grep -q '^\[source\]' "$file"; then
+        cp "$file" "$REDOX/recipes/other/$tool/recipe.toml"
+    else
+        # The cookbook copies a path source into source/ without removing
+        # files that are gone from tools/, so a file from another branch's
+        # build can break this one. Start from a fresh copy; target/ stays
+        # for speed.
+        rm -rf "$REDOX/recipes/other/$tool/source"
+        {
+            echo "[source]"
+            echo "path = \"$ROOT/tools/$tool\""
+            echo
+            cat "$file"
+        } > "$REDOX/recipes/other/$tool/recipe.toml"
+    fi
     # A changed recipe (static or dynamic linking, #799) builds from scratch.
     sum="$(sha256sum < "$file" | cut -d' ' -f1)"
     if [ "$(cat "$REDOX/recipes/other/$tool/.redox-rpi-recipe" 2>/dev/null)" != "$sum" ]; then
