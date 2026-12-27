@@ -1,24 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Sun, 27 Dec 2026 08:56:36 +0000
-Subject: [PATCH] login: write the USER_PROCESS record to /var/run/utmp
+Subject: [PATCH] login: USER_PROCESS and DEAD_PROCESS records in /var/run/utmp
  (redox-rpi #1719)
 
 After a good password, before the shell starts, login writes a
-USER_PROCESS record for the PTY getty started it on (TTY), with the
-user's name and login's pid. getty writes LOGIN_PROCESS before and
-DEAD_PROCESS after. Through relibc's <utmpx.h> (redox-rpi 0102).
+USER_PROCESS record for its terminal (TTY, set by getty and devshd),
+with the user's name and login's pid; when the shell has ended, a
+DEAD_PROCESS record. If login is killed, the program that started it
+writes DEAD_PROCESS. Through relibc's <utmpx.h> (redox-rpi 0102).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/bin/login.rs | 12 +++++-
+ src/bin/login.rs | 22 ++++++++++-
  src/lib.rs       |  2 +
  src/utmpx.rs     | 95 ++++++++++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 108 insertions(+), 1 deletion(-)
+ 3 files changed, 118 insertions(+), 1 deletion(-)
  create mode 100644 src/utmpx.rs
 
 diff --git a/src/bin/login.rs b/src/bin/login.rs
-index 0c0018d..44f1ab4 100644
+index 0c0018d..d28ee3b 100644
 --- a/src/bin/login.rs
 +++ b/src/bin/login.rs
 @@ -9,7 +9,7 @@ use std::str;
@@ -30,37 +31,49 @@ index 0c0018d..44f1ab4 100644
  
  const _MAN_PAGE: &'static str = /* @MANSTART{login} */
      r#"
-@@ -117,6 +117,14 @@ fn load_config_schemes(user: &User<redox_users::auth::Full>) -> Option<Vec<Strin
+@@ -117,6 +117,22 @@ fn load_config_schemes(user: &User<redox_users::auth::Full>) -> Option<Vec<Strin
          .map(|cfg| cfg.schemes.clone())
  }
  
-+/// The USER_PROCESS record for the terminal getty started login on
-+/// (redox-rpi #1719); getty writes DEAD_PROCESS when login ends.
++/// The USER_PROCESS record for the terminal login runs on (TTY, set by
++/// getty and devshd), before the shell starts (redox-rpi #1719).
 +fn record_login(user: &str) {
 +    if let Ok(tty) = std::env::var("TTY") {
 +        utmpx::write(utmpx::USER_PROCESS, std::process::id(), &tty, user);
 +    }
 +}
 +
++/// The DEAD_PROCESS record once the shell has ended. If login is killed
++/// instead, the program that started it writes it (getty, devshd).
++fn record_logout() {
++    if let Ok(tty) = std::env::var("TTY") {
++        utmpx::write(utmpx::DEAD_PROCESS, std::process::id(), &tty, "");
++    }
++}
++
  pub fn main() {
      let mut stdout = io::stdout();
      let mut stderr = io::stderr();
-@@ -168,6 +176,7 @@ pub fn main() {
+@@ -168,7 +184,9 @@ pub fn main() {
                              libredox::flag::F_SETFD as usize,
                              libredox::flag::O_CLOEXEC as usize,
                          );
 +                        record_login(&user.user);
                          spawn_shell(user).unwrap_or_exit(1);
++                        record_logout();
                          let _ = libredox::call::fcntl(
                              before_ns_fd.raw(),
-@@ -194,6 +203,7 @@ pub fn main() {
+                             libredox::flag::F_SETFD as usize,
+@@ -194,7 +212,9 @@ pub fn main() {
                                  stdout.flush().r#try(&mut stderr);
                              }
  
 +                            record_login(&user.user);
                              spawn_shell(user).unwrap_or_exit(1);
++                            record_logout();
                              break;
                          }
+                     }
 diff --git a/src/lib.rs b/src/lib.rs
 index c49b6e5..19f8552 100644
 --- a/src/lib.rs
