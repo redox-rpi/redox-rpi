@@ -46,11 +46,11 @@ echo test > /scheme/boot/test.txt
 - Whole blocks of a read or write go to the disk in one request, up to one
   FAT cluster.
 - Any Redox disk scheme works. USB sticks are mounted with it by themselves
-  with the experiment [`usb-fat`](../usb-fat/)
+  on every board but the Pi 400 ([USB sticks](../../../docs/usb-sticks.md))
   ([#25](https://github.com/redox-rpi/redox-rpi/issues/25)).
 - Supported: open, create, read, write, truncate, `stat`, directory
-  listing, unlink, rmdir, rename and setting the modification date. FAT has no owner and no permissions: files show as 0644,
-  directories as 0755, and `chmod` and `chown` are accepted without effect,
+  listing, unlink, rmdir, rename and setting the modification date. FAT has no owner and no permissions: files show as 0666 (nothing is started from them),
+  directories as 0777, and `chmod` and `chown` are accepted without effect,
   so that `cp -p` and `cp -a` end without an error.
 - Dates are local time (`/etc/localtime`), as on other systems, in steps of
   2 seconds, rounded down. Dates before 1980 become 1980-01-01, dates after

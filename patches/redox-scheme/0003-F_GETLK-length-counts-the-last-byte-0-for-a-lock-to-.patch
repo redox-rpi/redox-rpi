@@ -1,0 +1,72 @@
+From 37a5a01dccd7fe7f6050245f5fdf989247f8f381 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 06:24:02 +0000
+Subject: [PATCH 3/5] F_GETLK: length counts the last byte; 0 for a lock to the
+ end
+
+A lock's end is its last byte (span_end), but Lock::len returned
+end - start, one short. A lock to the end of the file (end = OFFSET_MAX)
+now has length 0, as F_GETLK reports it.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/advisory_flock.rs | 27 ++++++++++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/src/advisory_flock.rs b/src/advisory_flock.rs
+index 16f0641..8273e8f 100644
+--- a/src/advisory_flock.rs
++++ b/src/advisory_flock.rs
+@@ -282,7 +282,7 @@ pub enum LockError {
+ pub struct Lock {
+     pub kind: LockKind,
+     pub owner: LockOwner,
+-    // [start, end)
++    // [start, end]: `end` is the last byte of the lock.
+     pub start: u64,
+     pub end: u64,
+ }
+@@ -311,10 +311,16 @@ impl Lock {
+         self.start <= other.end && self.end >= other.start
+     }
+ 
++    /// The length as F_GETLK reports it: `end` is the last byte of the
++    /// lock, and a lock to the end of the file (`end` = OFFSET_MAX) has
++    /// length 0.
+     #[inline]
+-    // FIXME: would this work for whole file locks with start=0 and end=0
+     pub fn len(&self) -> u64 {
+-        self.end - self.start
++        if self.end == OFFSET_MAX {
++            0
++        } else {
++            self.end - self.start + 1
++        }
+     }
+ }
+ 
+@@ -440,6 +446,21 @@ mod tests {
+         assert!(set.lock(LockKind::Exclusive, PID2, 89, 1).is_err());
+     }
+ 
++    #[test]
++    fn len_counts_the_last_byte() {
++        let mut set = MountLockSet::new();
++        let file = LockTarget::Inode { inode: 1 };
++        let fd1 = LockOwner::Resource { fd: 1 };
++        let fd2 = LockOwner::Resource { fd: 2 };
++        set.lock(LockKind::Exclusive, fd1, file, 10, 10).unwrap();
++        let lock = set.get_lock(LockKind::Exclusive, fd2, file, 0, 0).unwrap();
++        assert_eq!((lock.start, lock.len()), (10, 10));
++        set.unlock(fd1, file, 0, 0).unwrap();
++        set.lock(LockKind::Shared, fd1, file, 90, 0).unwrap();
++        let lock = set.get_lock(LockKind::Exclusive, fd2, file, 0, 0).unwrap();
++        assert_eq!((lock.start, lock.len()), (90, 0));
++    }
++
+     #[test]
+     fn unlock_owner_removes_its_locks_on_every_file() {
+         let mut set = MountLockSet::new();
+-- 
+2.53.0
+

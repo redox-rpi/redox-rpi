@@ -48,9 +48,15 @@ jobs:
           git -C base checkout -q FETCH_HEAD
           am() { git -C base -c user.name=redox-rpi -c user.email=redox-rpi@localhost am -q "$@"; }
           am "$PWD"/patches/base/*.patch
-          for e in $(cat "patches/experiments/$EXPERIMENT/needs" 2>/dev/null) "$EXPERIMENT"; do
-            am "$PWD/patches/experiments/$e/base"/*.patch
+          # $EXPERIMENT with the experiments it needs, resolved transitively
+          # and in build order (#1476); one in the chain with no base patches
+          # contributes none.
+          shopt -s nullglob
+          for e in $(scripts/experiment-needs.sh "$EXPERIMENT"); do
+            base_patches=("$PWD/patches/experiments/$e/base"/*.patch)
+            [ ${#base_patches[@]} -eq 0 ] || am "${base_patches[@]}"
           done
+          shopt -u nullglob
           git -C base log --oneline "$rev"..HEAD | tail -3
 
       - name: cargo test -p dwc2-gadget

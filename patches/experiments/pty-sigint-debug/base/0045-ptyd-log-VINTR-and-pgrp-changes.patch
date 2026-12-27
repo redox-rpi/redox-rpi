@@ -1,6 +1,20 @@
+diff --git a/ptyd/src/pgrp.rs b/ptyd/src/pgrp.rs
+index 66cca72f..531dfe7d 100644
+--- a/ptyd/src/pgrp.rs
++++ b/ptyd/src/pgrp.rs
+@@ -68,6 +68,7 @@ impl Resource for PtyPgrp {
+                     .ok_or(Error::new(EBADF))?,
+             );
+             pty.note_pgrp(new_pgrp as usize);
++            eprintln!("ptyd: pty {} pgrp set to {}", pty.id, new_pgrp);
+             // tcsetpgrp() moves the foreground group. A handle from
+             // TIOCSCTTY names the group from before (relibc passes the
+             // group of a helper process that has already exited), and
+diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
+index a1997bc4..d58afa4f 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
-@@ -158,17 +158,21 @@
+@@ -162,17 +162,21 @@ impl Pty {
              if isig {
                  if is_cc(b, VINTR) && !is_vdisable(VINTR) {
                      if let Some(fd) = &self.pgrp_handle {
@@ -24,13 +38,3 @@
                      }
  
                      b = 0;
---- a/ptyd/src/pgrp.rs
-+++ b/ptyd/src/pgrp.rs
-@@ -68,6 +68,7 @@
-                     .ok_or(Error::new(EBADF))?,
-             );
-             pty.pgrp = new_pgrp as usize;
-+            eprintln!("ptyd: pty {} pgrp set to {}", pty.id, new_pgrp);
-             // tcsetpgrp() moves the foreground group. A handle from
-             // TIOCSCTTY names the group from before (relibc passes the
-             // group of a helper process that has already exited), and

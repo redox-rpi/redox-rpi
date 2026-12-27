@@ -1,20 +1,6 @@
 [packages]
 openssh = "source"
 polltest = "source"
-# Patched: exits when the SSH session ends (recipes/core/ion).
-ion = "source"
-
-# Privilege separation: sshd runs the pre-auth part as this user, chrooted
-# to /var/empty.
-[users.sshd]
-password = ""
-shell = "/usr/bin/false"
-
-[[files]]
-path = "/var/empty"
-data = ""
-directory = true
-mode = 0o755
 
 # Host keys are made at the first boot (ssh-keygen -A only creates missing
 # keys). The network-boot image's root lives in memory, so the keys are kept
@@ -66,8 +52,13 @@ type = "oneshot"
 # partition: /home/root/.ssh/authorized_keys lives in memory on the
 # network-boot image and is gone after a reset, the copy at
 # /scheme/data/home/root/.ssh/authorized_keys stays.
+# The openssh package ships a 92_sshd.service of its own (key, then sshd,
+# #1365). The installer writes image files before the packages, so this one
+# is written after them (postinstall) and replaces the package's: the keys
+# come from 91_sshd-keys.service, and sshd gets the options above.
 [[files]]
 path = "/usr/lib/init.d/92_sshd.service"
+postinstall = true
 data = """
 [unit]
 description = "OpenSSH server on TCP port 22"

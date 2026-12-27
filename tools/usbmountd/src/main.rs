@@ -187,8 +187,9 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
     for part in parts {
         let path = format!("/scheme/{scheme}/{part}");
         match kind(&path) {
-            Kind::Fat => fat.push((part, path)),
-            Kind::ExFat => println!("usbmountd: {path}: exFAT is not supported, only FAT12/16/32"),
+            Kind::Fat => fat.push((part, path, "FAT")),
+            // exFAT is served read only (#1422).
+            Kind::ExFat => fat.push((part, path, "exFAT, read only")),
             Kind::Other => {}
         }
     }
@@ -203,8 +204,8 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
             .unwrap_or_default();
         let is_efi = |part: &str| part.split_once('p').and_then(|(_, n)| n.parse().ok()).is_some_and(|n| efi.contains(&n));
         // Nothing but EFI partitions: then that is what the stick is for.
-        if !fat.iter().all(|(part, _)| is_efi(part)) {
-            fat.retain(|(part, path)| {
+        if !fat.iter().all(|(part, _, _)| is_efi(part)) {
+            fat.retain(|(part, path, _)| {
                 if is_efi(part) {
                     println!("usbmountd: {path}: EFI partition, not mounted");
                 }
@@ -212,11 +213,11 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
             });
         }
     }
-    for (_, path) in fat {
+    for (_, path, what) in fat {
         let name = free_name(mounts, present);
         match Command::new("fatfsd").arg(&path).arg(&name).spawn() {
             Ok(child) => {
-                println!("usbmountd: {path} (FAT) on /scheme/{name}");
+                println!("usbmountd: {path} ({what}) on /scheme/{name}");
                 let _ = fs::remove_file(failed_file(&name));
                 let _ = fs::write(pid_file(&name), format!("{}\n{disk}\n", child.id()));
                 mounts.push(Mount { name, disk: disk.to_string(), child });
@@ -227,7 +228,12 @@ fn mount_new(disk: &str, parts: &[String], mounts: &mut Vec<Mount>, present: &BT
 }
 
 fn daemon() -> ! {
-    let _ = fs::create_dir_all(STATE_DIR);
+    // /tmp can be on the card: after a power cut the files of the last boot
+    // are still there, with the IDs of processes that are others now.
+    let _ = fs::remove_dir_all(STATE_DIR);
+    if let Err(err) = fs::create_dir_all(STATE_DIR) {
+        println!("usbmountd: {STATE_DIR}: {err}");
+    }
     let mut mounts: Vec<Mount> = Vec::new();
     // USB disks seen: mounted, ejected or without FAT. A disk leaves the set
     // when it goes away, so plugging it in again mounts it again.
@@ -325,8 +331,14 @@ fn eject(name: &str) -> i32 {
             eprintln!("usbmountd: {left} still in use after {} s, do not remove the stick", EJECT_TIMEOUT.as_secs());
             return 1;
         }
-        for (_, pid, _) in &left {
-            terminate(*pid);
+        for (name, pid, _) in &left {
+            // ESRCH: ended since the look at its PID file.
+            let denied = !terminate(*pid)
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied;
+            if denied {
+                eprintln!("usbmountd: only root may eject {name}: sudo usbmountd eject {name}");
+                return 1;
+            }
         }
         sleep(Duration::from_millis(200));
     }

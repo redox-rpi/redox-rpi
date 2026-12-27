@@ -1180,7 +1180,7 @@ index 0e8a28c2..9c48428e 100644
          };
  
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index 3b16b717..bdbd6acb 100644
+index 801b7449..ec69eac5 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -27,6 +27,11 @@
@@ -1192,10 +1192,10 @@ index 3b16b717..bdbd6acb 100644
 +//!   decimal) makes the firmware reset the VL805 USB controller there and
 +//!   load its firmware (Pi 4 family, `NOTIFY_XHCI_RESET`). pcid does this
 +//!   after bringing the PCIe link up.
+ //! - `bt_power`, `bt_power_config`, `core_clock`: see `bluetooth.rs`.
  //!
  //! At start it sets the ARM clock to its maximum; then the governor
- //! (`governor.rs`) lets it follow the load. The firmware lowers it by itself
-@@ -62,7 +67,7 @@ const PAGE_SIZE: usize = 4096;
+@@ -68,7 +73,7 @@ const PAGE_SIZE: usize = 4096;
  
  const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
  /// Files that can be written: settings.
@@ -1204,7 +1204,7 @@ index 3b16b717..bdbd6acb 100644
  
  const THROTTLE_POLL: Duration = Duration::from_secs(5);
  
-@@ -205,6 +210,18 @@ impl FirmwareScheme {
+@@ -238,6 +243,18 @@ impl FirmwareScheme {
                      ref answer => Err(fail(format!("firmware refused GPIO {gpio}: {answer:x?}"))),
                  }
              }

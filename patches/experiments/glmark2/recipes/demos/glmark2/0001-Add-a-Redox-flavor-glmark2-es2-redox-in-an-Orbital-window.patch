@@ -1,0 +1,287 @@
+From eb14258e95c3261c0014e15de52bf0330e6a3707 Mon Sep 17 00:00:00 2001
+From: redox-rpi <redox-rpi@invalid>
+Date: Sat, 26 Dec 2026 09:15:12 +0000
+Subject: [PATCH] Add a Redox flavor: glmark2-es2-redox in an Orbital window
+
+---
+ meson.build                |   3 +-
+ meson_options.txt          |   1 +
+ src/main.cpp               |   4 ++
+ src/meson.build            |  17 +++++
+ src/native-state-redox.cpp | 124 +++++++++++++++++++++++++++++++++++++
+ src/native-state-redox.h   |  47 ++++++++++++++
+ 6 files changed, 195 insertions(+), 1 deletion(-)
+ create mode 100644 src/native-state-redox.cpp
+ create mode 100644 src/native-state-redox.h
+
+diff --git a/meson.build b/meson.build
+index c04135f..b3d0559 100644
+--- a/meson.build
++++ b/meson.build
+@@ -34,9 +34,10 @@ need_drm = flavors_str.contains('drm-')
+ need_gbm = flavors_str.contains('gbm-')
+ need_wayland = flavors_str.contains('wayland-')
+ need_null = flavors_str.contains('null-')
++need_redox = flavors_str.contains('redox-')
+ need_gl = flavors_str.contains('-gl')
+ need_glesv2 = flavors_str.contains('-glesv2')
+-need_egl = need_drm or need_wayland or need_glesv2 or need_null or flavors_str.contains('-egl')
++need_egl = need_drm or need_wayland or need_glesv2 or need_null or need_redox or flavors_str.contains('-egl')
+ need_glx = flavors.contains('x11-gl')
+ need_win32 = flavors_str.contains('win32-')
+ need_wgl = 'win32-gl' in flavors
+diff --git a/meson_options.txt b/meson_options.txt
+index 4f9b258..816fa43 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -5,6 +5,7 @@ option('flavors', type : 'array',
+            'drm-glesv2',
+            'null-gl',
+            'null-glesv2',
++           'redox-glesv2',
+            'gbm-gl',
+            'gbm-glesv2',
+            'wayland-gl',
+diff --git a/src/main.cpp b/src/main.cpp
+index 3d6fff8..20eb3f1 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -49,6 +49,8 @@
+ #include "native-state-win32.h"
+ #elif GLMARK2_USE_NULL
+ #include "native-state-null.h"
++#elif GLMARK2_USE_REDOX
++#include "native-state-redox.h"
+ #endif
+ 
+ #if GLMARK2_USE_EGL
+@@ -174,6 +176,8 @@ main(int argc, char *argv[])
+     NativeStateWin32 native_state;
+ #elif GLMARK2_USE_NULL
+     NativeStateNull native_state;
++#elif GLMARK2_USE_REDOX
++    NativeStateRedox native_state;
+ #endif
+ 
+     if (!Options::parse_args(argc, argv))
+diff --git a/src/meson.build b/src/meson.build
+index 4196de0..75e80f2 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -151,6 +151,22 @@ else
+     native_null_dep = declare_dependency()
+ endif
+ 
++if need_redox
++    orbital_dep = meson.get_compiler('cpp').find_library('orbital')
++    native_redox_lib = static_library(
++        'native-redox',
++        'native-state-redox.cpp',
++        dependencies: [libmatrix_headers_dep],
++        )
++    native_redox_dep = declare_dependency(
++        link_with: native_redox_lib,
++        dependencies: orbital_dep,
++        compile_args: ['-DGLMARK2_USE_REDOX'],
++        )
++else
++    native_redox_dep = declare_dependency()
++endif
++
+ if need_wayland
+     wayland_scanner = find_program(wayland_scanner_dep.get_pkgconfig_variable('wayland_scanner'))
+     wayland_protocols_dir = wayland_protocols_dep.get_pkgconfig_variable('pkgdatadir')
+@@ -333,6 +349,7 @@ flavor_info = {
+   'gbm-glesv2' : ['glmark2-es2-gbm', native_gbm_dep, gl_glesv2_dep, wsi_egl_dep],
+   'null-gl' : ['glmark2-null', native_null_dep, gl_gl_dep, wsi_egl_dep],
+   'null-glesv2' : ['glmark2-es2-null', native_null_dep, gl_glesv2_dep, wsi_egl_dep],
++  'redox-glesv2' : ['glmark2-es2-redox', native_redox_dep, gl_glesv2_dep, wsi_egl_dep],
+   'wayland-gl' : ['glmark2-wayland', native_wayland_dep, gl_gl_dep, wsi_egl_dep],
+   'wayland-glesv2' : ['glmark2-es2-wayland', native_wayland_dep, gl_glesv2_dep, wsi_egl_dep],
+   'win32-gl' : ['glmark2-win32', native_win32_dep, gl_gl_dep, wsi_wgl_dep],
+diff --git a/src/native-state-redox.cpp b/src/native-state-redox.cpp
+new file mode 100644
+index 0000000..e66726b
+--- /dev/null
++++ b/src/native-state-redox.cpp
+@@ -0,0 +1,124 @@
++/*
++ * Copyright © 2026 redox-rpi contributors
++ *
++ * This file is part of the glmark2 OpenGL (ES) 2.0 benchmark.
++ *
++ * glmark2 is free software: you can redistribute it and/or modify it under the
++ * terms of the GNU General Public License as published by the Free Software
++ * Foundation, either version 3 of the License, or (at your option) any later
++ * version.
++ *
++ * glmark2 is distributed in the hope that it will be useful, but WITHOUT ANY
++ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
++ * FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
++ * details.
++ *
++ * You should have received a copy of the GNU General Public License along with
++ * glmark2.  If not, see <http://www.gnu.org/licenses/>.
++ */
++#include "native-state-redox.h"
++#include "log.h"
++
++#include <cstdint>
++#include <orbital.h>
++
++volatile std::sig_atomic_t NativeStateRedox::should_quit_(false);
++
++NativeStateRedox::~NativeStateRedox()
++{
++    if (window_)
++        orb_window_destroy(window_);
++}
++
++bool
++NativeStateRedox::init_display()
++{
++    signal(SIGINT, &NativeStateRedox::quit_handler);
++    return true;
++}
++
++void*
++NativeStateRedox::display()
++{
++    /* eglGetDisplay(EGL_DEFAULT_DISPLAY): Mesa's native platform, redox. */
++    return nullptr;
++}
++
++bool
++NativeStateRedox::create_window(WindowProperties const& properties)
++{
++    if (window_) {
++        orb_window_destroy(window_);
++        window_ = nullptr;
++    }
++
++    properties_ = properties;
++    uint32_t flags = ORB_WINDOW_ASYNC;
++    if (properties.fullscreen) {
++        properties_.width = orb_display_width();
++        properties_.height = orb_display_height();
++        flags |= ORB_WINDOW_BORDERLESS;
++    }
++    if (properties_.width <= 0 || properties_.height <= 0) {
++        Log::error("Invalid window size %dx%d\n", properties_.width, properties_.height);
++        return false;
++    }
++
++    int32_t x = properties.fullscreen ? 0 : 40;
++    int32_t y = properties.fullscreen ? 0 : 40;
++    window_ = orb_window_new_flags(x, y, properties_.width, properties_.height,
++                                   "glmark2", flags);
++    if (!window_) {
++        Log::error("Could not open an Orbital window (is Orbital running?)\n");
++        return false;
++    }
++    return true;
++}
++
++void*
++NativeStateRedox::window(WindowProperties& properties)
++{
++    properties = properties_;
++    if (!window_)
++        return nullptr;
++    return reinterpret_cast<void*>(static_cast<intptr_t>(orb_window_fd(window_)));
++}
++
++void
++NativeStateRedox::visible(bool /*v*/)
++{
++}
++
++void
++NativeStateRedox::quit_handler(int /*signo*/)
++{
++    should_quit_ = true;
++}
++
++bool
++NativeStateRedox::should_quit()
++{
++    if (window_) {
++        void* events = orb_window_events(window_);
++        if (events) {
++            for (;;) {
++                OrbEventOption ev = orb_events_next(events);
++                if (ev.tag == OrbEventOption_None)
++                    break;
++                if (ev.tag == OrbEventOption_Quit)
++                    should_quit_ = true;
++                /* Escape, as other flavours */
++                if (ev.tag == OrbEventOption_Key && ev.key.pressed && ev.key.scancode == 0x01)
++                    should_quit_ = true;
++            }
++            orb_events_destroy(events);
++        }
++    }
++    return should_quit_;
++}
++
++void
++NativeStateRedox::flip()
++{
++    /* eglSwapBuffers already copied the frame into the window and synced it. */
++}
+diff --git a/src/native-state-redox.h b/src/native-state-redox.h
+new file mode 100644
+index 0000000..4228249
+--- /dev/null
++++ b/src/native-state-redox.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright © 2026 redox-rpi contributors
++ *
++ * This file is part of the glmark2 OpenGL (ES) 2.0 benchmark.
++ *
++ * glmark2 is free software: you can redistribute it and/or modify it under the
++ * terms of the GNU General Public License as published by the Free Software
++ * Foundation, either version 3 of the License, or (at your option) any later
++ * version.
++ *
++ * glmark2 is distributed in the hope that it will be useful, but WITHOUT ANY
++ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
++ * FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
++ * details.
++ *
++ * You should have received a copy of the GNU General Public License along with
++ * glmark2.  If not, see <http://www.gnu.org/licenses/>.
++ */
++#ifndef GLMARK2_NATIVE_STATE_REDOX_H_
++#define GLMARK2_NATIVE_STATE_REDOX_H_
++
++#include "native-state.h"
++#include <csignal>
++
++/* An Orbital window on Redox OS (liborbital). EGL's native window is the
++ * window's fd, as Mesa's Redox platform takes it. */
++class NativeStateRedox : public NativeState
++{
++public:
++    ~NativeStateRedox() override;
++    bool init_display() override;
++    void* display() override;
++    bool create_window(WindowProperties const& properties) override;
++    void* window(WindowProperties& properties) override;
++    void visible(bool v) override;
++    bool should_quit() override;
++    void flip() override;
++
++private:
++    static void quit_handler(int signum);
++    static volatile std::sig_atomic_t should_quit_;
++
++    void* window_ = nullptr;
++    WindowProperties properties_;
++};
++
++#endif /* GLMARK2_NATIVE_STATE_REDOX_H_ */
+-- 
+2.53.0
+

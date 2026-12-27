@@ -16,6 +16,12 @@ the stub at EL2 with the MMU off and `x0` pointing to the devicetree. The
 stub does what the Redox bootloader does on aarch64 before the jump:
 
 1. EL2 (or EL3) to EL1, the same register values as the bootloader.
+   The peripherals (UART, mailbox, system timer) are at the ARM address
+   that `/soc` `ranges` gives for bus address `0x7E000000`: `0x3F000000` on
+   the BCM2837 (Pi 3, 3B+, Zero 2 W), `0xFE000000` on the BCM2711 (Pi 4,
+   Pi 400), so one stub serves both
+   ([#1372](https://github.com/redox-rpi/redox-rpi/issues/1372)). Without
+   that entry it takes the BCM2837 one.
 2. The devicetree: copied into the stub image (page-aligned, reserved
    with the image), its size padded with zeros to a multiple of 8. The
    kernel reads it as `u32` words, `hwdesc_size / 4` of them. The firmware's
@@ -76,7 +82,11 @@ It prints its steps on the PL011 UART (`rpi-boot-stub: …`).
 ```sh
 rustup target add aarch64-unknown-none
 scripts/fw-direct-boot.sh --image <harddrive.img> --test
+scripts/fw-direct-boot.sh --board pi4 --image <pi400 harddrive.img> --test
 ```
+
+`--board pi4` boots QEMU `raspi4b` with the Pi 4 devicetree; the image must
+be built with `--experiment pi400`.
 
 `scripts/fw-direct-boot.sh` takes the kernel, the initfs and the RedoxFS
 partition from an image of `scripts/build-image.sh`, writes

@@ -9,7 +9,6 @@ check it (cat does a check before the real open) started a second
 reload, so one cat logged "DHCP: reload, no change" twice
 (redox-rpi #1004). The reload now starts on the first read at offset 0
 of a handle. net-setup reads the file, so it still reloads once.
-
 ---
  dhcpd/src/ctl.rs                         | 32 +++++++++++++++++-------
  drivers/net/bcm2835-sdiod/src/wifictl.rs | 31 +++++++++++++++++------
@@ -174,5 +173,5 @@ index e8516069..7d1b16b2 100644
          }
      }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

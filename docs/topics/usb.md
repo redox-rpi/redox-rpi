@@ -65,7 +65,8 @@
   Writing `storage` to `/tmp/dwc2d-cycle` switches the first stick's port
   off and on. Full-speed sticks behind a high-speed hub are not supported
   (no split bulk transfers). Test: `scripts/test-usb-storage.sh`. The
-  experiment `usb-fat` mounts FAT sticks as `/scheme/usb0`.
+  image mounts FAT sticks as `/scheme/usb0` ([USB sticks](../usb-sticks.md)),
+  except on the Pi 400.
 
 - [#320](https://github.com/redox-rpi/redox-rpi/issues/320) USB joysticks
   and gamepads, and [#450](https://github.com/redox-rpi/redox-rpi/issues/450)

@@ -42,7 +42,9 @@ our own package repository on GitHub. The current release is
 [v0.10.0](https://github.com/redox-rpi/redox-rpi/releases/tag/v0.10.0):
 a card of half the size, with the desktop, the games and the NetSurf web
 browser (beta) as packages, memory that is given back, sleeps that wake on
-time, and a `tz` tool for the time zone. See [docs/status.md](docs/status.md),
+time, and a `tz` tool for the time zone. New on `main`: USB sticks with FAT
+are mounted when plugged in ([docs/usb-sticks.md](docs/usb-sticks.md)). See
+[docs/status.md](docs/status.md),
 [docs/known-issues.md](docs/known-issues.md) and [ROADMAP.md](ROADMAP.md).
 
 **Try it on a Pi 3 Model B+ or Zero 2 W:** flash the image from the
