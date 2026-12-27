@@ -114,6 +114,13 @@ breaks a limit says why in its body.
 - **No `todo!()`, `unimplemented!()` or `panic!()` on a runtime path** in
   kernel or driver code that we add or patch (#644). Return an error, or
   log one line and carry on with a safe default.
+- **A signal is not an error.** A blocking wait in a daemon's main loop
+  (event queue, `mio` poll, scheme read, `read` on a pipe) can return
+  `EINTR` when a signal comes in (`SIGCONT`, `SIGCHLD`, a thread's end).
+  Wait again; only other errors end the daemon. `EventQueue` and `mio`
+  hand `EINTR` to the caller; `redox_scheme` retries only with
+  `SignalBehavior::Restart`; the `scheme-utils` loops already wait again.
+  Test: `kill -s CONT <pid>` in QEMU leaves the daemon running (#1728).
 - **A daemon that cannot continue** prints one line (what failed and why)
   and exits. Retries are quiet after the first line; no line per attempt.
 - **Boot output:** one line per event; no harmless error or warning

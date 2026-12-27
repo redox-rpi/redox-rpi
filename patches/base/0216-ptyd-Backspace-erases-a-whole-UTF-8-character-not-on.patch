@@ -9,13 +9,12 @@ two-byte character such as the German o-umlaut left its lead byte in
 the line. erase_char drops the continuation bytes and the lead byte
 of the last character. The echo stays one backspace, space, backspace,
 since the console shows one cell per character.
-
 ---
  ptyd/src/pty.rs | 64 ++++++++++++++++++++++++++++++++++++++++++++++++-
  1 file changed, 63 insertions(+), 1 deletion(-)
 
 diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
-index 638419dd..b99c08a3 100644
+index 8ec5c9fb..6dbe6c27 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
 @@ -130,7 +130,7 @@ impl Pty {
@@ -27,7 +26,7 @@ index 638419dd..b99c08a3 100644
                          if echoe {
                              self.output(&[8, b' ', 8]);
                          }
-@@ -352,3 +352,65 @@ impl Pty {
+@@ -358,3 +358,65 @@ impl Pty {
              .map(|_| ())?)
      }
  }
@@ -94,5 +93,5 @@ index 638419dd..b99c08a3 100644
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

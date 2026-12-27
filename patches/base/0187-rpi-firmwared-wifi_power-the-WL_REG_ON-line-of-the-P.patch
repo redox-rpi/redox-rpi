@@ -7,7 +7,6 @@ Subject: [PATCH] rpi-firmwared: wifi_power, the WL_REG_ON line of the Pi 3B+
 The Wi-Fi chip's power line hangs on the firmware's GPIO expander (pin 1,
 firmware GPIO 129), so only the firmware can switch it. Reading gives 0 or
 1, writing 0 or 1 sets it. Pi 3B+ only.
-
 ---
  drivers/rpi-firmwared/src/main.rs | 56 +++++++++++++++++++++++++++++--
  1 file changed, 54 insertions(+), 2 deletions(-)
@@ -107,5 +106,5 @@ index 58758304..e4ca845f 100644
  fn arm_clock_max(mbox: &mut Mailbox) {
      let before = mbox.value_of(TAG_GET_CLOCK_RATE, CLOCK_ARM);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

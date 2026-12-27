@@ -1,0 +1,32 @@
+diff --git a/src/video/orbital/SDL_orbitalevents.c b/src/video/orbital/SDL_orbitalevents.c
+index ee581b8..0919ac8 100644
+--- a/src/video/orbital/SDL_orbitalevents.c
++++ b/src/video/orbital/SDL_orbitalevents.c
+@@ -68,6 +68,9 @@ SDL_GrabMode ORBITAL_GrabInput(_THIS, SDL_GrabMode mode) {
+     return (mode);
+ }
+ 
++/* The character of the next key press (see OrbEventOption_TextInput). */
++static Uint32 pending_unicode = 0;
++
+ void ORBITAL_PumpEvents(_THIS)
+ {
+     SDL_keysym keysym;
+@@ -80,8 +83,17 @@ void ORBITAL_PumpEvents(_THIS)
+     OrbEventOption oeo = orb_events_next(event_iter);
+     while (oeo.tag != OrbEventOption_None) {
+         switch (oeo.tag) {
++            case OrbEventOption_TextInput:
++                /* Orbital sends the character of a key press as TextInput,
++                   right before the key event, whose character is 0. */
++                pending_unicode = oeo.text_input.character;
++                break;
+             case OrbEventOption_Key:
+                 keysym.unicode = oeo.key.character;
++                if (oeo.key.pressed && keysym.unicode == 0)
++                    keysym.unicode = pending_unicode;
++                if (oeo.key.pressed)
++                    pending_unicode = 0;
+                 keysym.scancode = oeo.key.scancode;
+                 keysym.sym = keymap[oeo.key.scancode];
+                 keysym.mod = KMOD_NONE;

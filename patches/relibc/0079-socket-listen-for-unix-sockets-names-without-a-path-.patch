@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 14:33:27 +0000
+Subject: [PATCH] socket: listen() for unix sockets, names without a path,
+ EADDRINUSE
+
+Upstream (9876e2a9) sends listen() to the scheme as SocketCall::Listen
+with the backlog, and udsd (base c269d0ce) no longer listens at bind().
+What is left for unix sockets:
+
+- listen() on a datagram socket gives EOPNOTSUPP, on a file ENOTSOCK,
+  before the call reaches a scheme. The backlog is kept at most 4096, a
+  negative one means 4096, as in Linux.
+- getsockname()/getpeername() of a unix socket without a path give the
+  address family alone, not the name "/".
+- bind() to a path that exists gives EADDRINUSE, not EEXIST.
+
+Test: tests/sys_socket/unix_listen.c (listen and its backlog, connect
+before accept, names, a taken path, pread/pwrite). The udsd side is
+redox-rpi base 0283.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ src/platform/redox/socket.rs   |  29 +++++-
+ tests/Makefile.tests.mk        |   1 +
+ tests/sys_socket/unix_listen.c | 175 +++++++++++++++++++++++++++++++++
+ 3 files changed, 201 insertions(+), 4 deletions(-)
+ create mode 100644 tests/sys_socket/unix_listen.c
+
+diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
+index 0b91e821..03adae00 100644
+--- a/src/platform/redox/socket.rs
++++ b/src/platform/redox/socket.rs
+@@ -19,8 +19,8 @@ use crate::{
+         bits_safamily_t::sa_family_t,
+         bits_ucred::ucred,
+         errno::{
+-            EAFNOSUPPORT, EDOM, EFAULT, EINVAL, EIO, EMSGSIZE, ENOMEM, ENOSYS, ENOTCONN, ENOTSOCK,
+-            EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
++            EADDRINUSE, EAFNOSUPPORT, EDOM, EEXIST, EFAULT, EINVAL, EIO, EMSGSIZE, ENOMEM,
++            ENOSYS, ENOTCONN, ENOTSOCK, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
+         },
+         fcntl,
+         netinet_in::{
+@@ -239,10 +239,19 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
+     Ok(address_dst.copy_common_length_from_slice(address_src))
+ }
+ 
++/// The name of a unix socket without a path: the address family alone.
++fn inner_af_unix_unnamed(mut address_dst: Out<[u8]>) -> usize {
++    let family = (AF_UNIX as sa_family_t).to_ne_bytes();
++    address_dst.copy_common_length_from_slice(&family);
++    mem::offset_of!(sockaddr_un, sun_path)
++}
++
+ /// Takes a destination buffer which it copies possibly truncated to, always returns the true
+ /// length.
+ fn inner_get_name_inner(local: bool, address_dst: Out<[u8]>, buf: &[u8]) -> Result<socklen_t> {
+-    let len = if buf.starts_with(b"tcp:") || buf.starts_with(b"udp:") {
++    let len = if buf == b"/scheme/uds_stream/" || buf == b"/scheme/uds_dgram/" {
++        inner_af_unix_unnamed(address_dst)
++    } else if buf.starts_with(b"tcp:") || buf.starts_with(b"udp:") {
+         inner_af_inet(local, &buf[4..], address_dst)?
+     } else if buf.starts_with(b"/scheme/tcp/") || buf.starts_with(b"/scheme/udp/") {
+         inner_af_inet(local, &buf[12..], address_dst)?
+@@ -709,6 +718,10 @@ impl PalSocket for Sys {
+                     );
+                 }
+ 
++                // The path exists already.
++                if original_error == Errno(EEXIST) {
++                    return Err(Errno(EADDRINUSE));
++                }
+                 return Err(original_error);
+             }
+ 
+@@ -848,10 +861,18 @@ impl PalSocket for Sys {
+     }
+ 
+     fn listen(socket: c_int, backlog: c_int) -> Result<()> {
++        // A file is not a socket (ENOTSOCK), and a datagram socket does not
++        // listen.
++        if socket_domain_type(socket)? == (AF_UNIX, SOCK_DGRAM) {
++            return Err(Errno(EOPNOTSUPP));
++        }
++        // As Linux with its default somaxconn: at most 4096, and a negative
++        // backlog means the most. udsd keeps u32::MAX for socketpair().
++        let backlog: u64 = if backlog < 0 { 4096 } else { backlog.min(4096) as u64 };
+         redox_rt::sys::sys_call(
+             socket as usize,
+             CallFlags::empty(),
+-            &[SocketCall::Listen as u64, backlog as u64],
++            &[SocketCall::Listen as u64, backlog],
+         )?;
+         Ok(())
+     }
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index ff1e151b..eec86a1a 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -154,6 +154,7 @@ EXPECT_NAMES=\
+ 	sys_socket/getsockname_unbound \
+ 	sys_socket/recv \
+ 	sys_socket/recvfrom \
++	sys_socket/unix_listen \
+ 	sys_socket/unixnonblock \
+ 	sys_socket/unixrecv \
+ 	sys_socket/unixrecvfrom \
+diff --git a/tests/sys_socket/unix_listen.c b/tests/sys_socket/unix_listen.c
+new file mode 100644
+index 00000000..ee0d86be
+--- /dev/null
++++ b/tests/sys_socket/unix_listen.c
+@@ -0,0 +1,175 @@
++/* Unix stream sockets: listen() and its backlog, connect() before accept(),
++ * names of sockets without a path, a taken path, and pread/pwrite
++ * (redox-rpi #1478). Prints each wrong answer; exits 1 if any. */
++#include <errno.h>
++#include <fcntl.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++static int failures = 0;
++
++#define FAIL(...)                                                              \
++    do {                                                                       \
++        printf("FAIL: " __VA_ARGS__);                                          \
++        printf("\n");                                                          \
++        failures++;                                                            \
++    } while (0)
++
++/* Expects call to fail with errno want. */
++#define EXPECT_ERR(call, want)                                                 \
++    do {                                                                       \
++        errno = 0;                                                             \
++        if ((call) >= 0) {                                                     \
++            FAIL("%s succeeded, wanted %s", #call, #want);                     \
++        } else if (errno != (want)) {                                          \
++            FAIL("%s: errno %d (%s), wanted %s", #call, errno,                 \
++                 strerror(errno), #want);                                      \
++        }                                                                      \
++    } while (0)
++
++#define EXPECT_OK(call)                                                        \
++    do {                                                                       \
++        if ((call) < 0) {                                                      \
++            FAIL("%s: %s", #call, strerror(errno));                            \
++        }                                                                      \
++    } while (0)
++
++static struct sockaddr_un addr;
++
++static int stream(int flags) {
++    int fd = socket(AF_UNIX, SOCK_STREAM | flags, 0);
++    if (fd < 0) {
++        printf("socket: %s\n", strerror(errno));
++        exit(EXIT_FAILURE);
++    }
++    return fd;
++}
++
++static int connect_to(int fd) {
++    return connect(fd, (struct sockaddr *)&addr, sizeof(addr));
++}
++
++int main(void) {
++    char dir[] = "/tmp/unix_listen.XXXXXX";
++    if (!mkdtemp(dir)) {
++        printf("mkdtemp: %s\n", strerror(errno));
++        return EXIT_FAILURE;
++    }
++    addr.sun_family = AF_UNIX;
++    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/socket", dir);
++
++    /* listen() on a socket that is not bound. */
++    int unbound = stream(0);
++    EXPECT_ERR(listen(unbound, 1), EDESTADDRREQ);
++
++    /* Bound, not listening: connect is refused, accept is invalid. */
++    int server = stream(0);
++    EXPECT_OK(bind(server, (struct sockaddr *)&addr, sizeof(addr)));
++    int client = stream(0);
++    EXPECT_ERR(connect_to(client), ECONNREFUSED);
++    EXPECT_ERR(accept(server, NULL, NULL), EINVAL);
++    int on = -1;
++    socklen_t len = sizeof(on);
++    EXPECT_OK(getsockopt(server, SOL_SOCKET, SO_ACCEPTCONN, &on, &len));
++    if (on != 0) {
++        FAIL("SO_ACCEPTCONN before listen() is %d", on);
++    }
++
++    /* A second socket on the same path. */
++    int other = stream(0);
++    EXPECT_ERR(bind(other, (struct sockaddr *)&addr, sizeof(addr)), EADDRINUSE);
++    close(other);
++
++    /* Backlog 0: one connection waits, the next is refused for now. */
++    EXPECT_OK(listen(server, 0));
++    len = sizeof(on);
++    EXPECT_OK(getsockopt(server, SOL_SOCKET, SO_ACCEPTCONN, &on, &len));
++    if (on != 1) {
++        FAIL("SO_ACCEPTCONN after listen() is %d", on);
++    }
++    EXPECT_OK(connect_to(client));
++    int client2 = stream(SOCK_NONBLOCK);
++    EXPECT_ERR(connect_to(client2), EAGAIN);
++
++    /* connect() returned before accept(); data sent now waits. */
++    EXPECT_OK(write(client, "x", 1));
++    int conn = accept(server, NULL, NULL);
++    if (conn < 0) {
++        FAIL("accept: %s", strerror(errno));
++    } else {
++        char c = 0;
++        if (read(conn, &c, 1) != 1 || c != 'x') {
++            FAIL("accepted socket read %d", c);
++        }
++        /* The queue has room again. */
++        EXPECT_OK(connect_to(client2));
++        int conn2 = accept(server, NULL, NULL);
++        EXPECT_OK(conn2);
++        if (conn2 >= 0) {
++            close(conn2);
++        }
++
++        /* Names: the client has no path, the server end has the path. */
++        struct sockaddr_un name;
++        memset(&name, 'z', sizeof(name));
++        len = sizeof(name);
++        EXPECT_OK(getsockname(client, (struct sockaddr *)&name, &len));
++        if (len != offsetof(struct sockaddr_un, sun_path) || name.sun_family != AF_UNIX) {
++            FAIL("getsockname of a client: length %u, family %d", (unsigned)len, name.sun_family);
++        }
++        len = sizeof(name);
++        EXPECT_OK(getpeername(conn, (struct sockaddr *)&name, &len));
++        if (len != offsetof(struct sockaddr_un, sun_path) || name.sun_family != AF_UNIX) {
++            FAIL("getpeername of the server end: length %u", (unsigned)len);
++        }
++        len = sizeof(name);
++        EXPECT_OK(getpeername(client, (struct sockaddr *)&name, &len));
++        if (len <= offsetof(struct sockaddr_un, sun_path) || strcmp(name.sun_path, addr.sun_path) != 0) {
++            FAIL("getpeername of the client: length %u, path %.40s", (unsigned)len, name.sun_path);
++        }
++
++        /* A socket has no file position. */
++        char buf[4];
++        EXPECT_ERR(pread(conn, buf, 1, 0), ESPIPE);
++        EXPECT_ERR(pwrite(client, "y", 1, 0), ESPIPE);
++        close(conn);
++    }
++
++    /* A listening socket takes no data. */
++    int c3 = stream(0);
++    EXPECT_ERR(recv(server, &on, 1, 0), ENOTCONN);
++    /* listen() on a connected socket. */
++    EXPECT_ERR(listen(client, 1), EINVAL);
++    /* SO_ACCEPTCONN is read-only. */
++    on = 1;
++    EXPECT_ERR(setsockopt(c3, SOL_SOCKET, SO_ACCEPTCONN, &on, sizeof(on)), ENOPROTOOPT);
++
++    /* A datagram socket does not listen. */
++    int dgram = socket(AF_UNIX, SOCK_DGRAM, 0);
++    EXPECT_ERR(listen(dgram, 1), EOPNOTSUPP);
++    /* Nor does a directory. */
++    int dirfd = open(dir, O_RDONLY | O_DIRECTORY);
++    EXPECT_ERR(listen(dirfd, 1), ENOTSOCK);
++    close(dirfd);
++
++    close(dgram);
++    close(c3);
++    close(client2);
++    close(client);
++    close(server);
++    close(unbound);
++    unlink(addr.sun_path);
++    rmdir(dir);
++
++    if (failures) {
++        printf("%d failures\n", failures);
++        return EXIT_FAILURE;
++    }
++    puts("unix_listen: all passed");
++    return EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

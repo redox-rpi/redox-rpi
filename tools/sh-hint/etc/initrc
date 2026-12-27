@@ -1,0 +1,11 @@
+# Ion's system initrc from package sh-hint (#1231). Ion reads it when the
+# user has no ~/.config/ion/initrc of their own.
+# sh, bash and sed are packages: when one is typed but not installed, say
+# how to install them instead of only "command not found".
+fn COMMAND_NOT_FOUND command
+    if test $command = sh || test $command = bash || test $command = sed
+        /usr/lib/sh-hint/sh-hint $command
+    else
+        echo "ion: command not found: $command"
+    end
+end

@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:42:47 +0000
+Subject: [PATCH] tests: a process lock ends with its process after a fork
+
+The holder locks the file and forks; the child tries the same lock
+and fails; both exit. The lock must be gone. It stayed while the kernel
+cleared the description's detach notice on the child's plain response
+(redox-rpi/redox-rpi#1457).
+---
+ tests/Makefile.tests.mk |  1 +
+ tests/fcntl/lock-fork.c | 76 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 77 insertions(+)
+ create mode 100644 tests/fcntl/lock-fork.c
+
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 2499c115..fe989985 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -368,6 +368,7 @@ VARIED_NAMES=\
+ 	netdb/netdb \
+ 	waitpid \
+ 	waitpid_multiple \
++	fcntl/lock-fork \
+ 	$(FAILING_TESTS)
+ 
+ ifeq ($(IS_REDOX),1)
+diff --git a/tests/fcntl/lock-fork.c b/tests/fcntl/lock-fork.c
+new file mode 100644
+index 00000000..dce12e4b
+--- /dev/null
++++ b/tests/fcntl/lock-fork.c
+@@ -0,0 +1,76 @@
++// A process lock ends with its process, also when a forked child that
++// shares the file description tried the lock in between (#1457).
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static int failed;
++
++static void check(int ok, const char *what) {
++    printf("%s %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) {
++        failed = 1;
++    }
++}
++
++static int setlk(int fd, short type) {
++    struct flock fl;
++    memset(&fl, 0, sizeof(fl));
++    fl.l_type = type;
++    fl.l_whence = SEEK_SET;
++    return fcntl(fd, F_SETLK, &fl);
++}
++
++// In a new process: lock the whole file, fork a child that tries the
++// same lock (`child_tries`), wait for it, exit with the lock still held.
++static void holder(const char *path, int child_tries) {
++    pid_t pid = fork();
++    if (pid == 0) {
++        int fd = open(path, O_RDWR);
++        if (fd < 0 || setlk(fd, F_WRLCK) != 0) {
++            _exit(10);
++        }
++        pid_t child = fork();
++        if (child == 0) {
++            if (child_tries) {
++                // Conflicts: the lock belongs to the parent process.
++                int r = setlk(fd, F_WRLCK);
++                _exit(r == -1 ? 0 : 11);
++            }
++            _exit(0);
++        }
++        int status;
++        waitpid(child, &status, 0);
++        _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 12);
++    }
++    int status;
++    waitpid(pid, &status, 0);
++    check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
++          child_tries ? "holder and child ran (child tried the lock)" : "holder and child ran");
++}
++
++int main(void) {
++    char path[] = "/tmp/lock-fork-XXXXXX";
++    int fd = mkstemp(path);
++    if (fd < 0) {
++        perror("mkstemp");
++        return 1;
++    }
++
++    holder(path, 0);
++    check(setlk(fd, F_WRLCK) == 0, "lock free after the holder exited");
++    check(setlk(fd, F_UNLCK) == 0, "unlock");
++
++    holder(path, 1);
++    check(setlk(fd, F_WRLCK) == 0,
++          "lock free after the holder exited, though its child had tried the lock");
++    check(setlk(fd, F_UNLCK) == 0, "unlock");
++
++    close(fd);
++    unlink(path);
++    return failed;
++}
+-- 
+2.53.0
+

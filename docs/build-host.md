@@ -114,6 +114,13 @@ make qemu ARCH=aarch64 BOARD=raspi3bp CONFIG_NAME=minimal
 Notes:
 
 - Plan for 50+ GB of free disk space and a few hours for the first build.
+- `scripts/build-image.sh` takes Redox's prebuilt toolchain (gcc, rust, clang)
+  from a toolchain cache, not from static.redox-os.org: Redox replaces those
+  archives in place, and a new set broke fresh clones (#1624). The archives
+  and their sha256 are in `config/toolchain.lock`; the cache is
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
+  files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
+  needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
 ## Package store

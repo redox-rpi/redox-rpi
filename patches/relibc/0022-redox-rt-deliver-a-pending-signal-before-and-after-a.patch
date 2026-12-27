@@ -54,7 +54,7 @@ index ebda54b8..05f88ce9 100644
      let control = &unsafe { Tcb::current().unwrap() }.os_specific.control;
      let w0 = control.word[0].load(Ordering::Relaxed);
 diff --git a/redox-rt/src/sys.rs b/redox-rt/src/sys.rs
-index af6bc7ac..7807bb5b 100644
+index efbf64e7..22da05ee 100644
 --- a/redox-rt/src/sys.rs
 +++ b/redox-rt/src/sys.rs
 @@ -33,6 +33,14 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
@@ -85,5 +85,5 @@ index af6bc7ac..7807bb5b 100644
      }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
