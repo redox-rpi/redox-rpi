@@ -93,13 +93,15 @@ def keys(names, wait=0.5):
 # orbterm has the focus: seven switches end on tuxtype.
 keys(["meta_l-tab"] * 7, 3); time.sleep(3)
 m.sendall(f"screendump {sys.argv[2]}.7\n".encode()); time.sleep(3)
-# Esc leaves the exercise (its result screen), then the lesson and the
-# lesson menu (FreeBothBkgds), back to the main menu; a fourth Esc
-# would quit tuxtype.
+# Three Esc go back from the exercise to the lesson list (XMLLesson).
 for _ in range(3):
     keys(["esc"]); time.sleep(5)
 m.sendall(f"screendump {sys.argv[2]}.8\n".encode()); time.sleep(3)
-keys(["meta_l-tab"] * 5, 3); time.sleep(5)
+# Two switches there (away and back), then Esc leaves the lesson list:
+# FreeBothBkgds, where the background was freed twice (free() crashed).
+# tuxtype then ends by itself (exit 0).
+keys(["meta_l-tab"] * 2, 3); time.sleep(3)
+keys(["esc"]); time.sleep(10)
 m.sendall(f"screendump {sys.argv[2]}.9\n".encode()); time.sleep(3)
 PY
 ) &
@@ -121,6 +123,7 @@ PY
     --run "orbterm &> /tmp/orbterm.log &" \
     --run "sleep 5; echo FOCUS-NOW; sleep 90" \
     --run "echo FOCUS-PS \$(ps | grep -c /usr/bin/tuxtype)" \
+    --run "echo TT-LOG-TAIL; tail -n 5 /tmp/tuxtype.log" \
     --run "sleep 5" > /dev/null 2>&1
 status=$?
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
@@ -148,8 +151,10 @@ else
 fi
 # #921: tuxtype survives focus changes and leaving the lesson menu.
 check "focus phase ran" "^FOCUS-NOW"
-check "tuxtype still runs after the focus changes" "^FOCUS-PS [1-9]"
-if grep -qaE "UNHANDLED EXCEPTION.*tuxtype|tuxtype.*(panicked|Segmentation)" <<< "$out"; then
+# Leaving the lesson list from there ends tuxtype by itself, so only a
+# crash counts (below); FOCUS-PS says whether it still runs.
+grep -aE "^FOCUS-PS [0-9]+" <<< "$out" | head -1
+if grep -qaE "UNHANDLED EXCEPTION.*tuxtype|tuxtype.*(panicked|Segmentation)|ended by signal|free\(\)" <<< "$out"; then
     echo "FAIL: no tuxtype crash"; failed=1
 else
     echo "PASS: no tuxtype crash"
