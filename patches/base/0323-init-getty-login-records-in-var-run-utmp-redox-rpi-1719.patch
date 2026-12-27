@@ -26,11 +26,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init/src/utmpx.rs
 
 diff --git a/getty/src/main.rs b/getty/src/main.rs
-index 5bd25d97..4bbb585c 100644
+index 4d31e7db..d64a6336 100644
 --- a/getty/src/main.rs
 +++ b/getty/src/main.rs
-@@ -9,6 +9,8 @@ use std::process::{Child, Command};
- use std::str;
+@@ -11,6 +11,8 @@ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
  use std::time::{Duration, Instant};
  
 +mod utmpx;
@@ -38,7 +38,7 @@ index 5bd25d97..4bbb585c 100644
  use libc::{EAGAIN, O_NOCTTY, O_NONBLOCK, grantpt, ptsname, unlockpt};
  
  const _MAN_PAGE: &str = /* @MANSTART{getty} */
-@@ -328,7 +330,12 @@ fn daemon(tty: &mut File, clear: bool, contain: bool, stderr: &mut Stderr) {
+@@ -334,6 +336,10 @@ fn daemon(tty: &mut File, clear: bool, contain: bool, stderr: &mut Stderr) {
  
          match command.spawn() {
              Ok(mut process) => {
@@ -46,7 +46,13 @@ index 5bd25d97..4bbb585c 100644
 +                // (redox-rpi #1719). login writes USER_PROCESS in between.
 +                let pid = process.id();
 +                utmpx::write(utmpx::LOGIN_PROCESS, pid, &pty, "LOGIN");
-                 handle(&mut event_queue, tty, &mut master, &mut process);
+                 // Wait for login in its own thread and wake the event queue
+                 // when it exits (redox-rpi#1732).
+                 let exited = Arc::new(AtomicBool::new(false));
+@@ -347,6 +353,7 @@ fn daemon(tty: &mut File, clear: bool, contain: bool, stderr: &mut Stderr) {
+                 };
+                 handle(&mut event_queue, tty, &mut master, &exited);
+                 let _ = waiter.join();
 +                utmpx::write(utmpx::DEAD_PROCESS, pid, &pty, "");
              }
              Err(err) => fail(&format!("getty: failed to execute login: {}", err), stderr),
