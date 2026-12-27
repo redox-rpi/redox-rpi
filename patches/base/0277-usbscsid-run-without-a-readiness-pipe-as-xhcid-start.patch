@@ -1,8 +1,8 @@
-From 1ba0499f33326dd90932b8bcdb301f98f6b5b4be Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 09:12:16 +0000
-Subject: [PATCH 274/275] usbscsid: run without a readiness pipe, as xhcid
- starts it (redox-rpi#1403)
+Subject: [PATCH] usbscsid: run without a readiness pipe, as xhcid starts it
+ (redox-rpi#1403)
 
 xhcid starts its subdrivers with a plain spawn, like usbhidd and usbhubd:
 no INIT_NOTIFY pipe. usbscsid used daemon::Daemon, which took the
@@ -13,10 +13,23 @@ INIT_NOTIFY fd: Bad file number") and no USB stick came up on the Pi 400
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ Cargo.lock                           | 1 -
  drivers/storage/usbscsid/Cargo.toml  | 1 -
  drivers/storage/usbscsid/src/main.rs | 9 ++++++---
- 2 files changed, 6 insertions(+), 4 deletions(-)
+ 3 files changed, 6 insertions(+), 5 deletions(-)
 
+diff --git a/Cargo.lock b/Cargo.lock
+index 8044b786..edc2a32d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2924,7 +2924,6 @@ name = "usbscsid"
+ version = "0.1.0"
+ dependencies = [
+  "base64 0.23.1",
+- "daemon",
+  "driver-block",
+  "libredox 0.2.3",
+  "plain",
 diff --git a/drivers/storage/usbscsid/Cargo.toml b/drivers/storage/usbscsid/Cargo.toml
 index b700ba74..f82e15d4 100644
 --- a/drivers/storage/usbscsid/Cargo.toml
