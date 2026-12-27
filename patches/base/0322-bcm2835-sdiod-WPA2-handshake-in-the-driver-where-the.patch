@@ -26,11 +26,11 @@ The layout of wsec_key is the one of OpenBSD's bwfm(4).
  create mode 100644 drivers/net/bcm2835-sdiod/src/supplicant.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 786fcefe..216686fe 100644
+index 3a6f2ecc..7860d889 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -349,6 +349,8 @@ dependencies = [
-  "redox_syscall 0.9.5",
+@@ -362,6 +362,8 @@ dependencies = [
+  "redox_syscall 0.10.0",
   "scheme-utils",
   "toml",
 + "wpa2-psk",
@@ -52,7 +52,7 @@ index a13fe246..2d01100e 100644
  scheme-utils = { path = "../../../scheme-utils" }
  
 diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
-index a259f1d8..502a32ab 100644
+index f13f77e7..6e61b721 100644
 --- a/drivers/net/bcm2835-sdiod/src/main.rs
 +++ b/drivers/net/bcm2835-sdiod/src/main.rs
 @@ -64,6 +64,7 @@ mod psk;
@@ -64,7 +64,7 @@ index a259f1d8..502a32ab 100644
  mod wifictl;
  
 diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
-index 0896cccc..cf6237ea 100644
+index 32dfc777..2669096f 100644
 --- a/drivers/net/bcm2835-sdiod/src/netif.rs
 +++ b/drivers/net/bcm2835-sdiod/src/netif.rs
 @@ -46,6 +46,7 @@ use syscall::{Error, Result, EINVAL, EIO};
@@ -425,7 +425,7 @@ index 64a98875..aa03969c 100644
      f.extend_from_slice(&(!(len as u16)).to_le_bytes());
      f.extend_from_slice(&[seq, channel, 0, HEADER_LEN as u8, 0, 0, 0, 0]);
 diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
-index c56bdd17..afd2aa2d 100644
+index 898d135d..3d47da82 100644
 --- a/drivers/net/bcm2835-sdiod/src/station.rs
 +++ b/drivers/net/bcm2835-sdiod/src/station.rs
 @@ -1,5 +1,6 @@
@@ -612,7 +612,7 @@ index c56bdd17..afd2aa2d 100644
              )
          })
      }
-@@ -440,4 +495,37 @@ mod tests {
+@@ -456,4 +511,37 @@ mod tests {
          assert!(pmk_key(b"short", b"IEEE").is_err());
          assert!(pmk_key(&[b'a'; 64], b"IEEE").is_err());
      }
