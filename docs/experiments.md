@@ -182,7 +182,7 @@ Wi-Fi or compiler.
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
 | [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
-| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | L P | – (its check needs `tcc`) | scanf keeps its look-ahead character on a pipe |
+| [`scanf-pipe`](../patches/experiments/scanf-pipe/) | P | – (its check needs `tcc`) | check that scanf keeps its look-ahead character on a pipe (the fix is relibc 0089) |
 | [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
 | [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
 | [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
