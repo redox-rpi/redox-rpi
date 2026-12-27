@@ -45,7 +45,13 @@ whole core on polling the keyboard.
   (#943): the menu's last entry, which ends the launcher and with it the
   session, takes its name from `LAUNCHER_EXIT_LABEL` (unset: "Logout").
   Experiment `desktop` sets it to "Exit".
-  [`0005`](recipes/gui/orbutils/0005-launcher-network-sign-next-to-the-clock.patch)
+  [`0005`](recipes/gui/orbutils/0005-launcher-pick-up-apps-installed-or-removed-while-it-.patch)
+  (#1505): an app installed with `pkg` while the desktop runs showed up
+  only after a restart, since the launcher read the app directories once.
+  Every five seconds (on its clock tick) it now compares the entry names
+  of `/usr/share/ui/apps` and the XDG `applications` directories and
+  builds the bar and the start menu again when they changed.
+  [`0007`](recipes/gui/orbutils/0007-launcher-network-sign-next-to-the-clock.patch)
   (#1336): a network sign next to the clock, a socket for the cable or
   arcs for Wi-Fi. White: connected; yellow dot: a link but no address yet;
   red line: no network. With the pointer on it the bar shows the address.
