@@ -36,3 +36,11 @@ desktop-runas       # needs desktop (session helper)
 # Daemons/services started by init, no harmless one-shot CLI call:
 logsink             # daemon (system log receiver), started by init
 timesync            # daemon (time sync), started by init
+
+# Hardware-dependent: cannot be verified in QEMU, only on a real Pi with the
+# hardware attached. These install and start; the "fault" is the missing
+# device, not the package. Verified on the pi400-min-direct card run instead.
+vc4d                # reads EDID over DDC; QEMU has no HDMI monitor to answer
+
+# Probe quirks: the binary runs, it just does not accept the probe's flags.
+xmllint             # (from cosmic-edit/libxml2) rejects --help, prints usage
