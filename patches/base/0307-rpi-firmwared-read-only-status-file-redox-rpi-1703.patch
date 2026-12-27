@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 08:11:31 +0000
+Subject: [PATCH 1/2] rpi-firmwared: read-only status file (redox-rpi #1703)
+
+/scheme/rpi-firmware/status: the mailbox status registers (only when no
+call holds the mailbox), call counters and time, errors by kind and the
+last error, the throttling flags the watch read last, and the governor.
+It makes no mailbox call, so it answers while the firmware does not.
+---
+ drivers/rpi-firmwared/src/main.rs | 51 ++++++++++++++++++++-
+ drivers/rpi-firmwared/src/mbox.rs | 75 ++++++++++++++++++++++++++++++-
+ 2 files changed, 124 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
+index c046b2d2..a13e45be 100644
+--- a/drivers/rpi-firmwared/src/main.rs
++++ b/drivers/rpi-firmwared/src/main.rs
+@@ -34,12 +34,18 @@
+ //! when the SoC gets too hot or the supply voltage too low. A thread checks
+ //! the throttling flags every few seconds and logs when they change.
+ //!
++//! - `/scheme/rpi-firmware/status`: read-only status for diagnosis (#1703):
++//!   mailbox status registers and call counters, the throttling flags the
++//!   watch saw last, and the governor. It makes no mailbox call, so it
++//!   answers even while the firmware does not.
++//!
+ //! Writing `reset` to `/scheme/rpi-firmware/usb_hub` resets the onboard USB
+ //! hub and Ethernet chip of the Pi 3B+ (its LAN_RUN line). The file is
+ //! write-only, so the directory does not list it. Other boards do not have it.
+ 
+ use std::fmt::Write as _;
+ use std::process;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+ use std::time::{Duration, Instant};
+@@ -67,12 +73,18 @@ use mbox::*;
+ const MBOX_BUS_ADDR: usize = 0x7e00_b880;
+ const PAGE_SIZE: usize = 4096;
+ 
+-const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
++const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "status", "temperature", "throttled", "wifi_power"];
+ /// Files that can be written: settings.
+ const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
+ 
+ const THROTTLE_POLL: Duration = Duration::from_secs(5);
+ 
++/// The throttling flags the watch read last, and how often they changed
++/// (for the status file).
++static THROTTLED_LAST: AtomicU32 = AtomicU32::new(0);
++static THROTTLED_READS: AtomicU64 = AtomicU64::new(0);
++static THROTTLED_CHANGES: AtomicU64 = AtomicU64::new(0);
++
+ enum Handle {
+     Root,
+     Dir,
+@@ -89,7 +101,40 @@ struct FirmwareScheme {
+ }
+ 
+ impl FirmwareScheme {
++    /// The status file: no mailbox call, and the mailbox lock only if it
++    /// is free.
++    fn status(&self) -> String {
++        let mut text = String::from("## mailbox\n");
++        match self.mbox.try_lock() {
++            Ok(mbox) => {
++                let (mail0, mail1) = mbox.status_registers();
++                let _ = writeln!(text, "MAIL0_STATUS: 0x{mail0:08x} (empty {})", mail0 & (1 << 30) != 0);
++                let _ = writeln!(text, "MAIL1_STATUS: 0x{mail1:08x} (full {})", mail1 & (1 << 31) != 0);
++            }
++            Err(_) => text.push_str("registers: busy (a call is running)\n"),
++        }
++        mbox::stats(&mut text);
++        text.push_str("## throttling\n");
++        let flags = THROTTLED_LAST.load(Ordering::Relaxed);
++        let _ = writeln!(text, "flags: 0x{flags:08x}");
++        for (bit, name) in THROTTLE_BITS {
++            let _ = writeln!(text, "{}: {}", name.to_lowercase().replace(' ', "_"), flags & bit != 0);
++        }
++        let _ = writeln!(text, "reads: {}", THROTTLED_READS.load(Ordering::Relaxed));
++        let _ = writeln!(text, "changes: {}", THROTTLED_CHANGES.load(Ordering::Relaxed));
++        text.push_str("## governor\n");
++        for line in self.governor.lock().unwrap().status().lines() {
++            if let Some((name, value)) = line.split_once(' ') {
++                let _ = writeln!(text, "{name}: {value}");
++            }
++        }
++        text
++    }
++
+     fn contents(&mut self, name: &str) -> Result<String> {
++        if name == "status" {
++            return Ok(self.status());
++        }
+         if name == "governor" {
+             return Ok(self.governor.lock().unwrap().status());
+         }
+@@ -310,6 +355,10 @@ fn watch_throttling(mbox: Arc<Mutex<Mailbox>>) {
+     loop {
+         let flags = mbox.lock().unwrap().property(TAG_GET_THROTTLED, &[0], 1);
+         if let Ok([flags]) = flags.as_deref() {
++            THROTTLED_READS.fetch_add(1, Ordering::Relaxed);
++            if THROTTLED_LAST.swap(*flags, Ordering::Relaxed) != *flags {
++                THROTTLED_CHANGES.fetch_add(1, Ordering::Relaxed);
++            }
+             let now = flags & 0xf;
+             if now != last {
+                 let active: Vec<&str> = THROTTLE_BITS
+diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
+index 85b06e98..b862d181 100644
+--- a/drivers/rpi-firmwared/src/mbox.rs
++++ b/drivers/rpi-firmwared/src/mbox.rs
+@@ -5,7 +5,9 @@
+ //! mailbox 0. A message is a list of tags, each with a buffer that holds the
+ //! request values and, after the call, the response values.
+ 
+-use std::sync::atomic::{fence, Ordering};
++use std::fmt::Write as _;
++use std::sync::atomic::{fence, AtomicU64, Ordering};
++use std::sync::Mutex;
+ use std::time::{Duration, Instant};
+ 
+ use common::dma::Dma;
+@@ -30,6 +32,41 @@ const TIMEOUT: Duration = Duration::from_secs(1);
+ /// Message buffer size in 32-bit words.
+ const BUF_WORDS: usize = 64;
+ 
++// Counters for the status file (#1703). Atomics and a small mutex of their
++// own, so reading the status never waits for a mailbox call.
++static CALLS: AtomicU64 = AtomicU64::new(0);
++static CALL_TIME_US: AtomicU64 = AtomicU64::new(0);
++static CALL_TIME_MAX_US: AtomicU64 = AtomicU64::new(0);
++static ERR_FULL: AtomicU64 = AtomicU64::new(0);
++static ERR_TIMEOUT: AtomicU64 = AtomicU64::new(0);
++static ERR_FIRMWARE: AtomicU64 = AtomicU64::new(0);
++static ERR_UNSUPPORTED: AtomicU64 = AtomicU64::new(0);
++static ERR_OTHER: AtomicU64 = AtomicU64::new(0);
++static LAST_ERROR: Mutex<Option<(String, Instant)>> = Mutex::new(None);
++
++/// The mailbox counters as `name: value` lines.
++pub fn stats(text: &mut String) {
++    let calls = CALLS.load(Ordering::Relaxed);
++    let time = CALL_TIME_US.load(Ordering::Relaxed);
++    let _ = writeln!(text, "calls: {calls}");
++    let _ = writeln!(text, "call_time_avg_us: {}", if calls == 0 { 0 } else { time / calls });
++    let _ = writeln!(text, "call_time_max_us: {}", CALL_TIME_MAX_US.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_mailbox_full: {}", ERR_FULL.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_timeout: {}", ERR_TIMEOUT.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_firmware: {}", ERR_FIRMWARE.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_unsupported_tag: {}", ERR_UNSUPPORTED.load(Ordering::Relaxed));
++    let _ = writeln!(text, "errors_other: {}", ERR_OTHER.load(Ordering::Relaxed));
++    match &*LAST_ERROR.lock().unwrap() {
++        Some((err, at)) => {
++            let _ = writeln!(text, "last_error: {err}");
++            let _ = writeln!(text, "last_error_age_s: {}", at.elapsed().as_secs());
++        }
++        None => {
++            let _ = writeln!(text, "last_error: none");
++        }
++    }
++}
++
+ // Property tags.
+ pub const TAG_FIRMWARE_REVISION: u32 = 0x0000_0001;
+ pub const TAG_BOARD_MODEL: u32 = 0x0001_0001;
+@@ -119,12 +156,48 @@ impl Mailbox {
+         self.call(tag, request, request.len(), false)
+     }
+ 
++    /// The two status registers, raw. Reading them changes nothing.
++    pub fn status_registers(&self) -> (u32, u32) {
++        (self.read(MAIL0_STATUS), self.read(MAIL1_STATUS))
++    }
++
+     fn call(
+         &mut self,
+         tag: u32,
+         request: &[u32],
+         response_words: usize,
+         need_answer: bool,
++    ) -> Result<Vec<u32>, String> {
++        let start = Instant::now();
++        let result = self.call_once(tag, request, response_words, need_answer);
++        let us = start.elapsed().as_micros() as u64;
++        CALLS.fetch_add(1, Ordering::Relaxed);
++        CALL_TIME_US.fetch_add(us, Ordering::Relaxed);
++        CALL_TIME_MAX_US.fetch_max(us, Ordering::Relaxed);
++        if let Err(err) = &result {
++            let counter = if err.contains("stays full") {
++                &ERR_FULL
++            } else if err.contains("no answer") {
++                &ERR_TIMEOUT
++            } else if err.contains("firmware error") {
++                &ERR_FIRMWARE
++            } else if err.contains("not supported") {
++                &ERR_UNSUPPORTED
++            } else {
++                &ERR_OTHER
++            };
++            counter.fetch_add(1, Ordering::Relaxed);
++            *LAST_ERROR.lock().unwrap() = Some((err.clone(), Instant::now()));
++        }
++        result
++    }
++
++    fn call_once(
++        &mut self,
++        tag: u32,
++        request: &[u32],
++        response_words: usize,
++        need_answer: bool,
+     ) -> Result<Vec<u32>, String> {
+         let value_words = request.len().max(response_words);
+         let total = 6 + value_words;
