@@ -1233,6 +1233,39 @@ make_vars=(
     FILESYSTEM_CONFIG="$fs_config"
 )
 
+# The prebuilt toolchain (gcc, rust, clang) comes from config/toolchain.lock,
+# not from whatever static.redox-os.org has today: Redox replaces those
+# archives in place, and on 2026-12-26 a new set broke every fresh clone
+# (its rustc no longer links -lgcc for aarch64-unknown-redox, so libgcc_eh's
+# outline atomics stayed undefined, #1624). A new prefix gets the pinned
+# archives from the toolchain cache before make would download them; a
+# prefix already made from other archives stops the build, since recipes
+# may have been built with that toolchain too.
+prime_toolchain() {
+    local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
+    local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
+    local file sum have
+    while read -r file sum; do
+        if [ -f "$dst/$file" ]; then
+            have="$(sha256sum < "$dst/$file" | cut -d' ' -f1)"
+            [ "$have" = "$sum" ] && continue
+            echo "$REDOX/$dst/$file is not the toolchain in config/toolchain.lock" >&2
+            echo "(sha256 ${have:0:12}, pinned ${sum:0:12}; #1624). Build in a fresh clone, or remove" >&2
+            echo "upstream/redox/prefix and every recipe target/ built with it." >&2
+            exit 1
+        fi
+        if [ ! -f "$src/$file" ] || [ "$(sha256sum < "$src/$file" | cut -d' ' -f1)" != "$sum" ]; then
+            echo "toolchain cache: $src/$file is missing or not the pinned one (config/toolchain.lock, #1624)" >&2
+            exit 1
+        fi
+        mkdir -p "$dst"
+        cp -p "$src/$file" "$dst/$file.partial"
+        mv "$dst/$file.partial" "$dst/$file"
+        echo "toolchain: $file from $src" >&2
+    done < <(awk '!/^#/ && NF == 2' "$ROOT/config/toolchain.lock")
+}
+prime_toolchain
+
 # The prefix's sysroot gets a copy of relibc (libc.a, crt*.o, headers) when
 # it is first built, and make never builds it again. Statically linked
 # programs (base with the initfs drivers, redoxfs, extrautils, ...) link
@@ -1428,6 +1461,26 @@ if [ "$store_add" = 1 ] && [ -z "$pkg_store" ]; then
 fi
 store_log="$ROOT/build/pkg-store-$CONFIG_NAME.log"
 rm -f "$store_log"
+# make fstools fetches redoxfs for the host (host:redoxfs) into the same
+# recipes/core/redoxfs/source and applies our patches. The cookbook keeps its
+# fetch record per target, so the aarch64 cook then sees an unknown source,
+# resets it with `git reset --hard` (which keeps new, untracked files) and
+# applies the patches again; a patch that creates a file (redoxfs 0054,
+# src/record_cache.rs) then fails, and so did every fresh clone (#1624). So
+# when this run builds the host tools, it removes that source afterwards and
+# the cook clones it again. Never reset or cleaned in place (#1235). So the
+# host tools are built first (before the package-store restore, which would
+# build them itself, #1385), and a redoxfs source without an aarch64 build
+# next to it is removed: the one make fstools left, or one a failed build left.
+# A warm clone has both and skips this.
+if [ "${1:-all}" = all ] && [ ! -d build/fstools ]; then
+    make fstools "${make_vars[@]}"
+fi
+if [ "${1:-all}" = all ] && [ -d recipes/core/redoxfs/source ] &&
+   [ ! -d recipes/core/redoxfs/target/aarch64-unknown-redox ]; then
+    rm -rf recipes/core/redoxfs/source recipes/core/redoxfs/source.tmp
+fi
+
 # The host installer writes the image's list of installed packages
 # (etc/pkg/packages.toml) with its own copy of redox-pkg. make fstools builds
 # it from crates.io, unpinned, and only when build/fstools is missing, so a
