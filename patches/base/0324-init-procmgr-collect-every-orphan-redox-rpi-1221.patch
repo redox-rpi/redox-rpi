@@ -5,7 +5,7 @@ Subject: [PATCH] init, procmgr: collect every orphan (redox-rpi #1221)
 
 A process that ended after its parent, or before it without being waited
 for, was never collected, and procmgr kept its entry for good (about
-4.7 KB each).
+5 KB each).
 
 - init waited with waitpid(0), for its own process group only. Orphans
   started from a shell are in their own groups. init now waits with
@@ -14,19 +14,86 @@ for, was never collected, and procmgr kept its entry for good (about
   exit statuses of those that had already ended in the exiting process,
   where nobody could collect them. They now go to init with the
   children.
-- The same loop moved each living child's own table of statuses to init,
-  so a living child could lose the statuses of its own children. Each
-  child now keeps its table.
+- The same loop moved the own table of statuses of each living child to
+  init, so a living child could lose the statuses of its own children.
+  Each child now keeps its table.
+- A waitpid took the first status in the table even when it was a stop
+  or continue status the caller did not ask for (no WUNTRACED or
+  WCONTINUED). It then answered Pending without putting the caller on
+  the waiting list, so the caller waited for good. After one of its
+  children was stopped (SIGSTOP), init no longer collected anything. A
+  wait now takes only a status of a kind it asked for; the others stay
+  in the table, at most one per child.
 ---
- bootstrap/src/procmgr.rs | 11 ++++++++++-
+ bootstrap/src/procmgr.rs | 43 ++++++++++++++++++++++++++++++----------
  init/src/main.rs         |  5 ++++-
- 2 files changed, 14 insertions(+), 2 deletions(-)
+ 2 files changed, 37 insertions(+), 11 deletions(-)
 
 diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
-index bea3227b..8e3c2da1 100644
+index bea3227b..5542c123 100644
 --- a/bootstrap/src/procmgr.rs
 +++ b/bootstrap/src/procmgr.rs
-@@ -2312,9 +2312,18 @@ impl<'a> ProcScheme<'a> {
+@@ -1927,6 +1927,17 @@ impl<'a> ProcScheme<'a> {
+                 None
+             }
+         };
++        // A wait takes only a status of a kind it asked for. A stop or continue
++        // status nobody asked for stays in the table (at most one per child; a
++        // later status of the child replaces it): taken out and answered with
++        // Pending, it left the caller waiting with nothing to wake it, so a
++        // stopped child of init stopped init from collecting orphans
++        // (redox-rpi #1221).
++        let wanted = |status: &WaitpidStatus| match status {
++            WaitpidStatus::Continued => flags.contains(WaitFlags::WCONTINUED),
++            WaitpidStatus::Stopped { .. } => flags.contains(WaitFlags::WUNTRACED),
++            WaitpidStatus::Terminated { .. } => true,
++        };
+         let grim_reaper =
+             |w_pid: ProcessId, status: WaitpidStatus, scheme: &mut ProcScheme| match status {
+                 WaitpidStatus::Continued => {
+@@ -1954,13 +1965,13 @@ impl<'a> ProcScheme<'a> {
+ 
+         match target {
+             WaitpidTarget::AnyChild | WaitpidTarget::AnyGroupMember => {
+-                let kv = (if matches!(target, WaitpidTarget::AnyChild) {
+-                    proc.waitpid.first_key_value()
+-                } else {
+-                    let pgid = proc.pgid;
+-                    proc.waitpid.iter().find(|(k, _)| k.pgid == Some(pgid))
+-                })
+-                .map(|(k, v)| (*k, *v));
++                let any = matches!(target, WaitpidTarget::AnyChild);
++                let pgid = proc.pgid;
++                let kv = proc
++                    .waitpid
++                    .iter()
++                    .find(|(k, (_, st))| (any || k.pgid == Some(pgid)) && wanted(st))
++                    .map(|(k, v)| (*k, *v));
+                 if let Some((wid, (w_pid, status))) = kv {
+                     let _ = proc.waitpid.remove(&wid);
+                     drop(proc_guard);
+@@ -1992,7 +2003,10 @@ impl<'a> ProcScheme<'a> {
+                     drop(target_proc);
+                     grim_reaper(pid, WaitpidStatus::Terminated { signal, status }, self).map(Ok)
+                 } else {
+-                    let res = recv_nonblock(&mut proc.waitpid, &key);
++                    let res = match proc.waitpid.get(&key) {
++                        Some((_, st)) if wanted(st) => recv_nonblock(&mut proc.waitpid, &key),
++                        _ => None,
++                    };
+                     if let Some((w_pid, status)) = res {
+                         drop(proc_guard);
+                         drop(target_proc);
+@@ -2024,7 +2038,7 @@ impl<'a> ProcScheme<'a> {
+                 let found = proc
+                     .waitpid
+                     .iter()
+-                    .find(|(k, _)| k.pgid == Some(pgid))
++                    .find(|(k, (_, st))| k.pgid == Some(pgid) && wanted(st))
+                     .map(|(k, v)| (*k, *v));
+ 
+                 if let Some((wid, (w_pid, status))) = found {
+@@ -2312,9 +2326,18 @@ impl<'a> ProcScheme<'a> {
                                      INIT_PID
                                  );
                                  child.ppid = INIT_PID;
