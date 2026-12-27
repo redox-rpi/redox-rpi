@@ -1,8 +1,10 @@
-# Package ddc (#958): ddcd, which serves /scheme/ddc (RFC 0008) next to
-# rpi-fbd, the `ddc` tool and ddcd's init service. Both programs live in
-# redox-rpi/vc4d (GPL-2.0-only); this recipe only builds a pinned commit
-# of it, no vc4d source in redox-rpi. The service is part of the package,
-# so `pkg install ddc` starts ddcd at the next boot.
+# Package ddc (#958, in every image since #693): ddcd, which serves
+# /scheme/ddc (RFC 0008) next to any display driver (with vc4d it exits and
+# vc4d serves it), the `ddc` tool and ddcd's init service. Both programs
+# live in redox-rpi/vc4d (GPL-2.0-only); this recipe only builds a pinned
+# commit of it, no vc4d source in redox-rpi, so it has its own [source]
+# (scripts/build-image.sh copies it as it is). The service is part of the
+# package, so `pkg install ddc` starts ddcd at the next boot.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
 rev = "701ad86d5df0a03468de4b3c1f65fa9790b0c3ae"

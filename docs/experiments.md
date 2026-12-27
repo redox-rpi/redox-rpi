@@ -88,7 +88,6 @@ Wi-Fi or compiler.
 | [`video-plane`](../patches/experiments/video-plane/) | P | `vc4d` | video frames on an overlay plane: the HVS converts YUV and scales (#1261); test only |
 | [`video-player`](../patches/experiments/video-player/) | P | – (the window with `orbital` `desktop`, the console with a `vc4d` that has YUV planes, sound with `sound`) | the package `video-player`: `vidplay` in a desktop window with a file list and a bar, or on the console (#1261) |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
-| [`ddc`](../patches/experiments/ddc/) | P | – (not with `rpi-fb`, which has it) | only the DDC/CI tool `ddc` and `ddcd` from `rpi-fb`, for images without it (nightly stable image, #1257) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer), for the SDL 1.2 programs below |
@@ -229,7 +228,7 @@ they knowingly do not apply on the pinned upstream commits.
 These are in every image. The name is still accepted and adds nothing, so
 old build commands keep working; the README keeps the history.
 
-`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `dwc2-interrupts`,
+`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
