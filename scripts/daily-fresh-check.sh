@@ -57,6 +57,8 @@ while [ $# -gt 0 ]; do
 done
 
 mkdir -p "$WORK/probe" "$WORK/logs"
+# The work folder as the issue shows it: no home path.
+shown="~${WORK#"$HOME"}"
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 exec > >(tee -a "$WORK/logs/$(date -u +%Y-%m-%d).log") 2>&1
 
@@ -155,15 +157,26 @@ if [ "$build" = 1 ]; then
     else
         failed=1
         log "build: $step failed (exit $rc) after $minutes min"
-        last="$(cat "$WORK/build.log" "$WORK/uboot.log" "$WORK/qemu.log" 2>/dev/null |
-            grep -aE "failed|error(\[|:)|undefined reference|already exists|FAIL" | grep -v "^warning" | tail -n 15)"
+        # The lines around the first failure of the step's log, without colours.
+        case "$step" in
+            *build-image*) steplog="$WORK/build.log" ;;
+            *uboot*) steplog="$WORK/uboot.log" ;;
+            *) steplog="$WORK/qemu.log" ;;
+        esac
+        n="$(grep -anE " - failed|could not compile|error: linking|^FAIL" "$steplog" | head -n 1 | cut -d: -f1)"
+        if [ -n "$n" ]; then
+            last="$(sed -n "$((n > 15 ? n - 15 : 1)),$((n + 2))p" "$steplog")"
+        else
+            last="$(tail -n 18 "$steplog")"
+        fi
+        last="$(sed 's/\x1b\[[0-9;]*m//g' <<< "$last" | cut -c1-240)"
         report "$ISSUE_BUILD" "A fresh clone of $short ($ref) failed on $(date -u +%Y-%m-%d) at \`$step\` (exit $rc, after $minutes min).
 
 \`\`\`text
-${last:-$(tail -n 15 "$WORK/build.log")}
+$last
 \`\`\`
 
-Logs in \`$WORK/\` on the build host (build.log, uboot.log, qemu.log; the clone stays until the next run). Checked by \`scripts/daily-fresh-check.sh\`."
+Logs in \`$shown/\` on the build host (build.log, uboot.log, qemu.log; the clone stays until the next run). Checked by \`scripts/daily-fresh-check.sh\`."
     fi
 fi
 
