@@ -9,10 +9,10 @@ Subject: [PATCH] procmgr: a root caller may set the ids of another process
  1 file changed, 22 insertions(+), 3 deletions(-)
 
 diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
-index 2cc3384e..79ce5218 100644
+index 82ab8e51..e2f03d91 100644
 --- a/bootstrap/src/procmgr.rs
 +++ b/bootstrap/src/procmgr.rs
-@@ -282,6 +282,7 @@ fn handle_scheme<'a>(
+@@ -278,6 +278,7 @@ fn handle_scheme<'a>(
                          }
                      },
                      op,
@@ -20,7 +20,7 @@ index 2cc3384e..79ce5218 100644
                      awoken,
                  ),
                  Op::Fpath(mut op) => {
-@@ -1174,6 +1175,7 @@ impl<'a> ProcScheme<'a> {
+@@ -1213,6 +1214,7 @@ impl<'a> ProcScheme<'a> {
          &mut self,
          state: VacantEntry<VirtualId, PendingState, DefaultHashBuilder>,
          mut op: OpCall,
@@ -28,7 +28,7 @@ index 2cc3384e..79ce5218 100644
          awoken: &mut VecDeque<VirtualId>,
      ) -> Poll<Response> {
          let id = op.fd();
-@@ -1299,7 +1301,8 @@ impl<'a> ProcScheme<'a> {
+@@ -1338,7 +1340,8 @@ impl<'a> ProcScheme<'a> {
                      // Rlimit verb with CallFlags not containing READ or WRITE is invalid.
                      ProcCall::Rlimit => Response::ready_err(EINVAL, op),
                      ProcCall::SetResugid => Ready(Response::new(
@@ -38,7 +38,7 @@ index 2cc3384e..79ce5218 100644
                          op,
                      )),
                      ProcCall::Kill | ProcCall::Sigq => {
-@@ -1991,7 +1994,23 @@ impl<'a> ProcScheme<'a> {
+@@ -2050,7 +2053,23 @@ impl<'a> ProcScheme<'a> {
          }
          // TODO: notify parent's other waiters if ECHILD would now occur?
      }
@@ -63,7 +63,7 @@ index 2cc3384e..79ce5218 100644
          let [new_ruid, new_euid, new_suid, new_rgid, new_egid, new_sgid] = {
              let raw_ids: [u32; 6] = plain::slice_from_bytes::<u32>(raw_buf)
                  .unwrap()
-@@ -2005,7 +2024,7 @@ impl<'a> ProcScheme<'a> {
+@@ -2064,7 +2083,7 @@ impl<'a> ProcScheme<'a> {
              .ok_or(Error::new(ESRCH))?
              .borrow_mut();
  

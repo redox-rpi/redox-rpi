@@ -21,9 +21,10 @@ whole core on polling the keyboard.
   text console on VT 2 is turned off (`30_console_switch`, upstream's
   config file). The start file comes from the package `orbital-boot` ([`tools/orbital-boot/`](../../../tools/orbital-boot/),
   #1487), so `pkg update` can fix them. The serial console keeps its login.
-- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
-  56620bba; the upstream recipe has no rev and today's master needs
-  libxkbcommon.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849, #1574): Orbital
+  pinned to 2e3a4157 and built without its default feature `wayland`
+  (smithay, libxkbcommon); the upstream recipe has no rev. Before #1574,
+  56620bba.
 - [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
   (`orblogin`, the launcher) built from source, pinned, with
   [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):

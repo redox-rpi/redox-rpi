@@ -12,7 +12,6 @@ Only root may open it. The driver serves it while it waits for the
 settings and after the join from its event loop; a scan after the join
 keeps the link events for the interface. Names reach only the reader,
 never the log.
-
 ---
  drivers/net/bcm2835-sdiod/Cargo.toml     |   2 +
  drivers/net/bcm2835-sdiod/src/main.rs    |  36 +++-
@@ -560,5 +559,5 @@ index 00000000..d3fddb15
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

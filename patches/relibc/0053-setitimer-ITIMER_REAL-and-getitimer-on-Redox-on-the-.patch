@@ -69,7 +69,7 @@ index 2342f523..ed8fcd64 100644
 +    old
 +}
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 6ac91232..4c0216f5 100644
+index 016af6cd..d076e1d0 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
 @@ -52,7 +52,7 @@ use super::{
@@ -179,5 +179,5 @@ index 7892ac13..214d73cb 100644
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
