@@ -109,7 +109,8 @@ def hash_tree(h, root, skip_top=(), keep=lambda rel: True):
 
 def toolchain_id():
     """The toolchain a package is built with: the archives pinned in
-    config/toolchain.lock and the RUSTFLAGS build-image.sh adds (-lgcc).
+    config/toolchain.lock and the RUSTFLAGS and CPPFLAGS build-image.sh adds
+    (-lgcc, the path maps of #1029).
     Neither is in a recipe, so without this a package built with one
     toolchain was taken for a build with another (#1634)."""
     lock = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "toolchain.lock")
@@ -121,8 +122,23 @@ def toolchain_id():
                     h.update(" ".join(line.split()).encode() + b"\n")
     except FileNotFoundError:
         h.update(b"no lock\n")
-    h.update(b"rustflags " + os.environ.get("RUSTFLAGS", "").encode())
+    # The path maps build-image.sh adds (#1029) name this clone and the home
+    # directory; a key must not, so every clone shares the same store entries.
+    for var in ("RUSTFLAGS", "CPPFLAGS"):
+        h.update(var.lower().encode() + b" " + neutral_paths(os.environ.get(var, "")).encode() + b"\n")
     return h.hexdigest()
+
+
+def neutral_paths(flags):
+    """flags with this clone's root, the cargo home and the home directory
+    replaced by placeholders, longest first."""
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    home = os.path.expanduser("~")
+    cargo = os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo")
+    for path, name in sorted(((root, "<root>"), (cargo, "<cargo>"), (home, "<home>")),
+                             key=lambda p: -len(p[0])):
+        flags = flags.replace(path + "=", name + "=")
+    return flags
 
 
 class Keys:
