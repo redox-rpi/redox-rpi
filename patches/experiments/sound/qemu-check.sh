@@ -31,10 +31,10 @@ H=/scheme/audiohw
     --run "audio-output restore; echo RESTORE \$?" \
     --run "cat $H/output" \
     --run "sound-test; echo SOUNDTEST \$?" \
-    --run "let w = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID \$w[0]" \
+    --run "let w = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID @w[0]" \
     --run "tone -s 3 > /scheme/audio &" \
-    --run "kill -CONT \$w[0]; sleep 1; kill -CONT \$w[0]; sleep 1; kill -CONT \$w[0]; echo SIGCONT \$?" \
-    --run "sleep 3; let v = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID-AFTER \$v[0]" \
+    --run "kill -CONT @w[0]; sleep 1; kill -CONT @w[0]; sleep 1; kill -CONT @w[0]; echo SIGCONT \$?" \
+    --run "sleep 3; let v = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID-AFTER @v[0]" \
     --run "tone -s 1 > /scheme/audio; echo AFTERCONT \$?" \
     --run "echo 1 > $H/stop; echo STOP \$?" \
     --run "echo hdmi > $H/output; echo AFTERSTOP \$?" \
