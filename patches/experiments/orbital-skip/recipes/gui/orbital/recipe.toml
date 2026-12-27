@@ -1,0 +1,20 @@
+# Experiment orbital-skip (#1549, test only): the desktop's Orbital
+# (patches 0001 and 0002 are links to experiment desktop's) with 0003:
+# where the front-most opaque window holds the whole rectangle to redraw,
+# Orbital draws neither the background nor the windows behind it.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/orbital.git"
+rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
+patches = [
+    "0001-End-Orbital-when-its-session-ends-with-ORBITAL_EXIT_.patch",
+    "0002-Switch-to-the-VT-inputd-gave-Orbital-and-write-it-to.patch",
+    "0003-Skip-the-background-and-windows-hidden-behind-an-opaque-window.patch",
+]
+
+[build]
+template = "cargo"
+
+[package]
+dependencies = [
+    "orbdata"
+]

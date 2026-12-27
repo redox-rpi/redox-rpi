@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use redox_scheme::scheme::{register_sync_scheme, SchemeState, SchemeSync};
 use redox_scheme::{CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket};
-use syscall::data::{Stat, TimeSpec};
+use syscall::data::{Stat, StatVfs, TimeSpec};
 use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
 use syscall::error::{Error, Result, EBADF, EEXIST, EINTR, EINVAL, EISDIR, ENOTDIR, EROFS};
 use syscall::flag::{MODE_DIR, MODE_FILE, O_ACCMODE, O_CREAT, O_DIRECTORY, O_RDONLY, O_STAT, O_TRUNC};
@@ -162,6 +162,18 @@ impl SchemeSync for ExScheme {
 
     fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
         self.path(id).map(|_| ())
+    }
+
+    /// Sizes in clusters, so `df` lists the stick and `sync()` (which looks
+    /// for schemes that answer `fstatvfs`) finds it (#1453).
+    fn fstatvfs(&mut self, id: usize, stat: &mut StatVfs, _ctx: &CallerCtx) -> Result<()> {
+        self.path(id)?;
+        let (cluster, total, free) = self.fs.stats().map_err(io_err)?;
+        stat.f_bsize = cluster as u32;
+        stat.f_blocks = total;
+        stat.f_bfree = free;
+        stat.f_bavail = free;
+        Ok(())
     }
 
     fn getdents<'buf>(

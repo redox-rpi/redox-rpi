@@ -1,0 +1,41 @@
+# Upstream's recipes/libs/sdl1 for SDL 1.2 programs on Orbital (Tux Typing #920,
+# NetSurf #1230, Tux Paint #1228), pinned, with
+# orbital-fullscreen.patch: the Orbital video driver reports the display
+# size (SDL_GetVideoInfo's current_w and current_h were 0, so a program
+# that opens the full screen at the current size asked for 0x0 and got
+# "Invalid width or height"), and SDL_FULLSCREEN opens a window without
+# border at the top left corner, as Orbital has no full screen mode.
+# orbital-text-input.patch: Orbital sends the character of a key press as a
+# TextInput event before the key event, whose character is 0, and the
+# driver ignored TextInput. keysym.unicode was 0 for every key, so Tux
+# Typing counted every key in a lesson as a mistake (Pi test 829).
+# orbital-small-window.patch: Orbital fits a resizable window into the
+# screen, so the window can be smaller than the mode; the program then drew
+# past the window's buffer (NetSurf's 800x600 window on a 640x480 display
+# crashed, #1230). The surface gets a buffer of its own then, and
+# UpdateRects copies the visible part.
+# orbital-cursor.patch: ORBITAL_ShowWMCursor had no return value, so SDL
+# could draw a software cursor next to Orbital's pointer (#1228).
+# timer-thread-sleep.patch: a program that starts SDL's timer subsystem gets
+# a thread that checked the list of timers every 1 ms for the program's
+# whole life. It sleeps until the next timer is due now, at most 10 ms.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/sdl1.2.git"
+rev = "90bf2be2a252de61db171c7e1399f772fde01f3f"
+patches = ["orbital-fullscreen.patch", "orbital-text-input.patch", "orbital-small-window.patch", "orbital-cursor.patch", "timer-thread-sleep.patch"]
+
+[build]
+template = "configure"
+# Upstream builds with --disable-loadso; Tux Paint (#1228) loads its Magic
+# tools with SDL_LoadObject, so this build keeps it.
+dependencies = [
+    "liborbital"
+]
+configure = [
+    "--disable-pulseaudio",
+    "--disable-video-x11",
+    "--enable-clock_gettime",
+    "--enable-pthread-sem",
+    "--enable-redoxaudio",
+    "--enable-video-orbital",
+]

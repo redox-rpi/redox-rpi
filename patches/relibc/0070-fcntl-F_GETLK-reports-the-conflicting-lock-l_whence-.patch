@@ -1,4 +1,4 @@
-From 9bfabb74ce0a375dc03b70825620c2dc9e89f614 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 06:21:52 +0000
 Subject: [PATCH] fcntl: F_GETLK reports the conflicting lock; l_whence
@@ -18,10 +18,10 @@ New test fcntl/getlk.
  create mode 100644 tests/fcntl/getlk.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index 4908a49d..65182f5c 100644
+index 38eed230..50298645 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -32,7 +32,7 @@ use crate::{
+@@ -35,7 +35,7 @@ use crate::{
          bits_sigset_t::sigset_t,
          errno::{
              EBADF, EBADFD, EFAULT, EFBIG, EINTR, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT,
@@ -30,7 +30,7 @@ index 4908a49d..65182f5c 100644
          },
          fcntl::{
              self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
-@@ -53,7 +53,7 @@ use crate::{
+@@ -56,7 +56,7 @@ use crate::{
          sys_uio::{gather, iovec, scatter},
          sys_utsname::{UTSLENGTH, utsname},
          time::{CLOCK_MONOTONIC, CLOCK_REALTIME, TIMER_ABSTIME, itimerspec, timespec},
@@ -39,7 +39,7 @@ index 4908a49d..65182f5c 100644
      },
      io::{self, BufReader, prelude::*},
      iter::NulTerminated,
-@@ -467,7 +467,10 @@ impl Pal for Sys {
+@@ -483,7 +483,10 @@ impl Pal for Sys {
                          Err(err) => return Err(Errno(err.errno)),
                      };
  
@@ -51,7 +51,7 @@ index 4908a49d..65182f5c 100644
  
                  if is_ofd {
                      flock.l_pid = -1;
-@@ -483,7 +486,7 @@ impl Pal for Sys {
+@@ -499,7 +502,7 @@ impl Pal for Sys {
                  }
  
                  flock.l_whence = SEEK_SET as _;
@@ -60,7 +60,7 @@ index 4908a49d..65182f5c 100644
                  flock.l_len = len as i64;
                  return Ok(0);
              }
-@@ -2089,30 +2092,30 @@ impl Sys {
+@@ -2127,30 +2130,30 @@ impl Sys {
          start: off_t,
          len: off_t,
      ) -> Result<(off_t, off_t)> {
@@ -114,10 +114,10 @@ index 4908a49d..65182f5c 100644
  }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index d1be84e1..c5425039 100644
+index a89ce0a2..6c965587 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -249,6 +249,7 @@ VARIED_NAMES=\
+@@ -254,6 +254,7 @@ VARIED_NAMES=\
  	sa_restart \
  	signals/siglongjmp \
  	signals/kill-self \

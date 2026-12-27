@@ -5,7 +5,6 @@ Subject: [PATCH] Start bcm2835-sdhostd at boot instead of bcm2835-sdhcid
 
 The card slot goes to the sdhost controller; sdhostd serves it as
 disk.mmc, so everything that mounts from disk.mmc stays the same.
-
 ---
  .../{40_bcm2835-sdhcid.service => 40_bcm2835-sdhostd.service} | 4 ++--
  init.initfs.d/40_drivers.target                               | 2 +-
@@ -45,5 +44,5 @@ index 8741d3dd..89351d05 100644
      "40_hwd.service",
      "40_pcid-spawner-initfs.service",
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

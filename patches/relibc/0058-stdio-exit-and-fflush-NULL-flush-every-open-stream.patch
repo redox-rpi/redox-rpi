@@ -25,9 +25,18 @@ The new test stdio/exit_flush writes in a child and ends it by exit(),
 return from main, exit() with the stream locked, an fdopen() stream,
 and fflush(NULL) followed by _exit().
 ---
+ src/header/stdio/memstream.rs |  2 +-
+ src/header/stdio/mod.rs       | 73 ++++++++++++++++++++++++-----
+ tests/Makefile.tests.mk       |  1 +
+ tests/stdio/exit_flush.c      | 88 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 151 insertions(+), 13 deletions(-)
+ create mode 100644 tests/stdio/exit_flush.c
+
+diff --git a/src/header/stdio/memstream.rs b/src/header/stdio/memstream.rs
+index 502f224b..43d822ff 100644
 --- a/src/header/stdio/memstream.rs
 +++ b/src/header/stdio/memstream.rs
-@@ -188,7 +188,7 @@
+@@ -188,7 +188,7 @@ impl FILE {
          if !mem.writable {
              flags |= F_NOWR;
          }
@@ -36,9 +45,11 @@ and fflush(NULL) followed by _exit().
              lock: pthread::RlctMutex::new(&MUTEX_ATTR).unwrap(),
              file: File {
                  fd: -1,
+diff --git a/src/header/stdio/mod.rs b/src/header/stdio/mod.rs
+index 250dd2e7..c9fe3820 100644
 --- a/src/header/stdio/mod.rs
 +++ b/src/header/stdio/mod.rs
-@@ -39,6 +39,28 @@
+@@ -39,6 +39,28 @@ use crate::{
  };
  use reader::Reader;
  
@@ -67,7 +78,7 @@ and fflush(NULL) followed by _exit().
  pub use self::constants::*;
  pub use crate::header::bits_fcntl::{SEEK_CUR, SEEK_END, SEEK_SET};
  mod constants;
-@@ -517,6 +539,10 @@
+@@ -517,6 +539,10 @@ pub unsafe extern "C" fn cuserid(s: *mut c_char) -> *mut c_char {
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn fclose(stream: *mut FILE) -> c_int {
      let stream = unsafe { &mut *stream };
@@ -78,7 +89,7 @@ and fflush(NULL) followed by _exit().
      unsafe { flockfile(stream) };
  
      let mut r = stream.flush().is_err();
-@@ -571,7 +597,7 @@
+@@ -571,7 +597,7 @@ pub unsafe extern "C" fn open_memstream(bufp: *mut *mut c_char, sizep: *mut size
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn fdopen(fildes: c_int, mode: *const c_char) -> *mut FILE {
      helpers::_fdopen(fildes, unsafe { CStr::from_ptr(mode) })
@@ -87,7 +98,7 @@ and fflush(NULL) followed by _exit().
          .or_errno_null_mut()
  }
  
-@@ -601,15 +627,23 @@
+@@ -601,15 +627,23 @@ pub unsafe extern "C" fn ferror(stream: *mut FILE) -> c_int {
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn fflush(stream: *mut FILE) -> c_int {
      if stream.is_null() {
@@ -118,7 +129,7 @@ and fflush(NULL) followed by _exit().
      } else {
          let mut stream = unsafe { (*stream).lock() };
          if stream.flush().is_err() {
-@@ -778,7 +812,7 @@
+@@ -778,7 +812,7 @@ pub unsafe extern "C" fn fopen(filename: *const c_char, mode: *const c_char) ->
      }
  
      helpers::_fdopen(fd, unsafe { CStr::from_ptr(mode) })
@@ -127,7 +138,7 @@ and fflush(NULL) followed by _exit().
          .inspect_err(|_| {
              // TODO: guard type
              if let Ok(()) = Sys::close(fd) {}; // TODO handle error
-@@ -1261,7 +1295,7 @@
+@@ -1261,7 +1295,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
          helpers::_fdopen(fd, fd_mode)
              .map(|mut f| {
                  f.pid = Some(child_pid);
@@ -136,7 +147,7 @@ and fflush(NULL) followed by _exit().
              })
              .or_errno_null_mut()
      } else {
-@@ -1809,11 +1843,26 @@
+@@ -1809,11 +1843,26 @@ pub unsafe extern "C" fn sscanf(s: *const c_char, format: *const c_char, __valis
      }
  }
  
@@ -165,9 +176,11 @@ and fflush(NULL) followed by _exit().
      flush(unsafe { stdout });
      flush(unsafe { stderr });
  }
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 3bd943c9..5d0530c6 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -297,6 +297,7 @@
+@@ -300,6 +300,7 @@ VARIED_NAMES=\
  	signals/sigset-9 \
  	signals/stackoverflow \
  	stdio/ctermid \
@@ -175,6 +188,9 @@ and fflush(NULL) followed by _exit().
  	stdio/fmemopen \
  	stdio/open_memstream \
  	stdio/tempnam \
+diff --git a/tests/stdio/exit_flush.c b/tests/stdio/exit_flush.c
+new file mode 100644
+index 00000000..06c79178
 --- /dev/null
 +++ b/tests/stdio/exit_flush.c
 @@ -0,0 +1,88 @@
@@ -266,3 +282,6 @@ and fflush(NULL) followed by _exit().
 +    run(FFLUSH_NULL, "fflush(NULL)");
 +    return failed;
 +}
+-- 
+2.53.0
+
