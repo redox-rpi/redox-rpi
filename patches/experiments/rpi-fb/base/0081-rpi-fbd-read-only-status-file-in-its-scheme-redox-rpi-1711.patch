@@ -17,13 +17,13 @@ None, so vesad, ihdgd and virtio-gpud have no status file) and serves
 it read-only as "status" in the scheme root, as driver-block does for
 the disk drivers (redox-rpi #1689).
 ---
- drivers/graphics/driver-graphics/src/lib.rs |  66 +++++++-
+ drivers/graphics/driver-graphics/src/lib.rs |  64 +++++++-
  drivers/graphics/rpi-fbd/src/main.rs        |   1 +
  drivers/graphics/rpi-fbd/src/scheme.rs      | 165 +++++++++++++++++++-
- 3 files changed, 223 insertions(+), 9 deletions(-)
+ 3 files changed, 221 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/graphics/driver-graphics/src/lib.rs b/drivers/graphics/driver-graphics/src/lib.rs
-index d2545be..a7d1ac9 100644
+index d2545be..414e67d 100644
 --- a/drivers/graphics/driver-graphics/src/lib.rs
 +++ b/drivers/graphics/driver-graphics/src/lib.rs
 @@ -17,7 +17,7 @@ use redox_scheme::scheme::{SchemeSync, register_scheme_inner};
@@ -31,7 +31,7 @@ index d2545be..a7d1ac9 100644
  use scheme_utils::{Blocking, FpathWriter, ResourceOpenResult, ResourceSync, resource_scheme};
  use syscall::schemev2::NewFdFlags;
 -use syscall::{EINVAL, Error, EventFlags, Result};
-+use syscall::{EACCES, EINVAL, ENOENT, Error, EventFlags, MODE_FILE, O_ACCMODE, O_RDONLY, Result};
++use syscall::{EINVAL, ENOENT, Error, EventFlags, MODE_FILE, Result};
  
  use crate::buffer::DrmBuffer;
  use crate::handle::DrmHandle;
@@ -58,15 +58,13 @@ index d2545be..a7d1ac9 100644
      }
  }
  
-@@ -413,6 +422,18 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+@@ -413,6 +422,16 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
              return Err(Error::new(EINVAL));
          }
  
-+        // The status file (redox-rpi #1689): the text as it is at open.
++        // The status file (redox-rpi #1689): the text as it is at open,
++        // read-only (Status has no write, so writes fail with EBADF).
 +        if path == "status" {
-+            if _flags & O_ACCMODE != O_RDONLY {
-+                return Err(Error::new(EACCES));
-+            }
 +            let text = scheme_data.adapter.status().ok_or(Error::new(ENOENT))?;
 +            return Ok(ResourceOpenResult::ThisScheme {
 +                data: GraphicsResource::Status(Status(text.into_bytes(), PhantomData)),
@@ -77,7 +75,7 @@ index d2545be..a7d1ac9 100644
          let vt = path.parse::<usize>().map_err(|_| Error::new(EINVAL))?;
  
          // Ensure the VT exists such that the rest of the methods can freely access it.
-@@ -427,6 +448,49 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+@@ -427,6 +446,49 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
      }
  }
  
