@@ -15,7 +15,7 @@ it, the bar says the state and the address. A thread reads the files every
  create mode 100644 launcher/src/network.rs
 
 diff --git a/launcher/src/main.rs b/launcher/src/main.rs
-index 49384a4..87a7565 100644
+index d3d091e..46ae267 100644
 --- a/launcher/src/main.rs
 +++ b/launcher/src/main.rs
 @@ -18,15 +18,18 @@ use std::os::unix::io::AsRawFd;
@@ -68,7 +68,7 @@ index 49384a4..87a7565 100644
  fn get_packages() -> Vec<Package> {
      let mut packages: Vec<Package> = Vec::new();
  
-@@ -269,6 +296,10 @@ struct Bar {
+@@ -289,6 +316,10 @@ struct Bar {
      selected: i32,
      selected_window: Window,
      time: String,
@@ -79,7 +79,7 @@ index 49384a4..87a7565 100644
  }
  
  impl Bar {
-@@ -378,9 +409,31 @@ impl Bar {
+@@ -407,9 +438,31 @@ impl Bar {
              )
              .expect("launcher: failed to open selected window"),
              time: String::new(),
@@ -111,7 +111,7 @@ index 49384a4..87a7565 100644
      fn update_time(&mut self) {
          let time = libredox::call::clock_gettime(flag::CLOCK_REALTIME)
              .expect("launcher: failed to read time");
-@@ -477,6 +530,30 @@ impl Bar {
+@@ -527,6 +580,30 @@ impl Bar {
          y = (icon_size() - text.height() as i32) / 2;
          text.draw(&mut self.window, x, y, TEXT_HIGHLIGHT_COLOR);
  
@@ -142,15 +142,15 @@ index 49384a4..87a7565 100644
          self.window.sync();
      }
  
-@@ -665,6 +742,7 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+@@ -721,6 +798,7 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+                     info!("launcher: the app list changed, bar and menu updated");
                  }
- 
                  bar.update_time();
 +                bar.update_network();
                  bar.draw();
  
                  match libredox::data::timespec_from_mut_bytes(&mut time_buf) {
-@@ -777,6 +855,11 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+@@ -833,6 +911,11 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
                              }
                          }
  
