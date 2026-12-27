@@ -66,11 +66,13 @@ report="$out/report.md"
 : > "$console"
 start=$SECONDS
 log "booting $image in QEMU (devsh on port $DEVSH_PORT)"
-DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" timeout 1800 \
+# setsid: its own process group, so stop_qemu stops this QEMU and no other
+# run's, even if a port is shared (#1734).
+DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" setsid timeout 1800 \
     scripts/qemu-raspi3b.sh --usb-net --data --image "$copy" > "$console" 2>&1 &
 qemu=$!
 stop_qemu() {
-    pkill -f "hostfwd=tcp::$DEVSH_PORT-" 2> /dev/null || true
+    kill -TERM -- "-$qemu" 2> /dev/null || true
     wait "$qemu" 2> /dev/null || true
     rm -f "$copy"
 }

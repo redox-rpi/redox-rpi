@@ -9,7 +9,7 @@
 # the HDMI DDC controller itself (the `i2c` package is bus 1, unrelated).
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "a0cdb3b3e0c6abf6123c44803e1f1969b8bd7959"
+rev = "145ca3e317e75a34faee687b69d150e52de698d2"
 
 [build]
 template = "custom"
