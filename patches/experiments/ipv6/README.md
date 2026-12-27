@@ -1,25 +1,29 @@
-# Experiment: IPv6 addresses, neighbor discovery, SLAAC
+# IPv6: addresses, neighbor discovery, SLAAC
 
-Step 2 of [#27](https://github.com/redox-rpi/redox-rpi/issues/27) (IPv6,
-v0.6.0). Applies after the [`multicast`](../multicast) experiment (file `needs`, which the relibc CI reads).
+[#27](https://github.com/redox-rpi/redox-rpi/issues/27) (IPv6, needed
+for Matter). **Default patches since step 2 of #27:** base `0207`–`0212`
+and relibc `0031`–`0033` are in every image. The experiment `ipv6` now
+adds only the `net6` test tool; the QEMU test and `udp-echo.py` stay
+here. Before, the patches were this experiment's base `0025`–`0030` and
+relibc `0002`–`0003` (Pi tests 85, 210, 818).
 
 ```bash
-scripts/build-image.sh --experiment multicast --experiment ipv6   # multicast: patches are default now, it adds the mcast tool
+scripts/build-image.sh --experiment ipv6   # net6 for the tests below
 ```
 
 **With base `0095` (#216):** the LAN7800 receives only the multicast
 groups netstack writes to the adapter's `multicast` file (base `0085`).
-Base `0030` adds `33:33:00:00:00:01` (ff02::1) and the solicited-node
+Base `0212` adds `33:33:00:00:00:01` (ff02::1) and the solicited-node
 MAC of the link-local address to that list in
 `EthernetLink::set_multicast` (the SLAAC addresses are EUI-64 from the
 same MAC, so they share it), and IPv6 groups joined by programs go into
-it like IPv4 ones (base `0028`). Without that, neighbor discovery and
+it like IPv4 ones (base `0170`). Without that, neighbor discovery and
 SLAAC stop on the Pi 3B+.
 
 IPv6 runs on `eth0` only, also when the default patches bring up more
 than one adapter.
 
-Base `0025`, `netstack`:
+Base `0207`, `netstack`:
 
 - smoltcp with `proto-ipv6`. Its neighbor discovery and SLAAC only work on
   an Ethernet medium, and netstack runs smoltcp on an IP medium with its own
@@ -31,7 +35,7 @@ Base `0025`, `netstack`:
   - up to 3 router solicitations, 4 s apart;
   - from a router advertisement: the router (lifetime above 0) and, for
     each /64 prefix with the autonomous flag, a SLAAC address (RFC 4862).
-    Since base `0029` every prefix counts (smoltcp keeps only the last
+    Since base `0171` every prefix counts (smoltcp keeps only the last
     one, so with the Fritz!Box's global and unique local prefix only the
     unique local address came up, Pi tests #47 and #55); global addresses
     come first and are the source off-link, and a router lifetime of 0
@@ -43,7 +47,7 @@ Base `0025`, `netstack`:
 - smoltcp now answers echo requests itself (`auto-icmp-echo-reply`), for
   IPv6 **and IPv4**: before, Redox answered no ping at all.
 
-Step 3, base `0026`–`0027` and relibc `0002`, so programs can use IPv6:
+Step 3, base `0208`–`0209` and relibc `0031`, so programs can use IPv6:
 
 - **Sockets:** socket paths take and show IPv6 endpoints in brackets
   (`udp:[2001:db8:1::1]:7/[…]:49168`). relibc opens `AF_INET6` sockets on
@@ -58,16 +62,20 @@ Step 3, base `0026`–`0027` and relibc `0002`, so programs can use IPv6:
   returns `sockaddr_in6`. It tries each name server in turn: those in
   `/etc/net/dns` (IPv4 or IPv6), then those from `nameserver6`, with a 5 s
   timeout each, and closes its socket (it leaked one per lookup before).
-- **Socket timeouts for recvmsg** (`0027`): `SO_RCVTIMEO`/`SO_SNDTIMEO`
+- **Socket timeouts for recvmsg** (`0209`): `SO_RCVTIMEO`/`SO_SNDTIMEO`
   applied only to plain reads and writes; `recvfrom` with an address (as
   std's `recv_from` does) is a `recvmsg` call and waited forever. That is
   an upstream bug, not IPv6 specific.
-- **IPv6 multicast for programs** (step 4, base `0028`, relibc `0003`):
+- **IPv6 multicast for programs** (step 4, base `0210`, relibc `0032`):
   `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` join groups on the interface,
   counted like the IPv4 ones, and smoltcp sends the MLDv2 reports. relibc
   passes `IPPROTO_IPV6` options to netstack like `IPPROTO_IP`; netstack
   accepts and ignores the others (`IPV6_V6ONLY`, `IPV6_MULTICAST_HOPS`,
   ...). Tested through `mdnsd` on branch `mdns6`.
+- **getnameinfo for IPv6** (relibc `0033`, #1007): relibc took only
+  `sockaddr_in`, so sshd dropped every IPv6 connection. It now takes
+  `AF_INET6` too, numeric (`%<scope id>` for link-local), and an IPv4
+  address without a PTR name falls back to the numeric form.
 - `udp-echo.py`: UDP echo on the build host for the Pi test
   (`net6 udp [<host>]:7777 hello`).
 - `tools/net6`: `net6 resolve <name>`, `net6 udp <[addr]:port> <text>`,
@@ -137,7 +145,7 @@ link-local address (the script had already quit), TCP over IPv6.
 **Real Pi:** tests #47 and #55 (2026-10-29) brought up the link-local
 and the unique local address, UDP and DNS over IPv6, but no global
 address (smoltcp kept only the last prefix). **Test #85** (2026-10-30,
-`v0.3.0-dev-217-g2d2f24c+xf552`, with base `0029`): **pass**. `eth0` has
+`v0.3.0-dev-217-g2d2f24c+xf552`, with base `0171`): **pass**. `eth0` has
 `fe80::…`, the Fritz!Box's global `2a02:590:1504:9901:…` and the unique
 local `fdeb:…` address, the default route goes via the Fritz!Box with the
 global address as source, `ping -6` from the build server answers, UDP to the

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: redox-rpi
+Date: Sat, 5 Dec 2026 18:36:19 +0100
+Subject: [PATCH] launcher: name the Logout entry from LAUNCHER_EXIT_LABEL
+
+The start menu's last entry ends the launcher, and with it the session.
+"Logout" fits when orblogin started the session, but not when the
+session was started without a login, for example from a text console.
+Take the entry's name from LAUNCHER_EXIT_LABEL; unset or empty keeps
+"Logout".
+---
+ launcher/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/launcher/src/main.rs b/launcher/src/main.rs
+index 0a152ad..49384a4 100644
+--- a/launcher/src/main.rs
++++ b/launcher/src/main.rs
+@@ -327,7 +327,13 @@ impl Bar {
+ 
+         start_packages.push({
+             let mut package = Package::new();
+-            package.name = "Logout".to_string();
++            // LAUNCHER_EXIT_LABEL names the entry that ends the launcher
++            // (and with it the session), for setups where "Logout" does
++            // not fit; unset or empty keeps "Logout".
++            package.name = env::var("LAUNCHER_EXIT_LABEL")
++                .ok()
++                .filter(|label| !label.is_empty())
++                .unwrap_or_else(|| "Logout".to_string());
+             let icon = "/usr/share/icons/actions/system-log-out.png";
+             package.icon.source = IconSource::Path(icon.into());
+             package.icon_small.source = IconSource::Path(icon.into());
+-- 
+2.54.0 (Apple Git-157)
+

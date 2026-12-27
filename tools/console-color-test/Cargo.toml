@@ -1,0 +1,12 @@
+[package]
+name = "console-color-test"
+description = "Regression check: the colours console-draw writes for ANSI SGR sequences (evidence for issue #1313, the rpi-fbd red/blue swap)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# The exact version console-draw links at the v0.10.0 base (75edb05). Drives
+# the real parser; the colour table + lookup_color below are copied verbatim
+# from console-draw, so this mirrors it without pulling its Redox-only deps.
+alacritty_terminal = { version = "=0.26.0", default-features = false }

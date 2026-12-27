@@ -6,7 +6,7 @@
 # network), so this checks the kernel, the interrupt controller, the timer,
 # SMP and the serial console up to the login. The root filesystem runs from
 # RAM: the script puts bootloader-live.efi in place of the image's UEFI
-# bootloader, as on the Pi 400 test card (there is no EMMC2 driver yet).
+# bootloader, as with network boot on the Pi 400.
 #
 # Needs: qemu-system-aarch64 (9.0 or newer), mtools, fdtput, and
 # scripts/build-uboot.sh run first (U-Boot and the BCM2711 devicetree).
@@ -19,6 +19,10 @@
 #   --card <file>    boot this SD card image as it is, e.g. one from
 #                    scripts/make-sdcard.sh --local <img> --live --board pi4
 #                    (U-Boot runs its boot.scr, the boot menu, the bootloader)
+#   --emmc2 <file>   also attach this image as a card on the EMMC2 controller
+#                    (the Pi 4/400 card slot). QEMU's own SD card (the image
+#                    above) sits on the Arasan controller; the experiment
+#                    pi400's bcm2835-sdhcid drives EMMC2 (#307)
 #   --test           no user input; exit 0 once every --expect pattern (default
 #                    "redox login:") appeared on the serial console, 1 on a
 #                    kernel panic or timeout. Log: images/qemu-raspi4b.log
@@ -26,6 +30,10 @@
 #                    console and run this shell command (repeatable, implies
 #                    --test); the output lands in the log
 #   --timeout <s>    give up after this many seconds (default 300)
+#   --shot <file>    at the end (after the login and any --run), save the
+#                    screen (the framebuffer U-Boot handed over, #304) as a
+#                    PPM, or PNG when the name ends in .png and ffmpeg is
+#                    there; implies --test
 #
 # Interactive: the serial console is on stdin/stdout; exit with Ctrl-A X.
 
@@ -37,17 +45,21 @@ IMAGES="$ROOT/images"
 image="$REDOX/build/aarch64/minimal/harddrive.img"
 test=no
 card=
+emmc2=
 expects=()
 run=()
+shot=
 timeout=300
 while [ $# -gt 0 ]; do
     case "$1" in
         --image) image="$2"; shift 2 ;;
         --card) card="$2"; shift 2 ;;
+        --emmc2) emmc2="$2"; shift 2 ;;
         --test) test=yes; shift ;;
         --expect) expects+=("$2"); shift 2 ;;
         --run) run+=("$2"); test=yes; shift 2 ;;
         --timeout) timeout="$2"; shift 2 ;;
+        --shot) shot="$2"; test=yes; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -81,7 +93,25 @@ truncate -s "$sd" run4.img
 qemu=(qemu-system-aarch64 -M raspi4b -smp ${QEMU_SMP:-4} -m 2G
     -kernel "$uboot" -dtb qemu-4b.dtb
     -drive file=run4.img,if=sd,format=raw
-    -display none -monitor none)
+    -display none)
+monitor="$IMAGES/qemu-raspi4b.monitor"
+if [ -n "$shot" ]; then
+    rm -f "$monitor"
+    qemu+=(-monitor "unix:$monitor,server,nowait")
+else
+    qemu+=(-monitor none)
+fi
+
+if [ -n "$emmc2" ]; then
+    cp "$emmc2" emmc2.img
+    size=$(wc -c < emmc2.img); sd=1
+    while [ "$sd" -lt "$size" ]; do sd=$((sd * 2)); done
+    truncate -s "$sd" emmc2.img
+    # The first generic-sdhci on the system bus is EMMC2 (the second is the
+    # Arasan, which gets the card above through the GPIO's SD bus).
+    qemu+=(-drive file=emmc2.img,if=none,id=emmc2,format=raw
+        -device sd-card,drive=emmc2,bus=/generic-sdhci/sd-bus)
+fi
 
 if [ "$test" = no ]; then
     exec "${qemu[@]}" -serial mon:stdio -serial null
@@ -108,7 +138,21 @@ wait_for() {
 }
 for re in "${expects[@]}"; do wait_for "$re"; done
 echo "pass after $((SECONDS - start))s: ${expects[*]} (log $log)"
-[ ${#run[@]} -gt 0 ] || exit 0
+take_shot() {
+    [ -n "$shot" ] || return 0
+    sleep 3
+    local ppm="${shot%.png}.ppm"
+    case "$ppm" in /*) ;; *) ppm="$PWD/$ppm" ;; esac
+    python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5)
+s.sendall(("screendump " + sys.argv[2] + "\n").encode()); time.sleep(2)' "$monitor" "$ppm"
+    [ -s "$ppm" ] || { echo "no screendump" >&2; return 1; }
+    if [ "${shot%.png}" != "$shot" ] && command -v ffmpeg >/dev/null; then
+        ffmpeg -loglevel error -y -i "$ppm" "$shot" && rm -f "$ppm" && ppm="$shot"
+    fi
+    echo "screen: $ppm"
+}
+[ ${#run[@]} -gt 0 ] || { take_shot; exit 0; }
 sleep 2
 printf 'root\r' >&3
 wait_for "assword"
@@ -121,3 +165,4 @@ for cmd in "${run[@]}"; do line="$line$cmd; "; done
 printf '%secho RUN-DONE-$((40 + 2))\r' "$line" >&3
 wait_for "RUN-DONE-42"
 echo "run: done after $((SECONDS - start))s, output in $log"
+take_shot

@@ -1,7 +1,9 @@
 # Experiment: chaos, fault injection and recovery checks
 
 Issue [#196](https://github.com/redox-rpi/redox-rpi/issues/196). Adds
-[`tools/chaos`](../../../tools/chaos) to the image: a stressor in C, built
+[`tools/chaos`](../../../tools/chaos) to the image (a test experiment, `config/test-experiments.conf`: every
+test image has it for the `chaos` check of `scripts/regression-set.py`, #677;
+releases never do): a stressor in C, built
 statically against our relibc, so it also exercises relibc's C side. The
 host side is [`scripts/chaos-host.py`](../../../scripts/chaos-host.py).
 
@@ -46,7 +48,7 @@ Faults from outside: the on-Pi stressor over devsh, the `net` client and
 garbage, resets, half-closed and endless replies, a self-signed
 certificate, garbage instead of a TLS handshake), forced `dwc2d` network
 port power cycles (`echo network > /tmp/dwc2d-cycle`; `--dwc2d-restart`
-for the controller restart of experiment `dwc2d-restart`), and network
+for a controller restart, #835), and network
 loss, delay, reordering, blackouts and TCP resets with `tc netem` and
 iptables, only for the Pi's address. After each fault devsh must answer
 within `--recover` seconds (180) and the serial log must have no panic.

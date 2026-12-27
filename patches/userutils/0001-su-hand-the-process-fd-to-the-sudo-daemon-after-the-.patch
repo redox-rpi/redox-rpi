@@ -1,0 +1,63 @@
+From 6a7109c21ce8780118050bc4c46fcaeb1daa22f6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:08:35 +0000
+Subject: [PATCH] su: hand the process fd to the sudo daemon after the root
+ password (redox-rpi#811)
+
+The daemon only checks the password and then waits for the process fd
+to raise (AwaitingContextFd), as for sudo; su never sent it. su then
+became root only through a saved uid of 0 that login left behind, which
+redox-rpi#811 removes, and never in an ssh session. Do as sudo does:
+send our process fd, then switch to the namespace the daemon returns.
+---
+ src/bin/su.rs | 30 +++++++++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/src/bin/su.rs b/src/bin/su.rs
+index 49c3496..58e66ce 100644
+--- a/src/bin/su.rs
++++ b/src/bin/su.rs
+@@ -73,7 +73,14 @@ pub fn main() {
+             .unwrap_or(String::new());
+ 
+         match libredox::call::write(file, password.as_bytes()) {
+-            Ok(_) => exit(spawn_shell(user).unwrap_or_exit(1)),
++            Ok(_) => {
++                // The daemon only checked the password: it raises the ids of
++                // the process whose fd it is given, as for sudo. Without this,
++                // su only worked while login left a saved uid of 0 behind
++                // (redox-rpi#811), and never over ssh.
++                elevate(file);
++                exit(spawn_shell(user).unwrap_or_exit(1))
++            }
+             Err(err) if err.errno() == EPERM => {
+                 writeln!(stderr, "su: authentication failed").unwrap_or_exit(1);
+                 exit(1);
+@@ -82,3 +89,24 @@ pub fn main() {
+         }
+     }
+ }
++
++// FIXME move to libredox (as in sudo.rs)
++unsafe extern "C" {
++    safe fn redox_cur_procfd_v0() -> usize;
++}
++
++/// Hand our own process fd to the sudo daemon, which sets all our ids to 0,
++/// then switch to the namespace it returns, as `sudo` does.
++fn elevate(file: usize) {
++    let file = libredox::Fd::new(file);
++    file.call_wo(
++        &libredox::call::dup(redox_cur_procfd_v0(), &[])
++            .unwrap_or_exit(1)
++            .to_ne_bytes(),
++        syscall::CallFlags::FD,
++        &[],
++    )
++    .unwrap_or_exit(1);
++    let ns = file.openat("ns", O_CLOEXEC, 0).unwrap_or_exit(1);
++    libredox::call::setns(ns.into_raw()).unwrap_or_exit(1);
++}
+-- 
+2.53.0
+

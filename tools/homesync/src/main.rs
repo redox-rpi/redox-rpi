@@ -6,11 +6,18 @@
 //! homesync push                                copy changes from here to the server
 //! homesync pull [<path>]                       restore into ~/restore-<date>/
 //! homesync status                              server, last push, what would change
+//! homesync daily [on [HH:MM] [<user>] | off | apply]   optional daily push (#1038)
 //! ```
 //!
 //! Push is a backup: the home directory goes to `<dir>/current/`, and files
 //! deleted or changed here are kept on the server in `<dir>/deleted/<date>/`.
 //! Pull never writes over local files. No two-way sync, so no conflicts.
+//!
+//! The daily push is off by default. `/etc/homesync.toml` switches it
+//! (`daily`, `time` in local time, `user`); `homesync daily on|off|apply`
+//! (as root) writes or removes the timerd timer `/etc/timer.d/homesync.toml`,
+//! which runs `homesync daily run`: a push as that user. Its lines go to the
+//! log through timerd, like the other daemons' lines.
 
 use std::fs;
 use std::io::{self, Write};
@@ -301,8 +308,220 @@ fn status() -> Result<(), String> {
     }
 }
 
+/// The daily push's switch (#1038), the same pattern as Wi-Fi in
+/// /etc/net/config.toml.
+const DAILY_CONF: &str = "/etc/homesync.toml";
+/// The timerd timer that `homesync daily apply` writes from DAILY_CONF.
+const DAILY_TIMER: &str = "/etc/timer.d/homesync.toml";
+/// DAILY_CONF as the experiment installs it; also used when it is missing.
+const DAILY_DEFAULT: &str = "# homesync daily push (#1038). Off by default.\n\
+# daily = \"on\": push the home directory of `user` once a day at `time`\n\
+# (local time, HH:MM). After an edit by hand run homesync daily apply as\n\
+# root; homesync daily on/off edits and applies at once.\n\
+daily = \"off\"\ntime = \"03:30\"\nuser = \"user\"\n";
+
+#[derive(Debug, PartialEq)]
+struct Daily {
+    on: bool,
+    hour: u32,
+    minute: u32,
+    user: String,
+}
+
+/// The value of `key = "value"` in a small TOML file (no tables needed).
+fn conf_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.split_once('=')?;
+        if k.trim() != key || k.trim_start().starts_with('#') {
+            return None;
+        }
+        let v = v.trim();
+        let v = v.strip_prefix('"').and_then(|v| v.split_once('"')).map_or(v, |(inner, _)| inner);
+        Some(v)
+    })
+}
+
+/// `text` with `key = "value"` set: the first such line replaced, else added.
+fn conf_set(text: &str, key: &str, value: &str) -> String {
+    let mut done = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let is_key = !line.trim_start().starts_with('#')
+                && line.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+            if is_key && !done {
+                done = true;
+                format!("{key} = \"{value}\"")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !done {
+        out.push(format!("{key} = \"{value}\""));
+    }
+    out.join("\n") + "\n"
+}
+
+fn parse_time(text: &str) -> Result<(u32, u32), String> {
+    let bad = || format!("time {text:?}: HH:MM, for example 03:30");
+    let (h, m) = text.split_once(':').ok_or_else(bad)?;
+    if h.len() != 2 || m.len() != 2 {
+        return Err(bad());
+    }
+    let (h, m): (u32, u32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if h < 24 && m < 60 {
+        Ok((h, m))
+    } else {
+        Err(bad())
+    }
+}
+
+impl Daily {
+    fn parse(text: &str) -> Result<Daily, String> {
+        let on = match conf_value(text, "daily").unwrap_or("off") {
+            "on" => true,
+            "off" => false,
+            other => return Err(format!("{DAILY_CONF}: daily = {other:?}, \"on\" or \"off\"")),
+        };
+        let (hour, minute) = parse_time(conf_value(text, "time").unwrap_or("03:30"))
+            .map_err(|e| format!("{DAILY_CONF}: {e}"))?;
+        let user = conf_value(text, "user").unwrap_or("user").to_string();
+        if user.is_empty() || user.contains(char::is_whitespace) {
+            return Err(format!("{DAILY_CONF}: user {user:?}"));
+        }
+        Ok(Daily { on, hour, minute, user })
+    }
+
+    /// The timerd timer file for this setting.
+    fn timer(&self) -> String {
+        format!(
+            "# Written by homesync daily apply from {DAILY_CONF} (#1038): edit that\n\
+             # file and run homesync daily apply, not this one.\n\
+             [timer]\n\
+             description = \"homesync: daily push of {user}'s home\"\n\
+             schedule = \"{m} {h} * * *\"\n\
+             persistent = true\n\n\
+             [service]\n\
+             cmd = \"homesync\"\n\
+             args = [\"daily\", \"run\"]\n",
+            user = self.user,
+            m = self.minute,
+            h = self.hour
+        )
+    }
+}
+
+/// A user from /etc/passwd (Redox: `name;uid;gid;gecos;home;shell`).
+#[derive(Debug, PartialEq)]
+struct Account {
+    uid: u32,
+    gid: u32,
+    home: String,
+}
+
+fn find_account(passwd: &str, name: &str) -> Option<Account> {
+    passwd.lines().find_map(|line| {
+        let sep = if line.contains(';') { ';' } else { ':' };
+        let f: Vec<&str> = line.split(sep).collect();
+        // Redox has no password field; the Unix format has one after the name.
+        let (uid, gid, home) = if sep == ';' { (f.get(1)?, f.get(2)?, f.get(4)?) } else { (f.get(2)?, f.get(3)?, f.get(5)?) };
+        (f.first() == Some(&name)).then(|| Some(Account { uid: uid.parse().ok()?, gid: gid.parse().ok()?, home: home.to_string() }))?
+    })
+}
+
+fn account(name: &str) -> Result<Account, String> {
+    let passwd = fs::read_to_string("/etc/passwd").map_err(|e| format!("/etc/passwd: {e}"))?;
+    find_account(&passwd, name).ok_or_else(|| format!("no user {name:?} in /etc/passwd"))
+}
+
+fn daily_text() -> String {
+    fs::read_to_string(DAILY_CONF).unwrap_or_else(|_| DAILY_DEFAULT.to_string())
+}
+
+fn daily_apply(d: &Daily) -> Result<(), String> {
+    if d.on {
+        let acc = account(&d.user)?;
+        if !PathBuf::from(&acc.home).join(".config/homesync/server").exists() {
+            println!("homesync: note: {} has no server yet (homesync setup as {})", d.user, d.user);
+        }
+        fs::create_dir_all("/etc/timer.d").map_err(|e| format!("/etc/timer.d: {e}"))?;
+        fs::write(DAILY_TIMER, d.timer()).map_err(|e| format!("{DAILY_TIMER}: {e}"))?;
+        println!("homesync: daily push of {}'s home at {:02}:{:02} (timer {DAILY_TIMER})", d.user, d.hour, d.minute);
+    } else {
+        match fs::remove_file(DAILY_TIMER) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{DAILY_TIMER}: {e}")),
+        }
+        println!("homesync: daily push off");
+    }
+    Ok(())
+}
+
+fn daily_write(text: &str) -> Result<Daily, String> {
+    let d = Daily::parse(text)?;
+    fs::write(DAILY_CONF, text).map_err(|e| format!("{DAILY_CONF}: {e} (as root?)"))?;
+    Ok(d)
+}
+
+/// The push of `homesync daily run`, as the configured user.
+fn daily_run() -> Result<(), String> {
+    let d = Daily::parse(&daily_text())?;
+    if !d.on {
+        println!("homesync: daily push is off in {DAILY_CONF}");
+        return Ok(());
+    }
+    let acc = account(&d.user)?;
+    let exe = std::env::current_exe().unwrap_or_else(|_| "homesync".into());
+    let mut cmd = Command::new(exe);
+    cmd.arg("push").env("HOME", &acc.home).env("USER", &d.user).env("LOGNAME", &d.user);
+    if acc.uid != 0 {
+        use std::os::unix::process::CommandExt;
+        cmd.uid(acc.uid).gid(acc.gid);
+    }
+    let status = cmd.status().map_err(|e| format!("homesync push as {}: {e}", d.user))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("daily push of {}'s home failed ({status})", d.user))
+    }
+}
+
+fn daily(args: &[&str]) -> Result<(), String> {
+    match args {
+        [] => {
+            let d = Daily::parse(&daily_text())?;
+            let state = if d.on { "on" } else { "off" };
+            println!("daily: {state}, {:02}:{:02} local time, user {} ({DAILY_CONF})", d.hour, d.minute, d.user);
+            let timer = if PathBuf::from(DAILY_TIMER).exists() { "present" } else { "none" };
+            println!("timer: {timer} ({DAILY_TIMER})");
+            Ok(())
+        }
+        ["apply"] => daily_apply(&Daily::parse(&daily_text())?),
+        ["off"] => daily_apply(&daily_write(&conf_set(&daily_text(), "daily", "off"))?),
+        ["on", rest @ ..] if rest.len() <= 2 => {
+            let mut text = conf_set(&daily_text(), "daily", "on");
+            if let Some(time) = rest.first() {
+                parse_time(time)?;
+                text = conf_set(&text, "time", time);
+            }
+            if let Some(user) = rest.get(1) {
+                account(user)?;
+                text = conf_set(&text, "user", user);
+            }
+            daily_apply(&daily_write(&text)?)
+        }
+        ["run"] => daily_run(),
+        _ => usage(),
+    }
+}
+
 fn usage() -> ! {
-    eprintln!("usage: homesync setup <user>@<host>[:<port>]:<dir> | push | pull [<path>] | status");
+    eprintln!(
+        "usage: homesync setup <user>@<host>[:<port>]:<dir> | push | pull [<path>] | status\n\
+         \x20      homesync daily [on [HH:MM] [<user>] | off | apply]"
+    );
     process::exit(2)
 }
 
@@ -314,6 +533,7 @@ fn main() {
         ["pull"] => pull(None),
         ["pull", path] => pull(Some(path)),
         ["status"] => status(),
+        ["daily", rest @ ..] => daily(rest),
         _ => usage(),
     };
     let _ = io::stdout().flush();
@@ -339,6 +559,37 @@ mod test {
         for bad in ["nas:/x", "pi@nas", "@nas:/x", "pi@:/x", "pi@nas:"] {
             assert!(Server::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn daily_settings() {
+        let d = Daily::parse(DAILY_DEFAULT).unwrap();
+        assert_eq!(d, Daily { on: false, hour: 3, minute: 30, user: "user".into() });
+        let on = conf_set(&conf_set(DAILY_DEFAULT, "daily", "on"), "time", "21:05");
+        let d = Daily::parse(&on).unwrap();
+        assert_eq!((d.on, d.hour, d.minute), (true, 21, 5));
+        assert!(on.contains("# daily = \"on\": push"), "comments stay");
+        assert_eq!(on.matches("daily = ").count(), 2, "one setting line and the comment");
+        assert_eq!(conf_set("", "user", "root"), "user = \"root\"\n");
+        assert_eq!(conf_value("time = \"07:00\"  # morning\n", "time"), Some("07:00"));
+        assert!(Daily::parse("daily = \"yes\"\n").is_err());
+        for bad in ["3:30", "24:00", "12:60", "1230", "ab:cd"] {
+            assert!(parse_time(bad).is_err(), "{bad}");
+        }
+        let t = d.timer();
+        assert!(t.contains("schedule = \"5 21 * * *\""), "{t}");
+        assert!(t.contains("args = [\"daily\", \"run\"]"), "{t}");
+        assert!(t.contains("persistent = true"), "{t}");
+    }
+
+    #[test]
+    fn passwd_accounts() {
+        let redox = "root;0;0;root;/home/root;/usr/bin/ion\nuser;1000;1000;user;/home/user;/usr/bin/ion\n";
+        assert_eq!(find_account(redox, "user"), Some(Account { uid: 1000, gid: 1000, home: "/home/user".into() }));
+        assert_eq!(find_account(redox, "root").map(|a| a.uid), Some(0));
+        assert_eq!(find_account(redox, "nobody"), None);
+        let unix = "pi:x:1001:1002:Pi:/home/pi:/bin/sh\n";
+        assert_eq!(find_account(unix, "pi"), Some(Account { uid: 1001, gid: 1002, home: "/home/pi".into() }));
     }
 
     #[test]

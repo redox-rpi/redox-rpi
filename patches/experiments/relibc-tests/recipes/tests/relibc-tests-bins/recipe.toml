@@ -15,6 +15,29 @@ rsync -av --delete "${COOKBOOK_SOURCE}/" ./
 make install-tests DESTDIR="${COOKBOOK_STAGE}/usr/share" NATIVE_LIBC=1 IS_REDOX=1 \
     CC="${GNU_TARGET}-gcc -B${COOKBOOK_SYSROOT}/lib/ -L${COOKBOOK_SYSROOT}/lib"
 
+# The test list for run.ion, in `make run` order: BINS status only (-s),
+# then EXPECT_BINS, whose output is compared. It comes from the same
+# Makefile.tests.mk that built the tests, so a relibc patch that adds a
+# test there needs no other change. Tests in skip.txt are left out; each
+# must name its issue, and must still exist.
+cat > gen-tests.mk <<'EOF'
+.RECIPEPREFIX = >
+include Makefile.tests.mk
+print-tests:
+> @for b in $(BINS); do echo "-s$$b"; done
+> @for b in $(EXPECT_BINS); do echo "$$b"; done
+EOF
+make -s -C tests -f "${PWD}/gen-tests.mk" BUILD=. IS_REDOX=1 print-tests > all-tests.txt
+skip="${COOKBOOK_RECIPE}/skip.txt"
+awk '/^#/ { issue = /^# #[0-9]+ / ; next } /^$/ { next }
+     { if (!issue) { print "skip.txt: " $0 " needs a line # #<issue> <reason> above it" > "/dev/stderr"; bad = 1 }
+       issue = 0 } END { exit bad }' "$skip"
+grep -v -e "^#" -e "^$" "$skip" > skip.lst || true
+missing="$(grep -v -x -F -f all-tests.txt skip.lst || true)"
+if [ -n "$missing" ]; then echo "skip.txt names tests that no longer exist: $missing" >&2; exit 1; fi
+grep -v -x -F -f skip.lst all-tests.txt > "${COOKBOOK_STAGE}/usr/share/relibc-tests/tests.txt"
+echo "relibc-tests: $(wc -l < "${COOKBOOK_STAGE}/usr/share/relibc-tests/tests.txt") tests, $(wc -l < skip.lst) skipped"
+
 if [ -n "$TESTBIN" ]; then
 "${COOKBOOK_REDOXER}" write-exec sh -c "cd /usr/share/relibc-tests; make run-once TESTBIN=bins_dynamic/$TESTBIN"
 fi

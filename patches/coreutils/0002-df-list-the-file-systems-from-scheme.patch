@@ -1,0 +1,86 @@
+From a284ab0e2c42911d59c3068db72fa10a6603c19c Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 05:54:28 +0000
+Subject: [PATCH] df: list the file systems from /scheme
+
+With no FILE, df read /scheme/sys/scheme, which is gone, and fell back
+to /. It now lists the directory /scheme and shows each scheme that
+answers statvfs with a size, sorted by name.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bin/df.rs | 30 ++++++++++++++++++++----------
+ 1 file changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/src/bin/df.rs b/src/bin/df.rs
+index cc3f10b..59f19ba 100644
+--- a/src/bin/df.rs
++++ b/src/bin/df.rs
+@@ -1,13 +1,16 @@
+ use anyhow::Result;
+ 
+ #[cfg(target_os = "redox")]
+-fn df(path: &str, parser: &arg_parser::ArgParser) -> Result<()> {
++fn df(path: &str, parser: &arg_parser::ArgParser, skip_empty: bool) -> Result<()> {
+     use coreutils::to_human_readable_string;
+     use libredox::{Fd, flag};
+ 
+     let stat = Fd::open(path, flag::O_PATH, 0)?.statvfs()?;
+ 
+     let size = stat.f_blocks as u64 * stat.f_bsize as u64;
++    if skip_empty && size == 0 {
++        return Ok(());
++    }
+     let used = (stat.f_blocks as u64 - stat.f_bfree as u64) * stat.f_bsize as u64;
+     let free = stat.f_bavail as u64 * stat.f_bsize as u64;
+     let percent = if size == 0 {
+@@ -43,8 +46,7 @@ fn df(path: &str, parser: &arg_parser::ArgParser) -> Result<()> {
+ #[cfg(target_os = "redox")]
+ fn main() -> Result<()> {
+     use std::env;
+-    use std::fs::File;
+-    use std::io::{stdout, BufRead, BufReader, Write};
++    use std::io::{stdout, Write};
+     use std::process::exit;
+     use arg_parser::ArgParser;
+ 
+@@ -81,21 +83,29 @@ fn main() -> Result<()> {
+ 
+     println!("{:<10}{:>10}{:>10}{:>10}{:>5}", "Path", "Size", "Used", "Free", "Use%");
+     if parser.args.is_empty() {
+-        match File::open("/scheme/sys/scheme") {
+-            Ok(file) => {
+-                let file = BufReader::new(file);
+-                for line in file.lines() {
+-                    let _ = df(&format!("/scheme/{}", line?), &parser);
++        // Every scheme that answers statvfs with a size is a file system.
++        // The list of schemes is the directory /scheme; /scheme/sys/scheme
++        // is gone.
++        match std::fs::read_dir("/scheme") {
++            Ok(dir) => {
++                let mut names: Vec<String> = dir
++                    .filter_map(|entry| entry.ok())
++                    .filter_map(|entry| entry.file_name().into_string().ok())
++                    .filter(|name| !name.starts_with('.'))
++                    .collect();
++                names.sort();
++                for name in names {
++                    let _ = df(&format!("/scheme/{}", name), &parser, true);
+                 }
+             }
+             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+-                df("/", &parser)?;
++                df("/", &parser, false)?;
+             }
+             Err(err) => return Err(err.into()),
+         }
+     } else {
+         for path in &parser.args {
+-            df(&path, &parser)?;
++            df(&path, &parser, false)?;
+         }
+     }
+     Ok(())
+-- 
+2.53.0
+

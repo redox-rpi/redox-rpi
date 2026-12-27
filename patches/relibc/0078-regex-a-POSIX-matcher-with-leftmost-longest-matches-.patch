@@ -1,0 +1,2201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 13:39:19 +0000
+Subject: [PATCH] regex: a POSIX matcher with leftmost-longest matches, POSIX
+ subexpressions and UTF-8
+
+regcomp and regexec used the posix-regex crate, which did not find the
+leftmost-longest match, gave wrong subexpression offsets, worked on bytes
+instead of UTF-8 characters, and rejected several valid patterns (an
+empty regex, a{,3}, \(a\)\12, []...] brackets, BRE x^ and ^*, ERE ")").
+
+The new engine in src/header/regex/engine.rs:
+- parses BRE and ERE (with the GNU \| \+ \? in BRE) into a tree, and
+  compiles it into a Thompson NFA over UTF-8 characters; bytes that are
+  not valid UTF-8 match only themselves;
+- finds the whole match with one simulation of the NFA, O(n * m);
+- finds subexpressions inside it by walking the tree: in a
+  concatenation each part, from the left, takes the longest extent that
+  lets the rest match; a repetition reports its last iteration. Tables
+  of which positions can still reach the end of a node keep this
+  polynomial; a star finds its last iteration with one backward pass;
+- uses a backtracking matcher only for back-references, limited to 10
+  million steps (then REG_ESPACE);
+- limits nesting to 500 levels and each table to 64 MiB (REG_ESPACE),
+  so no pattern exhausts a 256 KiB thread stack or the heap.
+
+regex_t keeps its layout; the compiled pattern stays behind its pointer
+and regexec only reads it, so threads can share one. regoff_t is signed,
+as POSIX requires (same size). With REG_NOSUB, pmatch is not written.
+regerror always ends its message with a NUL. relibc no longer depends on
+posix-regex (fnmatch stopped using it in the previous patch).
+
+Test: tests/regex_posix.c (matches, subexpressions, UTF-8, flags,
+errors, long inputs under a time limit, threads, a 256 KiB stack).
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ Cargo.lock                     |    7 -
+ Cargo.toml                     |    1 -
+ src/header/regex/cbindgen.toml |    1 +
+ src/header/regex/engine.rs     | 1491 ++++++++++++++++++++++++++++++++
+ src/header/regex/mod.rs        |  163 ++--
+ src/lib.rs                     |    1 -
+ src/platform/types.rs          |    2 +-
+ tests/Makefile.tests.mk        |    1 +
+ tests/regex_posix.c            |  328 +++++++
+ 9 files changed, 1925 insertions(+), 70 deletions(-)
+ create mode 100644 src/header/regex/engine.rs
+ create mode 100644 tests/regex_posix.c
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 893cabb1..69151cef 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -389,12 +389,6 @@ version = "0.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+ 
+-[[package]]
+-name = "posix-regex"
+-version = "0.2.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e757c1dfcfc94c8b18f5eb7951723b68a61948b98c7f23ee37e42c77cd0b4800"
+-
+ [[package]]
+ name = "proc-macro2"
+ version = "1.0.107"
+@@ -547,7 +541,6 @@ dependencies = [
+  "object",
+  "pbkdf2",
+  "plain",
+- "posix-regex",
+  "rand",
+  "rand_jitter",
+  "rand_xorshift",
+diff --git a/Cargo.toml b/Cargo.toml
+index cc9df7b0..80bb9682 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -81,7 +81,6 @@ cc = "1"
+ bitflags.workspace = true
+ arrayvec = { version = "0.7.6", default-features = false }
+ cbitset = "0.2"
+-posix-regex = { version = "0.2", features = ["no_std"] }
+ 
+ rand = { version = "0.10", default-features = false }
+ rand_xorshift = "0.5"
+diff --git a/src/header/regex/cbindgen.toml b/src/header/regex/cbindgen.toml
+index 4eb25beb..9421fc9e 100644
+--- a/src/header/regex/cbindgen.toml
++++ b/src/header/regex/cbindgen.toml
+@@ -4,6 +4,7 @@
+ # - "The <regex.h> header shall define the size_t type as described in <sys/types.h>."
+ after_includes = """
+ #include <bits/size-t.h> // for size_t from sys/types.h
++#include <bits/ssize-t.h> // for ssize_t, the type of regoff_t
+ """
+ include_guard = "_RELIBC_REGEX_H"
+ language = "C"
+diff --git a/src/header/regex/engine.rs b/src/header/regex/engine.rs
+new file mode 100644
+index 00000000..1b46af9c
+--- /dev/null
++++ b/src/header/regex/engine.rs
+@@ -0,0 +1,1491 @@
++//! A POSIX regular expression engine (redox-rpi #1478).
++//!
++//! Patterns are parsed into a tree and compiled into a Thompson NFA over
++//! UTF-8 characters. Bytes that are not valid UTF-8 are single units that
++//! only a literal of the same byte matches.
++//!
++//! - The whole match (leftmost, then longest) comes from one simulation of
++//!   the NFA over the string: O(n * m) for a string of n bytes and a
++//!   program of m instructions.
++//! - Subexpressions are found inside that match by walking the tree from
++//!   the root: in a concatenation each part, from left to right, takes the
++//!   longest extent that still lets the rest match; a repetition reports
++//!   its last iteration. Each choice is a simulation of one subtree, checked
++//!   against a table of which positions can still reach the end of the
++//!   enclosing node. Only subtrees that contain groups are walked.
++//! - Back-references make matching NP-hard. Only patterns that use them go
++//!   through a backtracking matcher, which gives up with `Error::Space`
++//!   after a fixed number of steps.
++//!
++//! Nesting is limited to `MAX_DEPTH` levels and memory for the tables to
++//! `MAX_TABLE_BITS`, so that no input can exhaust the stack or the heap.
++
++use alloc::{vec, vec::Vec};
++
++/// Deepest allowed nesting of the syntax tree. The tree walks recurse
++/// once per level (a few hundred bytes each), so this keeps them well
++/// inside a 256 KiB thread stack.
++const MAX_DEPTH: usize = 500;
++/// Most allowed tree nodes, after expanding intervals.
++const MAX_NODES: usize = 100_000;
++/// Most bits for one subexpression table (64 MiB).
++const MAX_TABLE_BITS: usize = 64 * 1024 * 1024 * 8;
++/// Steps of the backtracking matcher before it gives up.
++const MAX_STEPS: usize = 10_000_000;
++/// The largest number in an interval, as RE_DUP_MAX.
++const DUP_MAX: u32 = 255;
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Unit {
++    Char(u32),
++    Byte(u8),
++}
++
++/// Decodes one unit at the start of `s` (not empty): a character of valid
++/// UTF-8 (no overlong forms, no surrogates, at most U+10FFFF), or one byte.
++pub(super) fn decode(s: &[u8]) -> (Unit, usize) {
++    let b0 = s[0];
++    if b0 < 0x80 {
++        return (Unit::Char(u32::from(b0)), 1);
++    }
++    let (len, min2, max2) = match b0 {
++        0xC2..=0xDF => (2, 0x80, 0xBF),
++        0xE0 => (3, 0xA0, 0xBF),
++        0xE1..=0xEC | 0xEE..=0xEF => (3, 0x80, 0xBF),
++        0xED => (3, 0x80, 0x9F),
++        0xF0 => (4, 0x90, 0xBF),
++        0xF1..=0xF3 => (4, 0x80, 0xBF),
++        0xF4 => (4, 0x80, 0x8F),
++        _ => return (Unit::Byte(b0), 1),
++    };
++    if s.len() < len || !(min2..=max2).contains(&s[1]) {
++        return (Unit::Byte(b0), 1);
++    }
++    for &b in &s[2..len] {
++        if !(0x80..=0xBF).contains(&b) {
++            return (Unit::Byte(b0), 1);
++        }
++    }
++    let mut c = u32::from(b0) & (0x7F >> len);
++    for &b in &s[1..len] {
++        c = (c << 6) | (u32::from(b) & 0x3F);
++    }
++    (Unit::Char(c), len)
++}
++
++/// What the engine needs from the character-type functions.
++pub(super) trait Ctype {
++    /// The class handle for a class name like `alpha`, or None if unknown.
++    fn class(&self, name: &[u8]) -> Option<usize>;
++    fn is_class(&self, c: u32, class: usize) -> bool;
++    fn lower(&self, c: u32) -> u32;
++    fn upper(&self, c: u32) -> u32;
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Error {
++    BadPat,
++    Collate,
++    Ctype,
++    Escape,
++    SubReg,
++    Brack,
++    Paren,
++    Brace,
++    BadBr,
++    Range,
++    Space,
++    BadRpt,
++}
++
++#[derive(Clone, Copy, Default)]
++pub(super) struct CompileFlags {
++    pub(super) extended: bool,
++    pub(super) icase: bool,
++    pub(super) newline: bool,
++}
++
++#[derive(Clone, Copy, Default)]
++pub(super) struct ExecFlags {
++    pub(super) notbol: bool,
++    pub(super) noteol: bool,
++}
++
++enum Item {
++    Char(u32),
++    Byte(u8),
++    Range(u32, u32),
++    Class(usize),
++}
++
++struct Set {
++    negate: bool,
++    items: Vec<Item>,
++}
++
++#[derive(Clone)]
++enum Node {
++    Empty,
++    Lit(Unit),
++    Any,
++    Set(usize),
++    Bol,
++    Eol,
++    Backref(usize),
++    Group(usize, usize),
++    Concat(Vec<usize>),
++    Alt(Vec<usize>),
++    /// A loop; `true` if it continues earlier copies (from `+` or an
++    /// interval), so that it adds no empty iteration of its own.
++    Star(usize, bool),
++    /// An optional part; `true` as for `Star`.
++    Quest(usize, bool),
++}
++
++#[derive(Clone, Copy)]
++enum Inst {
++    Lit(Unit),
++    Any,
++    Set(usize),
++    Bol,
++    Eol,
++    Backref(usize),
++    Split(usize, usize),
++    Jmp(usize),
++    Save(usize),
++    /// Start of a loop body: the backtracker notes the position.
++    Mark(usize),
++    /// End of a loop body: the backtracker drops an empty iteration.
++    Check(usize),
++    Match,
++}
++
++/// A compiled regular expression.
++pub(super) struct Regex {
++    nodes: Vec<Node>,
++    sets: Vec<Set>,
++    prog: Vec<Inst>,
++    /// The instructions of each node: `lo..hi`, continuing at `hi`.
++    frag: Vec<(usize, usize)>,
++    has_groups: Vec<bool>,
++    /// The group numbers inside each node: `first..=last`, or empty.
++    groups: Vec<(usize, usize)>,
++    /// Epsilon edges, reversed: who can reach this instruction without
++    /// reading a character.
++    rev_eps: Vec<Vec<usize>>,
++    root: usize,
++    loops: usize,
++    pub(super) nsub: usize,
++    flags: CompileFlags,
++    backrefs: bool,
++}
++
++// ---------------------------------------------------------------------------
++// Parser
++
++struct Frame {
++    group: usize,
++    alts: Vec<usize>,
++    cur: Vec<usize>,
++}
++
++struct Parser<'a> {
++    p: &'a [u8],
++    i: usize,
++    flags: CompileFlags,
++    ct: &'a dyn Ctype,
++    nodes: Vec<Node>,
++    depth: Vec<usize>,
++    sets: Vec<Set>,
++    nsub: usize,
++    closed: Vec<bool>,
++    backrefs: bool,
++}
++
++enum Elem {
++    Unit(Unit),
++    Class(usize),
++}
++
++impl<'a> Parser<'a> {
++    fn add(&mut self, node: Node) -> Result<usize, Error> {
++        if self.nodes.len() >= MAX_NODES {
++            return Err(Error::Space);
++        }
++        let d = 1 + match &node {
++            Node::Group(_, x) | Node::Star(x, _) | Node::Quest(x, _) => self.depth[*x],
++            Node::Concat(v) | Node::Alt(v) => v.iter().map(|&x| self.depth[x]).max().unwrap_or(0),
++            _ => 0,
++        };
++        if d > MAX_DEPTH {
++            return Err(Error::Space);
++        }
++        self.nodes.push(node);
++        self.depth.push(d);
++        Ok(self.nodes.len() - 1)
++    }
++
++    fn clone_tree(&mut self, n: usize) -> Result<usize, Error> {
++        let node = match self.nodes[n].clone() {
++            Node::Group(g, x) => Node::Group(g, self.clone_tree(x)?),
++            Node::Star(x, tail) => Node::Star(self.clone_tree(x)?, tail),
++            Node::Quest(x, tail) => Node::Quest(self.clone_tree(x)?, tail),
++            Node::Concat(v) => {
++                let mut w = Vec::with_capacity(v.len());
++                for x in v {
++                    w.push(self.clone_tree(x)?);
++                }
++                Node::Concat(w)
++            }
++            Node::Alt(v) => {
++                let mut w = Vec::with_capacity(v.len());
++                for x in v {
++                    w.push(self.clone_tree(x)?);
++                }
++                Node::Alt(w)
++            }
++            other => other,
++        };
++        self.add(node)
++    }
++
++    fn seq(&mut self, mut cur: Vec<usize>) -> Result<usize, Error> {
++        match cur.len() {
++            0 => self.add(Node::Empty),
++            1 => Ok(cur.pop().unwrap_or(0)),
++            _ => self.add(Node::Concat(cur)),
++        }
++    }
++
++    fn finish(&mut self, frame: Frame) -> Result<usize, Error> {
++        let last = self.seq(frame.cur)?;
++        if frame.alts.is_empty() {
++            Ok(last)
++        } else {
++            let mut alts = frame.alts;
++            alts.push(last);
++            self.add(Node::Alt(alts))
++        }
++    }
++
++    /// Applies `{min,max}` to the last item of `cur`.
++    fn repeat(&mut self, cur: &mut Vec<usize>, min: u32, max: Option<u32>) -> Result<(), Error> {
++        let x = cur.pop().ok_or(Error::BadRpt)?;
++        let node = match (min, max) {
++            (0, None) => self.add(Node::Star(x, false))?,
++            (0, Some(1)) => self.add(Node::Quest(x, false))?,
++            (0, Some(0)) => self.add(Node::Empty)?,
++            _ => {
++                let mut parts = vec![x];
++                for _ in 1..min {
++                    parts.push(self.clone_tree(x)?);
++                }
++                match max {
++                    None => {
++                        let c = self.clone_tree(x)?;
++                        parts.push(self.add(Node::Star(c, true))?);
++                    }
++                    Some(max) => {
++                        if min == 0 {
++                            parts.clear();
++                            let q = self.add(Node::Quest(x, false))?;
++                            parts.push(q);
++                        }
++                        for _ in min.max(1)..max {
++                            let c = self.clone_tree(x)?;
++                            parts.push(self.add(Node::Quest(c, true))?);
++                        }
++                    }
++                }
++                self.seq(parts)?
++            }
++        };
++        cur.push(node);
++        Ok(())
++    }
++
++    fn number(&mut self) -> Option<u32> {
++        let start = self.i;
++        let mut n: u32 = 0;
++        while self.i < self.p.len() && self.p[self.i].is_ascii_digit() {
++            n = n
++                .saturating_mul(10)
++                .saturating_add(u32::from(self.p[self.i] - b'0'));
++            self.i += 1;
++        }
++        (self.i > start).then_some(n)
++    }
++
++    /// Parses an interval after its `{` (or `\{`), up to and including
++    /// the closing `}` (or `\}`).
++    fn interval(&mut self) -> Result<(u32, Option<u32>), Error> {
++        let min = self.number();
++        let max = if self.p.get(self.i) == Some(&b',') {
++            self.i += 1;
++            self.number()
++        } else {
++            Some(min.ok_or(Error::BadBr)?)
++        };
++        let min = min.unwrap_or(0);
++        let close: &[u8] = if self.flags.extended { b"}" } else { b"\\}" };
++        if self.i >= self.p.len() {
++            return Err(Error::Brace);
++        }
++        if !self.p[self.i..].starts_with(close) {
++            return Err(Error::BadBr);
++        }
++        self.i += close.len();
++        if min > DUP_MAX || max.is_some_and(|m| m > DUP_MAX || m < min) {
++            return Err(Error::BadBr);
++        }
++        Ok((min, max))
++    }
++
++    /// One element of a bracket expression at `j`: a unit, a collating
++    /// symbol, an equivalence class or a character class.
++    fn elem(&self, j: usize) -> Result<(Elem, usize), Error> {
++        let p = self.p;
++        if p[j] == b'[' && matches!(p.get(j + 1), Some(b'.' | b'=' | b':')) {
++            let kind = p[j + 1];
++            let start = j + 2;
++            let mut k = start + 1;
++            while k + 1 < p.len() && !(p[k] == kind && p[k + 1] == b']') {
++                k += 1;
++            }
++            if k + 1 >= p.len() || start >= p.len() {
++                return Err(Error::Brack);
++            }
++            let name = &p[start..k];
++            if kind == b':' {
++                let class = self.ct.class(name).ok_or(Error::Ctype)?;
++                return Ok((Elem::Class(class), k + 2));
++            }
++            let (u, n) = decode(name);
++            if n != name.len() {
++                return Err(Error::Collate);
++            }
++            return Ok((Elem::Unit(u), k + 2));
++        }
++        let (u, n) = decode(&p[j..]);
++        Ok((Elem::Unit(u), j + n))
++    }
++
++    /// Parses a bracket expression whose `[` is at `self.i`.
++    fn bracket(&mut self) -> Result<Node, Error> {
++        let p = self.p;
++        let mut j = self.i + 1;
++        let negate = p.get(j) == Some(&b'^');
++        if negate {
++            j += 1;
++        }
++        let mut items = Vec::new();
++        let mut first = true;
++        loop {
++            let c = *p.get(j).ok_or(Error::Brack)?;
++            if c == b']' && !first {
++                j += 1;
++                break;
++            }
++            first = false;
++            let (lo, next) = self.elem(j)?;
++            j = next;
++            let range = p.get(j) == Some(&b'-') && p.get(j + 1).is_some_and(|&b| b != b']');
++            match lo {
++                Elem::Class(class) => {
++                    if range {
++                        return Err(Error::Range);
++                    }
++                    items.push(Item::Class(class));
++                }
++                Elem::Unit(lo) if range => {
++                    let (hi, next) = self.elem(j + 1)?;
++                    j = next;
++                    match (lo, hi) {
++                        (Unit::Char(a), Elem::Unit(Unit::Char(b))) if a <= b => {
++                            items.push(Item::Range(a, b));
++                        }
++                        _ => return Err(Error::Range),
++                    }
++                }
++                Elem::Unit(Unit::Char(a)) => items.push(Item::Char(a)),
++                Elem::Unit(Unit::Byte(b)) => items.push(Item::Byte(b)),
++            }
++        }
++        self.i = j;
++        self.sets.push(Set { negate, items });
++        Ok(Node::Set(self.sets.len() - 1))
++    }
++
++    fn backref(&mut self, d: u8) -> Result<Node, Error> {
++        let k = usize::from(d - b'0');
++        if k > self.nsub || !self.closed[k] {
++            return Err(Error::SubReg);
++        }
++        self.backrefs = true;
++        Ok(Node::Backref(k))
++    }
++
++    fn literal(&mut self) -> Node {
++        let (u, n) = decode(&self.p[self.i..]);
++        self.i += n;
++        Node::Lit(u)
++    }
++
++    fn parse(&mut self) -> Result<usize, Error> {
++        let ere = self.flags.extended;
++        let mut stack = vec![Frame {
++            group: 0,
++            alts: Vec::new(),
++            cur: Vec::new(),
++        }];
++        while self.i < self.p.len() {
++            let c = self.p[self.i];
++            let next = self.p.get(self.i + 1).copied();
++            let depth = stack.len();
++            let frame = stack.last_mut().ok_or(Error::BadPat)?;
++            let mut cur = core::mem::take(&mut frame.cur);
++            let at_start = cur.is_empty();
++            // What to do: open a group, close one, start an alternative, or
++            // push a node.
++            enum Op {
++                Open,
++                Close,
++                Alt,
++                Push(Node),
++                Done,
++            }
++            let op = if ere {
++                match c {
++                    b'(' => {
++                        self.i += 1;
++                        Op::Open
++                    }
++                    b')' if depth > 1 => {
++                        self.i += 1;
++                        Op::Close
++                    }
++                    b'|' => {
++                        self.i += 1;
++                        Op::Alt
++                    }
++                    b'*' | b'+' | b'?' => {
++                        self.i += 1;
++                        let (min, max) = match c {
++                            b'*' => (0, None),
++                            b'+' => (1, None),
++                            _ => (0, Some(1)),
++                        };
++                        self.repeat(&mut cur, min, max)?;
++                        Op::Done
++                    }
++                    b'{' if next.is_some_and(|b| b.is_ascii_digit() || b == b',') => {
++                        self.i += 1;
++                        let (min, max) = self.interval()?;
++                        self.repeat(&mut cur, min, max)?;
++                        Op::Done
++                    }
++                    b'^' => {
++                        self.i += 1;
++                        Op::Push(Node::Bol)
++                    }
++                    b'$' => {
++                        self.i += 1;
++                        Op::Push(Node::Eol)
++                    }
++                    b'.' => {
++                        self.i += 1;
++                        Op::Push(Node::Any)
++                    }
++                    b'[' => Op::Push(self.bracket()?),
++                    b'\\' => {
++                        let d = next.ok_or(Error::Escape)?;
++                        if (b'1'..=b'9').contains(&d) {
++                            self.i += 2;
++                            Op::Push(self.backref(d)?)
++                        } else {
++                            self.i += 1;
++                            Op::Push(self.literal())
++                        }
++                    }
++                    _ => Op::Push(self.literal()),
++                }
++            } else {
++                match c {
++                    b'\\' => {
++                        let d = next.ok_or(Error::Escape)?;
++                        self.i += 2;
++                        match d {
++                            b'(' => Op::Open,
++                            b')' if depth > 1 => Op::Close,
++                            b')' => return Err(Error::Paren),
++                            b'|' => Op::Alt,
++                            b'{' => {
++                                if at_start {
++                                    return Err(Error::BadRpt);
++                                }
++                                let (min, max) = self.interval()?;
++                                self.repeat(&mut cur, min, max)?;
++                                Op::Done
++                            }
++                            b'+' | b'?' if !at_start => {
++                                let max = if d == b'+' { None } else { Some(1) };
++                                self.repeat(&mut cur, u32::from(d == b'+'), max)?;
++                                Op::Done
++                            }
++                            b'1'..=b'9' => Op::Push(self.backref(d)?),
++                            _ => {
++                                self.i -= 1;
++                                Op::Push(self.literal())
++                            }
++                        }
++                    }
++                    b'*' if !at_start
++                        && !(cur.len() == 1 && matches!(self.nodes[cur[0]], Node::Bol)) =>
++                    {
++                        self.i += 1;
++                        self.repeat(&mut cur, 0, None)?;
++                        Op::Done
++                    }
++                    b'^' if at_start => {
++                        self.i += 1;
++                        Op::Push(Node::Bol)
++                    }
++                    b'$' if next.is_none()
++                        || self.p[self.i + 1..].starts_with(b"\\)")
++                        || self.p[self.i + 1..].starts_with(b"\\|") =>
++                    {
++                        self.i += 1;
++                        Op::Push(Node::Eol)
++                    }
++                    b'.' => {
++                        self.i += 1;
++                        Op::Push(Node::Any)
++                    }
++                    b'[' => Op::Push(self.bracket()?),
++                    _ => Op::Push(self.literal()),
++                }
++            };
++            let frame = stack.last_mut().ok_or(Error::BadPat)?;
++            match op {
++                Op::Open => {
++                    frame.cur = cur;
++                    if depth >= MAX_DEPTH {
++                        return Err(Error::Space);
++                    }
++                    self.nsub += 1;
++                    self.closed.push(false);
++                    stack.push(Frame {
++                        group: self.nsub,
++                        alts: Vec::new(),
++                        cur: Vec::new(),
++                    });
++                }
++                Op::Close => {
++                    frame.cur = cur;
++                    let frame = stack.pop().ok_or(Error::BadPat)?;
++                    let group = frame.group;
++                    let body = self.finish(frame)?;
++                    let node = self.add(Node::Group(group, body))?;
++                    self.closed[group] = true;
++                    stack.last_mut().ok_or(Error::BadPat)?.cur.push(node);
++                }
++                Op::Alt => {
++                    let s = self.seq(cur)?;
++                    let frame = stack.last_mut().ok_or(Error::BadPat)?;
++                    frame.alts.push(s);
++                }
++                Op::Push(node) => {
++                    let n = self.add(node)?;
++                    cur.push(n);
++                    stack.last_mut().ok_or(Error::BadPat)?.cur = cur;
++                }
++                Op::Done => frame.cur = cur,
++            }
++        }
++        if stack.len() > 1 {
++            return Err(Error::Paren);
++        }
++        let frame = stack.pop().ok_or(Error::BadPat)?;
++        self.finish(frame)
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Compiler
++
++struct Compiler<'a> {
++    nodes: &'a [Node],
++    prog: Vec<Inst>,
++    frag: Vec<(usize, usize)>,
++    loops: usize,
++}
++
++impl Compiler<'_> {
++    fn emit(&mut self, inst: Inst) -> usize {
++        self.prog.push(inst);
++        self.prog.len() - 1
++    }
++
++    fn compile(&mut self, n: usize) {
++        let lo = self.prog.len();
++        match &self.nodes[n] {
++            Node::Empty => {}
++            Node::Lit(u) => {
++                self.emit(Inst::Lit(*u));
++            }
++            Node::Any => {
++                self.emit(Inst::Any);
++            }
++            Node::Set(k) => {
++                self.emit(Inst::Set(*k));
++            }
++            Node::Bol => {
++                self.emit(Inst::Bol);
++            }
++            Node::Eol => {
++                self.emit(Inst::Eol);
++            }
++            Node::Backref(k) => {
++                self.emit(Inst::Backref(*k));
++            }
++            Node::Group(g, x) => {
++                let (g, x) = (*g, *x);
++                self.emit(Inst::Save(2 * g));
++                self.compile(x);
++                self.emit(Inst::Save(2 * g + 1));
++            }
++            Node::Concat(v) => {
++                for &x in v.clone().iter() {
++                    self.compile(x);
++                }
++            }
++            Node::Alt(v) => {
++                let v = v.clone();
++                let mut jumps = Vec::new();
++                for (idx, &x) in v.iter().enumerate() {
++                    if idx + 1 < v.len() {
++                        let split = self.emit(Inst::Split(0, 0));
++                        self.compile(x);
++                        jumps.push(self.emit(Inst::Jmp(0)));
++                        let next = self.prog.len();
++                        self.prog[split] = Inst::Split(split + 1, next);
++                    } else {
++                        self.compile(x);
++                    }
++                }
++                let end = self.prog.len();
++                for j in jumps {
++                    self.prog[j] = Inst::Jmp(end);
++                }
++            }
++            Node::Star(x, _) => {
++                let x = *x;
++                let id = self.loops;
++                self.loops += 1;
++                let split = self.emit(Inst::Split(0, 0));
++                self.emit(Inst::Mark(id));
++                self.compile(x);
++                self.emit(Inst::Check(id));
++                self.emit(Inst::Jmp(split));
++                let end = self.prog.len();
++                self.prog[split] = Inst::Split(split + 1, end);
++            }
++            Node::Quest(x, _) => {
++                let x = *x;
++                let split = self.emit(Inst::Split(0, 0));
++                self.compile(x);
++                let end = self.prog.len();
++                self.prog[split] = Inst::Split(split + 1, end);
++            }
++        }
++        self.frag[n] = (lo, self.prog.len());
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Matching helpers
++
++struct Ctx<'a> {
++    s: &'a [u8],
++    flags: ExecFlags,
++}
++
++impl Ctx<'_> {
++    fn bol(&self, p: usize, newline: bool) -> bool {
++        (p == 0 && !self.flags.notbol) || (newline && p > 0 && self.s[p - 1] == b'\n')
++    }
++    fn eol(&self, p: usize, newline: bool) -> bool {
++        (p == self.s.len() && !self.flags.noteol)
++            || (newline && p < self.s.len() && self.s[p] == b'\n')
++    }
++}
++
++/// A table: for each unit boundary in `i..=j` and each instruction in
++/// `lo..=hi`, whether `hi` can be reached at exactly `j`.
++struct Table {
++    lo: usize,
++    width: usize,
++    /// Row of each byte offset from `i` (usize::MAX between units).
++    row: Vec<usize>,
++    i: usize,
++    bits: Vec<u64>,
++}
++
++impl Table {
++    fn get(&self, pc: usize, pos: usize) -> bool {
++        if pos < self.i
++            || pos - self.i >= self.row.len()
++            || pc < self.lo
++            || pc - self.lo >= self.width
++        {
++            return false;
++        }
++        let r = self.row[pos - self.i];
++        if r == usize::MAX {
++            return false;
++        }
++        let bit = r * self.width + (pc - self.lo);
++        self.bits[bit / 64] & (1 << (bit % 64)) != 0
++    }
++}
++
++/// Scratch space for the simulations of one regexec call.
++struct Scratch {
++    mark: Vec<u32>,
++    epoch: u32,
++    stack: Vec<usize>,
++}
++
++impl Scratch {
++    fn next_epoch(&mut self) {
++        self.epoch = self.epoch.wrapping_add(1);
++        if self.epoch == 0 {
++            self.mark.iter_mut().for_each(|m| *m = 0);
++            self.epoch = 1;
++        }
++    }
++}
++
++pub(super) type Captures = Vec<(isize, isize)>;
++
++impl Regex {
++    pub(super) fn new(pattern: &[u8], flags: CompileFlags, ct: &dyn Ctype) -> Result<Regex, Error> {
++        let mut parser = Parser {
++            p: pattern,
++            i: 0,
++            flags,
++            ct,
++            nodes: Vec::new(),
++            depth: Vec::new(),
++            sets: Vec::new(),
++            nsub: 0,
++            closed: vec![false],
++            backrefs: false,
++        };
++        let body = parser.parse()?;
++        let root = parser.add(Node::Group(0, body))?;
++        let Parser {
++            nodes,
++            sets,
++            nsub,
++            backrefs,
++            ..
++        } = parser;
++
++        let mut c = Compiler {
++            nodes: &nodes,
++            prog: Vec::new(),
++            frag: vec![(0, 0); nodes.len()],
++            loops: 0,
++        };
++        c.compile(root);
++        c.emit(Inst::Match);
++        let Compiler {
++            prog, frag, loops, ..
++        } = c;
++
++        // Groups inside each node; children come before parents in `nodes`.
++        let mut has_groups = vec![false; nodes.len()];
++        let mut groups = vec![(usize::MAX, 0); nodes.len()];
++        for n in 0..nodes.len() {
++            let mut g = (usize::MAX, 0);
++            let mut join = |(a, b): (usize, usize)| {
++                if a <= b {
++                    g = (g.0.min(a), g.1.max(b));
++                }
++            };
++            match &nodes[n] {
++                Node::Group(k, x) => {
++                    join((*k, *k));
++                    join(groups[*x]);
++                }
++                Node::Star(x, _) | Node::Quest(x, _) => join(groups[*x]),
++                Node::Concat(v) | Node::Alt(v) => v.iter().for_each(|&x| join(groups[x])),
++                _ => {}
++            }
++            groups[n] = g;
++            has_groups[n] = g.0 <= g.1;
++        }
++
++        let mut rev_eps = vec![Vec::new(); prog.len() + 1];
++        for (pc, inst) in prog.iter().enumerate() {
++            match *inst {
++                Inst::Split(a, b) => {
++                    rev_eps[a].push(pc);
++                    rev_eps[b].push(pc);
++                }
++                Inst::Jmp(a) => rev_eps[a].push(pc),
++                Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) | Inst::Bol | Inst::Eol => {
++                    rev_eps[pc + 1].push(pc)
++                }
++                _ => {}
++            }
++        }
++
++        Ok(Regex {
++            nodes,
++            sets,
++            prog,
++            frag,
++            has_groups,
++            groups,
++            rev_eps,
++            root,
++            loops,
++            nsub,
++            flags,
++            backrefs,
++        })
++    }
++
++    fn same(&self, a: u32, b: u32, ct: &dyn Ctype) -> bool {
++        a == b || (self.flags.icase && (ct.lower(a) == ct.lower(b) || ct.upper(a) == ct.upper(b)))
++    }
++
++    fn in_set(&self, set: &Set, c: u32, ct: &dyn Ctype) -> bool {
++        let forms: &[u32] = if self.flags.icase {
++            &[c, ct.lower(c), ct.upper(c)]
++        } else {
++            &[c]
++        };
++        set.items.iter().any(|item| {
++            forms.iter().any(|&c| match *item {
++                Item::Char(x) => x == c,
++                Item::Range(a, b) => a <= c && c <= b,
++                Item::Class(class) => ct.is_class(c, class),
++                Item::Byte(_) => false,
++            })
++        })
++    }
++
++    /// Whether the character instruction `inst` matches the unit `u`.
++    fn step(&self, inst: Inst, u: Unit, ct: &dyn Ctype) -> bool {
++        match (inst, u) {
++            (Inst::Lit(Unit::Char(a)), Unit::Char(b)) => self.same(a, b, ct),
++            (Inst::Lit(Unit::Byte(a)), Unit::Byte(b)) => a == b,
++            (Inst::Any, Unit::Char(c)) => !(self.flags.newline && c == u32::from(b'\n')),
++            (Inst::Set(k), Unit::Char(c)) => {
++                let set = &self.sets[k];
++                if set.negate {
++                    !(self.flags.newline && c == u32::from(b'\n')) && !self.in_set(set, c, ct)
++                } else {
++                    self.in_set(set, c, ct)
++                }
++            }
++            (Inst::Set(k), Unit::Byte(b)) => {
++                let set = &self.sets[k];
++                !set.negate
++                    && set
++                        .items
++                        .iter()
++                        .any(|i| matches!(i, Item::Byte(x) if *x == b))
++            }
++            _ => false,
++        }
++    }
++
++    /// Runs the whole program; returns the leftmost-longest match.
++    fn overall(&self, cx: &Ctx, sc: &mut Scratch, ct: &dyn Ctype) -> Option<(usize, usize)> {
++        let s = cx.s;
++        let nl = self.flags.newline;
++        let mut best: Option<(usize, usize)> = None;
++        let mut clist: Vec<(usize, usize)> = Vec::new();
++        let mut nlist: Vec<(usize, usize)> = Vec::new();
++        let mut pos = 0;
++        sc.next_epoch();
++        // Adds `pc` and what it reaches without reading, at `pos`.
++        let add = |list: &mut Vec<(usize, usize)>,
++                   sc: &mut Scratch,
++                   best: &mut Option<(usize, usize)>,
++                   pc: usize,
++                   start: usize,
++                   pos: usize| {
++            sc.stack.clear();
++            sc.stack.push(pc);
++            while let Some(pc) = sc.stack.pop() {
++                if sc.mark[pc] == sc.epoch {
++                    continue;
++                }
++                sc.mark[pc] = sc.epoch;
++                match self.prog[pc] {
++                    Inst::Split(a, b) => {
++                        sc.stack.push(b);
++                        sc.stack.push(a);
++                    }
++                    Inst::Jmp(a) => sc.stack.push(a),
++                    Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) => sc.stack.push(pc + 1),
++                    Inst::Bol => {
++                        if cx.bol(pos, nl) {
++                            sc.stack.push(pc + 1);
++                        }
++                    }
++                    Inst::Eol => {
++                        if cx.eol(pos, nl) {
++                            sc.stack.push(pc + 1);
++                        }
++                    }
++                    Inst::Match => {
++                        let better = match *best {
++                            None => true,
++                            Some((bs, be)) => start < bs || (start == bs && pos > be),
++                        };
++                        if better {
++                            *best = Some((start, pos));
++                        }
++                    }
++                    _ => list.push((pc, start)),
++                }
++            }
++        };
++        loop {
++            if best.is_none() {
++                add(&mut clist, sc, &mut best, 0, pos, pos);
++            }
++            if pos >= s.len() || (clist.is_empty() && best.is_some()) {
++                break;
++            }
++            let (u, n) = decode(&s[pos..]);
++            sc.next_epoch();
++            if clist.is_empty() {
++                pos += n;
++                continue;
++            }
++            nlist.clear();
++            for &(pc, start) in clist.iter() {
++                if best.is_some_and(|(bs, _)| start > bs) {
++                    continue;
++                }
++                if self.step(self.prog[pc], u, ct) {
++                    add(&mut nlist, sc, &mut best, pc + 1, start, pos + n);
++                }
++            }
++            core::mem::swap(&mut clist, &mut nlist);
++            pos += n;
++        }
++        best
++    }
++
++    /// The longest `k` (at most `to`) for which the instructions `lo..hi`,
++    /// started at `from`, reach `hi` at `k` and `ok(k)` holds.
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the simulation's inputs; grouping them adds no clarity"
++    )]
++    fn reach(
++        &self,
++        cx: &Ctx,
++        sc: &mut Scratch,
++        ct: &dyn Ctype,
++        (lo, hi): (usize, usize),
++        from: usize,
++        to: usize,
++        ok: &dyn Fn(usize) -> bool,
++    ) -> Option<usize> {
++        let nl = self.flags.newline;
++        let mut best = None;
++        let mut clist: Vec<usize> = Vec::new();
++        let mut nlist: Vec<usize> = Vec::new();
++        let mut pos = from;
++        let add = |list: &mut Vec<usize>,
++                   sc: &mut Scratch,
++                   best: &mut Option<usize>,
++                   pc: usize,
++                   pos: usize| {
++            sc.stack.clear();
++            sc.stack.push(pc);
++            while let Some(pc) = sc.stack.pop() {
++                if pc == hi {
++                    if ok(pos) {
++                        *best = Some(pos);
++                    }
++                    continue;
++                }
++                if pc < lo || pc > hi || sc.mark[pc] == sc.epoch {
++                    continue;
++                }
++                sc.mark[pc] = sc.epoch;
++                match self.prog[pc] {
++                    Inst::Split(a, b) => {
++                        sc.stack.push(b);
++                        sc.stack.push(a);
++                    }
++                    Inst::Jmp(a) => sc.stack.push(a),
++                    Inst::Save(_) | Inst::Mark(_) | Inst::Check(_) => sc.stack.push(pc + 1),
++                    Inst::Bol => {
++                        if cx.bol(pos, nl) {
++                            sc.stack.push(pc + 1);
++                        }
++                    }
++                    Inst::Eol => {
++                        if cx.eol(pos, nl) {
++                            sc.stack.push(pc + 1);
++                        }
++                    }
++                    Inst::Match => {}
++                    _ => list.push(pc),
++                }
++            }
++        };
++        sc.next_epoch();
++        add(&mut clist, sc, &mut best, lo, pos);
++        while !clist.is_empty() && pos < to {
++            let (u, n) = decode(&cx.s[pos..]);
++            if pos + n > to {
++                break;
++            }
++            sc.next_epoch();
++            nlist.clear();
++            for &pc in clist.iter() {
++                if self.step(self.prog[pc], u, ct) {
++                    add(&mut nlist, sc, &mut best, pc + 1, pos + n);
++                }
++            }
++            core::mem::swap(&mut clist, &mut nlist);
++            pos += n;
++        }
++        best
++    }
++
++    /// Builds the table for node `n` over `i..=j`.
++    fn table(
++        &self,
++        cx: &Ctx,
++        ct: &dyn Ctype,
++        n: usize,
++        i: usize,
++        j: usize,
++    ) -> Result<Table, Error> {
++        let (lo, hi) = self.frag[n];
++        let width = hi - lo + 1;
++        let s = cx.s;
++        let nl = self.flags.newline;
++        // Unit boundaries in i..=j.
++        let mut row = vec![usize::MAX; j - i + 1];
++        let mut bounds = Vec::new();
++        let mut p = i;
++        while p < j {
++            row[p - i] = bounds.len();
++            bounds.push(p);
++            p += decode(&s[p..]).1;
++        }
++        row[j - i] = bounds.len();
++        bounds.push(j);
++        let total = bounds.len().checked_mul(width).ok_or(Error::Space)?;
++        if total > MAX_TABLE_BITS {
++            return Err(Error::Space);
++        }
++        let mut t = Table {
++            lo,
++            width,
++            row,
++            i,
++            bits: vec![0u64; total.div_ceil(64)],
++        };
++        let mut work: Vec<usize> = Vec::new();
++        for r in (0..bounds.len()).rev() {
++            let p = bounds[r];
++            let base = r * width;
++            let set = |bits: &mut Vec<u64>, pc: usize| -> bool {
++                let bit = base + (pc - lo);
++                let was = bits[bit / 64] & (1 << (bit % 64)) != 0;
++                bits[bit / 64] |= 1 << (bit % 64);
++                !was
++            };
++            work.clear();
++            if p == j && set(&mut t.bits, hi) {
++                work.push(hi);
++            }
++            if p < j {
++                let (u, len) = decode(&s[p..]);
++                for pc in lo..hi {
++                    let inst = self.prog[pc];
++                    if matches!(inst, Inst::Lit(_) | Inst::Any | Inst::Set(_))
++                        && self.step(inst, u, ct)
++                        && t.get(pc + 1, p + len)
++                        && set(&mut t.bits, pc)
++                    {
++                        work.push(pc);
++                    }
++                }
++            }
++            while let Some(pc) = work.pop() {
++                for &q in &self.rev_eps[pc] {
++                    if q < lo || q >= hi {
++                        continue;
++                    }
++                    let holds = match self.prog[q] {
++                        Inst::Bol => cx.bol(p, nl),
++                        Inst::Eol => cx.eol(p, nl),
++                        _ => true,
++                    };
++                    if holds && set(&mut t.bits, q) {
++                        work.push(q);
++                    }
++                }
++            }
++        }
++        Ok(t)
++    }
++
++    /// For a star node `n` with body `x` over `i..j`: for every unit
++    /// boundary `p`, the longest `k` such that one iteration of `x` matches
++    /// `p..k` and the loop can still end at `j` from `k` (`t` is the table
++    /// of `n`). One backward pass, with two rows of the body's instructions.
++    fn iteration_ends(
++        &self,
++        cx: &Ctx,
++        ct: &dyn Ctype,
++        x: usize,
++        i: usize,
++        j: usize,
++        t: &Table,
++    ) -> Vec<Option<usize>> {
++        let (lo, hi) = self.frag[x];
++        let width = hi - lo + 1;
++        let nl = self.flags.newline;
++        let s = cx.s;
++        let mut bounds = Vec::new();
++        let mut p = i;
++        while p < j {
++            bounds.push(p);
++            p += decode(&s[p..]).1;
++        }
++        bounds.push(j);
++        let mut out = vec![None; bounds.len()];
++        let mut next: Vec<Option<usize>> = vec![None; width];
++        let mut cur: Vec<Option<usize>> = vec![None; width];
++        let mut work: Vec<usize> = Vec::new();
++        for r in (0..bounds.len()).rev() {
++            let p = bounds[r];
++            cur.iter_mut().for_each(|v| *v = None);
++            work.clear();
++            if t.get(hi, p) {
++                cur[hi - lo] = Some(p);
++                work.push(hi);
++            }
++            if p < j {
++                let (u, _) = decode(&s[p..]);
++                for pc in lo..hi {
++                    let inst = self.prog[pc];
++                    if matches!(inst, Inst::Lit(_) | Inst::Any | Inst::Set(_))
++                        && self.step(inst, u, ct)
++                        && let Some(k) = next[pc + 1 - lo]
++                    {
++                        cur[pc - lo] = Some(k);
++                        work.push(pc);
++                    }
++                }
++            }
++            while let Some(pc) = work.pop() {
++                let v = cur[pc - lo];
++                for &q in &self.rev_eps[pc] {
++                    if q < lo || q >= hi {
++                        continue;
++                    }
++                    let holds = match self.prog[q] {
++                        Inst::Bol => cx.bol(p, nl),
++                        Inst::Eol => cx.eol(p, nl),
++                        _ => true,
++                    };
++                    if holds && cur[q - lo] < v {
++                        cur[q - lo] = v;
++                        work.push(q);
++                    }
++                }
++            }
++            out[r] = cur[0];
++            core::mem::swap(&mut cur, &mut next);
++        }
++        out
++    }
++
++    fn reset(&self, n: usize, caps: &mut Captures) {
++        let (a, b) = self.groups[n];
++        for g in a..=b.min(caps.len().saturating_sub(1)) {
++            caps[g] = (-1, -1);
++        }
++    }
++
++    /// Sets the groups inside node `n`, which matches exactly `i..j`.
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the walk's inputs; grouping them adds no clarity"
++    )]
++    fn walk(
++        &self,
++        cx: &Ctx,
++        sc: &mut Scratch,
++        ct: &dyn Ctype,
++        n: usize,
++        i: usize,
++        j: usize,
++        caps: &mut Captures,
++    ) -> Result<(), Error> {
++        match &self.nodes[n] {
++            Node::Group(g, x) => {
++                caps[*g] = (i as isize, j as isize);
++                if self.has_groups[*x] {
++                    self.walk(cx, sc, ct, *x, i, j, caps)?;
++                }
++            }
++            Node::Concat(items) => {
++                let Some(last) = items.iter().rposition(|&c| self.has_groups[c]) else {
++                    return Ok(());
++                };
++                let t = self.table(cx, ct, n, i, j)?;
++                let mut p = i;
++                for (idx, &c) in items.iter().enumerate().take(last + 1) {
++                    let k = if idx + 1 == items.len() {
++                        j
++                    } else {
++                        let hc = self.frag[c].1;
++                        self.reach(cx, sc, ct, self.frag[c], p, j, &|k| t.get(hc, k))
++                            .ok_or(Error::BadPat)?
++                    };
++                    if self.has_groups[c] {
++                        self.walk(cx, sc, ct, c, p, k, caps)?;
++                    }
++                    p = k;
++                }
++            }
++            Node::Alt(alts) => {
++                for &a in alts {
++                    if self.reach(cx, sc, ct, self.frag[a], i, j, &|k| k == j) == Some(j) {
++                        if self.has_groups[a] {
++                            self.walk(cx, sc, ct, a, i, j, caps)?;
++                        }
++                        break;
++                    }
++                }
++            }
++            Node::Star(x, tail) => {
++                let x = *x;
++                if i == j {
++                    if !*tail && self.reach(cx, sc, ct, self.frag[x], i, i, &|k| k == i) == Some(i)
++                    {
++                        self.reset(x, caps);
++                        self.walk(cx, sc, ct, x, i, i, caps)?;
++                    }
++                } else {
++                    let t = self.table(cx, ct, n, i, j)?;
++                    let ends = self.iteration_ends(cx, ct, x, i, j, &t);
++                    let mut p = i;
++                    let mut last = (i, i);
++                    while p < j {
++                        let k = t
++                            .row
++                            .get(p - i)
++                            .and_then(|&r| ends.get(r).copied().flatten());
++                        let k = k.filter(|&k| k > p).ok_or(Error::BadPat)?;
++                        last = (p, k);
++                        p = k;
++                    }
++                    self.reset(x, caps);
++                    self.walk(cx, sc, ct, x, last.0, last.1, caps)?;
++                }
++            }
++            Node::Quest(x, tail) => {
++                let x = *x;
++                if i < j
++                    || (!*tail
++                        && self.reach(cx, sc, ct, self.frag[x], i, i, &|k| k == i) == Some(i))
++                {
++                    self.reset(x, caps);
++                    self.walk(cx, sc, ct, x, i, j, caps)?;
++                }
++            }
++            _ => {}
++        }
++        Ok(())
++    }
++
++    /// Backtracking matcher for patterns with back-references.
++    fn backtrack(&self, cx: &Ctx, ct: &dyn Ctype) -> Result<Option<Captures>, Error> {
++        let s = cx.s;
++        let nl = self.flags.newline;
++        let ncap = 2 * (self.nsub + 1);
++        let mut steps = 0usize;
++        struct State {
++            pc: usize,
++            pos: usize,
++            caps: Vec<isize>,
++            marks: Vec<usize>,
++        }
++        let mut start = 0;
++        loop {
++            let mut best: Option<(usize, Vec<isize>)> = None;
++            let mut stack = vec![State {
++                pc: 0,
++                pos: start,
++                caps: vec![-1; ncap],
++                marks: vec![usize::MAX; self.loops],
++            }];
++            while let Some(mut st) = stack.pop() {
++                loop {
++                    steps += 1;
++                    if steps > MAX_STEPS {
++                        return Err(Error::Space);
++                    }
++                    let pc = st.pc;
++                    match self.prog[pc] {
++                        Inst::Match => {
++                            if best.as_ref().is_none_or(|(e, _)| st.pos > *e) {
++                                best = Some((st.pos, st.caps.clone()));
++                            }
++                            break;
++                        }
++                        Inst::Split(a, b) => {
++                            stack.push(State {
++                                pc: b,
++                                pos: st.pos,
++                                caps: st.caps.clone(),
++                                marks: st.marks.clone(),
++                            });
++                            st.pc = a;
++                        }
++                        Inst::Jmp(a) => st.pc = a,
++                        Inst::Save(k) => {
++                            st.caps[k] = st.pos as isize;
++                            st.pc += 1;
++                        }
++                        Inst::Mark(id) => {
++                            st.marks[id] = st.pos;
++                            st.pc += 1;
++                        }
++                        Inst::Check(id) => {
++                            if st.marks[id] == st.pos {
++                                break;
++                            }
++                            st.pc += 1;
++                        }
++                        Inst::Bol => {
++                            if !cx.bol(st.pos, nl) {
++                                break;
++                            }
++                            st.pc += 1;
++                        }
++                        Inst::Eol => {
++                            if !cx.eol(st.pos, nl) {
++                                break;
++                            }
++                            st.pc += 1;
++                        }
++                        Inst::Backref(k) => {
++                            let (a, b) = (st.caps[2 * k], st.caps[2 * k + 1]);
++                            if a < 0 || b < 0 {
++                                break;
++                            }
++                            let (a, b) = (a as usize, b as usize);
++                            let Some(end) = self.backref_at(s, a, b, st.pos, ct) else {
++                                break;
++                            };
++                            st.pos = end;
++                            st.pc += 1;
++                        }
++                        inst => {
++                            if st.pos >= s.len() {
++                                break;
++                            }
++                            let (u, n) = decode(&s[st.pos..]);
++                            if !self.step(inst, u, ct) {
++                                break;
++                            }
++                            st.pos += n;
++                            st.pc += 1;
++                        }
++                    }
++                }
++            }
++            if let Some((_, caps)) = best {
++                return Ok(Some(
++                    (0..=self.nsub)
++                        .map(|g| (caps[2 * g], caps[2 * g + 1]))
++                        .collect(),
++                ));
++            }
++            if start >= s.len() {
++                return Ok(None);
++            }
++            start += decode(&s[start..]).1;
++        }
++    }
++
++    /// Whether `s[a..b]` occurs again at `pos`; returns its end.
++    fn backref_at(
++        &self,
++        s: &[u8],
++        a: usize,
++        b: usize,
++        pos: usize,
++        ct: &dyn Ctype,
++    ) -> Option<usize> {
++        let (mut x, mut y) = (a, pos);
++        while x < b {
++            if y >= s.len() {
++                return None;
++            }
++            let (u, n) = decode(&s[x..]);
++            let (v, m) = decode(&s[y..]);
++            let ok = match (u, v) {
++                (Unit::Char(c), Unit::Char(d)) => self.same(c, d, ct),
++                (Unit::Byte(c), Unit::Byte(d)) => c == d,
++                _ => false,
++            };
++            if !ok {
++                return None;
++            }
++            x += n;
++            y += m;
++        }
++        Some(y)
++    }
++
++    /// Matches `s`. With `want_groups`, also finds the subexpressions.
++    /// Returns the offsets of the match and of groups 1..=nsub.
++    pub(super) fn exec(
++        &self,
++        s: &[u8],
++        flags: ExecFlags,
++        want_groups: bool,
++        ct: &dyn Ctype,
++    ) -> Result<Option<Captures>, Error> {
++        let cx = Ctx { s, flags };
++        if self.backrefs {
++            return self.backtrack(&cx, ct);
++        }
++        let mut sc = Scratch {
++            mark: vec![0; self.prog.len() + 1],
++            epoch: 0,
++            stack: Vec::new(),
++        };
++        let Some((so, eo)) = self.overall(&cx, &mut sc, ct) else {
++            return Ok(None);
++        };
++        let mut caps = vec![(-1, -1); self.nsub + 1];
++        caps[0] = (so as isize, eo as isize);
++        if want_groups && self.nsub > 0 {
++            self.walk(&cx, &mut sc, ct, self.root, so, eo, &mut caps)?;
++        }
++        Ok(Some(caps))
++    }
++}
+diff --git a/src/header/regex/mod.rs b/src/header/regex/mod.rs
+index 176cbe91..6528f98f 100644
+--- a/src/header/regex/mod.rs
++++ b/src/header/regex/mod.rs
+@@ -3,20 +3,22 @@
+ //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/regex.h.html>.
+ 
+ use crate::{
+-    header::string::strlen,
+-    platform::types::{c_char, c_int, c_void, size_t},
++    header::wctype::{iswctype, towlower, towupper, wctype},
++    platform::types::{c_char, c_int, c_void, size_t, ssize_t},
+ };
+-use alloc::{borrow::Cow, boxed::Box};
+-use core::{ptr, slice};
+-use posix_regex::{PosixRegex, PosixRegexBuilder, compile::Error as CompileError, tree::Tree};
++use alloc::{boxed::Box, vec::Vec};
++use core::{ffi::CStr, ptr};
++
++mod engine;
++use engine::{CompileFlags, Ctype, Error, ExecFlags, Regex};
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/regex.h.html>.
+-pub type regoff_t = size_t;
++pub type regoff_t = ssize_t;
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/regex.h.html>.
+ #[repr(C)]
+ pub struct regex_t {
+-    // Points to a posix_regex::Tree
++    /// The compiled pattern, read-only after regcomp.
+     ptr: *mut c_void,
+     cflags: c_int,
+     re_nsub: size_t,
+@@ -52,39 +54,67 @@ pub const REG_ERANGE: c_int = 12;
+ pub const REG_ESPACE: c_int = 13;
+ pub const REG_BADRPT: c_int = 14;
+ 
++/// The character classes and case mappings of `wctype.h`.
++struct Wctype;
++
++impl Ctype for Wctype {
++    fn class(&self, name: &[u8]) -> Option<usize> {
++        let mut name: Vec<u8> = name.to_vec();
++        name.push(0);
++        let class = unsafe { wctype(name.as_ptr().cast::<c_char>()) };
++        (class != 0).then_some(class as usize)
++    }
++    fn is_class(&self, c: u32, class: usize) -> bool {
++        iswctype(c, class as _) != 0
++    }
++    fn lower(&self, c: u32) -> u32 {
++        towlower(c)
++    }
++    fn upper(&self, c: u32) -> u32 {
++        towupper(c)
++    }
++}
++
++fn code(error: Error) -> c_int {
++    match error {
++        Error::BadPat => REG_BADPAT,
++        Error::Collate => REG_ECOLLATE,
++        Error::Ctype => REG_ECTYPE,
++        Error::Escape => REG_EESCAPE,
++        Error::SubReg => REG_ESUBREG,
++        Error::Brack => REG_EBRACK,
++        Error::Paren => REG_EPAREN,
++        Error::Brace => REG_EBRACE,
++        Error::BadBr => REG_BADBR,
++        Error::Range => REG_ERANGE,
++        Error::Space => REG_ESPACE,
++        Error::BadRpt => REG_BADRPT,
++    }
++}
++
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/regcomp.html>.
+ #[unsafe(no_mangle)]
+ #[linkage = "weak"] // redefined in GIT
+ pub unsafe extern "C" fn regcomp(out: *mut regex_t, pat: *const c_char, cflags: c_int) -> c_int {
+-    let pat = unsafe { slice::from_raw_parts(pat.cast::<u8>(), strlen(pat)) };
+-    let res = PosixRegexBuilder::new(pat)
+-        .with_default_classes()
+-        .extended(cflags & REG_EXTENDED == REG_EXTENDED)
+-        .compile_tokens();
+-
+-    match res {
+-        Ok(branches) => {
+-            let re_nsub = PosixRegex::new(Cow::Borrowed(&branches)).count_groups() - 1;
++    let pat = unsafe { CStr::from_ptr(pat) }.to_bytes();
++    let flags = CompileFlags {
++        extended: cflags & REG_EXTENDED != 0,
++        icase: cflags & REG_ICASE != 0,
++        newline: cflags & REG_NEWLINE != 0,
++    };
++    match Regex::new(pat, flags, &Wctype) {
++        Ok(regex) => {
++            let re_nsub = regex.nsub;
+             unsafe {
+                 *out = regex_t {
+-                    ptr: Box::into_raw(Box::new(branches)).cast::<c_void>(),
+-
++                    ptr: Box::into_raw(Box::new(regex)).cast::<c_void>(),
+                     cflags,
+                     re_nsub,
+                 }
+             };
+             0
+         }
+-        Err(
+-            CompileError::EmptyRepetition
+-            | CompileError::IntegerOverflow
+-            | CompileError::IllegalRange,
+-        ) => REG_BADBR,
+-        Err(CompileError::UnclosedRepetition) => REG_EBRACE,
+-        Err(CompileError::LeadingRepetition) => REG_BADRPT,
+-        Err(CompileError::UnknownCollation) => REG_ECOLLATE,
+-        Err(CompileError::UnknownClass(_)) => REG_ECTYPE,
+-        Err(_) => REG_BADPAT,
++        Err(error) => code(error),
+     }
+ }
+ 
+@@ -92,10 +122,16 @@ pub unsafe extern "C" fn regcomp(out: *mut regex_t, pat: *const c_char, cflags:
+ #[unsafe(no_mangle)]
+ #[linkage = "weak"] // redefined in GIT
+ pub unsafe extern "C" fn regfree(regex: *mut regex_t) {
+-    unsafe { drop(Box::from_raw((*regex).ptr.cast::<Tree>())) };
++    let regex = unsafe { &mut *regex };
++    if !regex.ptr.is_null() {
++        unsafe { drop(Box::from_raw(regex.ptr.cast::<Regex>())) };
++        regex.ptr = ptr::null_mut();
++    }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/regexec.html>.
++///
++/// Only reads `regex`, so threads may share one compiled pattern.
+ #[unsafe(no_mangle)]
+ #[linkage = "weak"] // redefined in GIT
+ pub unsafe extern "C" fn regexec(
+@@ -106,42 +142,44 @@ pub unsafe extern "C" fn regexec(
+     eflags: c_int,
+ ) -> c_int {
+     let regex = unsafe { &*regex };
+-
+-    // Allow specifying a compiler argument to the executor and viceversa
+-    // because why not?
+-    let flags = regex.cflags | eflags;
+-
+-    let input = unsafe { slice::from_raw_parts(input.cast::<u8>(), strlen(input)) };
+-    let branches = unsafe { &*(regex.ptr.cast::<Tree>()) };
+-
+-    let matches = PosixRegex::new(Cow::Borrowed(branches))
+-        .case_insensitive(flags & REG_ICASE == REG_ICASE)
+-        .newline(flags & REG_NEWLINE == REG_NEWLINE)
+-        .no_start(flags & REG_NOTBOL == REG_NOTBOL)
+-        .no_end(flags & REG_NOTEOL == REG_NOTEOL)
+-        .matches(input, Some(1));
+-
+-    if !matches.is_empty() && eflags & REG_NOSUB != REG_NOSUB && !pmatch.is_null() && nmatch > 0 {
+-        let first = &matches[0];
+-
+-        for i in 0..nmatch {
+-            let (start, end) = first.get(i).and_then(|&range| range).unwrap_or((!0, !0));
+-            unsafe {
+-                *pmatch.add(i) = regmatch_t {
+-                    rm_so: start,
+-                    rm_eo: end,
+-                }
+-            };
++    let compiled = unsafe { &*regex.ptr.cast::<Regex>() };
++    let input = unsafe { CStr::from_ptr(input) }.to_bytes();
++    // With REG_NOSUB, nmatch and pmatch are ignored.
++    let nmatch = if regex.cflags & REG_NOSUB != 0 || pmatch.is_null() {
++        0
++    } else {
++        nmatch
++    };
++    let flags = ExecFlags {
++        notbol: eflags & REG_NOTBOL != 0,
++        noteol: eflags & REG_NOTEOL != 0,
++    };
++    match compiled.exec(input, flags, nmatch > 1, &Wctype) {
++        Err(error) => code(error),
++        Ok(None) => REG_NOMATCH,
++        Ok(Some(caps)) => {
++            for i in 0..nmatch {
++                let (so, eo) = caps.get(i).copied().unwrap_or((-1, -1));
++                unsafe {
++                    *pmatch.add(i) = regmatch_t {
++                        rm_so: so,
++                        rm_eo: eo,
++                    }
++                };
++            }
++            0
+         }
+     }
+-
+-    if matches.is_empty() { REG_NOMATCH } else { 0 }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/regerror.html>.
++///
++/// # Safety
++///
++/// `out` must be null or point to `max` writable bytes.
+ #[unsafe(no_mangle)]
+ #[linkage = "weak"] // redefined in GIT
+-pub extern "C" fn regerror(
++pub unsafe extern "C" fn regerror(
+     code: c_int,
+     _regex: *const regex_t,
+     out: *mut c_char,
+@@ -166,8 +204,13 @@ pub extern "C" fn regerror(
+         _ => "Unknown error\0",
+     };
+ 
+-    unsafe {
+-        ptr::copy_nonoverlapping(string.as_ptr(), out.cast::<u8>(), string.len().min(max));
++    if max > 0 && !out.is_null() {
++        // Truncated messages still end with a NUL.
++        let n = string.len().min(max);
++        unsafe {
++            ptr::copy_nonoverlapping(string.as_ptr(), out.cast::<u8>(), n);
++            *out.add(n - 1) = 0;
++        }
+     }
+ 
+     string.len()
+diff --git a/src/lib.rs b/src/lib.rs
+index 4d9415a2..7de6832b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -28,7 +28,6 @@
+ extern crate alloc;
+ extern crate cbitset;
+ extern crate memchr;
+-extern crate posix_regex;
+ extern crate rand;
+ 
+ #[cfg(target_os = "linux")]
+diff --git a/src/platform/types.rs b/src/platform/types.rs
+index 699c1e01..be03dccc 100644
+--- a/src/platform/types.rs
++++ b/src/platform/types.rs
+@@ -77,7 +77,7 @@ pub type wchar_t = i32;
+ pub type wint_t = u32;
+ 
+ /// The `regoff_t` type provided in [`regex.h`](crate::header::regex).
+-pub type regoff_t = size_t;
++pub type regoff_t = ssize_t;
+ /// The `off_t` type provided in [`sys/types.h`](crate::header::sys_types).
+ pub type off_t = c_longlong;
+ /// The `mode_t` type provided in [`sys/types.h`](crate::header::sys_types).
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 6fe75988..ff1e151b 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -76,6 +76,7 @@ EXPECT_NAMES=\
+ 	math \
+ 	poll/pollnval \
+ 	regex \
++	regex_posix \
+ 	semaphore/lock \
+ 	setjmp \
+ 	sigaction \
+diff --git a/tests/regex_posix.c b/tests/regex_posix.c
+new file mode 100644
+index 00000000..3df39641
+--- /dev/null
++++ b/tests/regex_posix.c
+@@ -0,0 +1,328 @@
++/* regcomp/regexec: leftmost-longest matches, POSIX subexpressions, UTF-8,
++ * flags, errors, bounded time and stack, and threads sharing one compiled
++ * pattern (redox-rpi #1478). Prints each wrong answer; exits 1 if any. */
++#include <locale.h>
++#include <pthread.h>
++#include <regex.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++static int failures = 0;
++
++#define FAIL(...)                                                              \
++    do {                                                                       \
++        printf("FAIL: " __VA_ARGS__);                                          \
++        printf("\n");                                                          \
++        failures++;                                                            \
++    } while (0)
++
++/* Expects a match; `want` holds so,eo pairs for groups 0..n-1 (-1 = unset). */
++static void expect(const char *pattern, int cflags, const char *string, int eflags, int n, const long *want) {
++    regex_t re;
++    regmatch_t m[10];
++    int rc = regcomp(&re, pattern, cflags);
++    if (rc) {
++        FAIL("regcomp(\"%s\", %d) = %d", pattern, cflags, rc);
++        return;
++    }
++    rc = regexec(&re, string, n, m, eflags);
++    if (rc) {
++        FAIL("regexec(\"%s\", \"%s\") = %d, wanted a match", pattern, string, rc);
++    } else {
++        for (int i = 0; i < n; i++) {
++            if (m[i].rm_so != want[2 * i] || m[i].rm_eo != want[2 * i + 1]) {
++                FAIL("\"%s\" on \"%s\": group %d is [%ld,%ld], wanted [%ld,%ld]", pattern, string, i,
++                     (long)m[i].rm_so, (long)m[i].rm_eo, want[2 * i], want[2 * i + 1]);
++            }
++        }
++    }
++    regfree(&re);
++}
++
++static void nomatch(const char *pattern, int cflags, const char *string, int eflags) {
++    regex_t re;
++    int rc = regcomp(&re, pattern, cflags);
++    if (rc) {
++        FAIL("regcomp(\"%s\", %d) = %d", pattern, cflags, rc);
++        return;
++    }
++    rc = regexec(&re, string, 0, NULL, eflags);
++    if (rc != REG_NOMATCH) {
++        FAIL("regexec(\"%s\", \"%s\") = %d, wanted REG_NOMATCH", pattern, string, rc);
++    }
++    regfree(&re);
++}
++
++static void badpattern(const char *pattern, int cflags, int want) {
++    regex_t re;
++    int rc = regcomp(&re, pattern, cflags);
++    if (rc != want) {
++        FAIL("regcomp(\"%.40s\", %d) = %d, wanted %d", pattern, cflags, rc, want);
++    }
++    if (rc == 0) {
++        regfree(&re);
++    }
++}
++
++#define E REG_EXTENDED
++#define W(...) ((const long[]){__VA_ARGS__})
++
++static double now(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return t.tv_sec + t.tv_nsec / 1e9;
++}
++
++static char *repeat(const char *s, int n) {
++    size_t len = strlen(s);
++    char *r = malloc(len * n + 1);
++    for (int i = 0; i < n; i++) {
++        memcpy(r + i * len, s, len);
++    }
++    r[len * n] = 0;
++    return r;
++}
++
++/* A pattern that would take exponential time in a naive backtracker must
++ * finish within the limit; `want_rc` is 0 or REG_NOMATCH. */
++static void bounded(const char *pattern, int cflags, const char *string, int n, int want_rc) {
++    regex_t re;
++    regmatch_t m[4];
++    double start = now();
++    int rc = regcomp(&re, pattern, cflags);
++    if (rc) {
++        FAIL("regcomp(\"%s\") = %d", pattern, rc);
++        return;
++    }
++    rc = regexec(&re, string, n, m, 0);
++    double t = now() - start;
++    regfree(&re);
++    if (rc != want_rc) {
++        FAIL("bounded \"%s\": regexec = %d, wanted %d", pattern, rc, want_rc);
++    }
++    if (t > 5.0) {
++        FAIL("bounded \"%s\" (flags %d, %d groups) took %.2f s", pattern, cflags, n, t);
++    }
++}
++
++struct shared {
++    regex_t *re;
++    int bad;
++};
++
++static void *share(void *arg) {
++    struct shared *s = arg;
++    regmatch_t m[3];
++    for (int i = 0; i < 2000; i++) {
++        if (regexec(s->re, "xx abc123 yy", 3, m, 0) || m[0].rm_so != 3 || m[0].rm_eo != 9 || m[1].rm_so != 3 ||
++            m[1].rm_eo != 6 || m[2].rm_so != 6 || m[2].rm_eo != 9) {
++            s->bad++;
++        }
++    }
++    return NULL;
++}
++
++static void *deep(void *arg) {
++    int *bad = arg;
++    /* The deepest nesting that compiles must also match. */
++    char p[4096];
++    int lo = 1, hi = 1500;
++    while (lo < hi) {
++        int d = (lo + hi + 1) / 2;
++        memset(p, '(', d);
++        p[d] = 'a';
++        memset(p + d + 1, ')', d);
++        p[2 * d + 1] = 0;
++        regex_t re;
++        if (regcomp(&re, p, E) == 0) {
++            regfree(&re);
++            lo = d;
++        } else {
++            hi = d - 1;
++        }
++    }
++    memset(p, '(', lo);
++    p[lo] = 'a';
++    memset(p + lo + 1, ')', lo);
++    p[2 * lo + 1] = 0;
++    regex_t re;
++    regmatch_t m[3];
++    if (lo < 100 || regcomp(&re, p, E)) {
++        *bad = 1;
++        return NULL;
++    }
++    if (regexec(&re, "xa", 3, m, 0) || m[2].rm_so != 1) {
++        *bad = 2;
++    }
++    regfree(&re);
++    return NULL;
++}
++
++int main(void) {
++    setlocale(LC_CTYPE, "C.UTF-8");
++
++    /* Leftmost, then longest. */
++    expect("a$|b", E, "ba", 0, 1, W(0, 1));
++    expect("a*|b+|c{2}|d?", E, "ca", 0, 1, W(0, 0));
++    expect("a\\|b\\+", 0, "xbbb", 0, 1, W(1, 4));
++    expect("(a{0,1})(b{0,1})", E, "aab", 0, 3, W(0, 1, 0, 1, 1, 1));
++    expect("(a?b)(a?b)", E, "bbab", 0, 3, W(0, 2, 0, 1, 1, 2));
++    expect("", 0, "", 0, 1, W(0, 0));
++    expect("", E, "abc", 0, 1, W(0, 0));
++
++    /* POSIX subexpressions: each, from the left, as long as possible; a
++     * repetition reports its last iteration. */
++    expect("(a*)(a*)", E, "a", 0, 3, W(0, 1, 0, 1, 1, 1));
++    expect("(a+)(a+)", E, "aaa", 0, 3, W(0, 3, 0, 2, 2, 3));
++    expect("((a)|(b))*", E, "ab", 0, 4, W(0, 2, 1, 2, -1, -1, 1, 2));
++    expect("(a?)*", E, "", 0, 2, W(0, 0, 0, 0));
++    expect("(a?)*", E, "aa", 0, 2, W(0, 2, 1, 2));
++    expect("(a*)+", E, "a", 0, 2, W(0, 1, 0, 1));
++    expect("(a|ab)(c|bcd)(d*)", E, "abcd", 0, 4, W(0, 4, 0, 2, 2, 3, 3, 4));
++    expect("(.|ba)a.+", E, "abaaa", 0, 2, W(1, 5, 1, 3));
++    expect("(a)|b", E, "b", 0, 2, W(0, 1, -1, -1));
++    expect("\\(a\\)\\{1,2\\}\\(b\\)\\{1,2\\}", 0, "ab", 0, 3, W(0, 2, 0, 1, 1, 2));
++
++    /* BRE and ERE syntax. */
++    expect("x^", 0, "x^", 0, 1, W(0, 2));
++    expect("^*", 0, "*", 0, 1, W(0, 1));
++    expect("\\(^*\\)", 0, "*", 0, 2, W(0, 1, 0, 1));
++    nomatch("x\\|^*", 0, "", 0);
++    expect("a\\{,3\\}", 0, "aaaa", 0, 1, W(0, 3));
++    expect("a{,0}b", E, "ab", 0, 1, W(1, 2));
++    expect("\\(a\\)\\12", 0, "aa2", 0, 2, W(0, 3, 0, 1));
++    expect(")", E, ")", 0, 1, W(0, 1));
++    expect("(x))", E, "x)", 0, 2, W(0, 2, 0, 1));
++
++    /* Brackets. */
++    expect("[]]", 0, "]", 0, 1, W(0, 1));
++    expect("[][]", 0, "[", 0, 1, W(0, 1));
++    expect("[#-]]", 0, "-]", 0, 1, W(0, 2));
++    expect("[a\\-b]", 0, "\\", 0, 1, W(0, 1));
++    nomatch("[a\\-b]", 0, "-", 0);
++    expect("[[.b.]-[.d.]]", 0, "b", 0, 1, W(0, 1));
++    expect("[[.A.]-[.f.]]", REG_ICASE, "A", 0, 1, W(0, 1));
++    expect("[[=a=]]", 0, "a", 0, 1, W(0, 1));
++    expect("[[:digit:]]+", E, "ab123c", 0, 1, W(2, 5));
++
++    /* UTF-8. */
++    expect(".", 0, "\xc3\xa6", 0, 1, W(0, 2));
++    expect("[\xc3\xa6-\xc3\xb8]", 0, "x\xc3\xb0", 0, 1, W(1, 3));
++    expect("[[.\xc3\xb8.]]", 0, "\xc3\xb8", 0, 1, W(0, 2));
++    expect("\xc3\xa6", REG_ICASE, "\xc3\x86", 0, 1, W(0, 2));
++    expect("[[:alpha:]]", 0, "\xc3\xb8", 0, 1, W(0, 2));
++    expect(".", 0, "\x80 ", 0, 1, W(1, 2));
++    nomatch(".", 0, "\xed\xa0\x80", 0);
++
++    /* Flags. */
++    expect("^x", REG_NEWLINE, "a\nx", 0, 1, W(2, 3));
++    nomatch("^x", 0, "a\nx", 0);
++    expect("a$", REG_NEWLINE, "a\nb", 0, 1, W(0, 1));
++    nomatch("a.b", REG_NEWLINE, "a\nb", 0);
++    nomatch("a[^x]b", REG_NEWLINE, "a\nb", 0);
++    expect("a.b", 0, "a\nb", 0, 1, W(0, 3));
++    nomatch("^a", 0, "a", REG_NOTBOL);
++    nomatch("a$", 0, "a", REG_NOTEOL);
++    expect("^x", REG_NEWLINE, "\nx", REG_NOTBOL, 1, W(1, 2));
++    expect("a(b)?", E, "a", 0, 3, W(0, 1, -1, -1, -1, -1));
++    {
++        /* REG_NOSUB with nmatch > 0: pmatch is not written. */
++        regex_t re;
++        regmatch_t m[2] = {{7, 7}, {7, 7}};
++        if (regcomp(&re, "(b)", E | REG_NOSUB) || regexec(&re, "abc", 2, m, 0) || m[0].rm_so != 7 ||
++            m[1].rm_eo != 7) {
++            FAIL("REG_NOSUB wrote pmatch or did not match");
++        }
++        regfree(&re);
++    }
++
++    /* Errors. */
++    badpattern("a{1", E, REG_EBRACE);
++    badpattern("a{2,1}", E, REG_BADBR);
++    badpattern("a{256}", E, REG_BADBR);
++    badpattern("[a", 0, REG_EBRACK);
++    badpattern("(a", E, REG_EPAREN);
++    badpattern("\\(a", 0, REG_EPAREN);
++    badpattern("a\\)", 0, REG_EPAREN);
++    badpattern("\\(a\\)\\2", 0, REG_ESUBREG);
++    badpattern("[[:nope:]]", 0, REG_ECTYPE);
++    badpattern("[[.ab.]]", 0, REG_ECOLLATE);
++    badpattern("[z-a]", 0, REG_ERANGE);
++    badpattern("a\\", 0, REG_EESCAPE);
++    badpattern("*a", E, REG_BADRPT);
++    {
++        char *nested = malloc(20002);
++        memset(nested, '(', 10000);
++        nested[10000] = 'a';
++        memset(nested + 10001, ')', 10000);
++        nested[20001] = 0;
++        badpattern(nested, E, REG_ESPACE);
++        char *stars = repeat("*", 10000);
++        stars[0] = 'a';
++        badpattern(stars, 0, REG_ESPACE);
++        free(nested);
++        free(stars);
++    }
++
++    /* Bounded time on long input, without and with groups. */
++    {
++        char *a = repeat("a", 20000);
++        char *ab = repeat("ab", 10000);
++        bounded("(a*)*b", E, a, 2, REG_NOMATCH);
++        bounded("(a*)*b", E | REG_NOSUB, a, 0, REG_NOMATCH);
++        bounded("(a|aa)*c", E, a, 2, REG_NOMATCH);
++        bounded("((a*)*)*b", E, a, 3, REG_NOMATCH);
++        bounded("(a|aa)*$", E, a, 2, 0);
++        bounded("(a*)*", E, a, 2, 0);
++        bounded("((a*)*)*", E, a, 3, 0);
++        bounded("(a|ab|b)*", E, ab, 2, 0);
++        bounded("(a|a*b)*", E, a, 2, 0);
++        bounded("\\(a*\\)*b", 0, a, 2, REG_NOMATCH);
++        free(a);
++        free(ab);
++    }
++
++    /* Threads share one compiled pattern. */
++    {
++        regex_t re;
++        if (regcomp(&re, "([a-z]+)([0-9]+)", E)) {
++            FAIL("regcomp for threads");
++        } else {
++            struct shared s[4] = {{&re, 0}, {&re, 0}, {&re, 0}, {&re, 0}};
++            pthread_t t[4];
++            for (int i = 0; i < 4; i++) {
++                pthread_create(&t[i], NULL, share, &s[i]);
++            }
++            for (int i = 0; i < 4; i++) {
++                pthread_join(t[i], NULL);
++                if (s[i].bad) {
++                    FAIL("thread %d got %d wrong matches", i, s[i].bad);
++                }
++            }
++            regfree(&re);
++        }
++    }
++
++    /* The deepest pattern that compiles works on a 256 KiB thread stack. */
++    {
++        pthread_attr_t attr;
++        pthread_t t;
++        int bad = 0;
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 256 * 1024);
++        pthread_create(&t, &attr, deep, &bad);
++        pthread_join(t, NULL);
++        if (bad) {
++            FAIL("deep pattern on a 256 KiB stack: %d", bad);
++        }
++    }
++
++    if (failures) {
++        printf("%d failures\n", failures);
++        return EXIT_FAILURE;
++    }
++    puts("regex_posix: all passed");
++    return EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

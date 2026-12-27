@@ -1,8 +1,7 @@
-From f77436fe7107d134cbdf03fc19838ad02278106c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 27 Oct 2026 09:28:06 +0100
-Subject: [PATCH 5/6] irq: keep reservations apart from the lines an irq chip
- has
+Subject: [PATCH] irq: keep reservations apart from the lines an irq chip has
 
 All aarch64 irq chips set `used` for each of their lines at init, and
 the irq scheme read the same flag as "reserved", so opening any line
@@ -15,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/dtb/irqchip.rs b/src/dtb/irqchip.rs
-index b320d1f..f591df3 100644
+index ec826749..72dc8025 100644
 --- a/src/dtb/irqchip.rs
 +++ b/src/dtb/irqchip.rs
 @@ -81,7 +81,8 @@ pub struct IrqDescItem {
@@ -28,7 +27,7 @@ index b320d1f..f591df3 100644
  }
  
  pub struct IrqDesc {
-@@ -376,6 +377,7 @@ const INIT_IRQ_DESC: IrqDesc = IrqDesc {
+@@ -365,6 +366,7 @@ const INIT_IRQ_DESC: IrqDesc = IrqDesc {
          ic_irq: 0,
          child_ic_idx: None,
          used: false,
@@ -36,7 +35,7 @@ index b320d1f..f591df3 100644
      },
      handler: INIT_HANDLER,
  };
-@@ -409,13 +411,16 @@ pub fn register_irq(virq: u32, handler: Box<dyn InterruptHandler>) {
+@@ -398,13 +400,16 @@ pub fn register_irq(virq: u32, handler: Box<dyn InterruptHandler>) {
  
  #[inline]
  pub fn is_reserved(_cpu_id: LogicalCpuId, index: u8) -> bool {
@@ -56,5 +55,5 @@ index b320d1f..f591df3 100644
              IRQ_CHIP.irq_enable(index as u32);
          } else {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

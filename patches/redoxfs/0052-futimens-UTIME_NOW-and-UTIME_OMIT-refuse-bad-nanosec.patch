@@ -1,0 +1,85 @@
+From 685c5f15d01ba49797ffa966c1081f79ec2d6eb3 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 00:36:03 +0000
+Subject: [PATCH] futimens: UTIME_NOW and UTIME_OMIT, refuse bad nanoseconds
+
+relibc passes UTIME_NOW (also for a NULL times pointer) and UTIME_OMIT on
+to the filesystem in tv_nsec, and redoxfs stored them as a time: second 0
+of 1970 with 1073741823 or 1073741822 nanoseconds. UTIME_NOW now sets the
+current time, UTIME_OMIT keeps the stored one, and other values outside
+0..999999999 give EINVAL (redox-rpi #1232).
+---
+ src/mount/redox/resource.rs | 33 +++++++++++++++++++++++++++------
+ 1 file changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+index 3d23532..fa41262 100644
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -17,6 +17,25 @@ use syscall::{EBADFD, ENOENT, PAGE_SIZE};
+ 
+ use crate::{BLOCK_SIZE, Disk, Node, Transaction, TreePtr};
+ 
++// futimens puts these in TimeSpec.tv_nsec (sys/stat.h):
++/// The current time.
++const UTIME_NOW: i32 = 0x3fffffff;
++/// Leave this time as it is.
++const UTIME_OMIT: i32 = 0x3ffffffe;
++
++/// The time `futimens` asks for, as seconds and nanoseconds.
++fn new_time(time: &TimeSpec, old: (u64, u32)) -> Result<(u64, u32)> {
++    match time.tv_nsec {
++        UTIME_OMIT => Ok(old),
++        UTIME_NOW => {
++            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
++            Ok((now.as_secs(), now.subsec_nanos()))
++        }
++        nsec @ 0..=999_999_999 => Ok((time.tv_sec as u64, nsec as u32)),
++        _ => Err(Error::new(EINVAL)),
++    }
++}
++
+ pub type Fmaps = BTreeMap<u32, FileMmapInfo>;
+ 
+ pub trait Resource<D: Disk> {
+@@ -279,14 +298,15 @@ impl<D: Disk> Resource<D> for DirResource {
+                 let mut node_changed = false;
+ 
+                 let old_mtime = node.data().mtime();
+-                let new_mtime = (mtime.tv_sec as u64, mtime.tv_nsec as u32);
++                let old_atime = node.data().atime();
++                let new_mtime = new_time(&mtime, old_mtime)?;
++                let new_atime = new_time(&atime, old_atime)?;
++
+                 if old_mtime != new_mtime {
+                     node.data_mut().set_mtime(new_mtime.0, new_mtime.1);
+                     node_changed = true;
+                 }
+ 
+-                let old_atime = node.data().atime();
+-                let new_atime = (atime.tv_sec as u64, atime.tv_nsec as u32);
+                 if old_atime != new_atime {
+                     node.data_mut().set_atime(new_atime.0, new_atime.1);
+                     node_changed = true;
+@@ -793,14 +813,15 @@ impl<D: Disk> Resource<D> for FileResource {
+                 let mut node_changed = false;
+ 
+                 let old_mtime = node.data().mtime();
+-                let new_mtime = (mtime.tv_sec as u64, mtime.tv_nsec as u32);
++                let old_atime = node.data().atime();
++                let new_mtime = new_time(&mtime, old_mtime)?;
++                let new_atime = new_time(&atime, old_atime)?;
++
+                 if old_mtime != new_mtime {
+                     node.data_mut().set_mtime(new_mtime.0, new_mtime.1);
+                     node_changed = true;
+                 }
+ 
+-                let old_atime = node.data().atime();
+-                let new_atime = (atime.tv_sec as u64, atime.tv_nsec as u32);
+                 if old_atime != new_atime {
+                     node.data_mut().set_atime(new_atime.0, new_atime.1);
+                     node_changed = true;
+-- 
+2.53.0
+

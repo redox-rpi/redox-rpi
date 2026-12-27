@@ -1,0 +1,99 @@
+From 7c095c6fbde2ef502add5640c55a97f6ba006dd7 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 09:54:19 +0000
+Subject: [PATCH] proc-maps: /scheme/sys/maps lists every grant with its
+ resident pages (test only, #799)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/scheme/sys/context.rs | 67 +++++++++++++++++++++++++++++++++++++++
+ src/scheme/sys/mod.rs     |  1 +
+ 2 files changed, 68 insertions(+)
+
+diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
+index 4bc9e34..879ff31 100644
+--- a/src/scheme/sys/context.rs
++++ b/src/scheme/sys/context.rs
+@@ -242,3 +242,70 @@ pub fn resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
+ 
+     Ok(string.into_bytes())
+ }
++
++/// Test only (experiment proc-maps, #799): every grant of every user address
++/// space, with its resident pages, so that a process's memory can be split
++/// into program, libraries, heap, stack and TLS.
++pub fn maps(token: &mut CleanLockToken) -> Result<Vec<u8>> {
++    let mut out = String::new();
++    let mut seen: Vec<usize> = Vec::new();
++    let mut contexts = contexts(token.downgrade());
++    let (contexts, mut token) = contexts.token_split();
++    for context_ref in contexts.iter() {
++        let context = context_ref.read(token.token());
++        let Ok(addr_space) = context.addr_space().cloned() else {
++            continue;
++        };
++        let (pid, name) = (context.pid, context.name);
++        drop(context);
++        let key = alloc::sync::Arc::as_ptr(&addr_space) as usize;
++        if seen.contains(&key) {
++            continue;
++        }
++        seen.push(key);
++        let guard = addr_space.acquire_read(token.downgrade());
++        if guard.grants.is_empty() {
++            continue;
++        }
++        let _ = writeln!(out, "== {} {}", pid, name);
++        for (base, info) in guard.grants.iter() {
++            let kind = match &info.provider {
++                context::memory::Provider::Allocated { cow_file_ref: Some(_), .. } => "cowfile",
++                context::memory::Provider::Allocated { .. } => "anon",
++                context::memory::Provider::AllocatedShared { .. } => "shared",
++                context::memory::Provider::PhysBorrowed { .. } => "phys",
++                context::memory::Provider::External { .. } => "external",
++                context::memory::Provider::FmapBorrowed { .. } => "fmap",
++            };
++            let flags = info.flags();
++            let (mut private, mut shared) = (0usize, 0usize);
++            for i in 0..info.page_count() {
++                let virt = base.next_by(i).start_address();
++                if let Some((phys, _)) = guard.table.utable.translate(virt) {
++                    match get_page_info(Frame::containing(phys)).and_then(|p| p.refcount()) {
++                        Some(RefCount::One) => private += 1,
++                        Some(_) => shared += 1,
++                        None => {}
++                    }
++                }
++            }
++            let _ = writeln!(
++                out,
++                "{:>12x} {:>6} pages {}{}{} {:<8} resident private {:>6} shared {:>6}",
++                virt_addr(base),
++                info.page_count(),
++                if flags.has_user() { 'r' } else { '-' },
++                if flags.has_write() { 'w' } else { '-' },
++                if flags.has_execute() { 'x' } else { '-' },
++                kind,
++                private,
++                shared
++            );
++        }
++    }
++    Ok(out.into_bytes())
++}
++
++fn virt_addr(page: crate::memory::Page) -> usize {
++    page.start_address().data()
++}
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index caba53e..71a5230 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -87,6 +87,7 @@ const FILES: &[(&str, Kind)] = &[
+     ("irq", Rd(irq::resource)),
+     ("log", Rd(log::resource)),
+     ("memory", Rd(memory::resource)),
++    ("maps", Rd(context::maps)),
+     ("memstat", Rd(memstat::resource)),
+     #[cfg(all(feature = "numa", target_arch = "x86_64"))]
+     ("numa", Rd(numa::resource)),

@@ -6,11 +6,12 @@
 # port, its own host key and authorized_keys under build/homesync-test/;
 # the guest reaches it as 10.0.2.2), boots the image in QEMU and runs
 # setup, push, a second push after one change, a push after one delete,
-# pull, status and a push to a server that is not there. The server
-# directory is checked on the host. Nothing is installed on the host, and
+# pull, status and a push to a server that is not there, then the daily
+# push (#1038): `homesync daily on` two minutes ahead, timerd runs it once,
+# `homesync daily off`. The server directory is checked on the host. Nothing is installed on the host, and
 # sshd ends with the script.
 #
-# Needs an image built with --experiment sshd --experiment timesync
+# Needs an image built with --experiment sshd --experiment timerd
 # --experiment homesync, and sshd and rsync on the host.
 #
 # Usage: scripts/test-homesync.sh [--timeout <seconds>]
@@ -79,6 +80,13 @@ scripts/qemu-raspi3b.sh --usb-net --test --timeout "$timeout" \
     --run "mkdir -p /tmp/h2/.config/homesync" \
     --run "echo 'root@10.0.2.2:1:/nowhere' > /tmp/h2/.config/homesync/server" \
     --run "env HOME=/tmp/h2 homesync push; echo RC-DOWN \$?" \
+    --run "echo TIMER-BEFORE \$(ls /etc/timer.d)" \
+    --run "homesync daily on \$(date -d '+2 minutes' +%H:%M) root; echo RC-DAILY-ON \$?" \
+    --run "homesync daily" \
+    --run "echo daily > /home/root/data/daily-marker" \
+    --run "sleep 200" \
+    --run "homesync daily off; echo RC-DAILY-OFF \$?" \
+    --run "echo TIMER-AFTER \$(ls /etc/timer.d)" \
     > /dev/null 2>&1 || rc=$?
 log="$(tr -d '\r' < images/qemu-test.log | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g;s/\x1b\][^\x07]*\x07//g')"
 [ "$rc" = 0 ] || { echo "QEMU run failed (rc $rc), see images/qemu-test.log" >&2; exit 1; }
@@ -101,16 +109,24 @@ check "status exit 0"             "RC-STATUS 0"
 check "pull exit 0"               "RC-PULL 0"
 check "server away: message"      "homesync: server 10.0.2.2 port 1 not reachable, nothing changed"
 check "server away: exit 1"       "RC-DOWN 1"
+check "daily: no timer by default" "TIMER-BEFORE( README)?"
+check "daily on exit 0"           "RC-DAILY-ON 0"
+check "daily: timer written"      "homesync: daily push of root's home at [0-9]{2}:[0-9]{2} \(timer /etc/timer.d/homesync.toml\)"
+check "daily: timerd started it"  "timerd: homesync: starting homesync.*"
+check "daily: timerd exit 0"      "timerd: homesync: exited with code 0.*"
+check "daily off exit 0"          "RC-DAILY-OFF 0"
+check "daily: timer removed"      "TIMER-AFTER( README)?"
 a="$(grep -aE '^SUM-A ' <<< "$log" | awk '{print $2}')"
 b="$(grep -aE '^SUM-B ' <<< "$log" | awk '{print $2}')"
 host "pull: same content"         '[ -n "$a" ] && [ "$a" = "$b" ]'
 cur="$work/server/current"
-host "server: 99 files now"       '[ "$(ls "$cur/data" 2>/dev/null | wc -l)" = 99 ]'
+host "server: 99 files + marker"  '[ "$(ls "$cur/data" 2>/dev/null | wc -l)" = 100 ]'
 host "server: f9 gone"            '[ ! -e "$cur/data/f9" ]'
 host "server: no .cache"          '[ ! -e "$cur/.cache" ]'
+host "daily: marker on the server" '[ -f "$cur/data/daily-marker" ]'
 # deleted/<date>/data/ holds the old f7 (second push) and f9 (third push).
 olds="$(cd "$work/server/deleted" 2>/dev/null && find . -path '*/data/*' -type f | sed 's#.*/data/##' | sort | tr '\n' ' ')"
 host "server: old f7 and f9 kept" '[ "$olds" = "f7 f9 " ]'
-grep -aE "^homesync:|^server:|^last push:|^reachable:|^would change:" <<< "$log" | head -20
+grep -aE "^homesync:|^server:|^last push:|^reachable:|^would change:|^daily:|^timer:|^timerd: homesync" <<< "$log" | head -30
 echo "server keeps: $olds"
 [ "$fail" = 0 ] && echo "homesync test: pass" || { echo "homesync test: FAIL, see images/qemu-test.log and $work/sshd.log"; exit 1; }

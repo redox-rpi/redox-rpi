@@ -1,0 +1,2 @@
+requires_weak 10_net.target 20_audiod.service 30_console.target
+nowait /usr/bin/desktop-autologin

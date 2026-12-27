@@ -1,0 +1,52 @@
+From 648b76390769dc1a9f16688a41c053e441562447 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:47:21 +0100
+Subject: [PATCH] bcmgenetd: start from the root filesystem on the Raspberry Pi
+
+The initfs on the Pi holds only what mounting the root filesystem needs
+(redox-rpi #642). bcmgenetd, the Ethernet of the Pi 4 and 400, was still
+in it, although only netstack, which starts from the root filesystem,
+uses it. It now goes with the other Pi drivers to /usr/bin and its unit
+to /usr/lib/init.d, and netstack waits for it as it waits for dwc2d.
+
+A fault in bcmgenetd then no longer stops the early boot, and the
+initfs is smaller. Network boot is unchanged: there the root filesystem
+is in memory too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 7268878..f4252ea 100644
+--- a/Makefile
++++ b/Makefile
+@@ -60,9 +60,13 @@ endif
+ # to /usr/lib/init.d. The initfs stays in memory until power-off, so every
+ # byte left out is free memory.
+ ifeq ($(BOARD),raspi3bp)
+-	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-audiohwd dwc2d
++	PI_ROOT_BINS = bcm2835-gpiod bcm2835-i2cd bcm2835-spid bcm2835-audiohwd dwc2d \
++		bcmgenetd
++	# The Ethernet of the Pi 4 and 400 (bcmgenetd) starts from the root
++	# filesystem too; only netstack needs it, and a fault in it then does
++	# not stop the early boot.
+ 	PI_ROOT_UNITS = 40_bcm2835-gpiod.service 41_bcm2835-i2cd.service \
+-		41_bcm2835-spid.service 40_dwc2d.service
++		41_bcm2835-spid.service 40_dwc2d.service 40_bcmgenetd.service
+ 	# redox-rpi#841: the audio driver and audiod start only with the
+ 	# experiment sound (package startup-sound), from /usr/bin.
+ 	PI_DROP_UNITS = 00_rtcd.service 40_hwd.service 40_pcid-spawner-initfs.service \
+@@ -237,7 +241,7 @@ endif
+ 	done
+ 	@[ -z "$(PI_DROP_UNITS)" ] || rm -rfv "$(BUILD_DIR)/initfs/lib/pcid.d" "$(BUILD_DIR)/initfs/lib/drivers"
+ 	@[ -z "$(PI_ROOT_UNITS)" ] || { \
+-		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
++		sed -i 's/^requires_weak = \[$$/&\n    "40_dwc2d.service",\n    "40_bcmgenetd.service",/' "$(DESTDIR)/usr/lib/init.d/10_smolnetd.service"; \
+ 	}
+ # rootcheck compares this ID of the initfs with the one in the root filesystem
+ 	@mkdir -pv "$(BUILD_DIR)/initfs/etc" "$(DESTDIR)/usr/lib/boot"
+-- 
+2.54.0 (Apple Git-157)
+

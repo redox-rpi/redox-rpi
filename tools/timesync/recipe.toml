@@ -1,2 +1,6 @@
 [build]
-template = "cargo"
+# Static (#799): no DYNAMIC_INIT, so no private copy of libc.so per process.
+template = "custom"
+script = """
+cookbook_cargo
+"""

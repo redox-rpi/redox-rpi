@@ -1,0 +1,591 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 04:40:12 +0000
+Subject: [PATCH] ndbm.h: dbm_open, dbm_store, dbm_fetch and the rest
+
+relibc had no <ndbm.h>. Add it. A database `name` is the one file
+`name.db`: a magic, then a log of store and delete records. dbm_open
+replays the log into a sorted map (a torn last record is cut off when the
+database is writable); dbm_store and dbm_delete append a record with
+O_APPEND; dbm_close rewrites the file through `name.db.tmp` and rename
+when it is over 64 KiB and more than half dead records.
+- O_WRONLY opens for reading and writing, as POSIX says.
+- dbm_store returns 1 for DBM_INSERT on a present key; on a read-only
+  database it fails with EPERM.
+- dbm_firstkey and dbm_nextkey walk the keys in byte order; deleting the
+  current key during a walk is fine.
+- dbm_fetch, dbm_firstkey and dbm_nextkey return pointers valid until the
+  next call on the database.
+- dbm_error is set only by a failed write (gdbm also reports "not found"
+  there after a walk; os-test expects 0).
+No locking between processes; POSIX asks none.
+
+Test ndbm/ndbm, its expected output from gdbm's ndbm interface on the
+build host, with dbm_error 0 after a walk as above.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/mod.rs               |   1 +
+ src/header/ndbm/cbindgen.toml   |  18 ++
+ src/header/ndbm/mod.rs          | 398 ++++++++++++++++++++++++++++++++
+ tests/Makefile.tests.mk         |   1 +
+ tests/expected/ndbm/ndbm.stdout |  17 ++
+ tests/ndbm/ndbm.c               |  68 ++++++
+ 6 files changed, 503 insertions(+)
+ create mode 100644 src/header/ndbm/cbindgen.toml
+ create mode 100644 src/header/ndbm/mod.rs
+ create mode 100644 tests/expected/ndbm/ndbm.stdout
+ create mode 100644 tests/ndbm/ndbm.c
+
+diff --git a/src/header/mod.rs b/src/header/mod.rs
+index 640d08a0..ab3ce3da 100644
+--- a/src/header/mod.rs
++++ b/src/header/mod.rs
+@@ -117,6 +117,7 @@ pub mod malloc;
+ #[cfg(feature = "math_libm")]
+ pub mod math;
+ pub mod monetary;
++pub mod ndbm;
+ // TODO: mqueue.h
+ // TODO: ndbm.h
+ pub mod net_if;
+diff --git a/src/header/ndbm/cbindgen.toml b/src/header/ndbm/cbindgen.toml
+new file mode 100644
+index 00000000..a5214747
+--- /dev/null
++++ b/src/header/ndbm/cbindgen.toml
+@@ -0,0 +1,18 @@
++# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ndbm.h.html
++#
++# Spec quotations relating to includes:
++# - "The <ndbm.h> header shall define the mode_t and size_t types through
++#   typedef as described in <sys/types.h>."
++sys_includes = ["features.h"]
++after_includes = """
++#include <bits/mode-t.h> // for mode_t from sys/types.h
++#include <bits/size-t.h> // for size_t from sys/types.h
++"""
++include_guard = "_RELIBC_NDBM_H"
++language = "C"
++style = "Type"
++no_includes = true
++cpp_compat = true
++
++[enum]
++prefix_with_name = true
+diff --git a/src/header/ndbm/mod.rs b/src/header/ndbm/mod.rs
+new file mode 100644
+index 00000000..3ad0f888
+--- /dev/null
++++ b/src/header/ndbm/mod.rs
+@@ -0,0 +1,398 @@
++//! `ndbm.h` implementation.
++//!
++//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ndbm.h.html>.
++//!
++//! A database `name` is the one file `name.db`: an 8-byte magic, then a
++//! log of records, each `op` (1 store, 2 delete), key length and data length
++//! (u32, little endian), key bytes, data bytes. `dbm_open` replays the log
++//! into a sorted map; `dbm_store` and `dbm_delete` append a record (with
++//! `O_APPEND`). `dbm_close` rewrites the file when most of it is dead
++//! records. There is no locking between processes, as POSIX asks none.
++
++#![allow(non_camel_case_types)]
++
++use alloc::{
++    boxed::Box,
++    collections::BTreeMap,
++    vec::Vec,
++};
++use core::{
++    ops::Bound::{Excluded, Unbounded},
++    ptr, slice,
++};
++
++use crate::{
++    c_str::CStr,
++    fs::File,
++    header::{
++        errno::{EINVAL, EPERM},
++        fcntl::{O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC},
++        string::strlen,
++    },
++    io::{Read, Write},
++    platform::{
++        self, Pal, Sys,
++        types::{c_char, c_int, c_void, mode_t, size_t},
++    },
++};
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ndbm.h.html>.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct datum {
++    pub dptr: *mut c_void,
++    pub dsize: size_t,
++}
++
++/// Store only when the key is absent.
++pub const DBM_INSERT: c_int = 0;
++/// Store, replacing the data of a present key.
++pub const DBM_REPLACE: c_int = 1;
++
++const MAGIC: &[u8; 8] = b"rldbm01\n";
++const OP_STORE: u8 = 1;
++const OP_DELETE: u8 = 2;
++/// Rewrite at close only when the file is bigger than this ...
++const COMPACT_MIN: u64 = 64 * 1024;
++
++/// An open database.
++pub struct DBM {
++    file: File,
++    /// `name.db` with its nul, for the rewrite at close.
++    path: Vec<u8>,
++    writable: bool,
++    map: BTreeMap<Vec<u8>, Vec<u8>>,
++    /// Bytes in the file, and the bytes the live records would take.
++    file_len: u64,
++    live_len: u64,
++    /// The key dbm_firstkey/dbm_nextkey returned last.
++    cursor: Option<Vec<u8>>,
++    /// Holds the data dbm_fetch returned last.
++    fetched: Vec<u8>,
++    error: bool,
++}
++
++fn record_len(key: &[u8], data: &[u8]) -> u64 {
++    (9 + key.len() + data.len()) as u64
++}
++
++fn record(op: u8, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
++    let klen = u32::try_from(key.len()).ok()?;
++    let dlen = u32::try_from(data.len()).ok()?;
++    let mut r = Vec::with_capacity(9 + key.len() + data.len());
++    r.push(op);
++    r.extend_from_slice(&klen.to_le_bytes());
++    r.extend_from_slice(&dlen.to_le_bytes());
++    r.extend_from_slice(key);
++    r.extend_from_slice(data);
++    Some(r)
++}
++
++/// Replays the log in `buf` into `map`. Returns the length of the valid
++/// part, or None when the magic is wrong. A torn last record ends the log.
++fn replay(buf: &[u8], map: &mut BTreeMap<Vec<u8>, Vec<u8>>) -> Option<usize> {
++    if buf.is_empty() {
++        return Some(0);
++    }
++    if buf.len() < MAGIC.len() || &buf[..MAGIC.len()] != MAGIC {
++        return None;
++    }
++    let mut at = MAGIC.len();
++    while buf.len() - at >= 9 {
++        let op = buf[at];
++        let klen = u32::from_le_bytes(buf[at + 1..at + 5].try_into().unwrap()) as usize;
++        let dlen = u32::from_le_bytes(buf[at + 5..at + 9].try_into().unwrap()) as usize;
++        let Some(end) = (at + 9).checked_add(klen).and_then(|n| n.checked_add(dlen)) else {
++            break;
++        };
++        if end > buf.len() {
++            break;
++        }
++        let key = buf[at + 9..at + 9 + klen].to_vec();
++        match op {
++            OP_STORE => {
++                map.insert(key, buf[at + 9 + klen..end].to_vec());
++            }
++            OP_DELETE => {
++                map.remove(&key);
++            }
++            _ => break,
++        }
++        at = end;
++    }
++    Some(at)
++}
++
++unsafe fn bytes<'a>(d: datum) -> Option<&'a [u8]> {
++    if d.dptr.is_null() {
++        if d.dsize == 0 {
++            return Some(&[]);
++        }
++        return None;
++    }
++    Some(unsafe { slice::from_raw_parts(d.dptr.cast::<u8>(), d.dsize) })
++}
++
++fn none() -> datum {
++    datum {
++        dptr: ptr::null_mut(),
++        dsize: 0,
++    }
++}
++
++fn some(v: &[u8]) -> datum {
++    // A found empty key or data still needs a non-null pointer.
++    datum {
++        dptr: if v.is_empty() {
++            ptr::NonNull::<u8>::dangling().as_ptr().cast()
++        } else {
++            v.as_ptr().cast_mut().cast()
++        },
++        dsize: v.len(),
++    }
++}
++
++impl DBM {
++    /// Appends a record; on failure cuts the file back and sets the error.
++    fn append(&mut self, op: u8, key: &[u8], data: &[u8]) -> bool {
++        let Some(r) = record(op, key, data) else {
++            platform::ERRNO.set(EINVAL);
++            return false;
++        };
++        let mut head = Vec::new();
++        if self.file_len == 0 {
++            head.extend_from_slice(MAGIC);
++        }
++        head.extend_from_slice(&r);
++        if (&self.file).write_all(&head).is_err() {
++            let _ = self.file.set_len(self.file_len);
++            self.error = true;
++            return false;
++        }
++        self.file_len += head.len() as u64;
++        true
++    }
++
++    /// Writes the live records to `name.db.tmp` and renames it over `name.db`.
++    fn compact(&mut self) {
++        let mut tmp = self.path.clone();
++        tmp.pop();
++        tmp.extend_from_slice(b".tmp\0");
++        let Ok(tmp_c) = CStr::from_bytes_with_nul(&tmp) else {
++            return;
++        };
++        let Ok(path_c) = CStr::from_bytes_with_nul(&self.path) else {
++            return;
++        };
++        let mode = match self.file.fstat() {
++            Ok(st) => st.st_mode & 0o7777,
++            Err(_) => return,
++        };
++        let Ok(out) = File::create(tmp_c, O_RDWR | O_TRUNC | O_CLOEXEC, mode) else {
++            return;
++        };
++        let mut buf = Vec::new();
++        buf.extend_from_slice(MAGIC);
++        for (k, v) in &self.map {
++            if let Some(r) = record(OP_STORE, k, v) {
++                buf.extend_from_slice(&r);
++            }
++        }
++        if (&out).write_all(&buf).is_err() || out.sync_all().is_err() || Sys::rename(tmp_c, path_c).is_err() {
++            let _ = Sys::unlink(tmp_c);
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_open.html>.
++///
++/// Opens the database `file` (the file `file.db`). `O_WRONLY` opens it for
++/// reading and writing, as POSIX says.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_open(file: *const c_char, open_flags: c_int, file_mode: mode_t) -> *mut DBM {
++    if file.is_null() {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    }
++    let name = unsafe { slice::from_raw_parts(file.cast::<u8>(), strlen(file)) };
++    let mut path = Vec::with_capacity(name.len() + 4);
++    path.extend_from_slice(name);
++    path.extend_from_slice(b".db\0");
++    let Ok(path_c) = CStr::from_bytes_with_nul(&path) else {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    };
++    let writable = open_flags & O_ACCMODE != O_RDONLY;
++    let mut flags = (open_flags & !O_ACCMODE) | O_CLOEXEC;
++    flags |= if writable { O_RDWR | O_APPEND } else { O_RDONLY };
++    let file = if flags & O_CREAT != 0 {
++        File::create(path_c, flags, file_mode)
++    } else {
++        File::open(path_c, flags)
++    };
++    let Ok(file) = file else {
++        return ptr::null_mut();
++    };
++    let mut buf = Vec::new();
++    if (&file).read_to_end(&mut buf).is_err() {
++        return ptr::null_mut();
++    }
++    let mut map = BTreeMap::new();
++    let Some(valid) = replay(&buf, &mut map) else {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    };
++    if writable && valid < buf.len() && file.set_len(valid as u64).is_err() {
++        return ptr::null_mut();
++    }
++    let live_len = map.iter().map(|(k, v)| record_len(k, v)).sum();
++    Box::into_raw(Box::new(DBM {
++        file,
++        path,
++        writable,
++        map,
++        file_len: valid as u64,
++        live_len,
++        cursor: None,
++        fetched: Vec::new(),
++        error: false,
++    }))
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_close.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_close(db: *mut DBM) {
++    if db.is_null() {
++        return;
++    }
++    let mut db = unsafe { Box::from_raw(db) };
++    if db.writable && db.file_len > COMPACT_MIN && db.file_len > 2 * (db.live_len + MAGIC.len() as u64) {
++        db.compact();
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_fetch.html>.
++///
++/// Returns the data stored under `key`, valid until the next call on `db`,
++/// or a null `dptr` when the key is absent.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_fetch(db: *mut DBM, key: datum) -> datum {
++    let (Some(db), Some(key)) = (unsafe { db.as_mut() }, unsafe { bytes(key) }) else {
++        platform::ERRNO.set(EINVAL);
++        return none();
++    };
++    match db.map.get(key) {
++        Some(v) => {
++            db.fetched.clear();
++            db.fetched.extend_from_slice(v);
++            some(&db.fetched)
++        }
++        None => none(),
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_store.html>.
++///
++/// Returns 0 on success, 1 when `store_mode` is DBM_INSERT and the key is
++/// present (nothing changes), -1 on error.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_store(db: *mut DBM, key: datum, content: datum, store_mode: c_int) -> c_int {
++    let (Some(db), Some(k), Some(d)) = (unsafe { db.as_mut() }, unsafe { bytes(key) }, unsafe { bytes(content) }) else {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    };
++    if store_mode != DBM_INSERT && store_mode != DBM_REPLACE {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    }
++    if !db.writable {
++        platform::ERRNO.set(EPERM);
++        return -1;
++    }
++    let old = db.map.get(k).map(|v| record_len(k, v));
++    if old.is_some() && store_mode == DBM_INSERT {
++        return 1;
++    }
++    if !db.append(OP_STORE, k, d) {
++        return -1;
++    }
++    db.live_len = db.live_len - old.unwrap_or(0) + record_len(k, d);
++    db.map.insert(k.to_vec(), d.to_vec());
++    0
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_delete.html>.
++///
++/// Returns 0 when the key was deleted, -1 when it is absent or on error.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_delete(db: *mut DBM, key: datum) -> c_int {
++    let (Some(db), Some(k)) = (unsafe { db.as_mut() }, unsafe { bytes(key) }) else {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    };
++    if !db.writable {
++        platform::ERRNO.set(EPERM);
++        return -1;
++    }
++    let Some(old) = db.map.get(k).map(|v| record_len(k, v)) else {
++        return -1;
++    };
++    if !db.append(OP_DELETE, k, &[]) {
++        return -1;
++    }
++    db.live_len -= old;
++    db.map.remove(k);
++    0
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_firstkey.html>.
++///
++/// Returns the first key (in byte order), or a null `dptr`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_firstkey(db: *mut DBM) -> datum {
++    let Some(db) = (unsafe { db.as_mut() }) else {
++        return none();
++    };
++    db.cursor = db.map.keys().next().cloned();
++    match &db.cursor {
++        Some(k) => some(k),
++        None => none(),
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_nextkey.html>.
++///
++/// Returns the key after the one dbm_firstkey or dbm_nextkey returned last,
++/// or a null `dptr` at the end.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_nextkey(db: *mut DBM) -> datum {
++    let Some(db) = (unsafe { db.as_mut() }) else {
++        return none();
++    };
++    let Some(cur) = db.cursor.take() else {
++        return none();
++    };
++    db.cursor = db.map.range::<[u8], _>((Excluded(cur.as_slice()), Unbounded)).next().map(|(k, _)| k.clone());
++    match &db.cursor {
++        Some(k) => some(k),
++        None => none(),
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_error.html>.
++///
++/// Returns non-zero when a write to `db` failed since open or the last
++/// dbm_clearerr.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_error(db: *mut DBM) -> c_int {
++    unsafe { db.as_ref() }.is_some_and(|db| db.error).into()
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dbm_clearerr.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dbm_clearerr(db: *mut DBM) -> c_int {
++    if let Some(db) = unsafe { db.as_mut() } {
++        db.error = false;
++    }
++    0
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..2218bda7 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -42,6 +42,7 @@ EXPECT_NAMES=\
+ 	arpa_inet/inet_addr \
+ 	arpa_inet/inet_pton \
+ 	arpa_inet/inet6 \
++	ndbm/ndbm \
+ 	arpainet \
+ 	assert \
+ 	ctype \
+diff --git a/tests/expected/ndbm/ndbm.stdout b/tests/expected/ndbm/ndbm.stdout
+new file mode 100644
+index 00000000..15241e87
+--- /dev/null
++++ b/tests/expected/ndbm/ndbm.stdout
+@@ -0,0 +1,17 @@
++insert one: 0
++insert one again: 1
++one = 1
++replace one: 0
++one = uno
++after 201 stores: 201 keys, byte sum 52422, error 0
++delete k007: 0
++delete k007 again: fails
++fetch k007: null
++k150 = v22500
++absent: null
++after delete: 200 keys, byte sum 52164, error 0
++reopened, one = uno
++reopened, k199 = v39601
++reopened: 200 keys, byte sum 52164, error 0
++store read-only fails: yes
++error after clearerr: 0
+diff --git a/tests/ndbm/ndbm.c b/tests/ndbm/ndbm.c
+new file mode 100644
+index 00000000..69f71352
+--- /dev/null
++++ b/tests/ndbm/ndbm.c
+@@ -0,0 +1,68 @@
++// ndbm.h: store, fetch, delete, iterate, reopen (redox-rpi #1478).
++// Key order differs between implementations, so the walk prints a count
++// and a sum, not the order.
++#include <fcntl.h>
++#include <ndbm.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++#define NAME "/tmp/ndbm-test"
++
++static datum d(const char *s) {
++    datum x = {(void *)s, strlen(s)};
++    return x;
++}
++
++static void walk(DBM *db, const char *when) {
++    int n = 0, sum = 0;
++    for (datum k = dbm_firstkey(db); k.dptr; k = dbm_nextkey(db)) {
++        n++;
++        for (size_t i = 0; i < k.dsize; i++) sum += ((unsigned char *)k.dptr)[i];
++    }
++    printf("%s: %d keys, byte sum %d, error %d\n", when, n, sum, dbm_error(db));
++}
++
++int main(void) {
++    unlink(NAME ".db"); unlink(NAME ".pag"); unlink(NAME ".dir");
++    DBM *db = dbm_open(NAME, O_RDWR | O_CREAT, 0600);
++    ERROR_IF(dbm_open, db, == NULL);
++    printf("insert one: %d\n", dbm_store(db, d("one"), d("1"), DBM_INSERT));
++    printf("insert one again: %d\n", dbm_store(db, d("one"), d("x"), DBM_INSERT));
++    datum v = dbm_fetch(db, d("one"));
++    printf("one = %.*s\n", (int)v.dsize, (char *)v.dptr);
++    printf("replace one: %d\n", dbm_store(db, d("one"), d("uno"), DBM_REPLACE));
++    v = dbm_fetch(db, d("one"));
++    printf("one = %.*s\n", (int)v.dsize, (char *)v.dptr);
++    char key[16], val[16];
++    for (int i = 0; i < 200; i++) {
++        snprintf(key, sizeof key, "k%03d", i);
++        snprintf(val, sizeof val, "v%d", i * i);
++        if (dbm_store(db, d(key), d(val), DBM_REPLACE) != 0) printf("store %s failed\n", key);
++    }
++    walk(db, "after 201 stores");
++    printf("delete k007: %d\n", dbm_delete(db, d("k007")));
++    printf("delete k007 again: %s\n", dbm_delete(db, d("k007")) != 0 ? "fails" : "0");
++    printf("fetch k007: %s\n", dbm_fetch(db, d("k007")).dptr ? "found" : "null");
++    v = dbm_fetch(db, d("k150"));
++    printf("k150 = %.*s\n", (int)v.dsize, (char *)v.dptr);
++    printf("absent: %s\n", dbm_fetch(db, d("nope")).dptr ? "found" : "null");
++    walk(db, "after delete");
++    dbm_close(db);
++
++    db = dbm_open(NAME, O_RDONLY, 0);
++    ERROR_IF(dbm_open, db, == NULL);
++    v = dbm_fetch(db, d("one"));
++    printf("reopened, one = %.*s\n", (int)v.dsize, (char *)v.dptr);
++    v = dbm_fetch(db, d("k199"));
++    printf("reopened, k199 = %.*s\n", (int)v.dsize, (char *)v.dptr);
++    walk(db, "reopened");
++    printf("store read-only fails: %s\n", dbm_store(db, d("z"), d("z"), DBM_INSERT) < 0 ? "yes" : "no");
++    dbm_clearerr(db);
++    printf("error after clearerr: %d\n", dbm_error(db));
++    dbm_close(db);
++    unlink(NAME ".db"); unlink(NAME ".pag"); unlink(NAME ".dir");
++    return 0;
++}
+-- 
+2.53.0
+

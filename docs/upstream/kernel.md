@@ -169,12 +169,40 @@ secondary CPU (`src/arch/aarch64/device/cpu/boot.rs`).
 - **Reproduce:** a Pi 3B+ (or any real aarch64 board) with our
   `tools/icachetest`: `icachetest 10000`; its `new-page` and `same-page`
   tests count rounds that ran old code.
-- **Our fix:** experiment `icache-sync` (PR #148), kernel patches `0001`
-  (sync on `mprotect` to executable and at the exec address space switch)
-  and `0002` (executable `fmap`, and page faults that copy a frame or take
+- **Our fix:** default kernel patches `0068` (was experiment `icache-sync`
+  `0001`, PR #148; sync on `mprotect` to executable and at the exec address space switch)
+  and `0069` (was `0002`; executable `fmap`, and page faults that copy a frame or take
   one from a scheme). Both apply to upstream master `1a1295b` as they are.
 - **Tested:** Pi 3B+ test 162 ([report](https://github.com/redox-rpi/redox-rpi/blob/main/https://github.com/redox-rpi/pi-tests/blob/main/reports/archive-before-v0.4.0-dev.md#2026-10-31-v030-dev-801-gea8b5c2-without-x8a5e-and-with-icache-sync-x9080-instruction-cache-stress-test)): without the patches
   3146 and 3244 of 10000 `new-page` rounds and 5310 and 5349 `same-page`
   rounds ran stale code; with them 0 in every test on both boots, 0 of 1000
   failed starts, and no measurable cost (the `ls` loop 116.8 s with against
   118.9 s without). QEMU: no exception, the stress test passes.
+
+## Physically contiguous memory stops at 4 MiB (limit)
+
+Our [#1091](https://github.com/redox-rpi/redox-rpi/issues/1091).
+
+- **What breaks:** a `phys_contiguous` allocation (`zeroed@…?phys_contiguous`,
+  used by `common::Dma`) above 4 MiB fails with ENOMEM however much memory
+  is free. A 1920×1080 RGBA buffer needs 8 MiB, a 3840×2160 one 33 MiB, so
+  a driver cannot get one scan-out or render buffer for a full HD screen.
+  Found in our Pi tests 973 (3B+) and in QEMU: 4 MiB works, 4 MiB + 4 KiB
+  fails with about 860 MB free.
+- **Why:** `src/memory/mod.rs`. The buddy allocator has `ORDER_COUNT = 11`,
+  so its largest block is order 10, 1024 pages. `allocate_frames` rounds
+  the request up to a power of two and returns `None` when that is above
+  `MAX_ORDER`.
+- **Reproduce:** any Redox; a driver or a test that opens
+  `/scheme/memory/zeroed@wb?phys_contiguous` and maps 8 MiB from it gets
+  ENOMEM. Our `v3d21probe --alloc-test` (redox-rpi/vc4d) prints each size.
+- **Our fix:** kernel patch `0079`. `TheFrameAllocator::allocate` sends
+  requests above one top-order block to a new `allocate_run`. Under the
+  free-list lock it walks RAM in 4 MiB steps, finds the lowest run of
+  adjacent free top-order blocks, unlinks them, and gives the unused tail
+  back as `allocate_frames` does for its rounding. Freeing needs no change:
+  `deallocate_contiguous` already returns any count as blocks of at most
+  `MAX_ORDER`. Requests of up to 4 MiB take the unchanged path. About 110
+  lines, no Pi-specific code. Design and the options we weighed (raising
+  `ORDER_COUNT`, a reserved pool, several buffers on the GPU side) are in
+  #1091.

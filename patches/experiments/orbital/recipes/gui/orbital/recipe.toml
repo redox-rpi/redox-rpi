@@ -1,0 +1,18 @@
+# Experiment orbital (#849, #1574): Orbital pinned. The upstream recipe at
+# our redox commit has no rev, so a re-fetch takes today's master. Since the
+# wayland merge (5dd55e2, 2026-11-30) Orbital's default feature `wayland`
+# links smithay and libxkbcommon, which the image does not build; we build
+# without it. 2e3a4157 (2026-12) brings the preferred display mode
+# (008c5ec) and updated dependencies; before, 56620bba.
+[source]
+git = "https://gitlab.redox-os.org/redox-os/orbital.git"
+rev = "2e3a4157a664b76a94a97677fa49ba335d556a1a"
+
+[build]
+template = "cargo"
+cargoflags = ["--no-default-features"]
+
+[package]
+dependencies = [
+    "orbdata"
+]

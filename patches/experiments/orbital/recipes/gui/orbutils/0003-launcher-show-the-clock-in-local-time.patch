@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: redox-rpi
+Date: Sat, 5 Dec 2026 18:36:11 +0100
+Subject: [PATCH] launcher: show the clock in local time
+
+The panel clock took CLOCK_REALTIME modulo one day, so it always showed
+UTC, while `date` shows the time zone of /etc/localtime. Use relibc's
+localtime_r, which reads that time zone, and keep UTC as the fallback
+if it fails.
+---
+ launcher/src/main.rs | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/launcher/src/main.rs b/launcher/src/main.rs
+index 954ed2f..0a152ad 100644
+--- a/launcher/src/main.rs
++++ b/launcher/src/main.rs
+@@ -379,10 +379,17 @@ impl Bar {
+         let time = libredox::call::clock_gettime(flag::CLOCK_REALTIME)
+             .expect("launcher: failed to read time");
+ 
++        // Local time from the time zone in /etc/localtime (relibc's
++        // localtime_r), as `date` shows it; UTC if that fails.
+         let ts = time.tv_sec;
+-        let s = ts % 86400;
+-        let h = s / 3600;
+-        let m = s / 60 % 60;
++        let mut tm: libc::tm = unsafe { mem::zeroed() };
++        let t = ts as libc::time_t;
++        let (h, m) = if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
++            let s = ts % 86400;
++            (s / 3600, s / 60 % 60)
++        } else {
++            (tm.tm_hour as i64, tm.tm_min as i64)
++        };
+         self.time = format!("{:>02}:{:>02}", h, m)
+     }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
