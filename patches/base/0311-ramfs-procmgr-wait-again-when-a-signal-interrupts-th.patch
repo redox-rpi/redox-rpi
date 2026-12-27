@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 09:03:39 +0000
+Subject: [PATCH] ramfs, procmgr: wait again when a signal interrupts the event
+ wait (redox-rpi#1728)
+
+ramfs and the process manager in bootstrap took every error of their
+event wait as fatal, so a signal that interrupted it (EINTR) ended
+them. Wait again on EINTR; other errors still panic.
+---
+ bootstrap/src/procmgr.rs | 7 ++++++-
+ ramfs/src/main.rs        | 7 ++++++-
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/bootstrap/src/procmgr.rs b/bootstrap/src/procmgr.rs
+index adeabca2..bea3227b 100644
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -117,7 +117,12 @@ pub fn run(write_fd: FdGuard, socket: Socket, auth: FdGuard, event: FdGuard) ->
+             }
+         }
+         // TODO: multiple events?
+-        let event = queue.next_event().expect("failed to get next event");
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match queue.next_event() {
++            Ok(event) => event,
++            Err(err) if err.errno == EINTR => continue,
++            Err(err) => panic!("failed to get next event: {err}"),
++        };
+ 
+         if event.data == socket_ident {
+             'reqs: loop {
+diff --git a/ramfs/src/main.rs b/ramfs/src/main.rs
+index f854bd2c..4acab85e 100644
+--- a/ramfs/src/main.rs
++++ b/ramfs/src/main.rs
+@@ -60,7 +60,12 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     libredox::call::setrens(0, 0).expect("ramfs: failed to enter null namespace");
+ 
+     loop {
+-        let event = event_queue.next_event().unwrap();
++        // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
++        let event = match event_queue.next_event() {
++            Ok(event) => event,
++            Err(err) if err.is_interrupt() => continue,
++            Err(err) => panic!("ramfs: failed to get an event: {err}"),
++        };
+ 
+         if event.user_data == 0 {
+             match handler.process_requests_nonblocking(&mut scheme).unwrap() {
+-- 
+2.53.0
+

@@ -1,0 +1,87 @@
+# Programs in /usr/bin NOT run by the usr-bin-run sweep of the regression set
+# (#1231, "every program in /usr/bin runs" — the runtime check that complements
+# the static scripts/check-usr-bin.py). The sweep boots the image and runs each
+# program as `--version`/`--help` with stdin from /dev/null; a program not on
+# this list that no longer starts, and a newly added one that cannot start,
+# fail the check. Each program here is one the 2026-12-24 QEMU sweep classified
+# as something other than "starts", with its reason. They are left unrun so the
+# sweep stays harmless: it never starts a daemon, never touches hardware and
+# never provokes a panic (which would also trip the serial check).
+# Format: name  # reason.  Remove each as its cause is fixed.
+
+# Shell scripts whose interpreter is not in the image yet. Part 1 of #1231 adds
+# the bash package (/usr/bin/bash and sh -> bash) and sed, which makes all of
+# these run; remove them here and from config/usr-bin-baseline.txt then.
+bzcmp               # needs /bin/sh
+bzdiff              # needs /bin/sh
+bzegrep             # needs /bin/sh
+bzfgrep             # needs /bin/sh
+bzgrep              # needs /bin/sh
+bzless              # needs /bin/sh
+bzmore              # needs /bin/sh
+curl-config         # needs /bin/sh
+ldns-config         # needs /bin/sh
+wcurl               # needs /bin/sh
+zstdgrep            # needs /bin/sh
+zstdless            # needs /bin/sh
+lzcmp               # needs /bin/bash
+lzdiff              # needs /bin/bash
+lzegrep             # needs /bin/bash
+lzfgrep             # needs /bin/bash
+lzgrep              # needs /bin/bash
+lzless              # needs /bin/bash
+lzmore              # needs /bin/bash
+xzcmp               # needs /bin/bash
+xzdiff              # needs /bin/bash
+xzegrep             # needs /bin/bash
+xzfgrep             # needs /bin/bash
+xzgrep              # needs /bin/bash
+xzless              # needs /bin/bash
+xzmore              # needs /bin/bash
+c_rehash            # needs perl (not shipped; niche OpenSSL cert helper)
+
+# Daemons and drivers started by init, or that the kernel runs from boot: they
+# are already running (seen in ps / /scheme/sys/context), so poking them again
+# starts a second instance or disturbs the live one. Their own start faults are
+# tracked where they belong, not by this sweep.
+ptyd                # daemon, running since boot
+sudo                # setuid helper, running since boot
+dwc2d               # USB host driver, running since boot
+fbcond              # framebuffer console, running since boot
+getty               # login spawner, running since boot
+bcm2835-gpiod       # GPIO driver, running since boot
+bcm2835-i2cd        # I2C driver, running since boot
+bcm2835-spid        # SPI driver, running since boot
+logsink             # system log receiver, running since boot
+netstack            # network stack, running since boot
+dhcpd               # DHCP client, running since boot
+devshd              # the devsh server this sweep talks to
+ion                 # the shell itself
+audiod              # audio daemon
+fatfsd              # FAT filesystem daemon
+nbdd                # network block device daemon
+
+# Drivers/daemons that crash, panic or hang when run on the Pi 3 (never run, so
+# the sweep provokes no panic; tracked in their issues).
+redoxerd            # SIGILL on this board (#1463)
+pcid                # panics, no PCI on this board (#1463)
+pcid-spawner        # ENODEV, no PCI on this board (#1463)
+bcm2835-sdhcid      # touches the EMMC controller, then panics (#1464)
+inputd              # --version panics (#1464)
+bcm2835-audiohwd    # hangs (#1464)
+timesync            # hangs (#1464)
+
+# CLI tools that panic on a bad argument instead of printing an error. Left
+# unrun so the sweep does not emit a RELIBC PANIC (which the serial check
+# flags); the fault itself is tracked in #1465.
+dns                 # panics on --help (#1465)
+unzip               # panics on --help (#1465)
+resize              # panics on every call over devsh (#1465)
+
+# System-changing commands that must not run even once.
+reboot              # restarts the board
+shutdown            # powers off
+poweroff            # powers off
+
+# Test-only tools that do harm on purpose.
+oomtest             # fills memory until the OOM killer fires (experiment oom-test)
