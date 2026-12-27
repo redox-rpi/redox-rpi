@@ -175,7 +175,9 @@ Checks, in this order:
                 regs-float-new (#1055), sighandler-edge (#1053). A panic shows as a lost devsh here and
                 in the end and serial checks. scheme-dead (#1212) is a hang,
                 not a panic: callers of a service that ends during their
-                calls must all get ENODEV. A kerncheck that does not know a
+                calls must all get ENODEV. scheme-dead-poll (#1222): a
+                poll() started before and one started after such a service
+                ended must both return POLLHUP. A kerncheck that does not know a
                 mode yet (exit 64, an older image) is noted, not failed.
                 Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
@@ -301,7 +303,7 @@ ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
 KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge",
-                   "scheme-dead")  # tools/kerncheck; one per fixed kernel panic
+                   "scheme-dead", "scheme-dead-poll")  # tools/kerncheck; one per fixed kernel panic
 CHAOS_KINDS = "memory,procs,threads,fds,signals"
 CHAOS_BATCH = 5  # rounds per chaos run; each round has chaos's 60 s deadline
 CHAOS_ROUND = re.compile(r"round (\d+) (ok|FAIL kind=(\S+): ([^;]*?)(?:, health check failed)? \(\d+ ms\); repeat: (.*))")
