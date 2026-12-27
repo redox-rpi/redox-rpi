@@ -8,105 +8,51 @@ call holds the mailbox), call counters and time, errors by kind and the
 last error, the throttling flags the watch read last, and the governor.
 It makes no mailbox call, so it answers while the firmware does not.
 ---
- drivers/rpi-firmwared/src/main.rs | 51 ++++++++++++++++++++-
- drivers/rpi-firmwared/src/mbox.rs | 75 ++++++++++++++++++++++++++++++-
- 2 files changed, 124 insertions(+), 2 deletions(-)
+ drivers/rpi-firmwared/src/main.rs   |  7 ++-
+ drivers/rpi-firmwared/src/mbox.rs   | 75 ++++++++++++++++++++++++++++-
+ drivers/rpi-firmwared/src/status.rs | 62 ++++++++++++++++++++++++
+ 3 files changed, 142 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/rpi-firmwared/src/status.rs
 
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index c046b2d2..a13e45be 100644
+index c046b2d2..d352adc0 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
-@@ -34,12 +34,18 @@
- //! when the SoC gets too hot or the supply voltage too low. A thread checks
- //! the throttling flags every few seconds and logs when they change.
- //!
-+//! - `/scheme/rpi-firmware/status`: read-only status for diagnosis (#1703):
-+//!   mailbox status registers and call counters, the throttling flags the
-+//!   watch saw last, and the governor. It makes no mailbox call, so it
-+//!   answers even while the firmware does not.
-+//!
- //! Writing `reset` to `/scheme/rpi-firmware/usb_hub` resets the onboard USB
- //! hub and Ethernet chip of the Pi 3B+ (its LAN_RUN line). The file is
- //! write-only, so the directory does not list it. Other boards do not have it.
+@@ -57,6 +57,7 @@ mod bluetooth;
+ mod governor;
+ mod hotplug;
+ mod mbox;
++mod status;
  
- use std::fmt::Write as _;
- use std::process;
-+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
- use std::sync::{Arc, Mutex};
- use std::thread;
- use std::time::{Duration, Instant};
-@@ -67,12 +73,18 @@ use mbox::*;
- const MBOX_BUS_ADDR: usize = 0x7e00_b880;
- const PAGE_SIZE: usize = 4096;
+ use governor::{Governor, Mode};
  
--const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "temperature", "throttled", "wifi_power"];
-+const FILES: &[&str] = &["arm_clock", "board", "clocks", "governor", "power_led", "status", "temperature", "throttled", "wifi_power"];
- /// Files that can be written: settings.
- const WRITABLE: &[&str] = &["arm_clock", "governor", "power_led", "wifi_power"];
- 
- const THROTTLE_POLL: Duration = Duration::from_secs(5);
- 
-+/// The throttling flags the watch read last, and how often they changed
-+/// (for the status file).
-+static THROTTLED_LAST: AtomicU32 = AtomicU32::new(0);
-+static THROTTLED_READS: AtomicU64 = AtomicU64::new(0);
-+static THROTTLED_CHANGES: AtomicU64 = AtomicU64::new(0);
-+
- enum Handle {
-     Root,
-     Dir,
-@@ -89,7 +101,40 @@ struct FirmwareScheme {
- }
+@@ -90,6 +91,9 @@ struct FirmwareScheme {
  
  impl FirmwareScheme {
-+    /// The status file: no mailbox call, and the mailbox lock only if it
-+    /// is free.
-+    fn status(&self) -> String {
-+        let mut text = String::from("## mailbox\n");
-+        match self.mbox.try_lock() {
-+            Ok(mbox) => {
-+                let (mail0, mail1) = mbox.status_registers();
-+                let _ = writeln!(text, "MAIL0_STATUS: 0x{mail0:08x} (empty {})", mail0 & (1 << 30) != 0);
-+                let _ = writeln!(text, "MAIL1_STATUS: 0x{mail1:08x} (full {})", mail1 & (1 << 31) != 0);
-+            }
-+            Err(_) => text.push_str("registers: busy (a call is running)\n"),
-+        }
-+        mbox::stats(&mut text);
-+        text.push_str("## throttling\n");
-+        let flags = THROTTLED_LAST.load(Ordering::Relaxed);
-+        let _ = writeln!(text, "flags: 0x{flags:08x}");
-+        for (bit, name) in THROTTLE_BITS {
-+            let _ = writeln!(text, "{}: {}", name.to_lowercase().replace(' ', "_"), flags & bit != 0);
-+        }
-+        let _ = writeln!(text, "reads: {}", THROTTLED_READS.load(Ordering::Relaxed));
-+        let _ = writeln!(text, "changes: {}", THROTTLED_CHANGES.load(Ordering::Relaxed));
-+        text.push_str("## governor\n");
-+        for line in self.governor.lock().unwrap().status().lines() {
-+            if let Some((name, value)) = line.split_once(' ') {
-+                let _ = writeln!(text, "{name}: {value}");
-+            }
-+        }
-+        text
-+    }
-+
      fn contents(&mut self, name: &str) -> Result<String> {
-+        if name == "status" {
-+            return Ok(self.status());
++        if let Some(contents) = status::contents(name, &self.mbox, &self.governor) {
++            return contents;
 +        }
          if name == "governor" {
              return Ok(self.governor.lock().unwrap().status());
          }
-@@ -310,6 +355,10 @@ fn watch_throttling(mbox: Arc<Mutex<Mailbox>>) {
+@@ -310,6 +314,7 @@ fn watch_throttling(mbox: Arc<Mutex<Mailbox>>) {
      loop {
          let flags = mbox.lock().unwrap().property(TAG_GET_THROTTLED, &[0], 1);
          if let Ok([flags]) = flags.as_deref() {
-+            THROTTLED_READS.fetch_add(1, Ordering::Relaxed);
-+            if THROTTLED_LAST.swap(*flags, Ordering::Relaxed) != *flags {
-+                THROTTLED_CHANGES.fetch_add(1, Ordering::Relaxed);
-+            }
++            status::throttled_read(*flags);
              let now = flags & 0xf;
              if now != last {
                  let active: Vec<&str> = THROTTLE_BITS
+@@ -505,7 +510,7 @@ impl SchemeSync for FirmwareScheme {
+             return Err(Error::new(ENOTDIR));
+         }
+         let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
+-        for (i, name) in FILES.iter().chain(bluetooth::FILES).chain(hotplug::FILES).enumerate().skip(skip) {
++        for (i, name) in FILES.iter().chain(bluetooth::FILES).chain(hotplug::FILES).chain(status::FILES).enumerate().skip(skip) {
+             buf.entry(DirEntry {
+                 inode: i as u64,
+                 name,
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
 index 85b06e98..b862d181 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
@@ -213,3 +159,71 @@ index 85b06e98..b862d181 100644
      ) -> Result<Vec<u32>, String> {
          let value_words = request.len().max(response_words);
          let total = 6 + value_words;
+diff --git a/drivers/rpi-firmwared/src/status.rs b/drivers/rpi-firmwared/src/status.rs
+new file mode 100644
+index 00000000..a4ef314c
+--- /dev/null
++++ b/drivers/rpi-firmwared/src/status.rs
+@@ -0,0 +1,62 @@
++//! `/scheme/rpi-firmware/status`: read-only status for diagnosis (#1703).
++//!
++//! The mailbox status registers (only when no call holds the mailbox), the
++//! mailbox call counters and the last error, the throttling flags the watch
++//! read last, and the governor. It makes no mailbox call, so it answers even
++//! while the firmware does not.
++
++use std::fmt::Write as _;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++use std::sync::Mutex;
++
++use syscall::error::Result;
++
++use crate::governor::Governor;
++use crate::mbox::{self, Mailbox};
++
++pub const FILES: &[&str] = &["status"];
++
++/// The throttling flags the watch read last, and how often they changed.
++static THROTTLED_LAST: AtomicU32 = AtomicU32::new(0);
++static THROTTLED_READS: AtomicU64 = AtomicU64::new(0);
++static THROTTLED_CHANGES: AtomicU64 = AtomicU64::new(0);
++
++/// Called by the throttle watch with every flags word it reads.
++pub fn throttled_read(flags: u32) {
++    THROTTLED_READS.fetch_add(1, Ordering::Relaxed);
++    if THROTTLED_LAST.swap(flags, Ordering::Relaxed) != flags {
++        THROTTLED_CHANGES.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// The status text, or `None` for any other file.
++pub fn contents(name: &str, mbox: &Mutex<Mailbox>, governor: &Mutex<Governor>) -> Option<Result<String>> {
++    if name != "status" {
++        return None;
++    }
++    let mut text = String::from("## mailbox\n");
++    match mbox.try_lock() {
++        Ok(mbox) => {
++            let (mail0, mail1) = mbox.status_registers();
++            let _ = writeln!(text, "MAIL0_STATUS: 0x{mail0:08x} (empty {})", mail0 & (1 << 30) != 0);
++            let _ = writeln!(text, "MAIL1_STATUS: 0x{mail1:08x} (full {})", mail1 & (1 << 31) != 0);
++        }
++        Err(_) => text.push_str("registers: busy (a call is running)\n"),
++    }
++    mbox::stats(&mut text);
++    text.push_str("## throttling\n");
++    let flags = THROTTLED_LAST.load(Ordering::Relaxed);
++    let _ = writeln!(text, "flags: 0x{flags:08x}");
++    for (bit, name) in crate::THROTTLE_BITS {
++        let _ = writeln!(text, "{}: {}", name.to_lowercase().replace(' ', "_"), flags & bit != 0);
++    }
++    let _ = writeln!(text, "reads: {}", THROTTLED_READS.load(Ordering::Relaxed));
++    let _ = writeln!(text, "changes: {}", THROTTLED_CHANGES.load(Ordering::Relaxed));
++    text.push_str("## governor\n");
++    for line in governor.lock().unwrap().status().lines() {
++        if let Some((name, value)) = line.split_once(' ') {
++            let _ = writeln!(text, "{name}: {value}");
++        }
++    }
++    Some(Ok(text))
++}
