@@ -13,7 +13,11 @@
 #    tuxtype's "index" errors, which mean a lesson character was not found
 #    in keyboard.lst (Pi test 829). tuxtype starts through tuxtype-de with
 #    no arguments, as from the launcher;
-# 5. checks that tuxtype opened the full screen (#920).
+# 5. checks that tuxtype opened the full screen (#920);
+# 6. focus changes (#921): opens a second window (orbterm), switches
+#    between it and tuxtype with Super+Tab, leaves the lesson and its
+#    menu with Esc in between (where the background was freed twice),
+#    and checks that tuxtype still runs (images/tuxtype.ppm.7 and .8).
 # Build with the desktop experiments (../desktop/README.md), keyboard-de,
 # sdl1-orbital and tuxtype.
 # Usage: qemu-tuxtype-check.sh [image]
@@ -74,6 +78,28 @@ keys(["p"]); time.sleep(10)
 keys(["a", "s", "d", "f", "j", "k", "l"]); time.sleep(5)
 m.sendall(f"screendump {sys.argv[2]}.6\n".encode()); time.sleep(3)
 PY
+    # 6. Focus changes (#921), once orbterm is open and has the focus.
+    for _ in $(seq 400); do
+        tr -d "\r" < "$log" 2>/dev/null | grep -aq "^FOCUS-NOW" && break
+        sleep 1
+    done
+    sleep 10
+    python3 - "$mon" "$ROOT/images/tuxtype.ppm" <<'PY'
+import socket, sys, time
+m = socket.socket(socket.AF_UNIX); m.connect(sys.argv[1])
+def keys(names, wait=0.5):
+    for k in names:
+        m.sendall(f"sendkey {k}\n".encode()); time.sleep(wait)
+# orbterm has the focus: seven switches end on tuxtype.
+keys(["meta_l-tab"] * 7, 3); time.sleep(3)
+m.sendall(f"screendump {sys.argv[2]}.7\n".encode()); time.sleep(3)
+# Esc leaves the exercise, Esc again the lesson menu (FreeBothBkgds).
+keys(["esc"]); time.sleep(5)
+keys(["esc"]); time.sleep(5)
+keys(["meta_l-tab"] * 4, 3); time.sleep(3)
+keys(["meta_l-tab"], 3); time.sleep(5)
+m.sendall(f"screendump {sys.argv[2]}.8\n".encode()); time.sleep(3)
+PY
 ) &
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$image" --timeout 900 --monitor "$mon" \
     --run "inputd -K de; echo KEYMAP \$(inputd --keymap)" \
@@ -90,6 +116,9 @@ PY
     --run "grep loud_chunks $H/stats" \
     --run "sleep 250" \
     --run "echo INDEX-ERRORS \$(grep -c index /tmp/tuxtype.log)" \
+    --run "orbterm &> /tmp/orbterm.log &" \
+    --run "sleep 5; echo FOCUS-NOW; sleep 90" \
+    --run "echo FOCUS-PS \$(ps | grep -c /usr/bin/tuxtype)" \
     --run "sleep 5" > /dev/null 2>&1
 status=$?
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
@@ -114,6 +143,14 @@ if grep -qa "could not open the display in fullscreen" <<< "$out"; then
     echo "FAIL: tuxtype opened the full screen"; failed=1
 else
     echo "PASS: tuxtype opened the full screen"
+fi
+# #921: tuxtype survives focus changes and leaving the lesson menu.
+check "focus phase ran" "^FOCUS-NOW"
+check "tuxtype still runs after the focus changes" "^FOCUS-PS [1-9]"
+if grep -qaE "UNHANDLED EXCEPTION.*tuxtype|tuxtype.*(panicked|Segmentation)" <<< "$out"; then
+    echo "FAIL: no tuxtype crash"; failed=1
+else
+    echo "PASS: no tuxtype crash"
 fi
 grep -aoE "Setting mode [0-9]+x[0-9]+@32" <<< "$out" | head -1
 grep -aE "^loud_chunks [0-9]+$" <<< "$out" | awk '{print $2}' | tr '\n' ' ' | sed 's/^/loud_chunks before and after: /'; echo
