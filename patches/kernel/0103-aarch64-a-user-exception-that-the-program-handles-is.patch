@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:20:35 +0000
+Subject: [PATCH] aarch64: a user exception that the program handles is not
+ logged as FATAL
+
+A brk, an undefined instruction or another synchronous exception from
+EL0 that is not an SVC or an abort goes to the exception handler of the
+program, which turns it into a signal (SIGTRAP for brk). The kernel
+logged every such exception as FATAL with a register dump, even when
+the program handled it. Now it logs one debug line, and prints the
+FATAL line and the dump only when no handler takes the exception and
+the context exits (redox-rpi #1381).
+---
+ src/arch/aarch64/interrupt/exception.rs | 34 ++++++++++++++++---------
+ src/context/signal.rs                   |  9 +++++++
+ 2 files changed, 31 insertions(+), 12 deletions(-)
+
+diff --git a/src/arch/aarch64/interrupt/exception.rs b/src/arch/aarch64/interrupt/exception.rs
+index 931f1c7f..1968f8ae 100644
+--- a/src/arch/aarch64/interrupt/exception.rs
++++ b/src/arch/aarch64/interrupt/exception.rs
+@@ -2,7 +2,7 @@ use ::syscall::Exception;
+ use rmm::VirtualAddress;
+ 
+ use crate::{
+-    context::signal::excp_handler,
++    context::signal::excp_handler_with,
+     memory::{ArchIntCtx, GenericPfFlags},
+     sync::CleanLockToken,
+     syscall,
+@@ -228,18 +228,28 @@ exception_stack!(synchronous_exception_at_el0, |stack| {
+ 
+             ty => {
+                 if !pf_inner(stack, ty as u8, "sync_exc_el0") {
+-                    error!(
+-                        "FATAL: Not an SVC induced synchronous exception (ty={:b})",
+-                        ty
+-                    );
++                    // A user exception (brk, undefined instruction, ...) goes
++                    // to the exception handler of the program, like a signal.
++                    // Only when nothing handles it is it a crash worth a dump.
+                     let far_el1 = far_el1();
+-                    println!("FAR_EL1: {:#0x}", far_el1);
+-                    //crate::debugger::debugger(None);
+-                    stack.trace();
+-                    excp_handler(Exception {
+-                        address: far_el1,
+-                        code: usize::from(code),
+-                    });
++                    debug!(
++                        "user synchronous exception (ty={:b}, ESR_EL1={:#x}, FAR_EL1={:#x})",
++                        ty, { stack.iret.esr_el1 }, far_el1
++                    );
++                    excp_handler_with(
++                        Exception {
++                            address: far_el1,
++                            code: usize::from(code),
++                        },
++                        || {
++                            error!(
++                                "FATAL: Not an SVC induced synchronous exception (ty={:b})",
++                                ty
++                            );
++                            println!("FAR_EL1: {:#0x}", far_el1);
++                            stack.trace();
++                        },
++                    );
+                 }
+             }
+         }
+diff --git a/src/context/signal.rs b/src/context/signal.rs
+index e900b0d3..ead01d01 100644
+--- a/src/context/signal.rs
++++ b/src/context/signal.rs
+@@ -133,6 +133,14 @@ pub fn signal_handler(token: &mut CleanLockToken) {
+ 
+ // TODO: move print logs from callers to this function
+ pub fn excp_handler(excp: syscall::Exception) {
++    excp_handler_with(excp, || {});
++}
++
++/// Like `excp_handler`, but calls `on_unhandled` before the context exits when
++/// no user handler takes the exception. A caller prints its fault dump there,
++/// so an exception that user space handles (a `brk` delivered as SIGTRAP, for
++/// example) does not look like a crash in the log.
++pub fn excp_handler_with(excp: syscall::Exception, on_unhandled: impl FnOnce()) {
+     let mut token = unsafe { CleanLockToken::new() };
+ 
+     let current = context::current();
+@@ -150,6 +158,7 @@ pub fn excp_handler(excp: syscall::Exception) {
+         );
+         drop(context);
+         drop(current);
++        on_unhandled();
+         // TODO: Allow exceptions to be caught by tracer etc, without necessarily exiting the
+         // context (closing files, dropping AddrSpace, etc)
+         crate::syscall::process::exit_this_context(Some(excp), &mut token);
+-- 
+2.53.0
+

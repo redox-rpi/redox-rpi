@@ -1,4 +1,4 @@
-From 252bac2e2bb4d5c078498260fb13c4ff4cefb870 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 13 Nov 2026 10:40:30 +0000
 Subject: [PATCH] netstack: a TCP read while connecting waits instead of
@@ -19,10 +19,10 @@ reports a connecting socket as readable.
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index a9193163..fdd50f71 100644
+index 5c60c747..378e7069 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
-@@ -36,7 +36,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -77,7 +77,13 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
      }
  
      fn may_recv(&self) -> bool {
@@ -37,7 +37,7 @@ index a9193163..fdd50f71 100644
      }
  
      fn start_close(socket_set: &mut SocketSet, handle: SocketHandle) -> bool {
-@@ -211,7 +217,8 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+@@ -359,7 +365,8 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
          } else if self.can_recv(&file.data) {
              let length = self.recv_slice(buf).expect("Can't receive slice");
              Ok(length)

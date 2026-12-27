@@ -27,6 +27,7 @@
 # After the regression-set boot, checks that need a QEMU boot of their own run one after
 # the other, each skipped while its script is not in the clone:
 #   tcp-reset   #141: scripts/test-tcp-reset-read.sh (socket netdev, PR #454)
+#   tcp-resend  #1293: scripts/test-tcp-resend.sh (socket netdev)
 #
 # One QEMU per clone (images/run.img is shared): run nothing else in QEMU in
 # this clone meanwhile. DEVSH_PORT and SSH_PORT pick the host ports
@@ -65,11 +66,13 @@ report="$out/report.md"
 : > "$console"
 start=$SECONDS
 log "booting $image in QEMU (devsh on port $DEVSH_PORT)"
-DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" timeout 1800 \
+# setsid: its own process group, so stop_qemu stops this QEMU and no other
+# run's, even if a port is shared (#1734).
+DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" setsid timeout 1800 \
     scripts/qemu-raspi3b.sh --usb-net --data --image "$copy" > "$console" 2>&1 &
 qemu=$!
 stop_qemu() {
-    pkill -f "hostfwd=tcp::$DEVSH_PORT-" 2> /dev/null || true
+    kill -TERM -- "-$qemu" 2> /dev/null || true
     wait "$qemu" 2> /dev/null || true
     rm -f "$copy"
 }
@@ -95,7 +98,7 @@ outside="${REGRESSION_OUTSIDE_NAME-static.redox-os.org}"
 [ -n "$outside" ] && args+=(--outside-name "$outside")
 [ -n "$manifest" ] && args+=(--manifest "$manifest")
 rc=0
-python3 scripts/regression-set.py "${args[@]}" "${pass[@]}" || rc=$?
+python3 scripts/regression-set.py --image "$image" "${args[@]}" "${pass[@]}" || rc=$?
 stop_qemu
 
 # Checks that need a QEMU boot of their own, after the first one has
@@ -133,6 +136,8 @@ own_boot() { # name, guards, script, script args...
 }
 # #141: a read after a TCP reset returns the buffered data first (PR #454).
 own_boot tcp-reset "#141, #454" scripts/test-tcp-reset-read.sh --image "$image"
+# #1293: a lost TCP segment is sent again.
+own_boot tcp-resend "#1293" scripts/test-tcp-resend.sh --image "$image"
 
 log "regression set: $([ "$rc" = 0 ] && echo pass || echo FAIL) in $((SECONDS - start)) s with the boot; report $report"
 exit "$rc"

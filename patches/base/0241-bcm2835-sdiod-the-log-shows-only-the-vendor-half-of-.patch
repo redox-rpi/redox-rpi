@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 09:31:07 +0000
+Subject: [PATCH] bcm2835-sdiod: the log shows only the vendor half of the MAC
+ address
+
+A photo of the screen or a log in a public issue carried the radio's whole
+address. With debug on the command line the log still has it, and
+/scheme/network.wlan0/mac always does (redox-rpi #1030).
+---
+ drivers/net/bcm2835-sdiod/src/main.rs    |  2 +-
+ drivers/net/bcm2835-sdiod/src/netif.rs   |  2 +-
+ drivers/net/bcm2835-sdiod/src/station.rs | 16 ++++++++++++++++
+ 3 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/main.rs b/drivers/net/bcm2835-sdiod/src/main.rs
+index e0e2f0c9..8d8d19e2 100644
+--- a/drivers/net/bcm2835-sdiod/src/main.rs
++++ b/drivers/net/bcm2835-sdiod/src/main.rs
+@@ -437,7 +437,7 @@ impl Hw {
+             return Err(format!("cur_etheraddr: {} bytes", mac.len()));
+         }
+         let mac: [u8; 6] = mac[..6].try_into().unwrap();
+-        println!("bcm2835-sdiod: MAC address {}", station::mac(&mac));
++        println!("bcm2835-sdiod: MAC address {}", station::own_mac(&mac));
+ 
+         match fs::read(&files.clm) {
+             Ok(clm) => station::load_clm(&mut control, &mut bus, &clm)?,
+diff --git a/drivers/net/bcm2835-sdiod/src/netif.rs b/drivers/net/bcm2835-sdiod/src/netif.rs
+index 0896cccc..32dfc777 100644
+--- a/drivers/net/bcm2835-sdiod/src/netif.rs
++++ b/drivers/net/bcm2835-sdiod/src/netif.rs
+@@ -332,7 +332,7 @@ impl Iface {
+         };
+         let mac = wlan.mac;
+         self.net = Some(NetworkScheme::new(move || wlan, daemon, SCHEME.to_string()));
+-        println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", station::mac(&mac));
++        println!("bcm2835-sdiod: {SCHEME} registered, MAC {}", station::own_mac(&mac));
+         true
+     }
+ }
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index c56bdd17..898d135d 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -390,12 +390,28 @@ pub fn ssid(s: &[u8]) -> String {
+     if debug() { String::from_utf8_lossy(s).into_owned() } else { "<ssid>".into() }
+ }
+ 
++/// The radio's own address for the log: whole with `debug`, else only its
++/// vendor half, so a photo or a log sent to a public issue does not carry
++/// it. `/scheme/network.wlan0/mac` always has it.
++pub fn own_mac(a: &[u8; 6]) -> String {
++    if debug() { mac(a) } else { vendor_half(a) }
++}
++
++fn vendor_half(a: &[u8; 6]) -> String {
++    format!("{:02x}:{:02x}:{:02x}:xx:xx:xx", a[0], a[1], a[2])
++}
++
+ pub fn mac(a: &[u8; 6]) -> String {
+     a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn own_address_is_cut() {
++        assert_eq!(super::vendor_half(&[0x02, 0, 0x5e, 0x10, 0x20, 0x30]), "02:00:5e:xx:xx:xx");
++    }
++
+     #[test]
+     fn wifi_switch() {
+         let b3 = ["raspi3bp".to_string(), "raspberrypi,3-model-b-plus".to_string()];
+-- 
+2.53.0
+

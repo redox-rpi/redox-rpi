@@ -1,4 +1,4 @@
-From b9f64410867b69b46ce52dbf7a542e02a933e64b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 28 Oct 2026 10:45:57 +0000
 Subject: [PATCH] aarch64: build with x18 reserved, the signal entry returns
@@ -10,10 +10,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 7 insertions(+)
 
 diff --git a/Makefile b/Makefile
-index f67f7af2..dfdb3082 100644
+index f4055498..8c06b7cf 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -24,6 +24,13 @@ endif
+@@ -25,6 +25,13 @@ endif
  TARGET_HEADERS?=$(BUILD)/include
  export CFLAGS=-I$(TARGET_HEADERS)
  
@@ -26,7 +26,7 @@ index f67f7af2..dfdb3082 100644
 +
  PROFILE?=release
  
- HEADERS_UNPARSED=$(shell find src/header -mindepth 1 -maxdepth 1 -type d -not -name "_*" $(EXCEPT_MATH) -printf "%f\n")
+ HEADERS_UNPARSED=$(shell $(FIND) src/header -mindepth 1 -maxdepth 1 -type d -not -name "_*" $(EXCEPT_MATH) -printf "%f\n")
 -- 
 2.53.0
 

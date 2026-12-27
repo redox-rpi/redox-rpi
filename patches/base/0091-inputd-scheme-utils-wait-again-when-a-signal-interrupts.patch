@@ -1,4 +1,4 @@
-From e8d994df03efe206bce3a97d2a2dde9849c26faf Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Thu, 12 Nov 2026 08:09:45 +0000
 Subject: [PATCH] inputd, scheme-utils: wait again when a signal interrupts the

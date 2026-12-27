@@ -1,8 +1,8 @@
-From 2e9ae7fb30f3e58516991a323a8d5b6642434c28 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 16:58:31 +0000
-Subject: [PATCH 26/29] xhcid: hand a link TRB to the xHC as soon as the TRB
- before it is queued (#749)
+Subject: [PATCH] xhcid: hand a link TRB to the xHC as soon as the TRB before
+ it is queued (#749)
 
 A ring wrote its link TRB only when the next TRB was queued. Until then
 the xHC stopped on the empty link entry, and a Set TR Dequeue Pointer
@@ -19,16 +19,17 @@ Pointer.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/xhcid/src/xhci/mod.rs    |  1 +
- drivers/usb/xhcid/src/xhci/ring.rs   | 22 ++++++++++++++++++++++
- drivers/usb/xhcid/src/xhci/scheme.rs | 13 +++++++++++--
- 3 files changed, 34 insertions(+), 2 deletions(-)
+ .../usb/xhcid/src/xhci/device/descriptors.rs  |  1 +
+ drivers/usb/xhcid/src/xhci/scheme/endpoint.rs | 10 +++++++--
+ drivers/usb/xhcid/src/xhci/transfer.rs        |  3 +++
+ drivers/usb/xhcid/src/xhci/transfer/ring.rs   | 21 +++++++++++++++++++
+ 4 files changed, 33 insertions(+), 2 deletions(-)
 
-diff --git a/drivers/usb/xhcid/src/xhci/mod.rs b/drivers/usb/xhcid/src/xhci/mod.rs
-index 7c05e7c2..bfd7f05a 100644
---- a/drivers/usb/xhcid/src/xhci/mod.rs
-+++ b/drivers/usb/xhcid/src/xhci/mod.rs
-@@ -151,6 +151,7 @@ impl<const N: usize> Xhci<N> {
+diff --git a/drivers/usb/xhcid/src/xhci/device/descriptors.rs b/drivers/usb/xhcid/src/xhci/device/descriptors.rs
+index 85a618ca..fe7f6535 100644
+--- a/drivers/usb/xhcid/src/xhci/device/descriptors.rs
++++ b/drivers/usb/xhcid/src/xhci/device/descriptors.rs
+@@ -146,6 +146,7 @@ impl<const N: usize> Xhci<N> {
              let ch = false;
              let ent = false;
              cmd.status(interrupter, input, ioc, ch, ent, cycle);
@@ -36,10 +37,73 @@ index 7c05e7c2..bfd7f05a 100644
  
              self.next_transfer_event_trb(
                  RingId::default_control_pipe(port),
-diff --git a/drivers/usb/xhcid/src/xhci/ring.rs b/drivers/usb/xhcid/src/xhci/ring.rs
-index 301f22f6..aca5eb4f 100644
---- a/drivers/usb/xhcid/src/xhci/ring.rs
-+++ b/drivers/usb/xhcid/src/xhci/ring.rs
+diff --git a/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs b/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
+index d586d74b..c591967c 100644
+--- a/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
+@@ -268,7 +268,10 @@ impl<const N: usize> Xhci<N> {
+                 .get_mut(&endp_num)
+                 .ok_or(Error::new(EBADFD))?;
+             match &mut endpoint_state.transfer {
+-                RingOrStreams::Ring(ring) => ring.register(),
++                RingOrStreams::Ring(ring) => {
++                    ring.hand_over_link();
++                    ring.register()
++                }
+                 // No streams on the endpoints this is for (interrupt, bulk).
+                 RingOrStreams::Streams(_) => return Err(Error::new(EOPNOTSUPP)),
+             }
+@@ -311,7 +314,9 @@ impl<const N: usize> Xhci<N> {
+                 .endpoint_states
+                 .get_mut(&EndpNum::new(0))
+                 .ok_or(Error::new(EIO))?;
+-            endpoint_state.ring().ok_or(Error::new(EIO))?.register()
++            let ring = endpoint_state.ring().ok_or(Error::new(EIO))?;
++            ring.hand_over_link();
++            ring.register()
+         };
+         let (event_trb, command_trb) = self
+             .execute_command(|trb, cycle| {
+@@ -349,6 +354,7 @@ impl<const N: usize> Xhci<N> {
+ 
+         let (cmd, cycle) = ring.next();
+         cmd.transfer_no_op(0, false, false, false, cycle);
++        ring.hand_over_link();
+ 
+         let deque_ptr_and_cycle = ring.register();
+ 
+diff --git a/drivers/usb/xhcid/src/xhci/transfer.rs b/drivers/usb/xhcid/src/xhci/transfer.rs
+index 2776b9a4..a3696b04 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -65,6 +65,7 @@ impl<const N: usize> Xhci<N> {
+                 let command_trb = &mut command_ring.trbs[cmd_index];
+                 f(command_trb, cycle);
+             }
++            command_ring.hand_over_link();
+ 
+             // get the future here before awaiting, to destroy the lock before deadlock
+             let command_trb = &command_ring.trbs[cmd_index];
+@@ -133,6 +134,7 @@ impl<const N: usize> Xhci<N> {
+             let ch = false;
+             let ent = false;
+             cmd.status(interrupter, input, ioc, ch, ent, cycle);
++            ring.hand_over_link();
+ 
+             self.next_transfer_event_trb(
+                 RingId::default_control_pipe(port_num),
+@@ -264,6 +266,7 @@ impl<const N: usize> Xhci<N> {
+ 
+             match d(trb, cycle) {
+                 ControlFlow::Break => {
++                    ring.hand_over_link();
+                     break self.next_transfer_event_trb(
+                         RingId {
+                             port: port_num,
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/ring.rs b/drivers/usb/xhcid/src/xhci/transfer/ring.rs
+index 950a8290..ff6c64b8 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/ring.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/ring.rs
 @@ -51,6 +51,27 @@ impl Ring {
          i
      }
@@ -68,65 +132,6 @@ index 301f22f6..aca5eb4f 100644
      pub fn next(&mut self) -> (&mut Trb, bool) {
          let i = self.next_index();
          (&mut self.trbs[i], self.cycle)
-diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
-index 48c2a7fa..635d6ccc 100644
---- a/drivers/usb/xhcid/src/xhci/scheme.rs
-+++ b/drivers/usb/xhcid/src/xhci/scheme.rs
-@@ -610,6 +610,7 @@ impl<const N: usize> Xhci<N> {
-                 let command_trb = &mut command_ring.trbs[cmd_index];
-                 f(command_trb, cycle);
-             }
-+            command_ring.hand_over_link();
- 
-             // get the future here before awaiting, to destroy the lock before deadlock
-             let command_trb = &command_ring.trbs[cmd_index];
-@@ -678,6 +679,7 @@ impl<const N: usize> Xhci<N> {
-             let ch = false;
-             let ent = false;
-             cmd.status(interrupter, input, ioc, ch, ent, cycle);
-+            ring.hand_over_link();
- 
-             self.next_transfer_event_trb(
-                 RingId::default_control_pipe(port_num),
-@@ -809,6 +811,7 @@ impl<const N: usize> Xhci<N> {
- 
-             match d(trb, cycle) {
-                 ControlFlow::Break => {
-+                    ring.hand_over_link();
-                     break self.next_transfer_event_trb(
-                         super::irq_reactor::RingId {
-                             port: port_num,
-@@ -2623,7 +2626,10 @@ impl<const N: usize> Xhci<N> {
-                 .get_mut(&endp_num)
-                 .ok_or(Error::new(EBADFD))?;
-             match &mut endpoint_state.transfer {
--                super::RingOrStreams::Ring(ring) => ring.register(),
-+                super::RingOrStreams::Ring(ring) => {
-+                    ring.hand_over_link();
-+                    ring.register()
-+                }
-                 // No streams on the endpoints this is for (interrupt, bulk).
-                 super::RingOrStreams::Streams(_) => return Err(Error::new(EOPNOTSUPP)),
-             }
-@@ -2666,7 +2672,9 @@ impl<const N: usize> Xhci<N> {
-                 .endpoint_states
-                 .get_mut(&EndpNum::new(0))
-                 .ok_or(Error::new(EIO))?;
--            endpoint_state.ring().ok_or(Error::new(EIO))?.register()
-+            let ring = endpoint_state.ring().ok_or(Error::new(EIO))?;
-+            ring.hand_over_link();
-+            ring.register()
-         };
-         let (event_trb, command_trb) = self
-             .execute_command(|trb, cycle| {
-@@ -2704,6 +2712,7 @@ impl<const N: usize> Xhci<N> {
- 
-         let (cmd, cycle) = ring.next();
-         cmd.transfer_no_op(0, false, false, false, cycle);
-+        ring.hand_over_link();
- 
-         let deque_ptr_and_cycle = ring.register();
- 
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

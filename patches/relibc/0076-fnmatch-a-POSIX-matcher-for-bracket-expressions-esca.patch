@@ -1,0 +1,656 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 12:58:18 +0000
+Subject: [PATCH] fnmatch: a POSIX matcher for bracket expressions, escapes and
+ UTF-8
+
+fnmatch built a posix-regex tree from the pattern. Backslash escapes were
+on only with FNM_NOESCAPE, the reverse of POSIX. Brackets knew no classes,
+collating symbols or equivalence classes, no "^" negation, no "]" as the
+first member, and an unclosed "[" matched as a bracket. "?" matched one
+byte, not one character.
+
+The new matcher walks the pattern directly over UTF-8 characters, with
+the usual single backtracking point for "*", so it takes O(pattern *
+string) time. Bytes that are not valid UTF-8 are matched only by the same
+byte. Classes come from wctype. An unclosed "[" is an ordinary character,
+as POSIX says; a trailing backslash matches nothing, as in glibc.
+
+Test: tests/fnmatch_posix.c.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ src/header/fnmatch/matcher.rs | 288 ++++++++++++++++++++++++++++++++++
+ src/header/fnmatch/mod.rs     | 155 ++++--------------
+ tests/Makefile.tests.mk       |   1 +
+ tests/fnmatch_posix.c         | 124 +++++++++++++++
+ 4 files changed, 444 insertions(+), 124 deletions(-)
+ create mode 100644 src/header/fnmatch/matcher.rs
+ create mode 100644 tests/fnmatch_posix.c
+
+diff --git a/src/header/fnmatch/matcher.rs b/src/header/fnmatch/matcher.rs
+new file mode 100644
+index 00000000..2e406e79
+--- /dev/null
++++ b/src/header/fnmatch/matcher.rs
+@@ -0,0 +1,288 @@
++//! The fnmatch matcher, over UTF-8 characters
++//! (redox-rpi #1478). Bytes that are not valid UTF-8 are kept as single
++//! bytes: `?`, `*` and bracket expressions never match them; only the same
++//! byte in the pattern does.
++
++use alloc::vec::Vec;
++
++/// One unit of the pattern or the string.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) enum Unit {
++    Char(u32),
++    Byte(u8),
++}
++
++/// What the matcher needs from the character-type functions.
++pub(super) trait Ctype {
++    /// The class handle for a class name like `alpha`, or None if unknown.
++    fn class(&self, name: &[u8]) -> Option<usize>;
++    fn is_class(&self, c: u32, class: usize) -> bool;
++    fn lower(&self, c: u32) -> u32;
++    fn upper(&self, c: u32) -> u32;
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Flags {
++    pub(super) noescape: bool,
++    pub(super) pathname: bool,
++    pub(super) period: bool,
++    pub(super) casefold: bool,
++}
++
++/// Decodes one unit at the start of `s` (not empty): a character of valid
++/// UTF-8 (no overlong forms, no surrogates, at most U+10FFFF), or one byte.
++pub(super) fn decode(s: &[u8]) -> (Unit, usize) {
++    let b0 = s[0];
++    if b0 < 0x80 {
++        return (Unit::Char(u32::from(b0)), 1);
++    }
++    let (len, min2, max2) = match b0 {
++        0xC2..=0xDF => (2, 0x80, 0xBF),
++        0xE0 => (3, 0xA0, 0xBF),
++        0xE1..=0xEC | 0xEE..=0xEF => (3, 0x80, 0xBF),
++        0xED => (3, 0x80, 0x9F),
++        0xF0 => (4, 0x90, 0xBF),
++        0xF1..=0xF3 => (4, 0x80, 0xBF),
++        0xF4 => (4, 0x80, 0x8F),
++        _ => return (Unit::Byte(b0), 1),
++    };
++    if s.len() < len || !(min2..=max2).contains(&s[1]) {
++        return (Unit::Byte(b0), 1);
++    }
++    for &b in &s[2..len] {
++        if !(0x80..=0xBF).contains(&b) {
++            return (Unit::Byte(b0), 1);
++        }
++    }
++    let mut c = u32::from(b0) & (0x7F >> len);
++    for &b in &s[1..len] {
++        c = (c << 6) | (u32::from(b) & 0x3F);
++    }
++    (Unit::Char(c), len)
++}
++
++enum Item {
++    Char(u32),
++    Byte(u8),
++    Range(u32, u32),
++    Class(usize),
++    Nothing,
++}
++
++enum Elem {
++    Literal(Unit),
++    Any,
++    Never,
++    Bracket { negate: bool, items: Vec<Item> },
++}
++
++const SLASH: Unit = Unit::Char(b'/' as u32);
++const PERIOD: Unit = Unit::Char(b'.' as u32);
++
++/// A collating symbol or equivalence class name: one character, or None.
++fn single(name: &[u8]) -> Option<Unit> {
++    if name.is_empty() {
++        return None;
++    }
++    let (u, n) = decode(name);
++    (n == name.len()).then_some(u)
++}
++
++/// Reads the name of `[:name:]`, `[.name.]` or `[=name=]` from `start`, up to
++/// `kind` followed by `]`. A backslash escapes the next byte unless
++/// FNM_NOESCAPE. Returns the name without escapes and the index after `]`.
++fn name(p: &[u8], start: usize, kind: u8, flags: Flags) -> Option<(Vec<u8>, usize)> {
++    let mut out = Vec::new();
++    let mut k = start;
++    loop {
++        let c = *p.get(k)?;
++        if c == kind && p.get(k + 1) == Some(&b']') {
++            return Some((out, k + 2));
++        }
++        if c == b'\\' && !flags.noescape {
++            out.push(*p.get(k + 1)?);
++            k += 2;
++        } else {
++            out.push(c);
++            k += 1;
++        }
++    }
++}
++
++/// Parses `[...]` starting at p[0] == '['. None if it is not a bracket
++/// expression (no closing `]`): then the `[` is a plain character.
++fn bracket(p: &[u8], flags: Flags, ct: &dyn Ctype) -> Option<(Elem, usize)> {
++    let mut j = 1;
++    let negate = matches!(p.get(j), Some(b'!') | Some(b'^'));
++    if negate {
++        j += 1;
++    }
++    let mut items = Vec::new();
++    let mut first = true;
++    // One endpoint: a collating symbol, an escaped or a plain character.
++    // Returns the unit (None for a symbol that is not one character) and the
++    // new position, or Err for "[." etc. without its terminator.
++    let endpoint = |j: usize| -> Option<(Option<Unit>, usize)> {
++        let c = *p.get(j)?;
++        if c == b'[' && matches!(p.get(j + 1), Some(b'.') | Some(b'=')) {
++            // Without its terminator, the '[' is an ordinary character.
++            if let Some((n, end)) = name(p, j + 2, p[j + 1], flags) {
++                return Some((single(&n), end));
++            }
++        }
++        if c == b'\\' && !flags.noescape && j + 1 < p.len() {
++            let (u, n) = decode(&p[j + 1..]);
++            return Some((Some(u), j + 1 + n));
++        }
++        let (u, n) = decode(&p[j..]);
++        Some((Some(u), j + n))
++    };
++    loop {
++        let c = *p.get(j)?;
++        if c == b']' && !first {
++            return Some((Elem::Bracket { negate, items }, j + 1));
++        }
++        first = false;
++        if c == b'['
++            && p.get(j + 1) == Some(&b':')
++            && let Some((n, end)) = name(p, j + 2, b':', flags)
++        {
++            items.push(match ct.class(&n) {
++                Some(class) => Item::Class(class),
++                None => Item::Nothing,
++            });
++            j = end;
++            continue;
++        }
++        let (lo, next) = endpoint(j)?;
++        j = next;
++        // A range, unless the '-' is the last thing before ']'.
++        if p.get(j) == Some(&b'-') && p.get(j + 1).is_some_and(|&b| b != b']') {
++            let (hi, next) = endpoint(j + 1)?;
++            j = next;
++            items.push(match (lo, hi) {
++                (Some(Unit::Char(a)), Some(Unit::Char(b))) => Item::Range(a, b),
++                _ => Item::Nothing,
++            });
++            continue;
++        }
++        items.push(match lo {
++            Some(Unit::Char(a)) => Item::Char(a),
++            Some(Unit::Byte(b)) => Item::Byte(b),
++            None => Item::Nothing,
++        });
++    }
++}
++
++/// The next pattern element at p[0] and its length.
++fn element(p: &[u8], flags: Flags, ct: &dyn Ctype) -> (Elem, usize) {
++    match p[0] {
++        b'?' => (Elem::Any, 1),
++        b'[' => bracket(p, flags, ct).unwrap_or((Elem::Literal(Unit::Char(u32::from(b'['))), 1)),
++        b'\\' if !flags.noescape => {
++            if p.len() == 1 {
++                // A trailing backslash matches nothing, as in glibc.
++                return (Elem::Never, 1);
++            }
++            let (u, n) = decode(&p[1..]);
++            (Elem::Literal(u), 1 + n)
++        }
++        _ => {
++            let (u, n) = decode(p);
++            (Elem::Literal(u), n)
++        }
++    }
++}
++
++fn same(a: Unit, b: Unit, flags: Flags, ct: &dyn Ctype) -> bool {
++    match (a, b) {
++        (Unit::Char(x), Unit::Char(y)) => x == y || (flags.casefold && ct.lower(x) == ct.lower(y)),
++        (Unit::Byte(x), Unit::Byte(y)) => x == y,
++        _ => false,
++    }
++}
++
++fn in_bracket(items: &[Item], u: Unit, flags: Flags, ct: &dyn Ctype) -> bool {
++    let c = match u {
++        Unit::Char(c) => c,
++        Unit::Byte(b) => return items.iter().any(|i| matches!(i, Item::Byte(x) if *x == b)),
++    };
++    let forms: &[u32] = if flags.casefold {
++        &[c, ct.lower(c), ct.upper(c)]
++    } else {
++        &[c]
++    };
++    items.iter().any(|item| {
++        forms.iter().any(|&c| match *item {
++            Item::Char(x) => x == c,
++            Item::Range(a, b) => a <= c && c <= b,
++            Item::Class(class) => ct.is_class(c, class),
++            Item::Byte(_) | Item::Nothing => false,
++        })
++    })
++}
++
++/// Whether string position `si` is where a leading period counts.
++fn leading(s: &[u8], si: usize, flags: Flags) -> bool {
++    si == 0 || (flags.pathname && s[si - 1] == b'/')
++}
++
++/// Matches the whole string `s` against the pattern `p`. A `*` that fails
++/// is retried one character longer; only the last `*` needs to be retried,
++/// because it can match anything an earlier one could (with FNM_PATHNAME,
++/// neither can cross a `/`). So the time is O(len(p) * len(s)).
++pub(super) fn fnmatch(p: &[u8], s: &[u8], flags: Flags, ct: &dyn Ctype) -> bool {
++    let (mut pi, mut si) = (0, 0);
++    // The pattern index after the last `*` run and the string index it has
++    // reached.
++    let mut star: Option<(usize, usize)> = None;
++    loop {
++        if pi < p.len() && p[pi] == b'*' {
++            while pi < p.len() && p[pi] == b'*' {
++                pi += 1;
++            }
++            if flags.period && si < s.len() && s[si] == b'.' && leading(s, si, flags) {
++                return false;
++            }
++            star = Some((pi, si));
++            continue;
++        }
++        if pi == p.len() && si == s.len() {
++            return true;
++        }
++        if pi < p.len() && si < s.len() {
++            let (elem, plen) = element(&p[pi..], flags, ct);
++            let (u, n) = decode(&s[si..]);
++            let special = (flags.pathname && u == SLASH)
++                || (flags.period && u == PERIOD && leading(s, si, flags));
++            let ok = match elem {
++                Elem::Literal(l) => same(l, u, flags, ct),
++                Elem::Never => false,
++                Elem::Any => !special && matches!(u, Unit::Char(_)),
++                Elem::Bracket { negate, items } => {
++                    !special
++                        && matches!(u, Unit::Char(_))
++                        && in_bracket(&items, u, flags, ct) != negate
++                }
++            };
++            if ok {
++                pi += plen;
++                si += n;
++                continue;
++            }
++        }
++        // Retry the last `*` one character longer.
++        match star {
++            Some((sp, ss)) if ss < s.len() => {
++                let (u, n) = decode(&s[ss..]);
++                if flags.pathname && u == SLASH {
++                    return false;
++                }
++                star = Some((sp, ss + n));
++                pi = sp;
++                si = ss + n;
++            }
++            _ => return false,
++        }
++    }
++}
+diff --git a/src/header/fnmatch/mod.rs b/src/header/fnmatch/mod.rs
+index 29a07c09..4bab38a4 100644
+--- a/src/header/fnmatch/mod.rs
++++ b/src/header/fnmatch/mod.rs
+@@ -2,18 +2,16 @@
+ //!
+ //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/fnmatch.h.html>.
+ 
+-use alloc::{borrow::Cow, vec::Vec};
+-use core::slice;
++use alloc::vec::Vec;
++use core::ffi::CStr;
+ 
+-use crate::platform::types::{c_char, c_int};
+-use posix_regex::{
+-    PosixRegex,
+-    compile::{Collation, Range, Token},
+-    tree::{Tree, TreeBuilder},
++use crate::{
++    header::wctype::{iswctype, towlower, towupper, wctype},
++    platform::types::{c_char, c_int},
+ };
+ 
+-/// cbindgen:ignore
+-const ONCE: Range = Range(1, Some(1));
++mod matcher;
++use matcher::{Ctype, Flags};
+ 
+ /// The input string does not match the specified pattern.
+ pub const FNM_NOMATCH: c_int = 1;
+@@ -30,112 +28,25 @@ pub const FNM_CASEFOLD: c_int = 8;
+ pub const FNM_IGNORECASE: c_int = FNM_CASEFOLD;
+ // TODO: FNM_EXTMATCH (Non-POSIX)
+ 
+-unsafe fn tokenize(mut pattern: *const u8, flags: c_int) -> Tree {
+-    fn any(leading: bool, flags: c_int) -> Token {
+-        let mut list = Vec::new();
+-        if flags & FNM_PATHNAME == FNM_PATHNAME {
+-            list.push(Collation::Char(b'/'))
+-        }
+-        if leading && flags & FNM_PERIOD == FNM_PERIOD {
+-            list.push(Collation::Char(b'.'))
+-        }
+-        Token::OneOf { invert: true, list }
++/// The character classes of `wctype.h`.
++struct Wctype;
++
++impl Ctype for Wctype {
++    fn class(&self, name: &[u8]) -> Option<usize> {
++        let mut name: Vec<u8> = name.to_vec();
++        name.push(0);
++        let class = unsafe { wctype(name.as_ptr().cast::<c_char>()) };
++        (class != 0).then_some(class as usize)
+     }
+-    fn can_push(leading: bool, flags: c_int, c: u8) -> bool {
+-        (c != b'/' || flags & FNM_PATHNAME != FNM_PATHNAME)
+-            && (c != b'.' || !leading || flags & FNM_PERIOD != FNM_PERIOD)
++    fn is_class(&self, c: u32, class: usize) -> bool {
++        iswctype(c, class as _) != 0
+     }
+-    fn is_leading(flags: c_int, c: u8) -> bool {
+-        c == b'/' && flags & FNM_PATHNAME == FNM_PATHNAME
++    fn lower(&self, c: u32) -> u32 {
++        towlower(c)
+     }
+-
+-    let mut leading = true;
+-    let mut need_collapsing = false;
+-
+-    let mut builder = TreeBuilder::default();
+-    builder.start_internal(Token::Root, Range(1, Some(1)));
+-    builder.start_internal(Token::Alternative, Range(1, Some(1)));
+-
+-    while unsafe { *pattern != 0 } {
+-        let was_leading = leading;
+-        leading = false;
+-
+-        let c = unsafe { *pattern };
+-        pattern = unsafe { pattern.add(1) };
+-
+-        match (c == b'*', need_collapsing) {
+-            (true, true) => continue,
+-            (true, false) => need_collapsing = true,
+-            (false, _) => need_collapsing = false,
+-        }
+-
+-        let (token, range) = match c {
+-            b'\\' if flags & FNM_NOESCAPE == FNM_NOESCAPE => {
+-                let c = unsafe { *pattern };
+-                if c == 0 {
+-                    // Trailing backslash. Maybe error here?
+-                    break;
+-                }
+-                pattern = unsafe { pattern.add(1) };
+-                leading = is_leading(flags, c);
+-                (Token::Char(c), ONCE)
+-            }
+-            b'?' => (any(was_leading, flags), ONCE),
+-            b'*' => (any(was_leading, flags), Range(0, None)),
+-            b'[' => {
+-                let mut list: Vec<Collation> = Vec::new();
+-                let invert = if unsafe { *pattern == b'!' } {
+-                    pattern = unsafe { pattern.add(1) };
+-                    true
+-                } else {
+-                    false
+-                };
+-
+-                loop {
+-                    let mut c = unsafe { *pattern };
+-                    if c == 0 {
+-                        break;
+-                    }
+-                    pattern = unsafe { pattern.add(1) };
+-                    match c {
+-                        b']' => break,
+-                        b'\\' => {
+-                            c = unsafe { *pattern };
+-                            pattern = unsafe { pattern.add(1) };
+-                            if c == 0 {
+-                                // Trailing backslash. Maybe error?
+-                                break;
+-                            }
+-                        }
+-                        _ => (),
+-                    }
+-                    if unsafe { *pattern == b'-' && *pattern.add(1) != 0 } {
+-                        let end = unsafe { *pattern.add(1) };
+-                        pattern = unsafe { pattern.add(2) };
+-                        for c in c..=end {
+-                            if can_push(was_leading, flags, c) {
+-                                list.push(Collation::Char(c));
+-                            }
+-                        }
+-                    } else if can_push(was_leading, flags, c) {
+-                        list.push(Collation::Char(c));
+-                    }
+-                }
+-                // Otherwise, there was no closing ]. Maybe error?
+-
+-                (Token::OneOf { invert, list }, ONCE)
+-            }
+-            c => {
+-                leading = is_leading(flags, c);
+-                (Token::Char(c), ONCE)
+-            }
+-        };
+-        builder.leaf(token, range);
++    fn upper(&self, c: u32) -> u32 {
++        towupper(c)
+     }
+-    builder.leaf(Token::End, ONCE);
+-    builder.finish_internal();
+-    builder.finish_internal();
+-    builder.finish()
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fnmatch.html>.
+@@ -152,19 +63,15 @@ pub unsafe extern "C" fn fnmatch(
+     input: *const c_char,
+     flags: c_int,
+ ) -> c_int {
+-    let mut len = 0;
+-    while unsafe { *input.offset(len) != 0 } {
+-        len += 1;
+-    }
+-    let input = unsafe { slice::from_raw_parts(input.cast::<u8>(), len.cast_unsigned()) };
+-
+-    let tokens = unsafe { tokenize(pattern.cast::<u8>(), flags) };
+-
+-    if PosixRegex::new(Cow::Owned(tokens))
+-        .case_insensitive(flags & FNM_CASEFOLD == FNM_CASEFOLD)
+-        .matches_exact(input)
+-        .is_some()
+-    {
++    let pattern = unsafe { CStr::from_ptr(pattern) }.to_bytes();
++    let input = unsafe { CStr::from_ptr(input) }.to_bytes();
++    let flags = Flags {
++        noescape: flags & FNM_NOESCAPE != 0,
++        pathname: flags & FNM_PATHNAME != 0,
++        period: flags & FNM_PERIOD != 0,
++        casefold: flags & FNM_CASEFOLD != 0,
++    };
++    if matcher::fnmatch(pattern, input, flags, &Wctype) {
+         0
+     } else {
+         FNM_NOMATCH
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index c50bb182..2995a971 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -64,6 +64,7 @@ EXPECT_NAMES=\
+ 	fcntl/posix_fallocate \
+ 	features \
+ 	fnmatch \
++	fnmatch_posix \
+ 	glob \
+ 	iso646 \
+ 	libgen \
+diff --git a/tests/fnmatch_posix.c b/tests/fnmatch_posix.c
+new file mode 100644
+index 00000000..2bb7b5c1
+--- /dev/null
++++ b/tests/fnmatch_posix.c
+@@ -0,0 +1,124 @@
++/* fnmatch: escapes, bracket expressions (classes, collating symbols,
++ * equivalence classes, ranges, invalid brackets), UTF-8 characters and
++ * invalid UTF-8 (redox-rpi #1478). Prints each wrong answer; exits 1 if there was one. */
++#include <fnmatch.h>
++#include <locale.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static int failures = 0;
++
++static void check(const char *pattern, const char *string, int flags, int want) {
++    int got = fnmatch(pattern, string, flags) == 0;
++    if (got != want) {
++        printf("FAIL: fnmatch(\"%s\", \"%s\", %d) %s\n", pattern, string, flags,
++               want ? "did not match" : "matched");
++        failures++;
++    }
++}
++
++#define M(p, s, f) check(p, s, f, 1)
++#define R(p, s, f) check(p, s, f, 0)
++
++int main(void) {
++    /* For non-ASCII case folding; relibc's characters are always UTF-8. */
++    setlocale(LC_CTYPE, "C.UTF-8");
++
++    /* Escapes. */
++    M("\\\\", "\\", 0);
++    R("\\\\", "\\", FNM_NOESCAPE);
++    M("\\\\", "\\\\", FNM_NOESCAPE);
++    M("\\*", "*", 0);
++    R("\\*", "x", 0);
++    R("\\*", "*", FNM_NOESCAPE);
++    M("\\?", "?", 0);
++    R("\\?", "x", 0);
++    M("\\.", ".", FNM_PERIOD | FNM_PATHNAME);
++    M("\\[foo]", "[foo]", 0);
++    R("\\[foo]", "[foo]", FNM_NOESCAPE);
++    R("a\\", "a\\", 0);
++
++    /* Brackets. */
++    M("[]]", "]", 0);
++    M("[]a]", "a", 0);
++    M("[!]]", "a", 0);
++    R("[!]]", "]", 0);
++    M("[^x]", "y", 0);
++    R("[^x]", "x", 0);
++    M("[az-]", "-", 0);
++    M("[-a]", "-", 0);
++    M("[Z-\\]]", "]", 0);
++    M("[Z-\\]]", "Z", 0);
++    R("[Z-\\]]", "a", 0);
++    R("[a\\-b]", "-", FNM_NOESCAPE);
++    M("[a\\-b]", "-", 0);
++
++    /* Classes, collating symbols, equivalence classes. */
++    M("[[:alnum:]]", "a", 0);
++    M("[[:digit:]]", "7", 0);
++    R("[[:digit:]]", "a", 0);
++    M("[![:digit:]]", "a", 0);
++    M("[[:al\\num:]]", "a", 0);
++    M("[[:upper:]]", "a", FNM_CASEFOLD);
++    R("[[:upper:]]", "a", 0);
++    M("[[.a.]]", "a", 0);
++    M("[[.\\a.]]", "a", 0);
++    M("[[.-.]]", "-", 0);
++    M("[[=a=]]", "a", 0);
++    M("[[=]=]x]", "]", 0);
++    M("[[=]=]x]", "x", 0);
++    M("[[.b.]-[.d.]]", "c", 0);
++    R("[[.b.]-[.d.]]", "e", 0);
++    M("[[.\\\\.]-[.a.]]", "]", 0);
++
++    /* Invalid brackets: '[' is then an ordinary character. */
++    M("[foo", "[foo", 0);
++    R("[foo", "f", 0);
++    M("[]", "[]", 0);
++    R("[]", "]", 0);
++    M("[foo\\]", "[foo]", 0);
++    R("[[:invalid:]]", "a", 0);
++    M("[[:invalid:]x]", "x", 0);
++    M("[![:invalid:]]", "a", 0);
++
++    /* UTF-8. */
++    M("?", "\xc3\xa6", 0);
++    R("?", "\xc3\xa6\xc3\xb8", 0);
++    M("??", "\xc3\xa6\xc3\xb8", 0);
++    M("[\xc3\xa6\xc3\xb8]", "\xc3\xb8", 0);
++    M("[\xc3\xa6-\xc3\xb8]", "\xc3\xb0", 0);
++    M("[[.\xc3\xb8.]]", "\xc3\xb8", 0);
++    M("[[=\xc3\xb8=]]", "\xc3\xb8", 0);
++    M("[[:alpha:]]", "a", 0);
++    M("\xc3\xa6", "\xc3\x86", FNM_CASEFOLD);
++    M("[\xc3\xa6\xc3\xb8]", "\xc3\x86", FNM_CASEFOLD);
++    M("*", "\xc3\xa6\xc3\xb8", 0);
++    /* Invalid UTF-8: '?' does not match a stray byte, the byte itself does. */
++    R("?", "\x80", 0);
++    R("?", "\xc3", 0);
++    R("??", "\xc0\xaf", 0);
++    R("???", "\xed\xa0\x80", 0);
++    R("????", "\xf4\x90\x80\x80", 0);
++    M("\x80", "\x80", 0);
++
++    /* Periods and slashes. */
++    R("*", ".a", FNM_PERIOD);
++    M("*", ".a", 0);
++    R("a/*", "a/.b", FNM_PERIOD | FNM_PATHNAME);
++    M("a*", "a/b", 0);
++    R("a*", "a/b", FNM_PATHNAME);
++    R("a[/]b", "a/b", FNM_PATHNAME);
++    R("a?b", "a/b", FNM_PATHNAME);
++    M("*/*", "a/b", FNM_PATHNAME);
++
++    /* Many stars stay fast. */
++    R("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b",
++      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0);
++
++    if (failures) {
++        printf("%d failures\n", failures);
++        return EXIT_FAILURE;
++    }
++    puts("fnmatch_posix: all passed");
++    return EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

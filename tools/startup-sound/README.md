@@ -15,11 +15,13 @@ RAM it needs the `pkg-persist` experiment.
 
 | File | What |
 |---|---|
-| `/usr/lib/init.d/19_audiohw.service` | the headphone jack driver (`bcm2835-pwmaudiod`, in base) as `/scheme/audiohw`; the experiment `hdmi-audio` replaces it through `/etc/init.d/19_audiohw.service` |
+| `/usr/lib/init.d/19_audiohw.service` | the sound driver (`bcm2835-audiohwd`, in base) as `/scheme/audiohw`: headphone jack and HDMI (#617) |
 | `/usr/lib/init.d/20_audiod.service` | `audiod` (in base) as `/scheme/audio`, after the driver |
 | `/usr/lib/init.d/21_startup-sound.service`, `/usr/lib/startup-sound.ion` | the chime (`tone chime`), once per boot, in the background |
+| `/usr/bin/sound-test` | a few test tones for a person at the screen (low, middle, high, a sweep, left, right), then the driver's counters (#593) |
 
-Dependencies: `tone` (the chime) and `volume` (the saved volume). There
+Dependencies: `tone` (the chime), `volume` (the saved volume) and
+`audio-output` (the kept jack/HDMI choice). There
 is no sound file: `tone` makes the chime.
 
 Needs an image whose base no longer starts the driver and `audiod` itself
@@ -28,8 +30,7 @@ Needs an image whose base no longer starts the driver and `audiod` itself
 
 The script plays only when the driver's `stats` say an output can be
 heard, otherwise it writes one line saying why not, for example
-`startup-sound: skipped, no output can be heard: none (no headphone jack
-on this board (raspberrypi,model-zero-2-w))`. `off` in
+`startup-sound: skipped, no output can be heard: none (hdmi: no display)`. `off` in
 `/etc/startup-sound` (or `/scheme/data/startup-sound` when `/` is in RAM)
 switches it off; without that file it is on. Details:
 [patches/experiments/sound/README.md](../../patches/experiments/sound/README.md).

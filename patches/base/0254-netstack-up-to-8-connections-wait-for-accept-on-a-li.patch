@@ -1,0 +1,464 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 19 Dec 2026 17:11:38 +0000
+Subject: [PATCH] netstack: up to 8 connections wait for accept() on a
+ listening port (redox-rpi #1269)
+
+A listening socket of smoltcp takes one connection, and netstack made the
+next one only at accept(), so a second client was reset. A listening file
+now gets a further socket when a connection came in, up to 8 that wait.
+They are accepted in the order they came. Packets go to the sockets one
+by one, so that connections of one burst find a socket too. A port
+nobody connects to still has one socket and its two 64 KiB buffers.
+
+A connection that the client reset before accept() no longer leaves the
+port without a listening socket, and a listening socket is readable only
+when a connection waits.
+
+Replaces 0041 and 0046 of the experiment sshd (7 spare sockets from the
+start).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ netstack/src/scheme/mod.rs    |  13 +-
+ netstack/src/scheme/socket.rs |  29 ++++-
+ netstack/src/scheme/tcp.rs    | 230 ++++++++++++++++++++++++++++++----
+ 3 files changed, 243 insertions(+), 29 deletions(-)
+
+diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
+index c85d0656..07a2ca84 100644
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -11,7 +11,7 @@ use redox_scheme::scheme::{IntoTag, Op, SchemeResponse, SchemeState, SchemeSync}
+ use redox_scheme::{CallerCtx, RequestKind, Response, SignalBehavior, Socket};
+ #[expect(clippy::single_component_path_imports)]
+ use smoltcp;
+-use smoltcp::iface::{Config, Interface as SmoltcpInterface};
++use smoltcp::iface::{Config, Interface as SmoltcpInterface, PollIngressSingleResult};
+ use smoltcp::phy::Tracer;
+ use smoltcp::socket::AnySocket;
+ use smoltcp::time::{Duration, Instant};
+@@ -348,6 +348,17 @@ impl Smolnetd {
+ 
+                 self.router_device.get_mut().poll(timestamp);
+ 
++                // Packet by packet: a connection takes the listening socket
++                // of its port, and the next one needs another (#1269).
++                tcp::refill(&mut socket_set);
++                loop {
++                    match iface.poll_ingress_single(timestamp, &mut self.router_device, &mut socket_set) {
++                        PollIngressSingleResult::None => break,
++                        PollIngressSingleResult::PacketProcessed => {}
++                        PollIngressSingleResult::SocketStateChanged => tcp::refill(&mut socket_set),
++                    }
++                }
++
+                 // TODO: Check what if the bool returned by poll can be useful
+                 iface.poll(timestamp, &mut self.router_device, &mut socket_set);
+ 
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index 1b1985a2..7d82f41e 100644
+--- a/netstack/src/scheme/socket.rs
++++ b/netstack/src/scheme/socket.rs
+@@ -171,6 +171,18 @@ impl<DataT> SocketFile<DataT> {
+         }
+     }
+ 
++    pub fn socket_handle(&self) -> SocketHandle {
++        self.socket_handle
++    }
++
++    /// Like clone_with_data, for another socket of the set.
++    pub fn clone_with_socket(&self, socket_handle: SocketHandle, data: DataT) -> SocketFile<DataT> {
++        SocketFile {
++            socket_handle,
++            ..self.clone_with_data(data)
++        }
++    }
++
+     pub fn new_with_data(socket_handle: SocketHandle, data: DataT) -> SocketFile<DataT> {
+         SocketFile {
+             flags: 0,
+@@ -228,9 +240,10 @@ where
+         use syscall::EventFlags;
+         let mut revents = EventFlags::empty();
+         if let SchemeFile::Socket(socket_file) = self {
++            let elsewhere = SocketT::ready_elsewhere(socket_set, &socket_file.data);
+             let socket = socket_set.get_mut::<SocketT>(socket_file.socket_handle);
+             let events = EventFlags::from_bits_truncate(socket_file.events)
+-                .intersection(socket.events(&socket_file));
++                .intersection(socket.events(&socket_file) | elsewhere);
+ 
+             if events.contains(EventFlags::EVENT_READ) {
+                 if !socket_file.read_notified {
+@@ -311,6 +324,17 @@ where
+         true
+     }
+ 
++    /// Events of a file whose state spans more sockets of the set than its
++    /// own, such as a TCP listening file with connections that wait on spare
++    /// sockets (redox-rpi #1269). Added to `events` of the file's socket.
++    fn ready_elsewhere(_socket_set: &mut SocketSet, _data: &Self::DataT) -> syscall::EventFlags {
++        syscall::EventFlags::empty()
++    }
++
++    /// Called when the last file of a socket closes, before the socket is
++    /// removed: other sockets that belong to it go too.
++    fn remove_extra(_socket_set: &mut SocketSet, _data: &Self::DataT) {}
++
+     fn hop_limit(&self) -> u8;
+     fn set_hop_limit(&mut self, hop_limit: u8);
+ 
+@@ -981,6 +1005,9 @@ where
+                 };
+ 
+                 if remove {
++                    if let SchemeFile::Socket(ref file) = scheme_file {
++                        SocketT::remove_extra(&mut socket_set, &file.data);
++                    }
+                     if SocketT::start_close(&mut socket_set, socket_handle) {
+                         self.closing.push((socket_handle, Instant::now()));
+                     } else {
+diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
+index 633915ba..9a7ff290 100644
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -1,9 +1,13 @@
++use std::cell::{Cell, RefCell};
++use std::rc::{Rc, Weak};
+ use std::str;
+ 
+ use libredox::flag;
+ use scheme_utils::FpathWriter;
+ use smoltcp::iface::SocketHandle;
+-use smoltcp::socket::tcp::{Socket as TcpSocket, SocketBuffer as TcpSocketBuffer, State as TcpState};
++use smoltcp::socket::tcp::{
++    Socket as TcpSocket, SocketBuffer as TcpSocketBuffer, State as SmolTcpState,
++};
+ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
+ use syscall::{
+     self, Error as SyscallError, Result as SyscallResult, EACCES, EADDRINUSE, EINVAL, EISCONN,
+@@ -20,6 +24,94 @@ const SO_RCVBUF: usize = 8;
+ 
+ pub type TcpScheme = SchemeWrapper<TcpSocket<'static>>;
+ 
++/// Connections that can wait for accept() on a listening file.
++const BACKLOG: usize = 8;
++
++/// The spare sockets of a listening file.
++///
++/// A listening socket of smoltcp takes one connection. `refill` gives the
++/// file another one when a connection came in, so more can wait (redox-rpi
++/// #1269); a file nobody connects to has only its own socket.
++pub type Listener = Rc<Listening>;
++
++pub struct Listening {
++    endpoint: IpListenEndpoint,
++    /// The file's own socket.
++    main: Cell<SocketHandle>,
++    /// Further sockets, the oldest first: waiting connections, and one that
++    /// listens if `main` does not.
++    spares: RefCell<Vec<SocketHandle>>,
++    /// The file is closed, its sockets are gone.
++    closed: Cell<bool>,
++}
++
++thread_local! {
++    /// Every listening file; netstack has one thread for its sockets.
++    static LISTENING: RefCell<Vec<Weak<Listening>>> = const { RefCell::new(Vec::new()) };
++}
++
++/// Makes sure that each listening file with room for a connection has one
++/// socket that listens, and forgets connections that ended before accept().
++/// Called before and after each packet that reached a socket.
++pub fn refill(socket_set: &mut SocketSet) {
++    LISTENING.with_borrow_mut(|all| {
++        all.retain(|listening| {
++            let Some(listening) = listening.upgrade() else {
++                return false;
++            };
++            if listening.closed.get() {
++                return false;
++            }
++            listening.refill(socket_set);
++            true
++        })
++    })
++}
++
++impl Listening {
++    fn refill(&self, socket_set: &mut SocketSet) {
++        let main = socket_set.get_mut::<TcpSocket>(self.main.get());
++        if main.state() == SmolTcpState::Closed {
++            // The client reset the connection before accept().
++            main.listen(self.endpoint).expect("Can't listen on local endpoint");
++        }
++        let mut listens = main.is_listening();
++        let mut spares = self.spares.borrow_mut();
++        spares.retain(|&spare| {
++            let socket = socket_set.get::<TcpSocket>(spare);
++            let keep = socket.is_active() || (socket.is_listening() && !listens);
++            listens |= socket.is_listening();
++            if !keep {
++                socket_set.remove(spare);
++            }
++            keep
++        });
++        if !listens && spares.len() + 1 < BACKLOG {
++            spares.push(new_listening_socket(socket_set, self.endpoint));
++        }
++    }
++
++    /// Takes the oldest spare with a connection, if one has come in.
++    fn take_connected(&self, socket_set: &SocketSet) -> Option<SocketHandle> {
++        let mut spares = self.spares.borrow_mut();
++        let index = spares
++            .iter()
++            .position(|&spare| socket_set.get::<TcpSocket>(spare).is_active())?;
++        Some(spares.remove(index))
++    }
++}
++
++fn new_listening_socket(socket_set: &mut SocketSet, endpoint: IpListenEndpoint) -> SocketHandle {
++    let rx_buffer = TcpSocketBuffer::new(vec![0; 0xffff]);
++    let tx_buffer = TcpSocketBuffer::new(vec![0; 0xffff]);
++    let handle = socket_set.add(TcpSocket::new(rx_buffer, tx_buffer));
++    socket_set
++        .get_mut::<TcpSocket>(handle)
++        .listen(endpoint)
++        .expect("Can't listen on local endpoint");
++    handle
++}
++
+ enum TcpState {
+     None {
+         local_endpoint: Option<IpListenEndpoint>,
+@@ -35,6 +127,8 @@ enum TcpState {
+ 
+ pub struct TcpData {
+     state: TcpState,
++    /// Set while listening (redox-rpi #1269).
++    listener: Option<Listener>,
+ }
+ 
+ impl TcpData {
+@@ -85,14 +179,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         // whole reply when the server answered quickly (issue #404). A
+         // refused connection ends in Closed, and the read then fails with
+         // ENOTCONN.
+-        matches!(self.state(), TcpState::SynSent | TcpState::SynReceived) || self.may_recv()
++        matches!(self.state(), SmolTcpState::SynSent | SmolTcpState::SynReceived) || self.may_recv()
+     }
+ 
+     fn start_close(socket_set: &mut SocketSet, handle: SocketHandle) -> bool {
+         let socket = socket_set.get_mut::<TcpSocket>(handle);
+         match socket.state() {
+             // No peer to say goodbye to
+-            TcpState::Closed | TcpState::Listen | TcpState::SynSent => false,
++            SmolTcpState::Closed | SmolTcpState::Listen | SmolTcpState::SynSent => false,
+             // Send what is left, then FIN
+             _ => {
+                 socket.close();
+@@ -104,7 +198,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+     fn closed(socket_set: &mut SocketSet, handle: SocketHandle, expired: bool) -> bool {
+         let socket = socket_set.get_mut::<TcpSocket>(handle);
+         match socket.state() {
+-            TcpState::Closed | TcpState::TimeWait => true,
++            SmolTcpState::Closed | SmolTcpState::TimeWait => true,
+             _ if expired => {
+                 // Closed now; the reset goes out with the next poll, before
+                 // the next call removes the socket
+@@ -247,6 +341,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+ 
+     fn listen(&mut self, file: &mut SocketFile<Self::DataT>) -> SyscallResult<()> {
+         debug!("TCP listen");
++        let socket_handle = file.socket_handle();
+         let data = &mut file.data;
+ 
+         let TcpState::None { local_endpoint } = data.state else {
+@@ -262,6 +357,14 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         self.listen(local_endpoint)
+             .expect("address and socket state should have been checked above");
+         data.state = TcpState::Listening { local_endpoint };
++        let listening = Rc::new(Listening {
++            endpoint: local_endpoint,
++            main: Cell::new(socket_handle),
++            spares: RefCell::default(),
++            closed: Cell::new(false),
++        });
++        LISTENING.with_borrow_mut(|all| all.push(Rc::downgrade(&listening)));
++        data.listener = Some(listening);
+         Ok(())
+     }
+ 
+@@ -292,6 +395,28 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         events
+     }
+ 
++    fn ready_elsewhere(socket_set: &mut SocketSet, data: &Self::DataT) -> syscall::EventFlags {
++        let mut events = syscall::EventFlags::empty();
++        if let Some(listener) = &data.listener {
++            let waiting = listener
++                .spares
++                .borrow()
++                .iter()
++                .any(|&spare| socket_set.get::<TcpSocket>(spare).is_active());
++            events.set(syscall::EventFlags::EVENT_READ, waiting);
++        }
++        events
++    }
++
++    fn remove_extra(socket_set: &mut SocketSet, data: &Self::DataT) {
++        if let Some(listener) = &data.listener {
++            listener.closed.set(true);
++            for spare in listener.spares.borrow_mut().drain(..) {
++                socket_set.remove(spare);
++            }
++        }
++    }
++
+     fn new_socket(
+         socket_set: &mut SocketSet,
+         _uid: u32,
+@@ -319,6 +444,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                 state: TcpState::None {
+                     local_endpoint: None,
+                 },
++                listener: None,
+             },
+         ))
+     }
+@@ -406,7 +532,33 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                         return Err(SyscallError::new(EINVAL));
+                     };
+ 
++                    let Some(listener) = data.listener.clone() else {
++                        warn!("accept on a listening socket without its listener");
++                        return Err(SyscallError::new(EINVAL));
++                    };
++
+                     if !is_active {
++                        // A connection may have come in on a spare (#1269).
++                        if let Some(spare) = listener.take_connected(socket_set) {
++                            let socket = socket_set.get::<TcpSocket>(spare);
++                            let connected = TcpData {
++                                state: TcpState::Connected {
++                                    local_endpoint: socket
++                                        .local_endpoint()
++                                        .expect("connection should be established")
++                                        .into(),
++                                    remote_endpoint: socket
++                                        .remote_endpoint()
++                                        .expect("connection should be established"),
++                                },
++                                listener: None,
++                            };
++                            port_set.acquire_port(local_endpoint.port);
++                            return Ok(Some((
++                                SchemeFile::Socket(tcp_handle.clone_with_socket(spare, connected)),
++                                None,
++                            )));
++                        }
+                         // Socket listening but no connection received
+                         if tcp_handle.flags & syscall::O_NONBLOCK == syscall::O_NONBLOCK {
+                             return Err(SyscallError::new(syscall::EAGAIN));
+@@ -415,16 +567,6 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                         }
+                     }
+ 
+-                    // TODO: Need to have an "incomplete connection queue" and a "completed
+-                    // connection queue". The incomplete connection queue would have an entry for
+-                    // each client in the SYN_RCVD state and the completed connection queue would
+-                    // have an entry for each client in the ESTABLISHED state. Then accept would pop
+-                    // from the front of "completed connection queue" and the `backlog` argument
+-                    // supplied to the listen function will be used to determine an appropriate size
+-                    // for these queues. Would possibly require modifications to smoltcp.
+-
+-                    trace!("TCP creating new listening socket");
+-
+                     let connected_handle =
+                         SchemeFile::Socket(tcp_handle.clone_with_data(TcpData {
+                             state: TcpState::Connected {
+@@ -433,21 +575,18 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                                 remote_endpoint:
+                                     remote_endpoint.expect("connection should be established"),
+                             },
++                            listener: None,
+                         }));
+ 
+-                    // Creating a socket to continue listening.
+-                    let rx_packets = vec![0; 0xffff];
+-                    let tx_packets = vec![0; 0xffff];
+-                    let rx_buffer = TcpSocketBuffer::new(rx_packets);
+-                    let tx_buffer = TcpSocketBuffer::new(tx_packets);
+-                    let listening_socket = TcpSocket::new(rx_buffer, tx_buffer);
+-                    let listening_socket_handle = socket_set.add(listening_socket);
+-                    {
+-                        let tcp_socket = socket_set.get_mut::<TcpSocket>(listening_socket_handle);
+-                        tcp_socket
+-                            .listen(local_endpoint)
+-                            .expect("address and socket state should have been checked by listen");
+-                    }
++                    // The file goes on with its oldest spare, so that the
++                    // connections are accepted in the order they came.
++                    let next = {
++                        let mut spares = listener.spares.borrow_mut();
++                        (!spares.is_empty()).then(|| spares.remove(0))
++                    };
++                    let listening_socket_handle =
++                        next.unwrap_or_else(|| new_listening_socket(socket_set, local_endpoint));
++                    listener.main.set(listening_socket_handle);
+                     // We got a new connection to the socket so acquire the port.
+                     port_set.acquire_port(local_endpoint.port);
+ 
+@@ -457,6 +596,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+                             listening_socket_handle,
+                             TcpData {
+                                 state: TcpState::Listening { local_endpoint },
++                                listener: Some(listener),
+                             },
+                         )),
+                     )));
+@@ -642,3 +782,39 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const ENDPOINT: IpListenEndpoint = IpListenEndpoint { addr: None, port: 80 };
++
++    fn listening(set: &mut SocketSet) -> Listening {
++        Listening {
++            endpoint: ENDPOINT,
++            main: Cell::new(new_listening_socket(set, ENDPOINT)),
++            spares: RefCell::default(),
++            closed: Cell::new(false),
++        }
++    }
++
++    #[test]
++    fn a_quiet_port_has_one_socket() {
++        let mut set = SocketSet::new(vec![]);
++        let l = listening(&mut set);
++        l.refill(&mut set);
++        assert_eq!(set.iter().count(), 1);
++    }
++
++    #[test]
++    fn a_spare_too_many_goes_and_a_closed_socket_listens_again() {
++        let mut set = SocketSet::new(vec![]);
++        let l = listening(&mut set);
++        let spare = new_listening_socket(&mut set, ENDPOINT);
++        l.spares.borrow_mut().push(spare);
++        set.get_mut::<TcpSocket>(l.main.get()).abort();
++        l.refill(&mut set);
++        assert!(set.get::<TcpSocket>(l.main.get()).is_listening());
++        assert_eq!(set.iter().count(), 1);
++    }
++}
+-- 
+2.53.0
+

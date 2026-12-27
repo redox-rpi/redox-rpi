@@ -7,6 +7,7 @@
 # started nightly by a timer on the build server (set up by the admins), or by hand:
 #
 #   scripts/update-stable.sh [--force] [--taken <N>] [--no-push] [--ref <ref>]
+#                            [--queue-only]
 #
 #   --force     build and test even if nothing that goes into the image
 #               changed since the current stable image
@@ -15,12 +16,16 @@
 #               the script
 #   --no-push   do not commit, push or open an issue; print what would be done
 #   --ref       build this ref instead of origin/main (for testing the script)
+#   --queue-only  only step 2: say whether the Pi 3B+ is free, then exit
+#               (0 free, 3 taken), for testing the queue check
 #
 # Steps:
 #   1. Exit if patches/, config/, scripts/ and tools/ on origin/main are the
 #      same as in the commit of the current stable image.
 #   2. Exit if a row in the test queue (queue.md on main of
-#      redox-rpi/pi-tests) is marked "on the Pi".
+#      redox-rpi/pi-tests) has the lab Pi 3B+: marked **on the Pi**, as
+#      scripts/pi-board-busy.py reads it (#1335). Rows on other boards do not
+#      count, nor a mark older than $STALE_MARK_HOURS hours (logged as stale).
 #   3. Build with the options in config/stable-image.conf.
 #   4. Stage the image on TFTP, reset the Pi, wait for the login prompt on the
 #      serial console and run the regression set's oom and end checks
@@ -39,15 +44,25 @@
 #      reports/stable-<date>.md, commit and push to its main.
 #   6. Fail: stage the previous stable image again, reset the Pi, and open or
 #      update the issue "Nightly: main fails on the Pi".
+#   After 5: scripts/update-stable-pi400.sh builds the same commit for the
+#   lab Pi 400, boots it in QEMU's raspi4b, then twice over its serial
+#   console, and makes it the
+#   Pi 400's stable image (/srv/tftp/stable-pi400) if it passes (#939).
 #   After 1 (nothing new) or 5: start redox-visit.service, the images in
 #   config/visit-images.conf (scripts/build-visit-images.sh).
-#   Every night (1, 5 and 6): scripts/quality-kpis.py at the checked-out
+#   Every night (1, 5 and 6): scripts/clippy-redox.py --fetch (our base
+#   drivers, report-only, #272), then scripts/quality-kpis.py at the checked-out
 #   commit writes kpis.md and kpis.json into redox-rpi/pi-tests; on a pass
 #   its --summary goes into the day's report too. Skipped while the script
 #   does not exist; never fails this script.
 #   Every night: scripts/check-patches.sh --report lists the experiments
 #   that do not apply and are not parked (#672); experiments.md in
 #   redox-rpi/pi-tests, and on a pass in the day's report too.
+#   Every night: scripts/check-pkg-repo.py over the pi400-min package
+#   repository (Game, Graphics and Apps publish into it) against the minimal
+#   Pi 400 card image -- repo.toml whole, every package finds its libraries;
+#   a broken repository opens or updates "Nightly: the pi400-min package
+#   repository is broken". Report-only, never fails this script (#1418).
 #   Every night, after the Redox part: the TinyCC VC4 track (#410), not
 #   gating. scripts/tcc-track.sh builds the bootcode with GCC and TCC and
 #   runs the resim tests; scripts/tcc-track-pi.py
@@ -61,6 +76,12 @@
 # ~/pi-tests-stable); the script clones it if it is missing.
 
 set -euo pipefail
+
+# A stalled upstream git server must not hang the run (#1079): git over
+# HTTPS gives up after 120 s below 1000 bytes/s. Exported, so every git
+# below (the cookbook's fetches too) gets it.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-120}"
 
 ROOT="${UPDATE_STABLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # The script checks out origin/main in its own clone, which may change this
@@ -88,9 +109,15 @@ PI="$REDOX_PI"
 SERIAL_DEV="$REDOX_PI_SERIAL"
 SERIAL_LOG="$HOME/redox-rpi/logs/serial.log"
 TOKEN_FILE="$HOME/.config/redox-rpi/github-token"
+# Minutes of chaos in QEMU before the Pi test (#677); 0 leaves it out.
+CHAOS_MINUTES="${CHAOS_MINUTES:-15}"
 # Serial logs of the lab Pis, read for the panic KPI (#675).
 SERIAL_LOGS="${SERIAL_LOGS:-$HOME/redox-rpi/logs}"
 ISSUE_TITLE="Nightly: main fails on the Pi"
+ISSUE_TITLE_PKG="Nightly: the pi400-min package repository is broken"
+# The pi400-min pkg repository on the build host (Game, Graphics and Apps
+# publish into it), checked every night by run_pkg_repo_check.
+PKG_MIN_REPO="${REDOX_PI400_MIN_REPO:-$TFTP/pkg/pi400-min}"
 # Seconds from the reset to "redox-rpi: network boot", and to the login prompt
 # (U-Boot falls back to TFTP when HTTP fails, which takes about 15 minutes).
 RESET_TIMEOUT=120
@@ -98,23 +125,58 @@ BOOT_TIMEOUT=1500
 # Network soak after pi-test.py (#259): ping every 10 s, devsh login every
 # minute.
 SOAK_MINUTES=15
+# A Pi 3B+ mark in the test queue older than this is a leftover: logged, it
+# no longer stops the night (#1335). Long tests on the 3B+ run in the day.
+STALE_MARK_HOURS="${STALE_MARK_HOURS:-12}"
 
 args=("$@")
 force=0
 push=1
 ref=origin/main
 taken=""
+queue_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --force) force=1; shift ;;
         --no-push) push=0; shift ;;
         --ref) ref="$2"; shift 2 ;;
         --taken) taken="$2"; shift 2 ;;
+        --queue-only) queue_only=1; shift ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
+
+# pi3_busy [<ignore row>]: true while a row of the test queue has the lab Pi
+# 3B+, printing those rows; notes on rows on other boards and on stale marks
+# go to the log (#1335). Exit 2 of the helper (no queue) counts as taken.
+pi3_busy() {
+    local out notes rc=0
+    [ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS" || return 0
+    git -C "$TESTS" fetch -q origin 2> /dev/null || true
+    notes="$(mktemp)"
+    out="$(python3 "$ROOT/scripts/pi-board-busy.py" --clone "$TESTS" --board 3b+ \
+        --ignore "${1:-}" --stale-hours "$STALE_MARK_HOURS" 2> "$notes")" || rc=$?
+    while read -r l; do log "queue: $l" >&2; done < "$notes"
+    rm -f "$notes"
+    if [ -n "$out" ]; then echo "$out"; fi
+    [ "$rc" = 0 ] && return 1
+    [ "$rc" = 2 ] && log "cannot read the test queue from $TESTS_REPO, counting the Pi as taken"
+    return 0
+}
+
+# True when the file holds the signature of an upstream fetch that failed for a
+# network reason (DNS, a refused or dropped connection, TLS, the low-speed
+# abort above), as opposed to a real build error. A transient flake must not
+# fail the night on the first try (#1335): on 2026-12-22 the night failed only
+# because gitlab.redox-os.org did not resolve for a few minutes while the
+# kernel source was fetched.
+network_failure() {
+    grep -qaiE \
+        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable' \
+        "$1"
+}
 
 # Start the visit images (scripts/build-visit-images.sh) in their own unit,
 # which outlives this one; they build only on top of a stable image that
@@ -143,6 +205,10 @@ if [ -z "${UPDATE_STABLE_REEXEC:-}" ] && ! cmp -s "$0" "$ROOT/scripts/update-sta
     rm -f "$0"
     UPDATE_STABLE_REEXEC=1 exec bash "$copy" "${args[@]}"
 fi
+if [ "$queue_only" = 1 ]; then
+    if pi3_busy "$taken"; then log "the Pi 3B+ is taken (queue.md in $TESTS_REPO)"; exit 3; fi
+    log "the Pi 3B+ is free"; exit 0
+fi
 head="$(git rev-parse HEAD)"
 log "$ref is $(git describe --tags --match 'v[0-9]*') ($head)"
 
@@ -158,6 +224,24 @@ git_push() {
 github() {
     curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$TOKEN_FILE")") \
         -H "Accept: application/vnd.github+json" "$@"
+}
+
+# clippy for our Redox drivers (#272, scripts/clippy-redox.py): report-only
+# counts per crate in build/clippy-redox.json, which run_kpis passes to
+# quality-kpis.py --clippy, and a table in build/clippy-redox/summary.md for
+# the day's report. --fetch: base at this commit's config/upstream.lock with
+# patches/base, so it matches HEAD whether or not tonight builds. Never
+# fails the night.
+run_clippy_redox() {
+    rm -rf build/clippy-redox.json build/clippy-redox/summary.md
+    [ -x scripts/clippy-redox.py ] || return 0
+    if timeout 1800 scripts/clippy-redox.py --fetch > /dev/null 2> build/clippy-redox.log; then
+        log "clippy-redox: $(head -n 1 build/clippy-redox/summary.md | sed 's/.*: //')"
+    else
+        log "clippy-redox.py failed: $(tail -n 1 build/clippy-redox.log)"
+        rm -f build/clippy-redox.json
+    fi
+    return 0
 }
 
 # Quality KPIs (Quality's scripts/quality-kpis.py, PR #262; interface agreed
@@ -209,6 +293,91 @@ run_experiments() {
     return 0
 }
 
+# The pi400-min package repository (Game, Graphics and Apps publish into it),
+# checked every night so one broken library link does not reach the
+# maintainer's daily card. scripts/check-pkg-repo.py verifies that repo.toml
+# lists every package file and has no stale entries, and (with the minimal
+# Pi 400 card image its users install onto) that every package finds its
+# shared libraries. The image is REDOX_PI400_MIN_IMAGE, else the newest
+# $TFTP/sdcard/redox-rpi-pi400-min-v*.img.xz. A broken repository (exit 1)
+# opens or updates the issue "$ISSUE_TITLE_PKG"; a check that cannot run (no
+# repository yet, no image, no pkgar) is only logged. Never fails this script.
+run_pkg_repo_check() {
+    [ -x scripts/check-pkg-repo.py ] ||
+        { log "no scripts/check-pkg-repo.py at $ref, no pkg-repo check"; return 0; }
+    if [ ! -f "$PKG_MIN_REPO/repo.toml" ] &&
+        [ ! -f "$PKG_MIN_REPO/aarch64-unknown-redox/repo.toml" ]; then
+        log "pkg-repo: no repository at $PKG_MIN_REPO, nothing to check"
+        return 0
+    fi
+
+    local image image_args=()
+    image="${REDOX_PI400_MIN_IMAGE:-}"
+    [ -n "$image" ] ||
+        image="$(ls -t "$TFTP"/sdcard/redox-rpi-pi400-min-v*.img.xz 2>/dev/null | head -1 || true)"
+    if [ -n "$image" ] && [ -f "$image" ]; then
+        image_args=(--image "$image")
+        log "pkg-repo: checking $PKG_MIN_REPO against $(basename "$image")"
+    else
+        image=""
+        log "pkg-repo: no minimal image (REDOX_PI400_MIN_IMAGE or" \
+            "$TFTP/sdcard/redox-rpi-pi400-min-v*.img.xz), the completeness check only"
+    fi
+
+    local out rc=0
+    out="$(mktemp)"
+    timeout 900 scripts/check-pkg-repo.py "${image_args[@]}" "$PKG_MIN_REPO" > "$out" 2>&1 || rc=$?
+    log "pkg-repo: $(tail -n 1 "$out")"
+    if [ "$rc" != 1 ]; then
+        # 0: whole. 2/124/other: the check could not run (no pkgar, mount or
+        # timeout) -- infrastructure, not a broken repository, so no issue.
+        [ "$rc" = 0 ] || {
+            log "pkg-repo: the check did not run (exit $rc):"
+            tail -n 5 "$out" | while IFS= read -r l; do log "pkg-repo:   $l"; done
+        }
+        rm -f "$out"
+        return 0
+    fi
+
+    local body
+    body="The pi400-min package repository (\`$PKG_MIN_REPO\` on the build host) is broken on $(date -u +%Y-%m-%d). Game, Graphics and Apps publish into it, so one broken library link reaches a card made from it.
+
+\`\`\`text
+$(cat "$out")
+\`\`\`
+
+Checked by \`scripts/check-pkg-repo.py\`${image:+ against \`$(basename "$image")\`}."
+    rm -f "$out"
+    if [ "$push" = 0 ]; then
+        log "--no-push: would open or update the issue \"$ISSUE_TITLE_PKG\":"
+        echo "$body"
+        return 0
+    fi
+
+    local number payload
+    number="$(github "https://api.github.com/repos/$REPO/issues?state=open&per_page=100" 2>/dev/null |
+        python3 -c 'import json, sys; t = sys.argv[1]
+print(next((str(i["number"]) for i in json.load(sys.stdin) if i["title"] == t and "pull_request" not in i), ""))' "$ISSUE_TITLE_PKG" 2>/dev/null || true)"
+    if [ -n "$number" ]; then
+        payload="$(python3 -c 'import json, sys; print(json.dumps({"body": sys.argv[1]}))' "$body")"
+        if github -X POST "https://api.github.com/repos/$REPO/issues/$number/comments" -d "$payload" >/dev/null 2>&1; then
+            log "pkg-repo: commented on issue #$number"
+        else
+            log "pkg-repo: could not comment on issue #$number"
+        fi
+    else
+        payload="$(python3 -c 'import json, sys; print(json.dumps({"title": sys.argv[1], "body": sys.argv[2], "labels": ["topic:ci"]}))' "$ISSUE_TITLE_PKG" "$body")"
+        number="$(github -X POST "https://api.github.com/repos/$REPO/issues" -d "$payload" 2>/dev/null |
+            python3 -c 'import json, sys; print(json.load(sys.stdin).get("number", ""))' 2>/dev/null || true)"
+        if [ -n "$number" ]; then
+            log "pkg-repo: opened issue #$number"
+        else
+            log "pkg-repo: could not open the issue \"$ISSUE_TITLE_PKG\""
+        fi
+    fi
+    return 0
+}
+
 # TinyCC VC4 track (#410, WBS 2.15 point 3), once per night after the Redox
 # part, so the Pi is on the stable image (or the night's) when it starts.
 # Not gating: never fails this script and never changes the stable image.
@@ -226,8 +395,7 @@ run_tcc_track() {
         log "TCC track: host part failed: $(tail -n 1 "$dir/run.log")"
     if [ -x scripts/tcc-track-pi.py ] && [ -s "$dir/G.bin" ] && [ -s "$dir/T.bin" ]; then
         # The night's own check (step 2) did not run on a night without changes.
-        if ! queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh 2> /dev/null)" ||
-            grep -q '^| .*\*\*on the Pi\*\*' <<< "$queue"; then
+        if pi3_busy > /dev/null; then
             log "TCC track: a test is on the Pi (or no queue), no Pi part"
         else
             log "TCC track: Pi part"
@@ -243,7 +411,12 @@ run_tcc_track() {
         fi
     fi
     # A record every night, also when the host part failed (resim_pass false).
-    python3 scripts/tcc-track-record.py --host "$dir/host.json" "${pi[@]}" \
+    # When it failed in its setup it wrote no host.json; pass on its last log
+    # line (e.g. "no vc4emul at ...") so the record says why resim did not run
+    # (#1335), instead of a bare resim_pass false.
+    local host_err=()
+    [ -s "$dir/host.json" ] || host_err=(--host-error "$(tail -n 1 "$dir/run.log" 2> /dev/null)")
+    python3 scripts/tcc-track-record.py --host "$dir/host.json" "${host_err[@]}" "${pi[@]}" \
         --build "${build_id:-${stable_id:-none}}" --out "$tccrec" | sed 's/^/TCC track: /' ||
         log "TCC track: no record"
     return 0
@@ -312,8 +485,10 @@ push_kpis_only() {
     return 0
 }
 
+run_clippy_redox
 run_kpis
 run_experiments
+run_pkg_repo_check
 
 # Mondays: refresh the CI image mirror, release ci-image (#409,
 # docs/build-host.md "CI image mirror"). Uses its own token
@@ -343,9 +518,7 @@ fi
 [ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS"
 queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)" ||
     { log "cannot read the test queue from $TESTS_REPO, not touching the Pi"; exit 1; }
-on_pi="$(grep '^| .*\*\*on the Pi\*\*' <<< "$queue" || true)"
-[ -n "$taken" ] && on_pi="$(grep -v "^| $taken |" <<< "$on_pi" || true)"
-if [ -n "$on_pi" ]; then
+if on_pi="$(pi3_busy "$taken")"; then
     log "a test is on the Pi (queue.md in $TESTS_REPO), not touching it"
     echo "$on_pi" | cut -c1-200
     exit 0
@@ -358,10 +531,48 @@ fi
 # 3. Build.
 # One option per word; the file may end without a newline.
 mapfile -t options < <(grep -v '^#' config/stable-image.conf | tr -s ' \t' '\n' | grep -v '^$')
+# The packages of main go into the package store for lab and rc builds
+# (#985, REDOX_PKG_STORE in lab.env); not part of the options in the log line.
+store_add=()
+[ -n "${REDOX_PKG_STORE:-}" ] && store_add=(--store-add)
 log "building with: ${options[*]}"
-if ! scripts/build-image.sh "${options[@]}"; then
-    # A failed build still gets the night's KPIs and TCC track record.
-    log "the build failed"
+# A transient upstream-fetch failure (DNS, a dropped connection) must not fail
+# the night on the first try (#1335): retry the build when its log shows a
+# network problem, with a short backoff for the flake to clear. A real build
+# error is not a network problem and fails at once. The build output still
+# goes to the night's log through tee; build_log is only for the check.
+build_log="$(mktemp)"
+build_tries="${UPDATE_STABLE_BUILD_TRIES:-3}"
+build_ok=0
+build_net=0
+for ((build_try = 1; build_try <= build_tries; build_try++)); do
+    set +e
+    scripts/build-image.sh "${options[@]}" "${store_add[@]}" 2>&1 | tee "$build_log"
+    build_rc=${PIPESTATUS[0]}
+    set -e
+    [ "$build_rc" = 0 ] && { build_ok=1; break; }
+    if network_failure "$build_log"; then
+        build_net=1
+        if [ "$build_try" -lt "$build_tries" ]; then
+            log "the build failed on an upstream fetch (network), try $build_try/$build_tries; retrying in 120 s"
+            sleep 120
+            continue
+        fi
+    else
+        build_net=0
+    fi
+    break
+done
+rm -f "$build_log"
+if [ "$build_ok" = 0 ]; then
+    # A failed build still gets the night's KPIs and TCC track record. A build
+    # that only failed on the network is reported as such, so a transient
+    # outage is not read as main breaking (#1335).
+    if [ "$build_net" = 1 ]; then
+        log "the build failed (network): the upstream fetch did not recover after $build_tries tries"
+    else
+        log "the build failed"
+    fi
     push_kpis_only
     exit 1
 fi
@@ -443,6 +654,23 @@ report="$(mktemp)"
 output="$(mktemp)"
 netrec="$(mktemp)"
 trap 'rm -f "$report" "$output" "$netrec" "$tccrec" "$exprep" "$0"' EXIT
+# Chaos in QEMU (#677): the new image under chaos with no memory reserve,
+# CHAOS_MINUTES minutes, before the Pi test. Reported, never fails the night
+# (QEMU first; the 3B+ follows through a pi-tests row once it is stable).
+if [ "$CHAOS_MINUTES" -gt 0 ] && grep -q '"chaos"' "$manifest"; then
+    log "chaos in QEMU, $CHAOS_MINUTES min"
+    chaos_out="build/regression/chaos-$(date -u +%Y%m%dT%H%M%S)"
+    mkdir -p build/regression
+    DEVSH_PORT=12731 SSH_PORT=12732 timeout $((CHAOS_MINUTES * 60 + 900)) scripts/regression-qemu.sh \
+        --image "$image" --manifest "$manifest" --out "$chaos_out" --only chaos \
+        --chaos-minutes "$CHAOS_MINUTES" > "$chaos_out.log" 2>&1 || true
+    if [ -s "$chaos_out/report.md" ]; then
+        sed 's/^## Regression set/## Chaos in QEMU, regression set/' "$chaos_out/report.md" >> "$report"
+        log "chaos in QEMU: $(grep -E '^(PASS|FAIL|SKIP) chaos' "$chaos_out.log" | cut -c1-200)"
+    else
+        log "chaos in QEMU gave no report, see $chaos_out.log"
+    fi
+fi
 stage "$image"
 log "staged $build_id on $TFTP/redox"
 passed=0
@@ -453,7 +681,9 @@ if reset_pi record; then
     # system still works.
     log "running the regression set's oom and end checks"
     oom_ok=1
-    python3 scripts/regression-set.py "$PI" --only oom --only end --report "$report" 2>&1 | tee "$output" ||
+    # Raw output of a failed check stays in the logs (#611); the report is a temp file.
+    python3 scripts/regression-set.py "$PI" --only oom --only end --report "$report" \
+        --raw-dir "$HOME/redox-rpi/logs/regression-raw/$build_id" 2>&1 | tee "$output" ||
         oom_ok=0
     log "running scripts/pi-test.py"
     if python3 scripts/pi-test.py "$PI" --manifest "$manifest" --report "$report" --extended \
@@ -536,6 +766,9 @@ EOF
     if [ -s "$exprep" ]; then
         { echo; echo "## Experiments"; echo; cat "$exprep"; } >> "$out"
     fi
+    if [ -s build/clippy-redox/summary.md ]; then
+        { echo; echo "## clippy for the Redox drivers"; echo; cat build/clippy-redox/summary.md; } >> "$out"
+    fi
     stage_kpis
     git -C "$TESTS" add lab.md "reports/stable-$date.md"
     git -C "$TESTS" -c user.name="redox-rpi nightly" -c user.email="zehrer-xyz@users.noreply.github.com" \
@@ -555,6 +788,10 @@ scripts/pi-test.py on the real Pi: $summary."
         log "--no-push: commit $(git -C "$TESTS" rev-parse --short HEAD) in $TESTS not pushed"
         git -C "$TESTS" show --stat HEAD | cat
     fi
+    # The lab Pi 400 on the same commit (#939); never fails this script.
+    pi400_args=()
+    [ "$push" = 1 ] || pi400_args+=(--no-push)
+    scripts/update-stable-pi400.sh "${pi400_args[@]}" || log "the Pi 400 image did not pass (see above)"
     start_visit_images
     exit 0
 fi
