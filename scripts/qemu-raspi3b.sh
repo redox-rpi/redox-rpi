@@ -321,6 +321,11 @@ PY
     }
     DEVSH_PORT="$(free_port "${DEVSH_PORT:-12323}")" || exit 1
     SSH_PORT="$(free_port "${SSH_PORT:-12222}")" || exit 1
+    # free_port releases each port as soon as it finds it, so nothing is bound
+    # between the two picks: with two runs racing, the ssh search can land on the
+    # devsh port we just chose, and QEMU then refuses the duplicate hostfwd rule
+    # (#1693 comment). Re-pick the ssh port above the devsh one when they match.
+    [ "$SSH_PORT" != "$DEVSH_PORT" ] || SSH_PORT="$(free_port $((DEVSH_PORT + 1)))" || exit 1
     echo "qemu-raspi3b: devsh on 127.0.0.1:$DEVSH_PORT, ssh on 127.0.0.1:$SSH_PORT"
 fi
 
