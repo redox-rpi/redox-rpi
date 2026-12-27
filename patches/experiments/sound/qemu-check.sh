@@ -4,7 +4,8 @@
 # HDMI, so both outputs play their ring to the clock: this checks the start
 # with both outputs, switching at run time (also while sound plays),
 # audio-output (show, switch, keep, restore), the stats, tone and stop
-# files and audiod on top, not the sound itself.
+# files and audiod on top, and that the driver keeps running when a
+# signal interrupts its event read (#1728), not the sound itself.
 #
 # Usage: patches/experiments/sound/qemu-check.sh [image]
 
@@ -30,6 +31,11 @@ H=/scheme/audiohw
     --run "audio-output restore; echo RESTORE \$?" \
     --run "cat $H/output" \
     --run "sound-test; echo SOUNDTEST \$?" \
+    --run "let w = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID \$w[0]" \
+    --run "tone -s 3 > /scheme/audio &" \
+    --run "kill -CONT \$w[0]; sleep 1; kill -CONT \$w[0]; sleep 1; kill -CONT \$w[0]; echo SIGCONT \$?" \
+    --run "sleep 3; let v = [@split(\$(grep bcm2835-audiohwd /scheme/sys/context))]; echo AHW-PID-AFTER \$v[0]" \
+    --run "tone -s 1 > /scheme/audio; echo AFTERCONT \$?" \
     --run "echo 1 > $H/stop; echo STOP \$?" \
     --run "echo hdmi > $H/output; echo AFTERSTOP \$?" \
     --run "tone -s 1 > /scheme/audio; echo AFTER \$?" \
@@ -74,6 +80,13 @@ check "restore sets the kept jack" "audio-output: jack from /(etc|scheme/data)/a
 check "sound-test runs to the end (#593)" "^sound-test: done"
 check "sound-test exit 0" "^SOUNDTEST 0$"
 refute "sound-test without shell errors" "ion: .*(not found|error)"
+# #1728: SIGCONT interrupts the driver's event read (EINTR); it reads again.
+pid="$(grep -oE "^AHW-PID [0-9]+$" <<< "$log" | head -1 | cut -d" " -f2)"
+check "driver PID found" "^AHW-PID [0-9]+$"
+check "SIGCONT sent three times" "^SIGCONT 0$"
+if [ -n "$pid" ]; then check "driver still runs after SIGCONT, same PID" "^AHW-PID-AFTER $pid$"
+else echo "FAIL: driver still runs after SIGCONT (no PID)"; failed=1; fi
+check "tone after SIGCONT" "^AFTERCONT 0$"
 check "stop" "^STOP 0$"
 check "driver stopped" "bcm2835-audiohwd: stopped, jack output off"
 refute "no switch after stop" "^AFTERSTOP 0$"
