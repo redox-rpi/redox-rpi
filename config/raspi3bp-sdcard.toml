@@ -62,6 +62,10 @@ reboot = "source"
 # tools/spi; base patches 0047 and 0048).
 i2c = "source"
 spi = "source"
+# `ddc` and ddcd (tools/ddc, from redox-rpi/vc4d): monitor input, brightness
+# and EDID over DDC/CI on /scheme/ddc (RFC 0008), next to any display driver;
+# with vc4d, ddcd exits and vc4d serves /scheme/ddc (was experiment ddc, #693).
+ddc = "source"
 # `socdump`: clock, PLL and GPIO registers, read-only (tools/socdump, #224).
 socdump = "source"
 # `diagread`: display sampler of our open firmware, stall finder (tools/diagread, rof #66).

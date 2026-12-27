@@ -1,6 +1,6 @@
-From 630fd794c444f69aab12a4885d98e922974c0229 Mon Sep 17 00:00:00 2001
-From: stephan-xyz <stephan@zehrer.net>
-Date: Tue, 10 Nov 2026 20:20:59 +0000
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 01:33:12 +0000
 Subject: [PATCH] stdio: scanf keeps its look-ahead character on a pipe
 
 scanf's file reader returned each character and then fseek'ed back to
@@ -12,18 +12,21 @@ stream returned EOF.
 Put each character back into the FILE's unget buffer instead (as
 ungetc does) and take it out when the next character is read. The
 stream ends where it did before on a file, and now also on a pipe.
-Test stdio/fscanf_pipe, its expected output from glibc.
+Test stdio/fscanf_pipe runs the same reads on a pipe, a regular file
+and stdin as a pipe; its expected output is glibc's.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#338
 ---
- src/header/stdio/reader.rs              | 56 +++++++++++++++++--------
+ src/header/stdio/reader.rs              | 56 +++++++++++++-------
  tests/Makefile.tests.mk                 |  1 +
- tests/expected/stdio/fscanf_pipe.stdout |  9 ++++
- tests/stdio/fscanf_pipe.c               | 45 ++++++++++++++++++++
- 4 files changed, 94 insertions(+), 17 deletions(-)
+ tests/expected/stdio/fscanf_pipe.stdout | 30 +++++++++++
+ tests/stdio/fscanf_pipe.c               | 68 +++++++++++++++++++++++++
+ 4 files changed, 138 insertions(+), 17 deletions(-)
  create mode 100644 tests/expected/stdio/fscanf_pipe.stdout
  create mode 100644 tests/stdio/fscanf_pipe.c
 
 diff --git a/src/header/stdio/reader.rs b/src/header/stdio/reader.rs
-index e069de1..a503d50 100644
+index ec7c0be0..addeedba 100644
 --- a/src/header/stdio/reader.rs
 +++ b/src/header/stdio/reader.rs
 @@ -1,4 +1,4 @@
@@ -32,7 +35,7 @@ index e069de1..a503d50 100644
  use crate::{
      c_str::{CStr, Kind, NulStr, Thin, WStr, Wide},
      header::{
-@@ -10,7 +10,7 @@ use crate::{
+@@ -9,7 +9,7 @@ use crate::{
      io::Read,
      platform::{
          ERRNO,
@@ -41,7 +44,7 @@ index e069de1..a503d50 100644
      },
  };
  use core::{
-@@ -46,25 +46,37 @@ impl<'a, T: Kind> Iterator for BufferReader<'a, T> {
+@@ -45,25 +45,37 @@ impl<'a, T: Kind> Iterator for BufferReader<'a, T> {
      }
  }
  
@@ -86,7 +89,7 @@ index e069de1..a503d50 100644
              let mut encoded_length = 0;
              let mut bytes_read = 0;
  
-@@ -82,7 +94,7 @@ impl<'a, T: Kind> FileReader<'a, T> {
+@@ -81,7 +93,7 @@ impl<'a, T: Kind> FileReader<'a, T> {
                          el
                      } else {
                          ERRNO.set(EILSEQ);
@@ -95,7 +98,7 @@ index e069de1..a503d50 100644
                      };
                  }
  
-@@ -101,7 +113,8 @@ impl<'a, T: Kind> FileReader<'a, T> {
+@@ -100,7 +112,8 @@ impl<'a, T: Kind> FileReader<'a, T> {
                  );
              }
  
@@ -105,7 +108,7 @@ index e069de1..a503d50 100644
          }
      }
  
-@@ -120,12 +133,22 @@ impl<'a, T: Kind> Iterator for FileReader<'a, T> {
+@@ -119,12 +132,22 @@ impl<'a, T: Kind> Iterator for FileReader<'a, T> {
      type Item = Result<T::Char, i32>;
  
      fn next(&mut self) -> Option<Self::Item> {
@@ -132,7 +135,7 @@ index e069de1..a503d50 100644
                  Some(Ok(wc))
              }
              Ok(None) => None,
-@@ -136,10 +159,9 @@ impl<'a, T: Kind> Iterator for FileReader<'a, T> {
+@@ -135,10 +158,9 @@ impl<'a, T: Kind> Iterator for FileReader<'a, T> {
  
  impl<'a, T: Kind> From<&'a mut FILE> for FileReader<'a, T> {
      fn from(f: &'a mut FILE) -> Self {
@@ -145,10 +148,10 @@ index e069de1..a503d50 100644
          }
      }
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index a3a45a0..257523e 100644
+index 81da65cd..f8279793 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -105,6 +105,7 @@ EXPECT_NAMES=\
+@@ -104,6 +104,7 @@ EXPECT_NAMES=\
  	stdio/ungetc_ftell \
  	stdio/ungetc_multiple \
  	stdio/fscanf_offby1 \
@@ -158,10 +161,31 @@ index a3a45a0..257523e 100644
  	stdlib/a64l \
 diff --git a/tests/expected/stdio/fscanf_pipe.stdout b/tests/expected/stdio/fscanf_pipe.stdout
 new file mode 100644
-index 0000000..1dcdbf6
+index 00000000..6a1d1fc5
 --- /dev/null
 +++ b/tests/expected/stdio/fscanf_pipe.stdout
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,30 @@
++pipe:
++%c: 1 'a', next 'b'
++%d: 1 12, next ','
++_%lf: 0, next 'c'
++%lf: 0, next 'd'
++%3d: 1 1, next '.'
++' x%d': 0, next '5'
++';%d': 1 12345, next ' '
++' x%d': 1 7, next '!'
++then: -1
++file:
++%c: 1 'a', next 'b'
++%d: 1 12, next ','
++_%lf: 0, next 'c'
++%lf: 0, next 'd'
++%3d: 1 1, next '.'
++' x%d': 0, next '5'
++';%d': 1 12345, next ' '
++' x%d': 1 7, next '!'
++then: -1
++stdin:
 +%c: 1 'a', next 'b'
 +%d: 1 12, next ','
 +_%lf: 0, next 'c'
@@ -173,33 +197,25 @@ index 0000000..1dcdbf6
 +then: -1
 diff --git a/tests/stdio/fscanf_pipe.c b/tests/stdio/fscanf_pipe.c
 new file mode 100644
-index 0000000..add0a57
+index 00000000..1fccbdf8
 --- /dev/null
 +++ b/tests/stdio/fscanf_pipe.c
-@@ -0,0 +1,45 @@
-+// fscanf on a pipe: the character scanf looks ahead at must stay in the
-+// stream, as on a file (fscanf.c), although a pipe cannot seek back.
+@@ -0,0 +1,68 @@
++// fscanf keeps its look-ahead character in the stream: the next read gets
++// the character scanf stopped at. The same sequence on a pipe (which cannot
++// seek back), a regular file and stdin when it is a pipe (redox-rpi #338).
 +#include <stdio.h>
 +#include <unistd.h>
 +
 +#include "test_helpers.h"
 +
-+int main(void) {
-+    int fds[2];
-+    int status = pipe(fds);
-+    ERROR_IF(pipe, status, == -1);
++static const char input[] = "ab12,cd1.5;12345  x7!";
 +
-+    const char input[] = "ab12,cd1.5;12345  x7!";
-+    ssize_t written = write(fds[1], input, sizeof(input) - 1);
-+    ERROR_IF(write, written, == -1);
-+    close(fds[1]);
-+
-+    FILE *f = fdopen(fds[0], "r");
-+    ERROR_IF(fdopen, f, == NULL);
-+
++static void scan(const char *name, FILE *f) {
 +    char c;
 +    int n = 0, r;
 +    double d = 0;
++    printf("%s:\n", name);
 +    // Each line: what fscanf returned, then the next character in the stream.
 +    r = fscanf(f, "%c", &c);
 +    printf("%%c: %d '%c', next '%c'\n", r, c, fgetc(f));
@@ -218,8 +234,39 @@ index 0000000..add0a57
 +    r = fscanf(f, " x%d", &n);
 +    printf("' x%%d': %d %d, next '%c'\n", r, n, fgetc(f));
 +    printf("then: %d\n", fgetc(f));
++}
 +
++// A pipe that holds the input, its write end closed: returns the read end.
++static int input_pipe(void) {
++    int fds[2];
++    int status = pipe(fds);
++    ERROR_IF(pipe, status, == -1);
++    ssize_t written = write(fds[1], input, sizeof(input) - 1);
++    ERROR_IF(write, written, == -1);
++    close(fds[1]);
++    return fds[0];
++}
++
++int main(void) {
++    FILE *f = fdopen(input_pipe(), "r");
++    ERROR_IF(fdopen, f, == NULL);
++    scan("pipe", f);
 +    fclose(f);
++
++    f = tmpfile();
++    ERROR_IF(tmpfile, f, == NULL);
++    size_t written = fwrite(input, 1, sizeof(input) - 1, f);
++    ERROR_IF(fwrite, written, != sizeof(input) - 1);
++    rewind(f);
++    scan("file", f);
++    fclose(f);
++
++    int fd = input_pipe();
++    int status = dup2(fd, STDIN_FILENO);
++    ERROR_IF(dup2, status, == -1);
++    close(fd);
++    scan("stdin", stdin);
++
 +    return 0;
 +}
 -- 
