@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 28 Dec 2026 18:32:32 +0000
+Subject: [PATCH] pkg: remove the temporary files of an interrupted install
+ (redox-rpi#1310)
+
+pkgar unpacks each file to `.pkgar.<name>.<hash>` next to its target
+and renames it when the whole transaction commits. When pkg is stopped
+before that (Ctrl-C, power cut), the unpacked files stay. A later run
+removed one only when it unpacked the same file with the same hash
+again, so the left-overs took space during the next install, and stayed
+for good after an update or when that package was not installed again.
+
+Before a package is unpacked, pkg now removes such files from the
+directories that package writes to. It reads each directory once per
+run, before this run unpacks into it, and keeps this run's own pending
+temporary files. Only names that temp_path makes are removed:
+`.pkgar.`, a file name, a dot and 64 lowercase hex digits; never a
+directory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pkg-lib/src/backend/pkgar_backend/mod.rs |  43 +++++++++
+ pkgar/src/transaction.rs                 | 117 ++++++++++++++++++++++-
+ 2 files changed, 159 insertions(+), 1 deletion(-)
+
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index cc85cfb..65297dd 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -1,5 +1,6 @@
+ use std::{
+     cell::RefCell,
++    collections::HashSet,
+     fs,
+     path::{Path, PathBuf},
+     process::{Command, Stdio},
+@@ -38,6 +39,8 @@ pub struct PkgarBackend {
+     pool: WorkerPool,
+     skip_triggers: bool,
+     callback: Rc<RefCell<dyn Callback>>,
++    /// directories already cleaned of an earlier run's temporary files
++    swept_dirs: HashSet<PathBuf>,
+ }
+ 
+ impl PkgarBackend {
+@@ -78,6 +81,7 @@ impl PkgarBackend {
+             skip_local_check: false,
+             skip_triggers: !run_triggers,
+             callback,
++            swept_dirs: HashSet::new(),
+         })
+     }
+ 
+@@ -162,6 +166,7 @@ impl PkgarBackend {
+             .into_iter()
+             .filter_map(|e| self.install_path.map_entry(e))
+             .collect();
++        self.remove_stale_temp_files(mapped.iter());
+ 
+         self.extract_parallel(package, pkg, mapped, |tx, pkg, entry, base, skip| {
+             tx.install_one(pkg, entry, base, skip)
+@@ -169,6 +174,43 @@ impl PkgarBackend {
+         })
+     }
+ 
++    /// Before a package is unpacked: remove the temporary files
++    /// (`.pkgar.<name>.<hash>`) that an earlier, interrupted run left in the
++    /// directories this package writes to (redox-rpi#1310). Each was removed
++    /// only when the same file with the same hash was unpacked again, so a
++    /// left-over took space during the next install and stayed for good
++    /// after an update or when that package was not installed again. Each
++    /// directory is read once per run, before this run unpacks into it; this
++    /// run's pending temporary files are kept in any case.
++    fn remove_stale_temp_files<'a>(
++        &mut self,
++        entries: impl Iterator<Item = &'a pkgar_core::Entry>,
++    ) {
++        let mut dirs = Vec::new();
++        for entry in entries {
++            let Ok(relative) = entry.check_path() else {
++                continue;
++            };
++            let target = self.install_path.base_dir.join(relative);
++            if let Some(dir) = target.parent()
++                && self.swept_dirs.insert(dir.to_path_buf())
++            {
++                dirs.push(dir.to_path_buf());
++            }
++        }
++        if dirs.is_empty() {
++            return;
++        }
++        let keep = self.commits.pending_temp_files();
++        let removed: usize = dirs
++            .iter()
++            .map(|dir| pkgar::remove_stale_temp_files(dir, &keep))
++            .sum();
++        if removed > 0 {
++            eprintln!("Removed {removed} temporary files left by an interrupted earlier run.");
++        }
++    }
++
+     fn extract_parallel<T, Work>(
+         &mut self,
+         package: &RemotePackage,
+@@ -242,6 +284,7 @@ impl PkgarBackend {
+                 ))
+             })
+             .collect();
++        self.remove_stale_temp_files(mapped.iter().map(|(_, new_e)| new_e));
+ 
+         self.extract_parallel(
+             package,
+diff --git a/pkgar/src/transaction.rs b/pkgar/src/transaction.rs
+index c162ab5..31cef59 100644
+--- a/pkgar/src/transaction.rs
++++ b/pkgar/src/transaction.rs
+@@ -1,4 +1,4 @@
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashSet};
+ use std::ffi::OsStr;
+ use std::fs::{self, File};
+ use std::io;
+@@ -42,6 +42,51 @@ fn temp_path(target_path: impl AsRef<Path>, entry_hash: Hash) -> Result<PathBuf,
+     Ok(tmp_path)
+ }
+ 
++/// Whether `name` is a temporary file name made by `temp_path`:
++/// `.pkgar.<file name>.<blake3 hash as 64 lowercase hex digits>`.
++pub fn is_temp_file_name(name: &OsStr) -> bool {
++    const PREFIX: &[u8] = b".pkgar.";
++    let name = name.as_bytes();
++    let Some(rest) = name.strip_prefix(PREFIX) else {
++        return false;
++    };
++    if rest.len() < 2 + 64 {
++        return false;
++    }
++    let (base, hex) = rest.split_at(rest.len() - 64);
++    base.len() >= 2
++        && base.ends_with(b".")
++        && hex.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
++}
++
++/// Remove the temporary files that an earlier, interrupted run left in `dir`
++/// (redox-rpi#1310). Removes only files and symlinks whose name `temp_path`
++/// makes, never a path in `keep`. Errors are skipped: this is a cleanup.
++/// Returns how many files were removed.
++pub fn remove_stale_temp_files(dir: &Path, keep: &HashSet<PathBuf>) -> usize {
++    let Ok(read_dir) = fs::read_dir(dir) else {
++        return 0;
++    };
++    let mut removed = 0;
++    for entry in read_dir.flatten() {
++        if !is_temp_file_name(&entry.file_name()) {
++            continue;
++        }
++        let path = entry.path();
++        if keep.contains(&path) {
++            continue;
++        }
++        match fs::symlink_metadata(&path) {
++            Ok(meta) if !meta.is_dir() => {}
++            _ => continue,
++        }
++        if fs::remove_file(&path).is_ok() {
++            removed += 1;
++        }
++    }
++    removed
++}
++
+ /// Individual atomic file operation
+ #[derive(Clone, Debug)]
+ pub enum Action {
+@@ -732,6 +777,17 @@ impl Transaction {
+         self.indexed = 0;
+     }
+ 
++    /// The temporary files of the pending actions.
++    pub fn pending_temp_files(&self) -> HashSet<PathBuf> {
++        self.actions
++            .iter()
++            .filter_map(|action| match action {
++                Action::Rename(tmp, _) => Some(tmp.clone()),
++                _ => None,
++            })
++            .collect()
++    }
++
+     /// Peek pending actions.
+     /// Actions are executed from last item.
+     pub fn get_actions(&self) -> &[Action] {
+@@ -786,3 +842,62 @@ pub enum TransactionIgnoredReason {
+     /// The file is already exist
+     Exists,
+ }
++
++#[cfg(test)]
++mod stale_temp_tests {
++    use super::*;
++
++    #[test]
++    fn temp_file_names() {
++        let hash = blake3::hash(b"x");
++        let made = temp_path(std::env::temp_dir().join("libfoo.so"), hash).unwrap();
++        assert!(is_temp_file_name(made.file_name().unwrap()));
++        let hex = hash.to_hex();
++        assert!(is_temp_file_name(OsStr::new(&format!(".pkgar.a.{hex}"))));
++        for name in [
++            ".pkgar".to_string(),
++            ".pkgar.".to_string(),
++            format!(".pkgar.{hex}"),
++            format!(".pkgar..{hex}"),
++            format!(".pkgar.a.{}", hex.to_uppercase()),
++            format!(".pkgar.a.{}", &hex[1..]),
++            format!("pkgar.a.{hex}"),
++            ".pkgar.a.b".to_string(),
++            ".pkgarrc".to_string(),
++        ] {
++            assert!(!is_temp_file_name(OsStr::new(&name)), "{name}");
++        }
++    }
++
++    #[test]
++    fn removes_only_stale_temp_files() {
++        let dir = tempfile::tempdir().unwrap();
++        let hex = blake3::hash(b"x").to_hex();
++        let stale = dir.path().join(format!(".pkgar.bin.{hex}"));
++        let pending = dir.path().join(format!(".pkgar.lib.{hex}"));
++        let link = dir.path().join(format!(".pkgar.link.{hex}"));
++        let subdir = dir.path().join(format!(".pkgar.dir.{hex}"));
++        let others = [
++            dir.path().join("bin"),
++            dir.path().join(".pkgar.notes"),
++            dir.path()
++                .join(format!(".pkgar.bin.{}", hex.to_uppercase())),
++        ];
++        for f in [&stale, &pending].into_iter().chain(&others) {
++            fs::write(f, b"data").unwrap();
++        }
++        symlink("bin", &link).unwrap();
++        fs::create_dir(&subdir).unwrap();
++        let keep = HashSet::from([pending.clone()]);
++        assert_eq!(remove_stale_temp_files(dir.path(), &keep), 2);
++        assert!(!stale.exists() && fs::symlink_metadata(&link).is_err());
++        assert!(pending.exists() && subdir.is_dir());
++        for f in &others {
++            assert!(f.exists(), "{}", f.display());
++        }
++        assert_eq!(
++            remove_stale_temp_files(&dir.path().join("missing"), &keep),
++            0
++        );
++    }
++}
+-- 
+2.53.0
+
