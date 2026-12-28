@@ -173,7 +173,11 @@ Checks, in this order:
                 and must exit 0 (the call failed with the expected error):
                 sendfd-empty (#1052), sendfd-huge (#1056),
                 regs-float-new (#1055), sighandler-edge (#1053). A panic shows as a lost devsh here and
-                in the end and serial checks. Skip without /usr/bin/kerncheck
+                in the end and serial checks. scheme-dead (#1212) is a hang,
+                not a panic: callers of a service that ends during their
+                calls must all get ENODEV. A kerncheck that does not know a
+                mode yet (exit 64, an older image) is noted, not failed.
+                Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
                 pipe: each ends by SIGKILL (exit status 137), not with exit
@@ -296,7 +300,8 @@ SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
-KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge")  # tools/kerncheck; one per fixed kernel panic
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge",
+                   "scheme-dead")  # tools/kerncheck; one per fixed kernel panic
 CHAOS_KINDS = "memory,procs,threads,fds,signals"
 CHAOS_BATCH = 5  # rounds per chaos run; each round has chaos's 60 s deadline
 CHAOS_ROUND = re.compile(r"round (\d+) (ok|FAIL kind=(\S+): ([^;]*?)(?:, health check failed)? \(\d+ ms\); repeat: (.*))")
@@ -1270,6 +1275,9 @@ def check_kerncheck(sh, check):
         out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout=60)
         rc = re.search(r"KC-RC (\d+)", "\n".join(out))
         said = [l.strip() for l in out if l.strip().startswith("kerncheck ")]
+        if rc and rc.group(1) == "64":
+            notes.append(f"{mode}: not in this kerncheck (older image)")
+            continue
         good = bool(rc) and rc.group(1) == "0"
         ok &= good
         notes.append(said[-1] if said else f"{mode}: " + (f"exit {rc.group(1)}" if rc else "no exit status"))
