@@ -53,6 +53,18 @@ Checks, in this order:
                 script's #! interpreter and each ELF binary's NEEDED
                 libraries are present in the image (static, nothing is
                 run; needs --image; c_rehash/perl is allowlisted)
+  usr-bin-run   #1231: boot-time sweep - every program in /usr/bin still
+                starts. Runs each program not on
+                config/usr-bin-run-baseline.txt as --help then --version
+                (stdin from /dev/null). "Starts" is the test: one the shell
+                cannot find or the loader cannot load fails; one that
+                launches and keeps running (a monitor, an interactive tool)
+                has started. A newly added program that cannot start is the
+                breakage this guards against. Daemons, drivers,
+                system-changing commands, the missing-interpreter scripts
+                and the panic-on-bad-argument tools (#1463-#1465) are on the
+                baseline and left unrun, so the sweep starts no second daemon
+                and provokes no panic (the serial check catches those)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -168,7 +180,11 @@ Checks, in this order:
                 and must exit 0 (the call failed with the expected error):
                 sendfd-empty (#1052), sendfd-huge (#1056),
                 regs-float-new (#1055), sighandler-edge (#1053). A panic shows as a lost devsh here and
-                in the end and serial checks. Skip without /usr/bin/kerncheck
+                in the end and serial checks. scheme-dead (#1212) is a hang,
+                not a panic: callers of a service that ends during their
+                calls must all get ENODEV. A kerncheck that does not know a
+                mode yet (exit 64, an older image) is noted, not failed.
+                Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
                 pipe: each ends by SIGKILL (exit status 137), not with exit
@@ -291,7 +307,8 @@ SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
-KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge")  # tools/kerncheck; one per fixed kernel panic
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge",
+                   "scheme-dead")  # tools/kerncheck; one per fixed kernel panic
 CHAOS_KINDS = "memory,procs,threads,fds,signals"
 CHAOS_BATCH = 5  # rounds per chaos run; each round has chaos's 60 s deadline
 CHAOS_ROUND = re.compile(r"round (\d+) (ok|FAIL kind=(\S+): ([^;]*?)(?:, health check failed)? \(\d+ ms\); repeat: (.*))")
@@ -1265,6 +1282,9 @@ def check_kerncheck(sh, check):
         out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout=60)
         rc = re.search(r"KC-RC (\d+)", "\n".join(out))
         said = [l.strip() for l in out if l.strip().startswith("kerncheck ")]
+        if rc and rc.group(1) == "64":
+            notes.append(f"{mode}: not in this kerncheck (older image)")
+            continue
         good = bool(rc) and rc.group(1) == "0"
         ok &= good
         notes.append(said[-1] if said else f"{mode}: " + (f"exit {rc.group(1)}" if rc else "no exit status"))
@@ -1334,7 +1354,7 @@ DRIVER_STATUS = [
     ("dwc2d", "network.usb*", None),
     ("bcm2835-sdiod", "wifi.wlan0", None),
     ("bcm2835-btuartd", "btuart", None),
-    ("rpi-firmwared", "rpi-firmware", 1703),
+    ("rpi-firmwared", "rpi-firmware", None),
     ("bcm2835-gpiod", "gpio", None),
     ("bcm2835-i2cd", "i2c", None),
     ("bcm2835-spid", "spi", None),
@@ -1344,7 +1364,7 @@ DRIVER_STATUS = [
     ("bcm2835-sdiod", "network.wlan0", 1710),
     ("rpi-fbd", "display.rpi", 1711),
     ("xhcid", "usb.pci*", 1712),
-    ("dwc2d", "disk.usb*", 1713),
+    ("dwc2d", "disk.usb*", None),
 ]
 
 
@@ -1463,6 +1483,102 @@ def check_usr_bin(sh, check, args):
     detail = (summary + ("; " + verdict if verdict else "")).strip() or \
         (r.stderr.strip()[:200] or "no output")
     check("usr-bin", r.returncode == 0, detail, raw=out or r.stderr.splitlines())
+
+
+# usr-bin-run: a program "did not start" only when the shell cannot find it or
+# the dynamic loader cannot load it - the interpreter or a shared library is
+# missing (the #1231 concern). This is deliberately narrow: a program that ran
+# and then complained about a missing file *argument* (gzip treats --version as
+# a file name: "No such file or directory") has started, so those generic
+# phrases are NOT here.
+USR_BIN_NO_START = re.compile(r"command not found|error while loading shared|"
+                              r"cannot (load|open shared)|not a dynamic executable", re.I)
+USR_BIN_RUN_BASELINE = os.path.join(HERE, "..", "config", "usr-bin-run-baseline.txt")
+
+
+def load_run_baseline(path=USR_BIN_RUN_BASELINE):
+    """Programs the usr-bin-run sweep must not execute: name -> reason."""
+    names = {}
+    if os.path.exists(path):
+        for ln in open(path):
+            body = ln.split("#", 1)
+            name = body[0].strip()
+            if name:
+                names[name] = body[1].strip() if len(body) > 1 else ""
+    return names
+
+
+def check_usr_bin_run(sh, check, args):
+    """#1231: boot-time sweep - every program in /usr/bin still starts.
+
+    Runs each program not on config/usr-bin-run-baseline.txt as `--help` then
+    `--version`, with stdin from /dev/null, over devsh. "Starts" is the test:
+    a program that the shell cannot find or the loader cannot load (a missing
+    interpreter or shared library) fails; one that launches and keeps running
+    (a monitor like tload, an interactive tool like cur) has started and is
+    fine - the probe times out, the program is left running and the session is
+    reconnected. Crashes are not this check's job: a panic is caught by the
+    serial check, and the programs that panic on a bad argument are on the
+    baseline so the sweep never provokes one. The baseline also holds the
+    daemons, drivers, system-changing commands and the missing-interpreter
+    scripts (#1231, #1463-#1465), left unrun so the sweep starts no second
+    daemon and touches no hardware. A newly added program that cannot start is
+    the breakage this guards against."""
+    baseline = load_run_baseline()
+    progs = sorted({tok for l in sh.run("ls /usr/bin", 60) for tok in l.split()})
+    if not progs:
+        check("usr-bin-run", False, "no /usr/bin listing")
+        return
+    PROBE_TIMEOUT = 8  # a program still running after this is "started", not broken
+    ran, broke, running = [], [], []
+    skipped = [p for p in progs if p in baseline]
+    for p in progs:
+        if p in baseline:
+            continue
+        started, keeps_running = False, False
+        for a in ("--help", "--version"):
+            t0 = time.time()
+            try:
+                out = sh.run(f"/usr/bin/{p} {a} < /dev/null ^>/tmp/regr-ub.err; "
+                             "echo UB-RC=$?; cat /tmp/regr-ub.err", PROBE_TIMEOUT)
+            except (RuntimeError, OSError):
+                keeps_running = True
+                break
+            # No END marker within the timeout: the program launched and did not
+            # exit (a monitor/interactive tool). run_once then waits ~5 s for the
+            # prompt, so the call takes PROBE_TIMEOUT+5 s. It started.
+            if time.time() - t0 > PROBE_TIMEOUT:
+                keeps_running = True
+                break
+            # ion prints "command not found" to the console and aborts the rest
+            # of the line (no UB-RC marker, the error in `out`); a program that
+            # was found keeps the marker even on a non-zero exit. A loader or
+            # not-found error, and not a "usage" line, means it did not start.
+            text = "\n".join(l for l in out if not l.startswith("UB-RC="))
+            if USR_BIN_NO_START.search(text) and not text.strip().lower().startswith("usage"):
+                continue  # try the next probe
+            started = True
+            break
+        if keeps_running:
+            running.append(p)
+            # The program is still running in the session: drop it and log in
+            # again so the rest of the sweep keeps a live devsh.
+            try:
+                sh.close()
+            except OSError:
+                pass
+            sh.login()
+        elif started:
+            ran.append(p)
+        else:
+            broke.append(p)
+    probed = len(progs) - len(skipped)
+    detail = (f"{len(ran) + len(running)} of {probed} probed programs start "
+              f"({len(running)} launch and keep running, e.g. monitors; "
+              f"{len(skipped)} on the baseline, not run)"
+              + (f"; {len(broke)} cannot start: {', '.join(broke)}" if broke else ""))
+    check("usr-bin-run", not broke, detail,
+          raw=(["cannot start: " + ", ".join(broke)] if broke else None))
 
 
 def check_service_sleep(sh, check):
@@ -1622,6 +1738,7 @@ def main():
             ("cp-times", lambda: check_cp_times(sh, check)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
             ("usr-bin", lambda: check_usr_bin(sh, check, args)),
+            ("usr-bin-run", lambda: check_usr_bin_run(sh, check, args)),
             ("driver-status", lambda: check_driver_status(sh, check)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
