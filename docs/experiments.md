@@ -224,14 +224,13 @@ they knowingly do not apply on the pinned upstream commits.
 | Experiment | Type | What it does |
 |---|---|---|
 | [`boot-time`](../patches/experiments/boot-time/) | B | shorter boot |
-| [`driver-status`](../patches/experiments/driver-status/) | B | a `status` file in driver schemes |
 
 ## Now default patches
 
 These are in every image. The name is still accepted and adds nothing, so
 old build commands keep working; the README keeps the history.
 
-`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
+`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `driver-status`, `dwc2-interrupts`,
 `dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
 `no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,

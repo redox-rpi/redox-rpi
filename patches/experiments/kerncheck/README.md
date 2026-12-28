@@ -16,7 +16,14 @@ kerncheck sendfd-empty; echo $?   # #1052: sendfd with no fds, 0 (EINVAL) expect
 kerncheck sendfd-huge; echo $?    # #1056: sendfd with a 768 MiB fd list, 0 (EINVAL) expected
 kerncheck regs-float-new; echo $? # #1055: regs/float of a thread that never ran, 0 expected
 kerncheck sighandler-edge; echo $? # #1053: signal control at the end of its page, 0 expected
+kerncheck scheme-dead; echo $?    # #1212: callers of a service that dies get ENODEV, 0 expected
 ```
+
+`scheme-dead` checks a hang, not a panic: a service of its own takes one
+call and never answers, a second call waits in its queue, then the service
+is SIGKILLed. Both callers and a new call must get ENODEV within 3 s; a
+caller still waiting is killed and reported. It needs root (it creates a
+scheme).
 
 Exit code 0 means the call failed with the expected error, 1 another result,
 2 a setup failure. A kernel panic is the bug. This is a test tool only,
