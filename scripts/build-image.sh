@@ -1315,15 +1315,15 @@ fi
 # stopped) or when the stamp differed above: `static_clean` cleans relibc's
 # target but leaves the sysroot directory in place (upstream's prefix.mk only
 # removes it inside the sysroot rule itself), so a changed relibc also means a
-# rebuild even though the directory is still there (#1259). make then runs
-# `repo clean-target relibc` and `repo cook relibc`; the cookbook resets
+# rebuild even though the directory is still there (#1259). The sysroot rule
+# runs `repo clean-target relibc` and `repo cook relibc`; the cookbook resets
 # relibc's source with `git reset --hard`, which keeps the files our patches
 # created, and the patches fail ("The next patch would create the file ...",
-# #1235). The package store runs first (fetch + patch relibc), so without the
-# skip below cook finds exactly those untracked files. Remove its source and
-# target first, so cook clones it again, and keep the package store from
-# fetching and patching it before make does.
+# #1235). Remove relibc's source and target so a cook clones it again, skip it
+# in the store (its own package must not be fetched and patched), and build the
+# sysroot before the store restore, below.
 if [ ! -d "$sysroot" ] || [ "$rebuild_sysroot" = 1 ]; then
+    rebuild_sysroot=1
     rm -rf recipes/core/relibc/source recipes/core/relibc/target
     store_skip=(--skip relibc)
 fi
@@ -1567,6 +1567,20 @@ fi
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ] && [ ! -x target/release/repo ]; then
     echo "building the cookbook tools before the package-store restore (fresh clone)" >&2
     make fstools "${make_vars[@]}"
+fi
+# Build the sysroot now, from the clean relibc source above, before the store
+# restores the static recipes. Restoring base/kernel/redoxfs runs the
+# cookbook's `repo fetch`, which resets and re-patches their relibc source, so
+# by the time make's sysroot rule runs `repo cook relibc` the files our patches
+# create are already there and the patch fails ("already exists", #1259).
+# Skipping relibc in the store is not enough on its own: the fetch of a static
+# recipe patches relibc all the same. Built here first, from the source just
+# removed, the sysroot is up to date and make does not rebuild it, and relibc's
+# own package cook finds its target in place. Only with the store on; a plain
+# build cooks relibc once and never hits this.
+if [ -n "$pkg_store" ] && [ "$rebuild_sysroot" = 1 ] && [ "${1:-all}" = all ]; then
+    echo "building the prefix sysroot before the package-store restore (#1259)" >&2
+    make prefix "${make_vars[@]}"
 fi
 if [ -n "$pkg_store" ] && [ "${1:-all}" = all ]; then
     python3 "$ROOT/scripts/pkg-store.py" restore --store "$pkg_store" --config "$cook_config" --log "$store_log" \
