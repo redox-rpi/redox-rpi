@@ -8,7 +8,10 @@ name: Patch numbers
 # - pull_request: this pull request; the job fails on a taken number.
 # - push to main, twice a day, by hand: every open pull request; each gets the
 #   commit status "patch-numbers" on its head and, while a number is taken,
-#   one comment that says which and the next free number.
+#   one comment that says which and the next free number. This run also fails
+#   (red on main) when two open pull requests clash or main already carries a
+#   number twice, so a clash that lands is caught on the next push, not only on
+#   the next pull request (#1750).
 #
 # No pull_request_target (#1188): a fork's pull request gets the read-only
 # check of its own run, and the status and comment from the next push to main

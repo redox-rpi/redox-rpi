@@ -21,7 +21,9 @@ Usage:
   scripts/check-patch-numbers.py --pr N      check one pull request; exit 1 on
                                              a conflict (pull_request runs)
   scripts/check-patch-numbers.py --all       check every open pull request and
-                                             print the result
+                                             main's own tree; exit 1 when any
+                                             pull requests clash or main already
+                                             carries a number twice (#1750)
   scripts/check-patch-numbers.py --all --report
                                              also set the commit status
                                              "patch-numbers" on each one's head
@@ -63,7 +65,10 @@ def gh_pages(path):
 
 
 def numbers(paths):
-    """{(directory, number): file name} for the patch files among paths."""
+    """{(directory, number): file name} for the patch files among paths.
+
+    One path per number: a directory that already holds the same number twice
+    keeps only the last here. Use duplicates() to see such a clash."""
     found = {}
     for path in paths:
         m = PATCH.match(path)
@@ -72,12 +77,25 @@ def numbers(paths):
     return found
 
 
+def duplicates(paths):
+    """{(directory, number): [file names]} for numbers used by more than one
+    file. On main this means a clash has already landed (two pull requests
+    each added the number while the other was not yet visible, #1750)."""
+    found = {}
+    for path in paths:
+        m = PATCH.match(path)
+        if m:
+            found.setdefault((m.group(1), m.group(2)), []).append(path)
+    return {key: sorted(paths) for key, paths in found.items() if len(paths) > 1}
+
+
 def main_patches(repo):
     sha = gh_json(f"repos/{repo}/commits/main")["sha"]
     tree = gh_json(f"repos/{repo}/git/trees/{sha}?recursive=1")
     if tree.get("truncated"):
         raise RuntimeError("main's tree is too large for one API call")
-    return sha, numbers(e["path"] for e in tree["tree"] if e["type"] == "blob")
+    paths = [e["path"] for e in tree["tree"] if e["type"] == "blob"]
+    return sha, numbers(paths), duplicates(paths)
 
 
 def added_patches(repo, number):
@@ -160,7 +178,7 @@ def main_():
     if a.report and not a.all:
         ap.error("--report goes with --all")
 
-    main_sha, main = main_patches(a.repo)
+    main_sha, main, main_dupes = main_patches(a.repo)
     pulls = gh_pages(f"repos/{a.repo}/pulls?state=open&per_page=100")
     prs = {p["number"]: {"sha": p["head"]["sha"], "added": added_patches(a.repo, p["number"])}
            for p in pulls}
@@ -170,6 +188,12 @@ def main_():
     found = conflicts(prs, main)
     print(f"main {main_sha[:8]}: {len(main)} patch numbers; {len(pulls)} open pull requests,"
           f" {sum(1 for p in prs.values() if p['added'])} add patches")
+
+    # main's own tree must hold each number once. Two pull requests that each
+    # added it (while the other was not yet visible) can both merge and only
+    # then clash; nothing re-checks on merge, so catch it here (#1750).
+    for (directory, num), paths in sorted(main_dupes.items()):
+        print(f"main: {' and '.join(paths)} both use number {num} in `{directory}/` — renumber one")
 
     todo = [a.pr] if a.pr is not None else sorted(prs)
     bad = 0
@@ -183,9 +207,15 @@ def main_():
                 report(a.repo, pr, prs[pr], msgs, main, prs)
             except RuntimeError as e:  # one pull request must not stop the others
                 print(f"#{pr}: could not report: {e}", file=sys.stderr)
-    if not bad:
+    if not bad and not main_dupes:
         print("no patch number is taken twice")
-    return 1 if bad and a.pr is not None else 0
+    # --pr: fail on this pull request's own conflict (the gating this-pr job).
+    # --all (push to main, schedule): fail when any open pull request clashes
+    # or main itself already carries a number twice, so the workflow goes red
+    # right after the merge that creates the clash, not only on the next PR.
+    if a.pr is not None:
+        return 1 if found[a.pr] else 0
+    return 1 if bad or main_dupes else 0
 
 
 if __name__ == "__main__":
