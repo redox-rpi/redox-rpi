@@ -1285,7 +1285,9 @@ sysroot="prefix/aarch64-unknown-redox/sysroot"
 sysroot_stamp="prefix/aarch64-unknown-redox/.redox-rpi-sysroot-relibc"
 sysroot_relibc="$(pin relibc) $(cat recipes/core/relibc/.redox-rpi-patches)"
 store_skip=()
+rebuild_sysroot=0
 if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_relibc" ]; then
+    rebuild_sysroot=1
     echo "relibc differs from the prefix sysroot's: rebuilding the sysroot and static recipes" >&2
     CI="${CI:-1}" make static_clean "${make_vars[@]}"
     # static_clean knows only upstream's static recipes. Ours would keep the
@@ -1309,14 +1311,19 @@ if [ -d "$sysroot" ] && [ "$(cat "$sysroot_stamp" 2>/dev/null)" != "$sysroot_rel
         [ -n "$rel" ] && { reset_source "recipes/$rel" || true; }
     done < "$extra_list"
 fi
-# make builds the sysroot when it is missing (just removed above, or left
-# out by a build that stopped) with `repo clean-target relibc` and `repo
-# cook relibc`: the cookbook then resets relibc's source with `git reset
-# --hard`, which keeps the files our patches created, and the patches fail
-# ("The next patch would create the file ...", #1235). Remove its source
-# and target first, so cook clones it again, and keep the package store
-# from fetching and patching it before make does.
-if [ ! -d "$sysroot" ]; then
+# make builds the sysroot when it is missing (left out by a build that
+# stopped) or when the stamp differed above: `static_clean` cleans relibc's
+# target but leaves the sysroot directory in place (upstream's prefix.mk only
+# removes it inside the sysroot rule itself), so a changed relibc also means a
+# rebuild even though the directory is still there (#1259). make then runs
+# `repo clean-target relibc` and `repo cook relibc`; the cookbook resets
+# relibc's source with `git reset --hard`, which keeps the files our patches
+# created, and the patches fail ("The next patch would create the file ...",
+# #1235). The package store runs first (fetch + patch relibc), so without the
+# skip below cook finds exactly those untracked files. Remove its source and
+# target first, so cook clones it again, and keep the package store from
+# fetching and patching it before make does.
+if [ ! -d "$sysroot" ] || [ "$rebuild_sysroot" = 1 ]; then
     rm -rf recipes/core/relibc/source recipes/core/relibc/target
     store_skip=(--skip relibc)
 fi
