@@ -1,0 +1,73 @@
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -254,7 +254,10 @@
+     };
+     let packet_data = packet.compile();
+ 
++    let on = name.contains("dbg1568");
++    dbg(on, format_args!("query {name} type {q_type}"));
+     let all = dns_servers();
++    dbg(on, format_args!("servers {all:?}, silent {silent:?}"));
+     if all.is_empty() {
+         return Err(Errno(EINVAL));
+     }
+@@ -270,7 +273,9 @@
+             Err(err) => last_err = err,
+         }
+     }
+-    let result = ask_all(&asked, &packet_data, tid, &mut last_err);
++    dbg(on, format_args!("sockets open: {}", asked.len()));
++    let result = ask_all(&asked, &packet_data, tid, &mut last_err, on);
++    dbg(on, format_args!("done: answer {}", result.0.is_some()));
+     for &(_, sock) in &asked {
+         let _ = Sys::close(sock);
+     }
+@@ -289,6 +294,13 @@
+ /// blocked the caller for good (redox-rpi #290).
+ const QUERY_TIMEOUTS_MS: [i64; 3] = [1000, 2000, 3000];
+ 
++fn dbg(on: bool, what: core::fmt::Arguments) {
++    if on {
++        let line = alloc::format!("dns-dbg {} {}\n", now_ms() % 100_000, what);
++        let _ = Sys::write(2, line.as_bytes());
++    }
++}
++
+ fn now_ms() -> i64 {
+     let now = time_monotonic();
+     now.tv_sec.saturating_mul(1000) + i64::from(now.tv_nsec) / 1_000_000
+@@ -302,6 +314,7 @@
+     packet_data: &[u8],
+     tid: u16,
+     last_err: &mut Errno,
++    on: bool,
+ ) -> (Option<Dns>, Vec<bool>) {
+     let mut done = vec![false; asked.len()];
+     let mut answered = vec![false; asked.len()];
+@@ -317,6 +330,7 @@
+                 }
+             }
+         }
++        dbg(on, format_args!("sent round {timeout_ms}"));
+         let deadline = now_ms() + timeout_ms;
+         loop {
+             let waiting: Vec<usize> = (0..asked.len()).filter(|&i| !done[i]).collect();
+@@ -332,7 +346,9 @@
+                     revents: 0,
+                 })
+                 .collect();
+-            match Sys::poll(&mut fds, left as _) {
++            let polled = Sys::poll(&mut fds, left as _);
++            dbg(on, format_args!("poll {:?} revents {:?}", polled, fds.iter().map(|f| f.revents).collect::<Vec<_>>()));
++            match polled {
+                 Ok(0) => break,
+                 Ok(_) => {}
+                 Err(err) if err.0 == EINTR => continue,
+@@ -354,6 +370,7 @@
+                         if response.transaction_id != tid {
+                             continue;
+                         }
++                        dbg(on, format_args!("reply from {} records {}", asked[i].0, response.answers.len()));
+                         if !response.answers.is_empty() {
+                             answered[i] = true;
+                             return (Some(response), answered);

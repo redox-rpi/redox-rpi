@@ -1,0 +1,105 @@
+--- a/drivers/usb/dwc2d/src/main.rs	2026-12-26 01:03:30.799329361 +0000
++++ b/drivers/usb/dwc2d/src/main.rs	2026-12-26 01:44:35.668317248 +0000
+@@ -857,10 +857,26 @@
+     }
+     disks.start_ready(&bus, &events);
+     let mut wake = wakeups::Wakeups::new();
++    // #1272: a thread that sleeps 100 ms in a loop; its largest gap shows
++    // whether the whole process (or guest) went unscheduled.
++    static BEAT_GAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    std::thread::spawn(|| {
++        let mut last = Instant::now();
++        loop {
++            std::thread::sleep(Duration::from_millis(100));
++            let gap = last.elapsed().as_millis() as u64;
++            last = Instant::now();
++            BEAT_GAP_MS.fetch_max(gap, std::sync::atomic::Ordering::Relaxed);
++            if gap >= 1000 {
++                println!("dwc2d: heartbeat gap {gap} ms");
++            }
++        }
++    });
+     let mut last_links = Instant::now();
+     for event in events.iter().map(|e| e.expect("dwc2d: failed to get event")) {
+         let source = event.user_data;
+         let woke = Instant::now();
++        let mut parts_now = [Duration::ZERO; 4];
+         match event.user_data {
+             Source::Irq => {
+                 let file = irq_file.as_mut().unwrap();
+@@ -894,7 +910,9 @@
+             }
+             Source::Disk => disks.tick(),
+             Source::Time => {
++                let tf = Instant::now();
+                 timer.fired();
++                parts_now[0] = tf.elapsed();
+                 let mut next = None;
+                 if irq_file.is_none() {
+                     scheme.tick().expect("dwc2d: network scheme failed");
+@@ -902,7 +920,10 @@
+                     scheme.adapter_mut().apply_multicast(&mut bus);
+                     next = Some(POLL_FALLBACK);
+                 }
+-                if let Some(due) = inputs.poll() {
++                let tp = Instant::now();
++                let polled = inputs.poll();
++                parts_now[1] = tp.elapsed();
++                if let Some(due) = polled {
+                     next = Some(next.map_or(due, |n: Duration| n.min(due)));
+                 }
+                 if let Some(next) = next {
+@@ -954,7 +975,7 @@
+                         None => println!("dwc2d: cycle: no port for {request:?}"),
+                     }
+                 }
+-                wake.part(0, t.elapsed());
++                { let d = t.elapsed(); wake.part(0, d); parts_now[0] = d; }
+                 let t = Instant::now();
+                 health::stall_over();
+                 // A stuck controller is not asked for ports until its restart.
+@@ -964,7 +985,7 @@
+                 } else {
+                     bus.scan()
+                 };
+-                wake.part(1, t.elapsed());
++                { let d = t.elapsed(); wake.part(1, d); parts_now[1] = d; }
+                 changes.removed.extend(cycled);
+ 
+                 // #835: a stuck controller does not come back by itself:
+@@ -1115,16 +1136,33 @@
+                     net.refresh_links(&mut bus);
+                     last_links = Instant::now();
+                 }
+-                wake.part(2, t.elapsed());
++                { let d = t.elapsed(); wake.part(2, d); parts_now[2] = d; }
+                 let t = Instant::now();
+                 net.select(&mut bus);
+                 scheme.tick().expect("dwc2d: network scheme failed");
+                 scheme.notify_readers().expect("dwc2d: network scheme failed");
+-                wake.part(3, t.elapsed());
++                { let d = t.elapsed(); wake.part(3, d); parts_now[3] = d; }
+                 hotplug.arm(HOTPLUG_INTERVAL);
+             }
+         }
++        let tc = Instant::now();
+         wake.count(source as usize, woke.elapsed());
++        parts_now[3] = tc.elapsed();
++        // #1272: one wakeup that kept the driver from netstack for 1 s or more.
++        let took = woke.elapsed();
++        if took >= Duration::from_secs(1) {
++            println!(
++                "dwc2d: slow wake: source {} took {} ms (parts {} {} {} {} ms, heartbeat max gap {} ms); {}",
++                source as usize,
++                took.as_millis(),
++                parts_now[0].as_millis(),
++                parts_now[1].as_millis(),
++                parts_now[2].as_millis(),
++                parts_now[3].as_millis(),
++                BEAT_GAP_MS.swap(0, std::sync::atomic::Ordering::Relaxed),
++                health::summary()
++            );
++        }
+     }
+     unreachable!()
+ }
