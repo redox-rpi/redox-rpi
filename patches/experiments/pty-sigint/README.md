@@ -36,8 +36,9 @@ windows were easy to hit.
 - `tools/ttyinfo` (in `config.toml`): shows a terminal's foreground group,
   ISIG, the SIGINT disposition, and waits for SIGINT.
 
-The experiment `pty-sigint-debug` makes ptyd log every Ctrl-C and every change
-of a terminal's foreground group (QEMU only).
+The experiment `pty-sigint-debug` made ptyd log every Ctrl-C and every change
+of a terminal's foreground group (QEMU only). It was removed in #693; git
+history has it.
 
 ## Results (QEMU, 2026-10-29)
 

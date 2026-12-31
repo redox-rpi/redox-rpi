@@ -72,8 +72,8 @@ given with `--pkg-only`: packages to install, not on the card:
 | [`tcc`](../patches/experiments/tcc/) | P | – | TinyCC, a C compiler on the Pi |
 | [`sound`](../patches/experiments/sound/) | P | – | audio driver service, `audiod`, `tone`, `volume`, `audiotop`, startup sound |
 | [`wifi`](../patches/experiments/wifi/) | B P | – | Wi-Fi over SDIO, switched in `/etc/net/config.toml` |
-| [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages |
-| [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg |
+| [`pkg-hold`](../patches/experiments/pkg-hold/) | P | – | `pkg update` keeps our patched packages; in every build (`config/default-experiments.conf`, #1746) |
+| [`pkg-repo`](../patches/experiments/pkg-repo/) | P | `pkg-hold` | redox-rpi's own package repository, on a release card the GitHub release of redox-rpi/pkg; in every build (`config/default-experiments.conf`, #1746) |
 
 A card built with `--release-netboot` and none of these has the text
 console, Ethernet, `ssh` and `pkg`, but no display driver, desktop, sound,
@@ -175,22 +175,15 @@ Wi-Fi or compiler.
 
 | Experiment | Type | Needs | What it does |
 |---|---|---|---|
-| [`dwc2d-restart`](../patches/experiments/dwc2d-restart/) | – | – | no patches left: base `0234` restarts a stuck USB controller in every image (#835) |
 | [`usb-hub-drop`](../patches/experiments/usb-hub-drop/) | B | `dwc2d-netstats` | USB hub drop: diagnosis and recovery |
 | [`sdhost-stats`](../patches/experiments/sdhost-stats/) | B | – | transfer statistics of the SD driver |
 | [`irq-stats`](../patches/experiments/irq-stats/) | K | – | interrupt and timer counters |
 | [`clock-states`](../patches/experiments/clock-states/) | B | – | which firmware clocks run at idle |
 | [`serial-rx2`](../patches/experiments/serial-rx2/) | K | – | fewer lost characters on fast serial input |
 | [`pty-sigint`](../patches/experiments/pty-sigint/) | B L P | – | Ctrl-C while a program starts |
-| [`pty-sigint-debug`](../patches/experiments/pty-sigint-debug/) | B | `pty-sigint` | ptyd logs each Ctrl-C; QEMU only |
 | [`scanf-pipe`](../patches/experiments/scanf-pipe/) | P | – (its check needs `tcc`) | check that scanf keeps its look-ahead character on a pipe (the fix is relibc 0089) |
-| [`kernel-borrow-populate`](../patches/experiments/kernel-borrow-populate/) | K | – | result: no effect |
-| [`kernel-tlb-debug`](../patches/experiments/kernel-tlb-debug/) | K | – | diagnosis: stalled TLB shootdowns |
-| [`scheme-dead-reply`](../patches/experiments/scheme-dead-reply/) | K | – | debug: replies to callers that are gone |
-| [`t1-memmap`](../patches/experiments/t1-memmap/) | K | – | memory map on an unhandled exception |
 | [`proc-maps`](../patches/experiments/proc-maps/) | K | – | `/scheme/sys/maps`: every grant of every process with its resident pages (#853, RFC 0007); test only |
-| [`ldso-diagnostics`](../patches/experiments/ldso-diagnostics/) | L | – | ld.so checks; result: nothing found |
-| [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image |
+| [`sigentry-x1x2-revert`](../patches/experiments/sigentry-x1x2-revert/) | L | – | negative control for `sigregs-test`; never in an image; test only |
 | [`boot-no-errors`](../patches/experiments/boot-no-errors/) | – | – | README only: inventory of avoidable boot errors |
 
 ### Tests
@@ -200,7 +193,7 @@ Wi-Fi or compiler.
 | [`relibc-tests`](../patches/experiments/relibc-tests/) | L P | – | relibc's test suite on Redox |
 | [`chaos`](../patches/experiments/chaos/) | P | – | fault injection and recovery checks |
 | [`os-test`](../patches/experiments/os-test/) | P | – | the os-test POSIX suite in the image, iconv and libintl tests linked (#1395); test only |
-| [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry |
+| [`sigregs-test`](../patches/experiments/sigregs-test/) | P | – | register test for the signal entry; test only |
 | [`icachetest`](../patches/experiments/icachetest/) | P | – | instruction cache stress test |
 | [`oom-test`](../patches/experiments/oom-test/) | P | – | uses up all memory; test only |
 | [`ffmpeg-bench`](../patches/experiments/ffmpeg-bench/) | P | – | H.264 decoding speed with ffmpeg (#1261); needs ffmpeg with libx264 on the build host; test only |
@@ -208,12 +201,11 @@ Wi-Fi or compiler.
 | [`service-sleep`](../patches/experiments/service-sleep/) | P | – | a service that sleeps while it answers a request; test only |
 | [`mmap-stop`](../patches/experiments/mmap-stop/) | P | – | repro for scheme mmap; test tool only |
 | [`kerncheck`](../patches/experiments/kerncheck/) | P | – | calls that once panicked the kernel; test only |
-| [`governor-test`](../patches/experiments/governor-test/) | P | – | sets the `performance` governor at boot |
 | [`kill-time`](../patches/experiments/kill-time/) | P | `tcc` | how fast signals end a process; test only |
 | [`debug-ring-test`](../patches/experiments/debug-ring-test/) | K | `tcc` | timed and numbered writes to `/scheme/debug`, `/scheme/sys/panic_test`; test only |
-| [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check |
-| [`sigcont-restart`](../patches/experiments/sigcont-restart/) | P | `tcc` | fix is default; only the check |
-| [`waitpid-signal`](../patches/experiments/waitpid-signal/) | P | `tcc` | fix is default; only the check |
+| [`sig-pipe`](../patches/experiments/sig-pipe/) | P | `tcc` | fix is default; only the check; test only |
+| [`sigcont-restart`](../patches/experiments/sigcont-restart/) | P | `tcc` | fix is default; only the check; test only |
+| [`waitpid-signal`](../patches/experiments/waitpid-signal/) | P | `tcc` | fix is default; only the check; test only |
 | [`rof-test-autologin`](../patches/experiments/rof-test-autologin/) | P | – | root logged in on HDMI; rpi-open-firmware test card only, test only |
 
 ### Parked
@@ -224,17 +216,16 @@ they knowingly do not apply on the pinned upstream commits.
 | Experiment | Type | What it does |
 |---|---|---|
 | [`boot-time`](../patches/experiments/boot-time/) | B | shorter boot |
-| [`driver-status`](../patches/experiments/driver-status/) | B | a `status` file in driver schemes |
 
 ## Now default patches
 
 These are in every image. The name is still accepted and adds nothing, so
 old build commands keep working; the README keeps the history.
 
-`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `dwc2-interrupts`,
-`dwc2d-boottime`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
+`cpu-clock`, `cpu-ondemand`, `ctx-leak-fix`, `ddc` (package, tools/ddc), `driver-status`, `dwc2-interrupts`,
+`dwc2d-boottime`, `dwc2d-restart`, `dwc2d-short-reply`, `gpio`, `i2c`, `spi`, `icache-sync`,
 `ifconfig-mac`, `keyboard-de`, `lan78xx-multicast`, `netstack-multi`,
-`no-backtrace`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
+`no-backtrace`, `ns-list-snapshot`, `pi-clean-boot`, `pipe-write-all`, `redoxfs-coalesce-1m`,
 `redoxfs-rename`, `redoxfs-truncate`, `redoxfs-write-coalesce`, `rtl8152`,
 `scheme-reregister`, `sdhost-boot`, `sdhost-driver`, `serial-rx`, `sigdelivery-x0`,
 `sigentry-thread-signals`, `sigentry-x18`, `sigreturn-svc`, `sigsegv`,
