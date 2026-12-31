@@ -117,8 +117,10 @@ Checks, in this order:
                 experiment tcc)
   kill-sleep    #1201: 600 children that call pause(), each sent SIGKILL 0
                 to 3 ms after its fork: every one ends within 2 s. A kill
-                that came before the child blocked once had no effect
-                (compiled with tcc; skip without the experiment tcc)
+                that came before the child blocked once had no effect.
+                Runs `kerncheck kill-sleep` (every test image); an older
+                image without that mode builds the C program with tcc, and
+                skips without either
   dns           #358, #374, REQ-NET-7 (docs/requirements/network.md): a
                 name server is set (from DHCP); an unknown name, fully
                 qualified and short, gives "Name does not resolve" within
@@ -162,8 +164,9 @@ Checks, in this order:
                 with exec) in between; so is a waiter in the forked child at
                 the same address, and one in another process through
                 MAP_SHARED and shm_open() memory. The wake-up after a fork
-                was once lost (compiled with tcc; skip without the
-                experiment tcc)
+                was once lost. Runs `kerncheck futex-fork` (every test
+                image); an older image without that mode builds the C
+                program with tcc, and skips without either
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -803,12 +806,25 @@ KILL_SLEEP_C = (
 KILL_SLEEP_RE = re.compile(r"KILL-SLEEP n=(\d+) lost=(\d+) refused=(\d+)")
 
 
+def kerncheck_mode(sh, mode, timeout):
+    """The output of `kerncheck <mode>`, or None when the image has no
+    kerncheck with that mode (exit 64: an older image)."""
+    if not has(sh, "/usr/bin/kerncheck"):
+        return None
+    out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout)
+    if re.search(r"KC-RC 64\b", "\n".join(out)):
+        return None
+    return out
+
+
 def check_kill_sleep(sh, check, tcc):
-    if not tcc:
-        check("kill-sleep", None, "no tcc in the image (experiment tcc)")
-        return
-    out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
-                 "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
+    out = kerncheck_mode(sh, "kill-sleep", 120)
+    if out is None:
+        if not tcc:
+            check("kill-sleep", None, "no kerncheck kill-sleep and no tcc in the image")
+            return
+        out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
+                     "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
     m = next((KILL_SLEEP_RE.search(l) for l in out if KILL_SLEEP_RE.search(l)), None)
     if not m:
         check("kill-sleep", False, "; ".join(out[-3:]) or "no output", raw=out)
@@ -1095,13 +1111,15 @@ FUTEX_FORK_RE = re.compile(r"FUTEX-FORK none=(\d) fork=(\d) exec=(\d) child=(\d)
 
 
 def check_futex_fork(sh, check, tcc):
-    if not tcc:
-        check("futex-fork", None, "no tcc in the image (experiment tcc)")
-        return
-    src = "/tmp/regr-futex-fork.c"
-    sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
-    out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
-                 f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
+    out = kerncheck_mode(sh, "futex-fork", 180)
+    if out is None:
+        if not tcc:
+            check("futex-fork", None, "no kerncheck futex-fork and no tcc in the image")
+            return
+        src = "/tmp/regr-futex-fork.c"
+        sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
+        out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
+                     f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
     m = next((FUTEX_FORK_RE.search(l) for l in out if FUTEX_FORK_RE.search(l)), None)
     if not m:
         check("futex-fork", False, "; ".join(out[-3:]) or "no output", raw=out)

@@ -19,7 +19,13 @@ kerncheck sighandler-edge; echo $? # #1053: signal control at the end of its pag
 kerncheck scheme-dead; echo $?    # #1212: callers of a service that dies get ENODEV, 0 expected
 kerncheck scheme-dead-poll; echo $? # #1222: poll() on a file of a service that dies gets POLLHUP, 0 expected
 kerncheck orphan-reap; echo $?    # #1221: init collects every orphan, 0 expected
+kerncheck futex-fork; echo $?     # #1196: futex waiters are woken after a fork, 0 expected
+kerncheck kill-sleep; echo $?     # #1201: a SIGKILL as the child goes to sleep ends it, 0 expected
 ```
+
+`futex-fork` and `kill-sleep` were C programs that `scripts/regression-set.py`
+built with tcc, which the test images do not have; the checks of the same
+names now run these modes, and use tcc only on an older image without them.
 
 `orphan-reap [rounds]` checks the process manager, not the kernel: per
 round a parent forks four children and exits without waiting, once with

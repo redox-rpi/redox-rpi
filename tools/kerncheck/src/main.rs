@@ -41,6 +41,20 @@
 //!   after each case; (c) is the control, a parent that waits. 25 rounds
 //!   per case unless given.
 //!
+//! - `futex-fork` (redox-rpi#1196): a thread waits on a semaphore while
+//!   another thread forks (also with exec); a waiter in the forked child at
+//!   the same address; and waiters in another process through MAP_SHARED and
+//!   `shm_open()` memory. Each must be woken within 2 s, 5 of 5 times. The
+//!   wake-up after a fork was once lost (the futex was keyed by the physical
+//!   page, which the fork's copy-on-write changed). Prints `FUTEX-FORK ...`.
+//! - `kill-sleep` (redox-rpi#1201): 600 children that call `pause()`, each
+//!   sent SIGKILL 0 to 3 ms after its fork; every one must end within 2 s. A
+//!   kill that came before the child blocked once had no effect. Prints
+//!   `KILL-SLEEP ...`.
+//!
+//!   Both were C programs that the regression set built with tcc, which the
+//!   test images do not have; here they run in every test image.
+//!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
 //! failed, 64 for a wrong mode. A kernel panic stops the system instead.
@@ -281,6 +295,17 @@ fn dead_collect(mode: &str, callers: &[(&str, libc::pid_t)], ms: u64) -> bool {
     ok
 }
 
+/// The report pipe of `scheme_dead_run`, for stage letters (see there).
+static STAGE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Sends one stage letter to the parent of `scheme_dead_run`.
+fn stage(letter: u8) {
+    let fd = STAGE_FD.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        unsafe { libc::write(fd, [letter].as_ptr().cast(), 1) };
+    }
+}
+
 fn scheme_dead(mode: &str) -> i32 {
     scheme_dead_run(mode, false, scheme_dead_tester)
 }
@@ -314,6 +339,10 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
         say(mode, "setup: pipe failed");
         return 2;
     }
+    // Besides the result (a byte below 32), the service and the tester send
+    // stage letters through `report`; when the result does not come, the
+    // parent prints the letters it got, to show where the setup stopped.
+    STAGE_FD.store(report[1], std::sync::atomic::Ordering::Relaxed);
     let service = unsafe { libc::fork() };
     if service == 0 {
         unsafe { libc::close(report[0]) };
@@ -329,6 +358,7 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
         };
         let sock = dup(cap, b"create-scheme").unwrap_or_else(|e| fail(format!("setup: create-scheme: {e}")));
         unsafe { libc::close(cap as i32) };
+        stage(b'S');
         let params = NewFdParams { offset: 0, number: 1, flags: syscall::O_RDWR, internal_flags: 0 };
         let bytes = unsafe {
             std::slice::from_raw_parts(
@@ -337,21 +367,22 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
             )
         };
         let file = dup(sock, bytes).unwrap_or_else(|e| fail(format!("setup: fd of the scheme: {e}")));
+        stage(b'F');
 
         let tester = unsafe { libc::fork() };
         if tester == 0 {
             // Only the service holds the socket: when it dies, it is closed.
             unsafe { libc::close(sock as i32) };
+            stage(b's');
             let code = run_tester(mode, file);
             unsafe {
                 libc::write(report[1], [code].as_ptr().cast(), 1);
                 libc::_exit(0);
             }
         }
-        unsafe {
-            libc::close(file as i32);
-            libc::close(report[1]);
-        }
+        stage(b'T');
+        // The service keeps its end of `report` for its stage letter R.
+        unsafe { libc::close(file as i32) };
         // Take one request and never answer it, or answer them all.
         loop {
             let mut sqe = [0u8; SQE_SIZE];
@@ -360,6 +391,7 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
                 say(mode, &format!("setup: the service read {got:?}, not one request"));
                 break;
             }
+            stage(b'R');
             if !answer {
                 break;
             }
@@ -376,16 +408,35 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
         }
     }
     unsafe { libc::close(report[1]) };
+    STAGE_FD.store(-1, std::sync::atomic::Ordering::Relaxed);
     let mut code = [2u8];
-    let mut poll = libc::pollfd { fd: report[0], events: libc::POLLIN, revents: 0 };
-    let got = unsafe { libc::poll(&mut poll, 1, 30_000) } == 1
-        && unsafe { libc::read(report[0], code.as_mut_ptr().cast(), 1) } == 1;
+    let mut stages = String::new();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut got = false;
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+        let mut poll = libc::pollfd { fd: report[0], events: libc::POLLIN, revents: 0 };
+        if left <= 0 || unsafe { libc::poll(&mut poll, 1, left) } != 1 {
+            break;
+        }
+        let mut b = [0u8];
+        if unsafe { libc::read(report[0], b.as_mut_ptr().cast(), 1) } != 1 {
+            break;
+        }
+        if b[0] < 32 {
+            code = b;
+            got = true;
+            break;
+        }
+        stages.push(b[0] as char);
+    }
+    unsafe { libc::close(report[0]) };
     unsafe {
         libc::kill(service, libc::SIGKILL);
         libc::waitpid(service, std::ptr::null_mut(), 0);
     }
     if !got {
-        say(mode, "setup: no result from the tester within 30 s");
+        say(mode, &format!("setup: no result from the tester within 30 s (stages: {stages:?})"));
         return 2;
     }
     code[0] as i32
@@ -395,15 +446,19 @@ fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) 
 fn scheme_dead_tester(mode: &str, file: usize) -> u8 {
     let service = unsafe { libc::getppid() };
     let taken = dead_caller(mode, "call the service took (fsync)", || unsafe { redox_fsync_v1(file) });
+    stage(b'a');
     // The service takes the request when it runs; give it time.
     std::thread::sleep(std::time::Duration::from_millis(500));
     let payload = vec![7u8; 8192];
     let queued = dead_caller(mode, "queued call (write, 8 KiB)", || unsafe {
         redox_write_v1(file, payload.as_ptr(), payload.len())
     });
+    stage(b'q');
     std::thread::sleep(std::time::Duration::from_millis(300));
     unsafe { libc::kill(service, libc::SIGKILL) };
+    stage(b'k');
     let mut ok = dead_collect(mode, &[("call the service took", taken), ("queued call", queued)], 3000);
+    stage(b'c');
     let mut buf = vec![0u8; 8192];
     let new = dead_caller(mode, "new call (read, 8 KiB)", || unsafe {
         redox_read_v1(file, buf.as_mut_ptr(), buf.len())
@@ -543,6 +598,218 @@ fn orphan_reap(mode: &str, rounds: usize) -> i32 {
     if ok { 0 } else { 1 }
 }
 
+/// `kill-sleep` (#1201): every child killed about when it blocks in pause()
+/// must end. Prints the line the regression set reads.
+fn kill_sleep(mode: &str) -> i32 {
+    let (mut n, mut lost, mut refused) = (0, 0, 0);
+    while n < 600 && lost < 5 {
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                libc::pause();
+                libc::_exit(0);
+            }
+        }
+        let delay = (n % 60) * 50;
+        if delay > 0 {
+            unsafe { libc::usleep(delay) };
+        }
+        if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+            refused += 1;
+            while unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+                unsafe { libc::usleep(50) };
+            }
+        }
+        let mut status = 0;
+        let mut ended = false;
+        for w in 0..2000 {
+            if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == pid {
+                ended = true;
+                break;
+            }
+            unsafe { libc::usleep(if w < 100 { 100 } else { 1000 }) };
+        }
+        if !ended {
+            // A second SIGKILL finds the child asleep and ends it.
+            lost += 1;
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &mut status, 0);
+            }
+        }
+        n += 1;
+    }
+    println!("KILL-SLEEP n={n} lost={lost} refused={refused}");
+    say(mode, &format!("{n} children killed 0-3 ms after fork: {lost} kills without effect, {refused} refused"));
+    if n == 600 && lost == 0 && refused == 0 { 0 } else { 1 }
+}
+
+/// The semaphore of `futex-fork` and a word in the same page: the parent
+/// writes `pid` after the fork, which copies the page (copy on write).
+#[repr(C)]
+struct FutexPage {
+    sem: libc::sem_t,
+    pid: libc::pid_t,
+}
+
+static mut FUTEX_PAGE: std::mem::MaybeUninit<FutexPage> = std::mem::MaybeUninit::uninit();
+
+fn futex_page() -> *mut FutexPage {
+    std::ptr::addr_of_mut!(FUTEX_PAGE).cast()
+}
+
+fn mono_secs() -> f64 {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+}
+
+/// Waits on `sem` for up to 3 s; true when it was posted within 2 s.
+fn futex_take(sem: *mut libc::sem_t) -> bool {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut t) };
+    t.tv_sec += 3;
+    let start = mono_secs();
+    let r = unsafe { libc::sem_timedwait(sem, &t) };
+    r == 0 && mono_secs() - start < 2.0
+}
+
+fn futex_waiter(sem: *mut libc::sem_t) -> std::thread::JoinHandle<bool> {
+    let addr = sem as usize;
+    std::thread::spawn(move || futex_take(addr as *mut libc::sem_t))
+}
+
+fn ms(n: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(n));
+}
+
+/// A thread waits; this one forks (mode 1), also with exec (mode 2), or not
+/// (mode 0), then posts.
+fn futex_private(mode: u8) -> bool {
+    let page = futex_page();
+    let sem = unsafe { std::ptr::addr_of_mut!((*page).sem) };
+    unsafe {
+        (*page).pid = 0;
+        libc::sem_init(sem, 0, 0);
+    }
+    let waiter = futex_waiter(sem);
+    ms(200);
+    if mode != 0 {
+        let pid = unsafe { libc::fork() };
+        unsafe { (*page).pid = pid };
+        if pid == 0 {
+            if mode == 2 {
+                let exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| std::ffi::CString::new(p.into_os_string().into_encoded_bytes()).ok())
+                    .unwrap_or_else(|| c"/usr/bin/kerncheck".to_owned());
+                let arg = c"futex-fork-child";
+                let argv = [exe.as_ptr(), arg.as_ptr(), std::ptr::null()];
+                unsafe { libc::execv(exe.as_ptr(), argv.as_ptr()) };
+            }
+            ms(1000);
+            unsafe { libc::_exit(0) };
+        }
+    }
+    ms(200);
+    unsafe { libc::sem_post(sem) };
+    let woken = waiter.join().unwrap_or(false);
+    let pid = unsafe { (*page).pid };
+    if pid > 0 {
+        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+    }
+    woken
+}
+
+/// The child of a fork has the same semaphore at the same address, where a
+/// thread of the parent waits too: each is woken by its own process.
+fn futex_child() -> bool {
+    let page = futex_page();
+    let sem = unsafe { std::ptr::addr_of_mut!((*page).sem) };
+    unsafe { libc::sem_init(sem, 0, 0) };
+    let waiter = futex_waiter(sem);
+    ms(200);
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        let ok = futex_private(0);
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    let mut status = 1;
+    unsafe {
+        libc::waitpid(pid, &mut status, 0);
+        libc::sem_post(sem);
+    }
+    let woken = waiter.join().unwrap_or(false);
+    status == 0 && woken
+}
+
+/// Two processes, one shared page: anonymous, or `shm_open` mapped by each.
+fn futex_shared(file: bool) -> bool {
+    let name = c"/regr-futex";
+    let rw = libc::PROT_READ | libc::PROT_WRITE;
+    let mut fd = -1;
+    if file {
+        fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600) };
+        if fd < 0 || unsafe { libc::ftruncate(fd, 4096) } != 0 {
+            return false;
+        }
+    }
+    let flags = libc::MAP_SHARED | if file { 0 } else { libc::MAP_ANONYMOUS };
+    let mut map = unsafe { libc::mmap(std::ptr::null_mut(), 4096, rw, flags, fd, 0) };
+    if map == libc::MAP_FAILED {
+        return false;
+    }
+    unsafe { libc::sem_init(map.cast(), 1, 0) };
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        if file {
+            // Another address in the child.
+            unsafe {
+                libc::mmap(std::ptr::null_mut(), 65536, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+                let fd2 = libc::shm_open(name.as_ptr(), libc::O_RDWR, 0o600);
+                map = libc::mmap(std::ptr::null_mut(), 4096, rw, libc::MAP_SHARED, fd2, 0);
+                if map == libc::MAP_FAILED {
+                    libc::_exit(2);
+                }
+            }
+        }
+        let ok = futex_take(map.cast());
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    ms(400);
+    let mut status = 1;
+    unsafe {
+        libc::sem_post(map.cast());
+        libc::waitpid(pid, &mut status, 0);
+        libc::munmap(map, 4096);
+        if file {
+            libc::close(fd);
+            libc::shm_unlink(name.as_ptr());
+        }
+    }
+    status == 0
+}
+
+/// `futex-fork` (#1196). Prints the line the regression set reads.
+fn futex_fork(mode: &str) -> i32 {
+    let mut n = [0u32; 6];
+    for _ in 0..5 {
+        for m in 0..3u8 {
+            n[m as usize] += u32::from(futex_private(m));
+        }
+        n[3] += u32::from(futex_child());
+        n[4] += u32::from(futex_shared(false));
+        n[5] += u32::from(futex_shared(true));
+    }
+    println!(
+        "FUTEX-FORK none={} fork={} exec={} child={} shared={} shm={}",
+        n[0], n[1], n[2], n[3], n[4], n[5]
+    );
+    let ok = n.iter().all(|&x| x == 5);
+    say(mode, if ok { "every waiter was woken in time" } else { "FAIL: a waiter was not woken in time" });
+    if ok { 0 } else { 1 }
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
@@ -552,12 +819,19 @@ fn main() {
         "sighandler-edge" => sighandler_edge(&mode),
         "scheme-dead" => scheme_dead(&mode),
         "scheme-dead-poll" => scheme_dead_poll(&mode),
+        "kill-sleep" => kill_sleep(&mode),
+        "futex-fork" => futex_fork(&mode),
+        // The program `futex-fork` starts with exec.
+        "futex-fork-child" => {
+            ms(1000);
+            0
+        }
         "orphan-reap" => {
             let rounds = std::env::args().nth(2).and_then(|r| r.parse().ok()).unwrap_or(25);
             orphan_reap(&mode, rounds)
         }
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]|futex-fork|kill-sleep");
             64
         }
     };
