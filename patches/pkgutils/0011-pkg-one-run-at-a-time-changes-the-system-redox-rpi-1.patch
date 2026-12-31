@@ -1,4 +1,4 @@
-From 287d0090a54eee901252f498153cd4ed767f4564 Mon Sep 17 00:00:00 2001
+From d8ea5a69b75c4d464eefe5391fbaac60cee4c942 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 31 Dec 2026 15:28:03 +0000
 Subject: [PATCH] pkg: one run at a time changes the system (redox-rpi#1775)
@@ -31,13 +31,13 @@ files written before the run started.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Cargo.lock                               |   1 +
- pkg-cli/src/main.rs                      |  24 ++-
+ pkg-cli/src/main.rs                      |  24 +-
  pkg-lib/Cargo.toml                       |   3 +
- pkg-lib/src/backend/pkgar_backend/mod.rs | 111 +++--------
+ pkg-lib/src/backend/pkgar_backend/mod.rs | 111 ++------
  pkg-lib/src/lib.rs                       |   2 +
- pkg-lib/src/lock.rs                      | 235 +++++++++++++++++++++++
+ pkg-lib/src/lock.rs                      | 314 +++++++++++++++++++++++
  pkg-lib/src/package_state.rs             |  16 +-
- 7 files changed, 297 insertions(+), 95 deletions(-)
+ 7 files changed, 376 insertions(+), 95 deletions(-)
  create mode 100644 pkg-lib/src/lock.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -270,10 +270,10 @@ index 8954d9b..63e2ada 100644
  pub use places::*;
 diff --git a/pkg-lib/src/lock.rs b/pkg-lib/src/lock.rs
 new file mode 100644
-index 0000000..e1e1c2a
+index 0000000..0061d91
 --- /dev/null
 +++ b/pkg-lib/src/lock.rs
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,314 @@
 +//! One pkg run at a time may change the system.
 +//!
 +//! Redox has no file locking yet (relibc's `flock` does nothing), so the lock
@@ -287,13 +287,15 @@ index 0000000..e1e1c2a
 +    fs::{self, OpenOptions},
 +    io::{self, Write},
 +    path::{Path, PathBuf},
-+    time::{Duration, SystemTime},
++    time::{Duration, Instant, SystemTime},
 +};
 +
 +use crate::{PathIndex, backend::Error, backend::wrap_io_err};
 +
-+/// How long a lock file may stay without a pid before it counts as left over
-+/// (its run died between creating and writing it).
++/// How long a run waits on a lock file that holds no pid before it counts as
++/// left over (its run died between creating and writing it, or the disk was
++/// full). Measured on this run's own monotonic clock, not from the file's
++/// time, so a clock that is behind (no time sync yet) does not matter.
 +const EMPTY_GRACE: Duration = Duration::from_secs(5);
 +const POLL: Duration = Duration::from_millis(200);
 +
@@ -314,42 +316,55 @@ index 0000000..e1e1c2a
 +    /// `waiting` is called once, with the pid of the run we wait for.
 +    pub fn acquire(
 +        install_path: &PathIndex,
-+        mut waiting: impl FnMut(&Path, Option<u32>),
++        waiting: impl FnMut(&Path, Option<u32>),
 +    ) -> Result<PkgLock, Error> {
 +        let path = Self::path(install_path);
 +        let dir = path.parent().unwrap_or(Path::new("/"));
 +        fs::create_dir_all(dir).map_err(wrap_io_err!(dir, "Creating dir"))?;
-+        let pid = std::process::id();
-+        let mut told = false;
-+        loop {
-+            match OpenOptions::new().write(true).create_new(true).open(&path) {
-+                Ok(mut file) => {
-+                    file.write_all(format!("{pid}\n").as_bytes())
-+                        .and_then(|_| file.sync_all())
-+                        .map_err(wrap_io_err!(&path, "Writing lock"))?;
-+                    return Ok(PkgLock { path, pid });
-+                }
-+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-+                Err(e) => return Err(io_error(e, &path, "Creating lock")),
++        acquire_at(path, EMPTY_GRACE, waiting)
++    }
++}
++
++fn acquire_at(
++    path: PathBuf,
++    grace: Duration,
++    mut waiting: impl FnMut(&Path, Option<u32>),
++) -> Result<PkgLock, Error> {
++    let pid = std::process::id();
++    let mut told = false;
++    // the lock file without a pid we are waiting on, and since when
++    let mut empty_since: Option<(Option<FileId>, Instant)> = None;
++    loop {
++        match OpenOptions::new().write(true).create_new(true).open(&path) {
++            Ok(mut file) => {
++                file.write_all(format!("{pid}\n").as_bytes())
++                    .and_then(|_| file.sync_all())
++                    .map_err(wrap_io_err!(&path, "Writing lock"))?;
++                return Ok(PkgLock { path, pid });
 +            }
-+            let holder = read_holder(&path);
-+            let stale = match holder {
-+                Holder::Gone => false, // removed meanwhile: try again at once
-+                Holder::Pid(other) => !pkg_alive(other),
-+                Holder::Unreadable(age) => age > EMPTY_GRACE,
-+            };
-+            if stale {
-+                take_over(&path, &holder);
-+                continue;
-+            }
-+            if let Holder::Pid(_) | Holder::Unreadable(_) = holder {
-+                if !told {
-+                    waiting(&path, holder.pid());
-+                    told = true;
-+                }
-+                std::thread::sleep(POLL);
-+            }
++            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++            Err(e) => return Err(io_error(e, &path, "Creating lock")),
 +        }
++        let holder = read_holder(&path);
++        let stale = match &holder {
++            Holder::Gone => continue, // removed meanwhile: try again at once
++            Holder::Pid(other) => !pkg_alive(*other),
++            Holder::Unreadable(id) => match &empty_since {
++                Some((seen, since)) if seen == id => since.elapsed() >= grace,
++                _ => {
++                    empty_since = Some((id.clone(), Instant::now()));
++                    false
++                }
++            },
++        };
++        if stale && take_over(&path, &holder) {
++            continue;
++        }
++        if !told {
++            waiting(&path, holder.pid());
++            told = true;
++        }
++        std::thread::sleep(POLL);
 +    }
 +}
 +
@@ -372,12 +387,19 @@ index 0000000..e1e1c2a
 +    }
 +}
 +
++/// Which file: a lock file renamed away and back keeps both.
++#[derive(Clone, Debug, PartialEq)]
++struct FileId {
++    len: u64,
++    modified: Option<SystemTime>,
++}
++
 +#[derive(Debug, PartialEq)]
 +enum Holder {
 +    Gone,
 +    Pid(u32),
-+    /// exists, but holds no pid (yet); with its age
-+    Unreadable(Duration),
++    /// exists, but holds no pid (yet)
++    Unreadable(Option<FileId>),
 +}
 +
 +impl Holder {
@@ -393,32 +415,32 @@ index 0000000..e1e1c2a
 +    match fs::read_to_string(path) {
 +        Ok(text) => match text.trim().parse::<u32>() {
 +            Ok(pid) => Holder::Pid(pid),
-+            Err(_) => Holder::Unreadable(
-+                fs::metadata(path)
-+                    .and_then(|m| m.modified())
-+                    .ok()
-+                    .and_then(|t| SystemTime::now().duration_since(t).ok())
-+                    .unwrap_or_default(),
-+            ),
++            Err(_) => Holder::Unreadable(fs::metadata(path).ok().map(|m| FileId {
++                len: m.len(),
++                modified: m.modified().ok(),
++            })),
 +        },
 +        Err(e) if e.kind() == io::ErrorKind::NotFound => Holder::Gone,
-+        Err(_) => Holder::Unreadable(Duration::ZERO),
++        Err(_) => Holder::Unreadable(None),
 +    }
 +}
 +
-+/// Remove a left-over lock. Two runs may find the same one; rename is atomic,
-+/// so only one of them moves it. If what was moved is not the left-over lock
-+/// any more (a live run took the lock in between), it goes back under the same
-+/// inode, so that run's write still lands in it.
-+fn take_over(path: &Path, seen: &Holder) {
++/// Remove a left-over lock; true if it is gone. Two runs may find the same
++/// one; rename is atomic, so only one of them moves it. If what was moved is
++/// not the left-over lock any more (a live run took the lock in between), it
++/// goes back under the same inode, so that run's write still lands in it, and
++/// the caller waits.
++fn take_over(path: &Path, seen: &Holder) -> bool {
 +    let moved = path.with_file_name(format!("pkg.lock.stale.{}", std::process::id()));
 +    if fs::rename(path, &moved).is_err() {
-+        return;
++        // gone already, or another run moved it
++        return !path.exists();
 +    }
 +    if read_holder(&moved) != *seen && !path.exists() && fs::rename(&moved, path).is_ok() {
-+        return;
++        return false;
 +    }
 +    let _ = fs::remove_file(&moved);
++    true
 +}
 +
 +/// Is `pid` a running pkg process (not this one)?
@@ -495,6 +517,63 @@ index 0000000..e1e1c2a
 +        let lock = PkgLock::acquire(&idx, |_, _| panic!("no wait")).unwrap();
 +        assert_eq!(read_holder(&path), Holder::Pid(std::process::id()));
 +        drop(lock);
++    }
++
++    fn empty_lock(dir: &Path, modified: SystemTime) -> PathBuf {
++        let path = dir.join("pkg.lock");
++        let file = fs::File::create(&path).unwrap();
++        file.set_modified(modified).unwrap();
++        path
++    }
++
++    #[test]
++    fn takes_over_an_empty_lock_after_the_grace() {
++        // a run died between creating the lock and writing its pid
++        let dir = tempfile::tempdir().unwrap();
++        let path = empty_lock(dir.path(), SystemTime::now() - Duration::from_secs(3600));
++        let mut waited = Vec::new();
++        let start = Instant::now();
++        let lock = acquire_at(path.clone(), Duration::from_millis(500), |_, pid| {
++            waited.push(pid)
++        })
++        .unwrap();
++        assert!(start.elapsed() >= Duration::from_millis(500));
++        assert_eq!(waited, vec![None]);
++        assert_eq!(read_holder(&path), Holder::Pid(std::process::id()));
++        drop(lock);
++        assert_eq!(read_holder(&path), Holder::Gone);
++        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
++    }
++
++    #[test]
++    fn takes_over_an_empty_lock_from_the_future() {
++        // the clock is behind the lock file's time (no time sync yet)
++        let dir = tempfile::tempdir().unwrap();
++        let path = empty_lock(dir.path(), SystemTime::now() + Duration::from_secs(86400));
++        let lock = acquire_at(path.clone(), Duration::from_millis(300), |_, _| {}).unwrap();
++        assert_eq!(read_holder(&path), Holder::Pid(std::process::id()));
++        drop(lock);
++        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
++    }
++
++    #[test]
++    fn takes_over_the_same_file_it_saw() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = empty_lock(dir.path(), SystemTime::now() - Duration::from_secs(10));
++        let seen = read_holder(&path);
++        assert!(matches!(seen, Holder::Unreadable(Some(_))));
++        assert!(take_over(&path, &seen));
++        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
++    }
++
++    #[test]
++    fn puts_back_a_lock_that_changed() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("pkg.lock");
++        fs::write(&path, "1\n").unwrap();
++        // seen as dead pid 999999, but the file now holds another pid
++        assert!(!take_over(&path, &Holder::Pid(999_999)));
++        assert_eq!(read_holder(&path), Holder::Pid(1));
 +    }
 +
 +    #[test]
