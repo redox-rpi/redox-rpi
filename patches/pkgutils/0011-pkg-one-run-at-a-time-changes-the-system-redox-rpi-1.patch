@@ -1,0 +1,548 @@
+From 287d0090a54eee901252f498153cd4ed767f4564 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 31 Dec 2026 15:28:03 +0000
+Subject: [PATCH] pkg: one run at a time changes the system (redox-rpi#1775)
+
+pkg took no lock. Two runs at once each read the package state at the
+start and wrote it back at the end, so the run that wrote last dropped
+the other's packages from /etc/pkg/packages.toml. Every run, even list,
+also wrote the state back when it started.
+
+install, remove, update and trigger now take a lock before they read
+the state: /var/lib/pkg.lock (<state dir>/pkg.lock), holding the pid
+of the run that owns it. A second run prints
+"Waiting for another pkg run (pid N) to finish; lock /var/lib/pkg.lock"
+once and waits. list, info and search take no lock and no longer write
+the state; they only check that it is writable.
+
+Redox has no file locking yet (relibc's flock does nothing), so the
+lock is a file made with create_new. When it names a process that is
+not a running pkg (killed with Ctrl-C or kill, or from before a reboot,
+checked in /scheme/sys/context), the next run takes it over: it renames
+the file away and puts it back if it turned out to be live.
+
+packages.toml is now written to a new file and renamed over the old
+one, so a reader never sees half of it.
+
+The run markers of 0010 (/var/lib/pkg-runs) are gone: with the lock no
+second run can unpack at the same time. The cleanup still removes only
+files written before the run started.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock                               |   1 +
+ pkg-cli/src/main.rs                      |  24 ++-
+ pkg-lib/Cargo.toml                       |   3 +
+ pkg-lib/src/backend/pkgar_backend/mod.rs | 111 +++--------
+ pkg-lib/src/lib.rs                       |   2 +
+ pkg-lib/src/lock.rs                      | 235 +++++++++++++++++++++++
+ pkg-lib/src/package_state.rs             |  16 +-
+ 7 files changed, 297 insertions(+), 95 deletions(-)
+ create mode 100644 pkg-lib/src/lock.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index f4920c4..41f1532 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -788,6 +788,7 @@ dependencies = [
+  "rustls",
+  "serde",
+  "serde_derive",
++ "tempfile",
+  "thiserror",
+  "toml",
+  "ureq",
+diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
+index 73524ae..46b9ab9 100644
+--- a/pkg-cli/src/main.rs
++++ b/pkg-cli/src/main.rs
+@@ -8,7 +8,7 @@ use std::{
+ 
+ use clap::{Parser, Subcommand};
+ use pkg::{
+-    Library, LibraryBuilder, PackageName, PackageState, PathIndex, RepoManager,
++    Library, LibraryBuilder, PackageName, PackageState, PathIndex, PkgLock, RepoManager,
+     backend::Error,
+     callback::IndicatifCallback,
+     net_backend::{CurlBackend, DownloadBackend, UreqBackend},
+@@ -270,6 +270,28 @@ fn execute_command(
+         }
+         _ => {}
+     }
++    // Runs that change the system take the pkg lock before they read the
++    // package state, so two of them never lose each other's changes.
++    // list, info and search only read and do not wait.
++    let _lock = match cli.command {
++        Commands::Install { .. }
++        | Commands::Remove { .. }
++        | Commands::Update { .. }
++        | Commands::Trigger => {
++            let install_path = PathIndex::from_base_path(library.install_path());
++            Some(PkgLock::acquire(&install_path, |path, pid| match pid {
++                Some(pid) => eprintln!(
++                    "Waiting for another pkg run (pid {pid}) to finish; lock {}",
++                    path.display()
++                ),
++                None => eprintln!(
++                    "Waiting for another pkg run to finish; lock {}",
++                    path.display()
++                ),
++            })?)
++        }
++        _ => None,
++    };
+     let mut library = Library::new_with_builder(library, |r, p| r.update_remotes(target, p))?;
+     let library = &mut library;
+     match cli.command {
+diff --git a/pkg-lib/Cargo.toml b/pkg-lib/Cargo.toml
+index 45a78eb..47598a7 100644
+--- a/pkg-lib/Cargo.toml
++++ b/pkg-lib/Cargo.toml
+@@ -47,3 +47,6 @@ version = "0.23"
+ default-features = false
+ features = ["ring", "std", "tls12", "logging"]
+ optional = true
++
++[dev-dependencies]
++tempfile = "3"
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index 7e90048..c9bf6b3 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -42,92 +42,10 @@ pub struct PkgarBackend {
+     callback: Rc<RefCell<dyn Callback>>,
+     /// directories already cleaned of an earlier run's temporary files
+     swept_dirs: HashSet<PathBuf>,
+-    /// marks this run as running, for other pkg runs (removed on drop)
+-    run_marker: RunMarker,
+-}
+-
+-/// A file `<state>/pkg-runs/<pid>` that exists while a pkg run is alive.
+-///
+-/// pkg has no lock (see the TODO in `PkgarBackend::new`), so two runs can
+-/// unpack into the same directory at once. A run removes an earlier run's
+-/// `.pkgar.*` files only when no other pkg run is alive, so it never removes
+-/// the pending files of a run in parallel. A marker left by a run that was
+-/// stopped (Ctrl-C, crash) names a dead process and is removed.
+-struct RunMarker {
+-    dir: PathBuf,
+-    path: Option<PathBuf>,
++    /// when this run started: only older temporary files are removed
+     started: SystemTime,
+ }
+ 
+-impl RunMarker {
+-    fn create(dir: PathBuf) -> Self {
+-        // whole seconds: file times may have no finer resolution
+-        let started = SystemTime::now()
+-            .duration_since(SystemTime::UNIX_EPOCH)
+-            .map(|d| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(d.as_secs()))
+-            .unwrap_or(SystemTime::UNIX_EPOCH);
+-        let path = dir.join(std::process::id().to_string());
+-        let path =
+-            (fs::create_dir_all(&dir).is_ok() && fs::write(&path, b"").is_ok()).then_some(path);
+-        RunMarker { dir, path, started }
+-    }
+-
+-    /// True if another pkg run may be alive (or this run could not mark itself).
+-    fn others_running(&self) -> bool {
+-        if self.path.is_none() {
+-            return true;
+-        }
+-        let own = std::process::id();
+-        let Ok(read_dir) = fs::read_dir(&self.dir) else {
+-            return true;
+-        };
+-        let mut others = false;
+-        for entry in read_dir.flatten() {
+-            let Some(pid) = entry
+-                .file_name()
+-                .to_str()
+-                .and_then(|n| n.parse::<u32>().ok())
+-            else {
+-                continue;
+-            };
+-            if pid == own {
+-                continue;
+-            }
+-            if process_alive(pid) {
+-                others = true;
+-            } else {
+-                let _ = fs::remove_file(entry.path());
+-            }
+-        }
+-        others
+-    }
+-}
+-
+-impl Drop for RunMarker {
+-    fn drop(&mut self) {
+-        if let Some(path) = &self.path {
+-            let _ = fs::remove_file(path);
+-        }
+-    }
+-}
+-
+-#[cfg(unix)]
+-fn process_alive(pid: u32) -> bool {
+-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+-        return true;
+-    };
+-    // signal 0 only checks that the process exists
+-    if unsafe { libc::kill(pid, 0) } == 0 {
+-        return true;
+-    }
+-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+-}
+-
+-#[cfg(not(unix))]
+-fn process_alive(_pid: u32) -> bool {
+-    true
+-}
+-
+ impl PkgarBackend {
+     pub fn new(install_path: PathIndex, mut repo_manager: RepoManager) -> Result<Self, Error> {
+         let mut packages = PackageState::from_sysroot(&install_path)?;
+@@ -139,9 +57,24 @@ impl PkgarBackend {
+             packages.machine_target = target.to_string()
+         }
+ 
+-        // TODO: Use File::lock. This only checks permission
+-        packages.to_sysroot(&install_path)?;
+-        let run_marker = RunMarker::create(install_path.var_heads.with_file_name("pkg-runs"));
++        // Check that we may write the state, without writing it: a run that
++        // only reads (list, info, search) must not write back what it read
++        // while another run changes it. pkg-cli takes the pkg lock
++        // (crate::PkgLock) for every run that changes the system.
++        let packages_path = install_path.packages_toml_path();
++        if packages_path.exists() {
++            fs::OpenOptions::new()
++                .append(true)
++                .open(&packages_path)
++                .map_err(wrap_io_err!(&packages_path, "Opening"))?;
++        } else {
++            packages.to_sysroot(&install_path)?;
++        }
++        // whole seconds: file times may have no finer resolution
++        let started = SystemTime::now()
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map(|d| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(d.as_secs()))
++            .unwrap_or(SystemTime::UNIX_EPOCH);
+ 
+         fs::create_dir_all(&install_path.var_heads)
+             .map_err(wrap_io_err!(&install_path.var_heads, "Creating dir"))?;
+@@ -168,7 +101,7 @@ impl PkgarBackend {
+             skip_triggers: !run_triggers,
+             callback,
+             swept_dirs: HashSet::new(),
+-            run_marker,
++            started,
+         })
+     }
+ 
+@@ -285,11 +218,11 @@ impl PkgarBackend {
+                 dirs.push(dir.to_path_buf());
+             }
+         }
+-        if dirs.is_empty() || self.run_marker.others_running() {
++        if dirs.is_empty() {
+             return;
+         }
+         let keep = self.commits.pending_temp_files();
+-        let started = self.run_marker.started;
++        let started = self.started;
+         let removed: usize = dirs
+             .iter()
+             .map(|dir| pkgar::remove_stale_temp_files(dir, &keep, started))
+diff --git a/pkg-lib/src/lib.rs b/pkg-lib/src/lib.rs
+index 8954d9b..63e2ada 100644
+--- a/pkg-lib/src/lib.rs
++++ b/pkg-lib/src/lib.rs
+@@ -4,7 +4,9 @@ pub mod callback;
+ pub use library::Library;
+ #[cfg(feature = "library")]
+ pub use library_builder::LibraryBuilder;
++pub mod lock;
+ pub mod net_backend;
++pub use lock::PkgLock;
+ pub use package::*;
+ pub use package_state::*;
+ pub use places::*;
+diff --git a/pkg-lib/src/lock.rs b/pkg-lib/src/lock.rs
+new file mode 100644
+index 0000000..e1e1c2a
+--- /dev/null
++++ b/pkg-lib/src/lock.rs
+@@ -0,0 +1,235 @@
++//! One pkg run at a time may change the system.
++//!
++//! Redox has no file locking yet (relibc's `flock` does nothing), so the lock
++//! is a file that holds the pid of the run that owns it, created with
++//! `create_new`. A run that finds the file waits while that pid is a live pkg
++//! process. A file left by a run that was killed (Ctrl-C, `kill`, a crash or a
++//! power cut) names a dead process, or after a reboot a process that is not
++//! pkg, and is taken over.
++
++use std::{
++    fs::{self, OpenOptions},
++    io::{self, Write},
++    path::{Path, PathBuf},
++    time::{Duration, SystemTime},
++};
++
++use crate::{PathIndex, backend::Error, backend::wrap_io_err};
++
++/// How long a lock file may stay without a pid before it counts as left over
++/// (its run died between creating and writing it).
++const EMPTY_GRACE: Duration = Duration::from_secs(5);
++const POLL: Duration = Duration::from_millis(200);
++
++/// Held for as long as this run may change the installed packages.
++#[derive(Debug)]
++pub struct PkgLock {
++    path: PathBuf,
++    pid: u32,
++}
++
++impl PkgLock {
++    /// `<state dir>/pkg.lock`, usually `/var/lib/pkg.lock`.
++    pub fn path(install_path: &PathIndex) -> PathBuf {
++        install_path.var_heads.with_file_name("pkg.lock")
++    }
++
++    /// Wait until no other pkg run holds the lock, then take it.
++    /// `waiting` is called once, with the pid of the run we wait for.
++    pub fn acquire(
++        install_path: &PathIndex,
++        mut waiting: impl FnMut(&Path, Option<u32>),
++    ) -> Result<PkgLock, Error> {
++        let path = Self::path(install_path);
++        let dir = path.parent().unwrap_or(Path::new("/"));
++        fs::create_dir_all(dir).map_err(wrap_io_err!(dir, "Creating dir"))?;
++        let pid = std::process::id();
++        let mut told = false;
++        loop {
++            match OpenOptions::new().write(true).create_new(true).open(&path) {
++                Ok(mut file) => {
++                    file.write_all(format!("{pid}\n").as_bytes())
++                        .and_then(|_| file.sync_all())
++                        .map_err(wrap_io_err!(&path, "Writing lock"))?;
++                    return Ok(PkgLock { path, pid });
++                }
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++                Err(e) => return Err(io_error(e, &path, "Creating lock")),
++            }
++            let holder = read_holder(&path);
++            let stale = match holder {
++                Holder::Gone => false, // removed meanwhile: try again at once
++                Holder::Pid(other) => !pkg_alive(other),
++                Holder::Unreadable(age) => age > EMPTY_GRACE,
++            };
++            if stale {
++                take_over(&path, &holder);
++                continue;
++            }
++            if let Holder::Pid(_) | Holder::Unreadable(_) = holder {
++                if !told {
++                    waiting(&path, holder.pid());
++                    told = true;
++                }
++                std::thread::sleep(POLL);
++            }
++        }
++    }
++}
++
++impl Drop for PkgLock {
++    fn drop(&mut self) {
++        // only remove our own lock
++        if let Holder::Pid(pid) = read_holder(&self.path)
++            && pid == self.pid
++        {
++            let _ = fs::remove_file(&self.path);
++        }
++    }
++}
++
++fn io_error(e: io::Error, path: &Path, context: &'static str) -> Error {
++    if e.kind() == io::ErrorKind::PermissionDenied {
++        Error::MissingPermissions
++    } else {
++        Error::IO(e, path.to_path_buf(), context)
++    }
++}
++
++#[derive(Debug, PartialEq)]
++enum Holder {
++    Gone,
++    Pid(u32),
++    /// exists, but holds no pid (yet); with its age
++    Unreadable(Duration),
++}
++
++impl Holder {
++    fn pid(&self) -> Option<u32> {
++        match self {
++            Holder::Pid(pid) => Some(*pid),
++            _ => None,
++        }
++    }
++}
++
++fn read_holder(path: &Path) -> Holder {
++    match fs::read_to_string(path) {
++        Ok(text) => match text.trim().parse::<u32>() {
++            Ok(pid) => Holder::Pid(pid),
++            Err(_) => Holder::Unreadable(
++                fs::metadata(path)
++                    .and_then(|m| m.modified())
++                    .ok()
++                    .and_then(|t| SystemTime::now().duration_since(t).ok())
++                    .unwrap_or_default(),
++            ),
++        },
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Holder::Gone,
++        Err(_) => Holder::Unreadable(Duration::ZERO),
++    }
++}
++
++/// Remove a left-over lock. Two runs may find the same one; rename is atomic,
++/// so only one of them moves it. If what was moved is not the left-over lock
++/// any more (a live run took the lock in between), it goes back under the same
++/// inode, so that run's write still lands in it.
++fn take_over(path: &Path, seen: &Holder) {
++    let moved = path.with_file_name(format!("pkg.lock.stale.{}", std::process::id()));
++    if fs::rename(path, &moved).is_err() {
++        return;
++    }
++    if read_holder(&moved) != *seen && !path.exists() && fs::rename(&moved, path).is_ok() {
++        return;
++    }
++    let _ = fs::remove_file(&moved);
++}
++
++/// Is `pid` a running pkg process (not this one)?
++fn pkg_alive(pid: u32) -> bool {
++    if pid == std::process::id() {
++        // a lock with our own pid is left from before a reboot
++        return false;
++    }
++    process_name(pid).is_some_and(|name| name.contains("pkg"))
++}
++
++/// Name of a running process, `None` if there is no such process.
++#[cfg(target_os = "redox")]
++fn process_name(pid: u32) -> Option<String> {
++    // PID EUID EGID STAT CPU AFFINITY ACTTIME SCHTIME PRIVATE SHARED VIRT NAME
++    // (the memory columns are "65.0 KB", two words each)
++    let Ok(text) = fs::read_to_string("/scheme/sys/context") else {
++        // cannot tell: count it as running, so we never take a live lock
++        return Some("pkg".into());
++    };
++    text.lines().skip(1).find_map(|line| {
++        let mut words = line.split_whitespace();
++        (words.next()?.parse::<u32>().ok()? == pid).then(|| words.last().unwrap_or("").to_string())
++    })
++}
++
++#[cfg(all(unix, not(target_os = "redox")))]
++fn process_name(pid: u32) -> Option<String> {
++    if let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) {
++        return Some(comm.trim().to_string());
++    }
++    let alive = libc::pid_t::try_from(pid)
++        .is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH));
++    alive.then(|| "pkg".into())
++}
++
++#[cfg(not(unix))]
++fn process_name(_pid: u32) -> Option<String> {
++    Some("pkg".into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn index(dir: &Path) -> PathIndex {
++        PathIndex::from_base_path_and_xdg(dir.to_path_buf(), None, false)
++    }
++
++    #[test]
++    fn takes_and_releases() {
++        let dir = tempfile::tempdir().unwrap();
++        let idx = index(dir.path());
++        let lock = PkgLock::acquire(&idx, |_, _| panic!("no wait")).unwrap();
++        assert_eq!(
++            read_holder(&PkgLock::path(&idx)),
++            Holder::Pid(std::process::id())
++        );
++        drop(lock);
++        assert_eq!(read_holder(&PkgLock::path(&idx)), Holder::Gone);
++    }
++
++    #[test]
++    fn takes_over_a_dead_runs_lock() {
++        let dir = tempfile::tempdir().unwrap();
++        let idx = index(dir.path());
++        let path = PkgLock::path(&idx);
++        fs::create_dir_all(path.parent().unwrap()).unwrap();
++        // pid of a process that has exited
++        let mut child = std::process::Command::new("true").spawn().unwrap();
++        let dead = child.id();
++        child.wait().unwrap();
++        fs::write(&path, format!("{dead}\n")).unwrap();
++        let lock = PkgLock::acquire(&idx, |_, _| panic!("no wait")).unwrap();
++        assert_eq!(read_holder(&path), Holder::Pid(std::process::id()));
++        drop(lock);
++    }
++
++    #[test]
++    fn keeps_a_lock_it_does_not_own() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("pkg.lock");
++        fs::write(&path, "1\n").unwrap();
++        drop(PkgLock {
++            path: path.clone(),
++            pid: std::process::id(),
++        });
++        assert_eq!(read_holder(&path), Holder::Pid(1));
++    }
++}
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index 08995c1..428fc00 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -123,8 +123,14 @@ impl PackageState {
+             std::fs::create_dir_all(&install_path.config_files)
+                 .map_err(wrap_io_err!(&install_path.config_files, "Creating dir"))?;
+         }
+-        std::fs::write(&packages_path, self.to_toml())
+-            .map_err(wrap_io_err!(&packages_path, "Writing"))
++        // a new file, renamed over the old one: a reader never sees half a file
++        let tmp_path = packages_path.with_extension(format!("toml.new.{}", std::process::id()));
++        std::fs::write(&tmp_path, self.to_toml()).map_err(wrap_io_err!(&tmp_path, "Writing"))?;
++        let renamed = std::fs::rename(&tmp_path, &packages_path);
++        if renamed.is_err() {
++            let _ = std::fs::remove_file(&tmp_path);
++        }
++        renamed.map_err(wrap_io_err!(&packages_path, "Renaming"))
+     }
+ 
+     // mutably add valid packages to the graph.
+@@ -342,9 +348,9 @@ impl PackageState {
+                     !remove_set.contains(dep)
+                         && self.installed.get(dep).is_some_and(|p| {
+                             !p.manual
+-                                && p.dependents
+-                                    .iter()
+-                                    .all(|d| remove_set.contains(d) || !self.installed.contains_key(d))
++                                && p.dependents.iter().all(|d| {
++                                    remove_set.contains(d) || !self.installed.contains_key(d)
++                                })
+                         })
+                 })
+                 .cloned()
+-- 
+2.53.0
+
