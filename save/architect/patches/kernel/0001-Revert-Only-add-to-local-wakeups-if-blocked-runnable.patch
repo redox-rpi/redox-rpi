@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 17:02:36 +0000
+Subject: [PATCH] Revert "Only add to local wakeups if blocked=>runnable."
+
+This reverts commit d050dabfedf36f8f8ea2f30321a94213df811a76.
+---
+ src/context/mod.rs | 28 ++++++++++++++++------------
+ 1 file changed, 16 insertions(+), 12 deletions(-)
+
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index 406da588..ae0f918f 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -188,22 +188,26 @@ pub fn contexts(token: LockToken<'_, L1>) -> RwLockReadGuard<'_, L2, BTreeSet<Co
+ pub fn contexts_mut(token: LockToken<'_, L1>) -> RwLockWriteGuard<'_, L2, BTreeSet<ContextRef>> {
+     CONTEXTS.write(token)
+ }
++
+ pub fn unblock_context(context_lock: &Arc<ContextLock>, token: &mut LockToken<'_, L3>) -> bool {
+-    let blocked_to_runnable_on_cpu_id = {
++    let cpu_id = {
+         let mut guard = context_lock.write(token.token());
+-        let guard_cpu_id = guard.cpu_id;
+-
+-        guard.unblock_no_ipi().then_some(guard_cpu_id)
++        if !guard.unblock_no_ipi() {
++            let guard_runnable = guard.status.is_runnable();
++            let guard_cpu_id = guard.cpu_id;
++            if guard_runnable {
++                // already set to runnable externally
++                drop(guard);
++                wakeup_context(context_lock, guard_cpu_id, token);
++            }
++            return false;
++        }
++        guard.cpu_id
+     };
+ 
+-    if let Some(cpu_id) = blocked_to_runnable_on_cpu_id {
+-        // was blocked and became runnable
+-        wakeup_context(context_lock, cpu_id, token);
+-        true
+-    } else {
+-        // was already runnable
+-        false
+-    }
++    wakeup_context(context_lock, cpu_id, token);
++
++    true
+ }
+ 
+ pub fn wakeup_context(
+-- 
+2.53.0
+

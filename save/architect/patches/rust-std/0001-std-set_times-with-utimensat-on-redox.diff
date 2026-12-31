@@ -1,0 +1,78 @@
+diff --git a/libc/src/unix/redox/mod.rs b/libc/src/unix/redox/mod.rs
+index 691fe5c..537b3fb 100644
+--- a/libc/src/unix/redox/mod.rs
++++ b/libc/src/unix/redox/mod.rs
+@@ -345,6 +345,7 @@ pub const F_TLOCK: c_int = 2;
+ pub const F_TEST: c_int = 3;
+ 
+ pub const AT_FDCWD: c_int = -100;
++pub const AT_SYMLINK_NOFOLLOW: c_int = 0x200;
+ 
+ // FIXME(redox): relibc {
+ pub const RTLD_DEFAULT: *mut c_void = ptr::null_mut();
+@@ -725,6 +726,9 @@ pub const S_IRWXO: c_int = 0o0007;
+ pub const S_IROTH: c_int = 0o0004;
+ pub const S_IWOTH: c_int = 0o0002;
+ pub const S_IXOTH: c_int = 0o0001;
++// As relibc's sys/stat.h and redoxfs
++pub const UTIME_NOW: c_long = (1 << 30) - 1;
++pub const UTIME_OMIT: c_long = (1 << 30) - 2;
+ 
+ // stdlib.h
+ pub const EXIT_SUCCESS: c_int = 0;
+@@ -1408,6 +1412,12 @@ extern "C" {
+ 
+     // sys/stat.h
+     pub fn futimens(fd: c_int, times: *const crate::timespec) -> c_int;
++    pub fn utimensat(
++        dirfd: c_int,
++        path: *const c_char,
++        times: *const crate::timespec,
++        flag: c_int,
++    ) -> c_int;
+ 
+     // sys/uio.h
+     pub fn preadv(fd: c_int, iov: *const crate::iovec, iovcnt: c_int, offset: off_t) -> ssize_t;
+diff --git a/rust/library/Cargo.toml b/rust/library/Cargo.toml
+index 788c990..19eb873 100644
+--- a/rust/library/Cargo.toml
++++ b/rust/library/Cargo.toml
+@@ -88,3 +88,4 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }
+ 
+ # See comments in `library/windows-sys/Cargo.toml` for why this is patched
+ windows-sys = { path = 'windows-sys' }
++libc = { path = '../../libc' }
+diff --git a/rust/library/std/src/sys/fs/unix.rs b/rust/library/std/src/sys/fs/unix.rs
+index a7cb9eb..518db3a 100644
+--- a/rust/library/std/src/sys/fs/unix.rs
++++ b/rust/library/std/src/sys/fs/unix.rs
+@@ -1791,10 +1791,8 @@ impl File {
+ 
+     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
+         cfg_select! {
+-            any(target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "nuttx") => {
+-                // Redox doesn't appear to support `UTIME_OMIT`.
+-                // ESP-IDF and HorizonOS do not support `futimens` at all and the behavior for those OS is therefore
+-                // the same as for Redox.
++            any(target_os = "espidf", target_os = "horizon", target_os = "nuttx") => {
++                // ESP-IDF and HorizonOS do not support `futimens` at all.
+                 let _ = times;
+                 Err(io::const_error!(
+                     io::ErrorKind::Unsupported,
+@@ -1856,7 +1854,6 @@ impl File {
+ }
+ 
+ #[cfg(not(any(
+-    target_os = "redox",
+     target_os = "espidf",
+     target_os = "horizon",
+     target_os = "nuttx",
+@@ -2223,7 +2220,7 @@ fn open_from(from: &Path) -> io::Result<(crate::fs::File, crate::fs::Metadata)>
+ 
+ fn set_times_impl(p: &CStr, times: FileTimes, follow_symlinks: bool) -> io::Result<()> {
+     cfg_select! {
+-       any(target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "nuttx", target_os = "vita", target_os = "rtems") => {
++       any(target_os = "espidf", target_os = "horizon", target_os = "nuttx", target_os = "vita", target_os = "rtems") => {
+             let _ = (p, times, follow_symlinks);
+             Err(io::const_error!(
+                 io::ErrorKind::Unsupported,

@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 03:52:35 +0000
+Subject: [PATCH] TEMP: read-path profiler (#1431), not for merging
+
+---
+ src/disk/cache.rs         |  3 ++
+ src/filesystem.rs         | 11 +++++++
+ src/lib.rs                |  2 ++
+ src/mount/redox/scheme.rs | 20 +++++++++---
+ src/prof.rs               | 67 +++++++++++++++++++++++++++++++++++++++
+ src/transaction.rs        | 19 +++++++++++
+ 6 files changed, 118 insertions(+), 4 deletions(-)
+ create mode 100644 src/prof.rs
+
+diff --git a/src/disk/cache.rs b/src/disk/cache.rs
+index f8fd5c1..b4804c4 100644
+--- a/src/disk/cache.rs
++++ b/src/disk/cache.rs
+@@ -84,7 +84,10 @@ impl<T: Disk> Disk for DiskCache<T> {
+         }
+ 
+         if failed {
++            crate::prof::BYTES_MISS.fetch_add(buffer.len() as u64, std::sync::atomic::Ordering::Relaxed);
++            let _m = crate::prof::t(crate::prof::INNER);
+             unsafe { self.inner.read_at(block, buffer).await? };
++            drop(_m);
+ 
+             read = 0;
+             for i in 0..buffer.len().div_ceil(BLOCK_SIZE as usize) {
+diff --git a/src/filesystem.rs b/src/filesystem.rs
+index e8c16e4..6d2c23a 100644
+--- a/src/filesystem.rs
++++ b/src/filesystem.rs
+@@ -243,6 +243,17 @@ impl<D: Disk> FileSystem<D> {
+     }
+ 
+     /// start a filesystem transaction, required for making any changes
++    pub async fn tx_prof<F: AsyncFnOnce(&mut Transaction<D>) -> Result<T>, T>(
++        &mut self,
++        f: F,
++    ) -> Result<T> {
++        let mut tx = Transaction::new(self);
++        let t = f(&mut tx).await?;
++        let _c = crate::prof::t(crate::prof::COMMIT);
++        tx.commit(false).await?;
++        Ok(t)
++    }
++
+     pub async fn tx<F: AsyncFnOnce(&mut Transaction<D>) -> Result<T>, T>(
+         &mut self,
+         f: F,
+diff --git a/src/lib.rs b/src/lib.rs
+index cc5522c..ac3c96d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,6 +11,8 @@ use core::sync::atomic::AtomicUsize;
+ 
+ // The alloc log grows by 1 block about every 21 generations
+ pub const ALLOC_GC_THRESHOLD: u64 = 1024;
++pub mod prof;
++
+ pub const BLOCK_SIZE: u64 = 4096;
+ // A record is 4KiB << 5 = 128KiB
+ pub const RECORD_LEVEL: usize = 5;
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+index 7622cf3..aeb190c 100644
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -1053,10 +1053,22 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+     ) -> Result<usize> {
+         // println!("Read {}, {:X} {}", id, buf.as_ptr() as usize, buf.len());
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        block_on(
+-            self.fs
+-                .tx(async |tx| file.read(&mut self.fmap, buf, offset, tx)),
+-        )
++        if !crate::prof::enabled() {
++            return block_on(
++                self.fs
++                    .tx(async |tx| file.read(&mut self.fmap, buf, offset, tx)),
++            );
++        }
++        let total = crate::prof::t(crate::prof::TOTAL);
++        let res = block_on(self.fs.tx_prof(async |tx| {
++            let _b = crate::prof::t(crate::prof::TX_BODY);
++            file.read(&mut self.fmap, buf, offset, tx)
++        }));
++        drop(total);
++        if let Ok(n) = res {
++            crate::prof::read_done(n);
++        }
++        res
+     }
+ 
+     fn write(
+diff --git a/src/prof.rs b/src/prof.rs
+new file mode 100644
+index 0000000..a299c8c
+--- /dev/null
++++ b/src/prof.rs
+@@ -0,0 +1,67 @@
++//! Temporary read-path profiler (redox-rpi #1431). Not for merging.
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::time::Instant;
++
++pub const TOTAL: usize = 0;
++pub const TX_BODY: usize = 1;
++pub const COMMIT: usize = 2;
++pub const READ_TREE: usize = 3;
++pub const RECORD_PTR: usize = 4;
++pub const READ_RECORD: usize = 5;
++pub const COPY_OUT: usize = 6;
++pub const BLK_ALLOC: usize = 7;
++pub const BLK_DISK: usize = 8;
++pub const BLK_DECRYPT: usize = 9;
++pub const BLK_HASH: usize = 10;
++pub const DECOMPRESS: usize = 11;
++pub const INNER: usize = 12;
++pub const NOW: usize = 13;
++pub const N: usize = 14;
++const NAMES: [&str; N] = ["total", "tx_body", "commit", "read_tree", "record_ptr", "read_record",
++    "copy_out", "blk_alloc", "blk_disk", "blk_decrypt", "blk_hash", "decompress", "inner_miss", "now"];
++
++pub static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++pub static CNT: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++pub static BYTES_HASHED: AtomicU64 = AtomicU64::new(0);
++pub static BYTES_DISK: AtomicU64 = AtomicU64::new(0);
++pub static BYTES_MISS: AtomicU64 = AtomicU64::new(0);
++pub static BYTES_OUT: AtomicU64 = AtomicU64::new(0);
++pub static READS: AtomicU64 = AtomicU64::new(0);
++
++pub fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| true)
++}
++
++pub struct T(usize, Instant);
++pub fn t(i: usize) -> T { T(i, Instant::now()) }
++impl Drop for T {
++    fn drop(&mut self) {
++        let ns = self.1.elapsed().as_nanos() as u64;
++        NS[self.0].fetch_add(ns, Relaxed);
++        CNT[self.0].fetch_add(1, Relaxed);
++    }
++}
++
++pub fn read_done(len: usize) {
++    BYTES_OUT.fetch_add(len as u64, Relaxed);
++    let n = READS.fetch_add(1, Relaxed) + 1;
++    if n % 4096 == 0 {
++        // cost of one timer: two Instant reads
++        let a = Instant::now();
++        for _ in 0..100 { let _x = Instant::now(); }
++        NS[NOW].store(a.elapsed().as_nanos() as u64 / 100, Relaxed);
++        let mut line = format!("redoxfs prof: {} reads, out {} KiB/read, disk {} KiB/read, hashed {} KiB/read, miss {} KiB/read; us/read:",
++            n, BYTES_OUT.load(Relaxed) / n / 1024, BYTES_DISK.load(Relaxed) / n / 1024,
++            BYTES_HASHED.load(Relaxed) / n / 1024, BYTES_MISS.load(Relaxed) / n / 1024);
++        for i in 0..N - 1 {
++            line += &format!(" {}={:.1}({})", NAMES[i], NS[i].load(Relaxed) as f64 / n as f64 / 1000.0,
++                CNT[i].load(Relaxed) / n);
++        }
++        line += &format!(" now_ns={}", NS[NOW].load(Relaxed));
++        eprintln!("{}", line);
++        for i in 0..N { NS[i].store(0, Relaxed); CNT[i].store(0, Relaxed); }
++        BYTES_OUT.store(0, Relaxed); BYTES_DISK.store(0, Relaxed); BYTES_HASHED.store(0, Relaxed); BYTES_MISS.store(0, Relaxed);
++        READS.store(0, Relaxed);
++    }
++}
+diff --git a/src/transaction.rs b/src/transaction.rs
+index a9bfe96..a7aff9b 100644
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -334,6 +334,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
+             return Err(Error::new(ENOENT));
+         }
+ 
++        let ba = crate::prof::t(crate::prof::BLK_ALLOC);
+         let mut data = match T::empty(ptr.addr().level()) {
+             Some(some) => some,
+             None => {
+@@ -342,26 +343,35 @@ impl<'a, D: Disk> Transaction<'a, D> {
+                 return Err(Error::new(ENOENT));
+             }
+         };
++        drop(ba);
+         if let Some(raw) = self.write_cache.get(&ptr.addr()) {
+             data.copy_from_slice(raw);
+         } else {
++            crate::prof::BYTES_DISK.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
++            let bd = crate::prof::t(crate::prof::BLK_DISK);
+             let count = unsafe {
+                 self.fs
+                     .disk
+                     .read_at(self.fs.block + ptr.addr().index(), &mut data)
+                     .await?
+             };
++            drop(bd);
+             if count != data.len() {
+                 // Read wrong number of bytes
+                 #[cfg(feature = "log")]
+                 log::error!("READ_BLOCK: WRONG NUMBER OF BYTES");
+                 return Err(Error::new(EIO));
+             }
++            let de = crate::prof::t(crate::prof::BLK_DECRYPT);
+             self.fs.decrypt(&mut data, ptr.addr());
++            drop(de);
+         }
+ 
++        let bh = crate::prof::t(crate::prof::BLK_HASH);
++        crate::prof::BYTES_HASHED.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+         let block = BlockData::new(ptr.addr(), data);
+         let block_ptr = block.create_ptr();
++        drop(bh);
+         if block_ptr.hash() != ptr.hash() {
+             // Incorrect hash
+             #[cfg(feature = "log")]
+@@ -424,6 +434,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
+                     return Err(Error::new(ENOENT));
+                 }
+             };
++            let _dc = crate::prof::t(crate::prof::DECOMPRESS);
+             let comp_len = record.data()[0] as usize | ((record.data()[1] as usize) << 8);
+             let total_len = comp_len + 2;
+             if let Err(err) = lz4_flex::decompress_into(&record.data()[2..total_len], &mut decomp) {
+@@ -1824,14 +1835,20 @@ impl<'a, D: Disk> Transaction<'a, D> {
+             );
+ 
+             let record_idx = offset / record_level.bytes();
++            let rp = crate::prof::t(crate::prof::RECORD_PTR);
+             let record_ptr = self.node_record_ptr(node, record_idx).await?;
++            drop(rp);
+ 
+             // The level of the record to read.
+             // This is at most `record_level` due to the way `len` is computed.
+             let level = BlockLevel::for_bytes((j + len) as u64);
+ 
++            let rr = crate::prof::t(crate::prof::READ_RECORD);
+             let record = unsafe { self.read_record(record_ptr, level).await? };
++            drop(rr);
++            let co = crate::prof::t(crate::prof::COPY_OUT);
+             buf[bytes_read..bytes_read + len].copy_from_slice(&record.data()[j..j + len]);
++            drop(co);
+ 
+             bytes_read += len;
+             offset += len as u64;
+@@ -1847,7 +1864,9 @@ impl<'a, D: Disk> Transaction<'a, D> {
+         atime: u64,
+         atime_nsec: u32,
+     ) -> Result<usize> {
++        let rt = crate::prof::t(crate::prof::READ_TREE);
+         let mut node = self.read_tree(node_ptr).await?;
++        drop(rt);
+         let mut node_changed = false;
+ 
+         let i = self.read_node_inner(&node, offset, buf).await?;
+-- 
+2.53.0
+
