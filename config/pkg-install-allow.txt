@@ -6,9 +6,12 @@
 # Format: name  # reason
 
 # GUI / desktop apps: they need Orbital to run and cannot be probed by a
-# harmless CLI call in a console QEMU image. A desktop-run variant of this
-# check is a follow-up on #1652; until then these are checked only for a
-# clean install, not for running.
+# harmless CLI call in a console QEMU image. The CLI check only installs them;
+# the --desktop variant (#1652) boots a desktop image and verifies each one
+# opens a window. In --desktop mode a plain "needs desktop" reason no longer
+# excuses a missing window (that is the fault the variant tests) - only a
+# reason that names a hardware/environment limit QEMU cannot provide (audio,
+# a monitor, a GPU) still excuses it there.
 calendar            # needs desktop (Orbital app)
 clock               # needs desktop (Orbital app)
 cosmic-edit         # needs desktop
@@ -27,8 +30,8 @@ orbital             # needs desktop (display server)
 orbterm             # needs desktop (Orbital terminal)
 orbutils            # needs desktop (Orbital utilities)
 video-player        # needs desktop (vidplay opens an Orbital window)
-volume              # needs desktop (mixer UI)
-audiotop            # needs desktop (audio UI over the desktop)
+volume              # needs desktop and audio hardware (/scheme/audio; QEMU has none)
+audiotop            # needs desktop and audio hardware (/scheme/audiohw; QEMU has none)
 desktop-autologin   # needs desktop (session config, no console command)
 desktop-autostart   # needs desktop (session config)
 desktop-runas       # needs desktop (session helper)
