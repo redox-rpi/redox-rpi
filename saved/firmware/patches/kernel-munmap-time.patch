@@ -1,0 +1,133 @@
+From 708c290f636b1533812e1d8e5060c218a71778af Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Mon, 14 Dec 2026 08:55:56 +0000
+Subject: [PATCH] munmap-time: log where a munmap of 1 ms or more spends its
+ time (test only)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/context/memory.rs | 74 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 72 insertions(+), 2 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 70851eb42..5818fca0f 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -375,17 +375,45 @@ impl AddrSpaceWrapper {
+         unpin: bool,
+         token: &mut CleanLockToken,
+     ) -> Result<UnmapVec> {
++        #[cfg(target_arch = "aarch64")]
++        let (t0, f0, w0, r0, n0) = (
++            munmap_time::ticks(),
++            munmap_time::get(&munmap_time::FLUSHES),
++            munmap_time::get(&munmap_time::WAIT),
++            munmap_time::get(&munmap_time::FREE),
++            munmap_time::get(&munmap_time::FREED),
++        );
+         let mut guard = self.acquire_write(token.downgrade());
+         let guard = &mut *guard;
+ 
+         let mut flusher = Flusher::with_cpu_set(&self.used_by, &self.tlb_ack);
+-        AddrSpace::munmap_inner(
++        let res = AddrSpace::munmap_inner(
+             &mut guard.grants,
+             &mut guard.table.utable,
+             &mut flusher,
+             requested_span,
+             unpin,
+-        )
++        );
++        drop(flusher);
++        #[cfg(target_arch = "aarch64")]
++        {
++            let total = munmap_time::us(munmap_time::ticks() - t0);
++            if total >= 1000 {
++                warn!(
++                    "munmap-time: cpu {} {} pages at {:#x} in {} us: {} flushes, ack wait {} us, free {} us ({} frames), used_by {} cpus",
++                    munmap_time::cpu(),
++                    requested_span.count,
++                    requested_span.base.start_address().data(),
++                    total,
++                    munmap_time::get(&munmap_time::FLUSHES) - f0,
++                    munmap_time::us(munmap_time::get(&munmap_time::WAIT) - w0),
++                    munmap_time::us(munmap_time::get(&munmap_time::FREE) - r0),
++                    munmap_time::get(&munmap_time::FREED) - n0,
++                    self.used_by.iter().count(),
++                );
++            }
++        }
++        res
+     }
+     /// Checking if physical address is all present for given span
+     pub fn prefault_read(
+@@ -3430,6 +3458,8 @@ impl<'a, 'addrsp> Flusher<'a, 'addrsp> {
+             rmm::PageFlushAll::<RmmA>::new().flush();
+         }
+ 
++        #[cfg(target_arch = "aarch64")]
++        let wait_t0 = munmap_time::ticks();
+         #[cfg(target_arch = "aarch64")]
+         let mut stall_watch = crate::arch::misc::StallWatch::start(2);
+ 
+@@ -3447,6 +3477,14 @@ impl<'a, 'addrsp> Flusher<'a, 'addrsp> {
+             core::hint::spin_loop();
+         }
+ 
++        #[cfg(target_arch = "aarch64")]
++        let free_t0 = {
++            let t = munmap_time::ticks();
++            munmap_time::add(&munmap_time::WAIT, t - wait_t0);
++            munmap_time::add(&munmap_time::FLUSHES, 1);
++            munmap_time::add(&munmap_time::FREED, pages.len() as u64);
++            t
++        };
+         for entry in pages {
+             match entry {
+                 PageQueueEntry::Free {
+@@ -3461,6 +3499,8 @@ impl<'a, 'addrsp> Flusher<'a, 'addrsp> {
+                 }
+             }
+         }
++        #[cfg(target_arch = "aarch64")]
++        munmap_time::add(&munmap_time::FREE, munmap_time::ticks() - free_t0);
+     }
+ }
+ impl GenericFlusher for Flusher<'_, '_> {
+@@ -3540,3 +3580,33 @@ unsafe fn clean_and_invalidate_dcache(base: Frame, count: usize) {
+     }
+     unsafe { asm!("dsb sy", options(nostack)) };
+ }
++
++/// Experiment munmap-time (redox-rpi #1158, test only): where a long munmap
++/// spends its time, per CPU.
++#[cfg(target_arch = "aarch64")]
++pub mod munmap_time {
++    use core::sync::atomic::{AtomicU64, Ordering};
++    pub static FLUSHES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++    pub static WAIT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++    pub static FREE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++    pub static FREED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++    pub fn ticks() -> u64 {
++        let v: u64;
++        unsafe { core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) v) };
++        v
++    }
++    pub fn us(t: u64) -> u64 {
++        let f: u64;
++        unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) f) };
++        t.saturating_mul(1_000_000) / f.max(1)
++    }
++    pub fn cpu() -> usize {
++        crate::cpu_id().get() as usize % 8
++    }
++    pub fn add(a: &[AtomicU64; 8], v: u64) {
++        a[cpu()].fetch_add(v, Ordering::Relaxed);
++    }
++    pub fn get(a: &[AtomicU64; 8]) -> u64 {
++        a[cpu()].load(Ordering::Relaxed)
++    }
++}
+-- 
+2.53.0
+

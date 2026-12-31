@@ -1,0 +1,258 @@
+From 99695be7289a9a4321bf245f4bd028080c0377c6 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Thu, 31 Dec 2026 22:09:14 +0000
+Subject: [PATCH] cache: trace of cache hits and misses, with the cachetrace
+ tool (test only, redox-rpi #807)
+
+---
+ src/bin/cachetrace.rs       | 57 +++++++++++++++++++++++++++++++++++++
+ src/disk/cache.rs           | 31 +++++++++++++++++++-
+ src/disk/mod.rs             |  2 +-
+ src/lib.rs                  | 27 +++++++++++++++++-
+ src/mount/redox/resource.rs |  1 +
+ src/transaction.rs          | 16 +++++++++++
+ 6 files changed, 131 insertions(+), 3 deletions(-)
+ create mode 100644 src/bin/cachetrace.rs
+
+diff --git a/src/bin/cachetrace.rs b/src/bin/cachetrace.rs
+new file mode 100644
+index 000000000..81b8757a6
+--- /dev/null
++++ b/src/bin/cachetrace.rs
+@@ -0,0 +1,57 @@
++//! Read every file of a directory like `sha256sum dir/*` does, through
++//! redoxfs with a block cache of a given size, and print the cache trace.
++//! usage: cachetrace <image> <dir> <bufsize> [passes]   (REDOXFS_CACHE_MB sets the size)
++use redoxfs::disk::cache::trace;
++use redoxfs::{DiskCache, DiskFile, FileSystem, TreePtr};
++use std::time::Instant;
++
++fn main() {
++    let a: Vec<String> = std::env::args().collect();
++    let bufsize: usize = a[3].parse().unwrap();
++    let passes: usize = a.get(4).map_or(2, |p| p.parse().unwrap());
++    let disk = DiskCache::new(DiskFile::open(&a[1]).unwrap());
++    let mut fs = pollster::block_on(FileSystem::open(disk, None, None, false)).unwrap();
++    let dir: Vec<&str> = a[2].split('/').filter(|s| !s.is_empty()).collect();
++    let mut buf = vec![0u8; bufsize];
++    for pass in 0..passes {
++        let t = Instant::now();
++        let (h0, m0, b0) = (trace::get(&trace::HIT_CALLS), trace::get(&trace::MISS_CALLS), trace::get(&trace::MISS_BLOCKS));
++        redoxfs::btrace::MAP.lock().unwrap().clear();
++        let mut bytes = 0u64;
++        let mut files = 0;
++        pollster::block_on(fs.tx(async |tx| {
++            let mut ptr = TreePtr::root();
++            for part in &dir {
++                ptr = tx.find_node(ptr, part).await?.ptr();
++            }
++            let mut children = Vec::new();
++            tx.child_nodes(ptr, &mut children).await?;
++            let mut names: Vec<(String, TreePtr<redoxfs::Node>)> = children
++                .iter()
++                .filter_map(|c| Some((c.name()?.to_string(), c.node_ptr())))
++                .collect();
++            names.sort_by(|a, b| a.0.cmp(&b.0));
++            for (_name, node) in names {
++                let mut off = 0u64;
++                loop {
++                    let n = tx.read_node(node, off, &mut buf, 0, 0).await?;
++                    if n == 0 { break; }
++                    off += n as u64;
++                    bytes += n as u64;
++                }
++                files += 1;
++            }
++            Ok(())
++        }))
++        .unwrap();
++        let (h, m, b) = (trace::get(&trace::HIT_CALLS) - h0, trace::get(&trace::MISS_CALLS) - m0, trace::get(&trace::MISS_BLOCKS) - b0);
++        println!(
++            "pass {pass}: {files} files {:.1} MB in {:.2} s; cache read_at: {h} hit, {m} miss, {:.1} MB from disk ({:.2}x the data), partial-miss {}, dup-insert {}",
++            bytes as f64 / 1e6, t.elapsed().as_secs_f64(), b as f64 * 4096.0 / 1e6, b as f64 * 4096.0 / bytes.max(1) as f64,
++            trace::get(&trace::PARTIAL), trace::get(&trace::INSERT_DUP)
++        );
++        for ((ty, lvl), (n, miss)) in redoxfs::btrace::MAP.lock().unwrap().iter() {
++            println!("    {ty:<22} level {lvl}: {n:>8} reads {miss:>8} misses");
++        }
++    }
++}
+diff --git a/src/disk/cache.rs b/src/disk/cache.rs
+index 5a2c5b124..2ae588d11 100644
+--- a/src/disk/cache.rs
++++ b/src/disk/cache.rs
+@@ -3,6 +3,20 @@ use std::{cmp, ptr};
+ use syscall::error::Result;
+ 
+ use crate::BLOCK_SIZE;
++
++/// Trace counters (redox-rpi #807 investigation).
++pub mod trace {
++    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++    pub static HIT_CALLS: AtomicU64 = AtomicU64::new(0);
++    pub static MISS_CALLS: AtomicU64 = AtomicU64::new(0);
++    pub static MISS_BLOCKS: AtomicU64 = AtomicU64::new(0);
++    pub static PARTIAL: AtomicU64 = AtomicU64::new(0);
++    pub static INSERT_DUP: AtomicU64 = AtomicU64::new(0);
++    pub static LAST_MISS: AtomicU64 = AtomicU64::new(0);
++    pub fn add(c: &AtomicU64, n: u64) { c.fetch_add(n, Relaxed); }
++    pub fn get(c: &AtomicU64) -> u64 { c.load(Relaxed) }
++    pub fn set(c: &AtomicU64, n: u64) { c.store(n, Relaxed); }
++}
+ use crate::disk::Disk;
+ 
+ fn copy_memory(src: &[u8], dest: &mut [u8]) -> usize {
+@@ -55,7 +69,9 @@ impl<T: Disk> DiskCache<T> {
+             self.cache.remove(&removed);
+         }
+ 
+-        self.cache.insert(i, data);
++        if self.cache.insert(i, data).is_some() {
++            trace::add(&trace::INSERT_DUP, 1);
++        }
+         self.order.push_back(i);
+     }
+ }
+@@ -82,6 +98,15 @@ impl<T: Disk> Disk for DiskCache<T> {
+         }
+ 
+         if failed {
++            if read > 0 {
++                trace::add(&trace::PARTIAL, 1);
++            }
++            trace::add(&trace::MISS_CALLS, 1);
++            trace::add(&trace::MISS_BLOCKS, buffer.len().div_ceil(BLOCK_SIZE as usize) as u64);
++            trace::set(&trace::LAST_MISS, 1);
++            if trace::get(&trace::MISS_CALLS) % 512 == 0 {
++                crate::btrace::report(self.size, self.cache.len(), self.order.len());
++            }
+             unsafe { self.inner.read_at(block, buffer).await? };
+ 
+             read = 0;
+@@ -98,6 +123,10 @@ impl<T: Disk> Disk for DiskCache<T> {
+             }
+         }
+ 
++        if !failed {
++            trace::add(&trace::HIT_CALLS, 1);
++            trace::set(&trace::LAST_MISS, 0);
++        }
+         Ok(read)
+     }
+ 
+diff --git a/src/disk/mod.rs b/src/disk/mod.rs
+index 145687310..3385c4a98 100644
+--- a/src/disk/mod.rs
++++ b/src/disk/mod.rs
+@@ -12,7 +12,7 @@ pub use self::memory::DiskMemory;
+ pub use self::sparse::DiskSparse;
+ 
+ #[cfg(feature = "std")]
+-mod cache;
++pub mod cache;
+ #[cfg(feature = "std")]
+ mod file;
+ #[cfg(feature = "std")]
+diff --git a/src/lib.rs b/src/lib.rs
+index cc5522c3d..5af350226 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -50,7 +50,7 @@ mod block;
+ #[cfg(feature = "std")]
+ mod clone;
+ mod dir;
+-mod disk;
++pub mod disk;
+ mod filesystem;
+ mod header;
+ mod htree;
+@@ -59,6 +59,31 @@ mod key;
+ mod mount;
+ #[cfg(all(feature = "std", fuzzing))]
+ pub mod mount;
++
++/// Per block type read counters (redox-rpi #807 investigation).
++pub mod btrace {
++    use std::collections::BTreeMap;
++    use std::sync::Mutex;
++    pub static MAP: Mutex<BTreeMap<(String, usize), (u64, u64)>> = Mutex::new(BTreeMap::new());
++    pub fn note(ty: &str, level: usize, miss: bool) {
++        let ty = ty.rsplit("::").next().unwrap_or(ty).trim_end_matches('>').to_string();
++        let mut m = MAP.lock().unwrap();
++        let e = m.entry((ty, level)).or_default();
++        e.0 += 1;
++        if miss { e.1 += 1; }
++    }
++    pub fn report(size: usize, cached: usize, order: usize) {
++        use crate::disk::cache::trace::*;
++        let mut line = format!(
++            "redoxfs-trace: size {size} cached {cached} order {order} hit {} miss {} missblk {} partial {} dup {} |",
++            get(&HIT_CALLS), get(&MISS_CALLS), get(&MISS_BLOCKS), get(&PARTIAL), get(&INSERT_DUP)
++        );
++        for ((ty, lvl), (n, miss)) in MAP.lock().unwrap().iter() {
++            line.push_str(&format!(" {ty}/{lvl}:{n}/{miss}"));
++        }
++        eprintln!("{line}");
++    }
++}
+ mod node;
+ mod record;
+ mod transaction;
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+index 3d2353223..f241f8f29 100644
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -364,6 +364,7 @@ impl Fmap {
+     ) -> Result<Self> {
+         // Memory provided to fmap must be page aligned and sized
+         let aligned_size = unaligned_size.next_multiple_of(syscall::PAGE_SIZE);
++        crate::btrace::note("fmap_log2", (usize::BITS - unaligned_size.leading_zeros()) as usize, false);
+ 
+         let address = unsafe { base.add(offset as usize) };
+         //println!("ADDR {:p} {:p}", base, address);
+diff --git a/src/transaction.rs b/src/transaction.rs
+index 78ea311f8..893a7defc 100644
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -345,6 +345,7 @@ impl<'a, D: Disk> Transaction<'a, D> {
+         if let Some(raw) = self.write_cache.get(&ptr.addr()) {
+             data.copy_from_slice(raw);
+         } else {
++            crate::disk::cache::trace::set(&crate::disk::cache::trace::LAST_MISS, 0);
+             let count = unsafe {
+                 self.fs
+                     .disk
+@@ -358,6 +359,11 @@ impl<'a, D: Disk> Transaction<'a, D> {
+                 return Err(Error::new(EIO));
+             }
+             self.fs.decrypt(&mut data, ptr.addr());
++            crate::btrace::note(
++                std::any::type_name::<T>(),
++                ptr.addr().level().0,
++                crate::disk::cache::trace::get(&crate::disk::cache::trace::LAST_MISS) == 1,
++            );
+         }
+ 
+         let block = BlockData::new(ptr.addr(), data);
+@@ -1847,8 +1853,18 @@ impl<'a, D: Disk> Transaction<'a, D> {
+     ) -> Result<usize> {
+         let mut node = self.read_tree(node_ptr).await?;
+         let mut node_changed = false;
++        crate::btrace::note("read_node_buf_log2", (usize::BITS - buf.len().leading_zeros()) as usize, false);
+ 
++        let m0 = crate::disk::cache::trace::get(&crate::disk::cache::trace::MISS_BLOCKS);
+         let i = self.read_node_inner(&node, offset, buf).await?;
++        {
++            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            if (5000..6500).contains(&n) {
++                let m1 = crate::disk::cache::trace::get(&crate::disk::cache::trace::MISS_BLOCKS);
++                eprintln!("rn {n} node {} off {offset} len {} got {i} size {} missblk {}", node_ptr.id(), buf.len(), node.data().size(), m1 - m0);
++            }
++        }
+         if i > 0 {
+             let node_atime = node.data().atime();
+             if atime > node_atime.0 || (atime == node_atime.0 && atime_nsec > node_atime.1) {
+-- 
+2.53.0
+
