@@ -1,0 +1,128 @@
+From 4d7caa4f372b3f79bffd6754ca70ad6ef0d2e726 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 16:09:56 +0000
+Subject: [PATCH 2/2] dwc2d: DMA in INCR4 bursts, count restarts with the DMA
+ stuck on the bus (redox-rpi #1305)
+
+Test only (experiment dwc2d-bus). In every drop of Pi test 1192 on the
+HomeNode Zero 2 W GRSTCTL read 0x40000000: a DMA request in progress and
+the AHB master not idle. GAHBCFG was 0x21, single transfers. U-Boot sets
+INCR4 bursts for this core; dwc2d now does the same. A restart with the
+DMA stuck counts in dma-stuck at the end of the usb line.
+---
+ drivers/usb/dwc2d/src/dwc2.rs   | 11 ++++++++++-
+ drivers/usb/dwc2d/src/health.rs | 11 +++++++++--
+ drivers/usb/dwc2d/src/main.rs   |  3 +++
+ drivers/usb/dwc2d/src/regs.rs   |  5 +++++
+ 4 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 9717a6bd..751f4bc2 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -258,7 +258,10 @@ impl Dwc2 {
+         // No interrupts until enable_rx_interrupt(), DMA on.
+         self.write(GINTMSK, 0);
+         self.write(HAINTMSK, 0);
+-        self.write(GAHBCFG, GAHBCFG_DMA_EN);
++        // DMA in INCR4 bursts, as U-Boot (redox-rpi #1305): with single
++        // transfers the DMA got stuck on the bus under network load on the
++        // Zero 2 W (GRSTCTL 0x40000000 in every drop of Pi test 1192).
++        self.write(GAHBCFG, GAHBCFG_DMA_EN | GAHBCFG_HBSTLEN_INCR4);
+ 
+         for ch in 0..self.channels {
+             self.write(hcintmsk(ch), 0);
+@@ -309,6 +312,12 @@ impl Dwc2 {
+         Ok(())
+     }
+ 
++    /// Whether the DMA is stuck on the bus: a request in progress and the
++    /// AHB master not idle (redox-rpi #1305).
++    pub fn dma_stuck(&self) -> bool {
++        self.read(GRSTCTL) & (GRSTCTL_DMA_REQ | GRSTCTL_AHB_IDLE) == GRSTCTL_DMA_REQ
++    }
++
+     /// The controller's state in one line, for the log of a restart.
+     pub fn dump(&self) -> String {
+         let mut s = format!(
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+index 34a03cf1..cb3fd5f6 100644
+--- a/drivers/usb/dwc2d/src/health.rs
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -36,6 +36,8 @@ pub static DEVICE_RESETS: AtomicU64 = AtomicU64::new(0);
+ pub static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+ /// Timeout checks that came more than 50 ms late (redox-rpi #1305).
+ pub static LATE: AtomicU64 = AtomicU64::new(0);
++/// Restarts with the DMA stuck on the bus (redox-rpi #1305).
++pub static DMA_STUCK: AtomicU64 = AtomicU64::new(0);
+ 
+ static IN_ROW: AtomicU32 = AtomicU32::new(0);
+ /// A channel did not halt after it was told to stop.
+@@ -102,6 +104,10 @@ pub fn answered(address: u8) {
+ }
+ 
+ /// A timeout was noticed more than 50 ms after it ended.
++pub fn dma_stuck() {
++    DMA_STUCK.fetch_add(1, Relaxed);
++}
++
+ pub fn late() {
+     LATE.fetch_add(1, Relaxed);
+ }
+@@ -187,13 +193,14 @@ pub fn forget(address: u8) {
+ /// The counts, for the log and `/tmp/dwc2d-wakeups`.
+ pub fn summary() -> String {
+     format!(
+-        "timeouts {} halt-failures {} restarts {} device-resets {} suppressed {} late {}",
++        "timeouts {} halt-failures {} restarts {} device-resets {} suppressed {} late {} dma-stuck {}",
+         TIMEOUTS.load(Relaxed),
+         HALT_FAILURES.load(Relaxed),
+         RESTARTS.load(Relaxed),
+         DEVICE_RESETS.load(Relaxed),
+         SUPPRESSED.load(Relaxed),
+-        LATE.load(Relaxed)
++        LATE.load(Relaxed),
++        DMA_STUCK.load(Relaxed)
+     )
+ }
+ 
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index 9a7beb12..ed9bace4 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -1135,6 +1135,9 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                 if restart_request || pending_restart || ((stuck.is_some() || empty) && now >= next_restart) {
+                     restarts_in_row += 1;
+                     let state = hc.dump();
++                    if hc.dma_stuck() {
++                        health::dma_stuck();
++                    }
+                     // A channel that does not halt, now or again since the
+                     // last restart, needs a core reset. With channels that
+                     // do, the reset only risks the onboard hub of the 3B+, so
+diff --git a/drivers/usb/dwc2d/src/regs.rs b/drivers/usb/dwc2d/src/regs.rs
+index 3ab35e18..fa9e98fc 100644
+--- a/drivers/usb/dwc2d/src/regs.rs
++++ b/drivers/usb/dwc2d/src/regs.rs
+@@ -18,6 +18,9 @@ pub const HPTXFSIZ: usize = 0x100;
+ 
+ pub const GAHBCFG_GLBL_INTR_EN: u32 = 1 << 0;
+ pub const GAHBCFG_DMA_EN: u32 = 1 << 5;
++/// GAHBCFG bits 1..=4: AHB burst length. INCR4, as U-Boot sets it for this
++/// core (redox-rpi #1305).
++pub const GAHBCFG_HBSTLEN_INCR4: u32 = 3 << 1;
+ 
+ pub const GUSBCFG_FORCE_HOST_MODE: u32 = 1 << 29;
+ pub const GUSBCFG_FORCE_DEV_MODE: u32 = 1 << 30;
+@@ -28,6 +31,8 @@ pub const GRSTCTL_TXF_FLSH: u32 = 1 << 5;
+ /// Flush all transmit FIFOs (TXFNUM = 0x10).
+ pub const GRSTCTL_TXF_NUM_ALL: u32 = 0x10 << 6;
+ pub const GRSTCTL_AHB_IDLE: u32 = 1 << 31;
++/// The core has a DMA request on the AHB bus in progress.
++pub const GRSTCTL_DMA_REQ: u32 = 1 << 30;
+ 
+ pub const GINTSTS_CUR_MODE_HOST: u32 = 1 << 0;
+ /// GINTSTS/GINTMSK: a host channel has an interrupt (see HAINT).
+-- 
+2.53.0
+
