@@ -86,16 +86,14 @@ takes on the Zero 2 W and the 3B+.
 
 ## Candidates for removal
 
-Nothing is removed yet. The owner of each topic decides. "Last test" is the
+The owner of each topic decides (#693). "Last test" is the
 highest test number whose report or queue row names the experiment; it can
 miss a use that was not written down.
 
 | Experiment | Why | Last test |
 |---|---|---|
-| `ldso-diagnostics` | result: nothing found | 216 |
 | `usb-hub-drop` | diagnosis for #151, closed | 343 |
 | `sdhost-stats` | only sets one switch of the driver | 230 |
-| `sigentry-x1x2-revert` | puts a fixed bug back, to check a test | none found |
 | `late-dhcp` | a delay for one old test (27) | none found |
 | `eth-speed-test` | one setting for `eth-speed` | none found |
 | `prebuilt-programs` | `pkg install` does this now; its open question is #40 | none found |
