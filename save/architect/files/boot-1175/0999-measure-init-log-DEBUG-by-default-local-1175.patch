@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 00:16:12 +0000
+Subject: [PATCH] measure: init log DEBUG by default (local, #1175)
+
+---
+ init/src/main.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/init/src/main.rs b/init/src/main.rs
+index ca4574d0..20a378ae 100644
+--- a/init/src/main.rs
++++ b/init/src/main.rs
+@@ -34,7 +34,7 @@ struct InitConfig {
+ 
+ impl InitConfig {
+     fn new() -> Self {
+-        let log_level = env::var("INIT_LOG_LEVEL").unwrap_or("INFO".into());
++        let log_level = env::var("INIT_LOG_LEVEL").unwrap_or("DEBUG".into());
+         let log_debug = matches!(log_level.as_str(), "DEBUG" | "TRACE");
+         let skip_cmd: Vec<String> = match env::var("INIT_SKIP") {
+             Ok(v) if !v.is_empty() => v.split(',').map(|s| s.to_string()).collect(),
+-- 
+2.53.0
+
