@@ -30,8 +30,10 @@
 #   tcp-resend  #1293: scripts/test-tcp-resend.sh (socket netdev)
 #
 # One QEMU per clone (images/run.img is shared): run nothing else in QEMU in
-# this clone meanwhile. DEVSH_PORT and SSH_PORT pick the host ports
-# (default 12721, 12722) for parallel runs in different clones.
+# this clone meanwhile. DEVSH_PORT and SSH_PORT are the host ports to start
+# from (default 12721, 12722). qemu-raspi3b.sh steps up to a free one when
+# another run holds it and prints the one it took (#1693); that is the port
+# used here, so runs in different clones can start at the same time (#1734).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -86,6 +88,18 @@ until tr -d '\r' < "$console" | grep -aq 'redox login:'; do
     fi
 done
 log "login prompt after $((SECONDS - start)) s"
+# The ports qemu-raspi3b.sh really took (#1693). Without the line (an older
+# qemu-raspi3b.sh) the requested ones stay.
+chosen="$(grep -aoEm1 'devsh on 127\.0\.0\.1:[0-9]+, ssh on 127\.0\.0\.1:[0-9]+' "$console" || true)"
+if [ -n "$chosen" ]; then
+    port="${chosen#devsh on 127.0.0.1:}"
+    port="${port%%,*}"
+    if [ "$port" != "$DEVSH_PORT" ]; then
+        log "devsh port $DEVSH_PORT was taken: using $port (ssh ${chosen##*:})"
+    fi
+    DEVSH_PORT="$port"
+    SSH_PORT="${chosen##*:}"
+fi
 # devshd and DHCP need a moment after the prompt.
 for _ in $(seq 60); do
     python3 scripts/devsh.py 127.0.0.1 "$DEVSH_PORT" true > /dev/null 2>&1 && break

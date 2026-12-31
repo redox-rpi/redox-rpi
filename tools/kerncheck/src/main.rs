@@ -23,6 +23,23 @@
 //!   Then the service is SIGKILLed. The callers waited for good, and a new
 //!   call (`read`, with a payload) gave ESRCH. Expected: all three get
 //!   ENODEV within 3 s. A caller still waiting is killed and reported.
+//! - `scheme-dead-poll` (redox-rpi#1222): a hang too. A service of its own
+//!   answers every request (the `poll()` registration too) and is SIGKILLed
+//!   1 s after a `poll()` for POLLIN on its file began; a second `poll()`
+//!   starts after it ended. The first `poll()` waited into its timeout (the
+//!   second already gets POLLHUP with kernel 0105). Expected: both return 1
+//!   with POLLHUP or POLLERR, the first within 2.5 s of its start, the second
+//!   within 1 s.
+//!
+//! - `orphan-reap [rounds]` (redox-rpi#1221): not a kernel call but the
+//!   process manager. Each round, a parent forks four children and exits
+//!   without waiting for them: (a) the children end after it (they become
+//!   init's), (b) they end before it (their exit statuses were the parent's).
+//!   Then nobody collected them: procmgr kept each for good (about 4.7 KB).
+//!   Expected: 1 s after the last round, `kill(pid, 0)` gives ESRCH for
+//!   every one of them (init collected it). Prints free memory before and
+//!   after each case; (c) is the control, a parent that waits. 25 rounds
+//!   per case unless given.
 //!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
@@ -265,6 +282,19 @@ fn dead_collect(mode: &str, callers: &[(&str, libc::pid_t)], ms: u64) -> bool {
 }
 
 fn scheme_dead(mode: &str) -> i32 {
+    scheme_dead_run(mode, false, scheme_dead_tester)
+}
+
+fn scheme_dead_poll(mode: &str) -> i32 {
+    scheme_dead_run(mode, true, scheme_dead_poll_tester)
+}
+
+/// A service of its own for `scheme-dead` and `scheme-dead-poll`. With
+/// `answer` false it takes one request and never answers; with `answer` true
+/// it answers every request with 0 (an `fevent` too: nothing is ready).
+/// `run_tester` runs in a child of the service with an fd of the scheme, kills
+/// the service and returns the exit code.
+fn scheme_dead_run(mode: &str, answer: bool, run_tester: fn(&str, usize) -> u8) -> i32 {
     // The layout the kernel reads for a new fd of a scheme (`NewFdParams`).
     #[repr(C)]
     struct NewFdParams {
@@ -312,7 +342,7 @@ fn scheme_dead(mode: &str) -> i32 {
         if tester == 0 {
             // Only the service holds the socket: when it dies, it is closed.
             unsafe { libc::close(sock as i32) };
-            let code = scheme_dead_tester(mode, file);
+            let code = run_tester(mode, file);
             unsafe {
                 libc::write(report[1], [code].as_ptr().cast(), 1);
                 libc::_exit(0);
@@ -322,11 +352,24 @@ fn scheme_dead(mode: &str) -> i32 {
             libc::close(file as i32);
             libc::close(report[1]);
         }
-        // Take one request and never answer it.
-        let mut sqe = [0u8; SQE_SIZE];
-        let got = syscall::Error::demux(unsafe { redox_read_v1(sock, sqe.as_mut_ptr(), SQE_SIZE) });
-        if got != Ok(SQE_SIZE) {
-            say(mode, &format!("setup: the service read {got:?}, not one request"));
+        // Take one request and never answer it, or answer them all.
+        loop {
+            let mut sqe = [0u8; SQE_SIZE];
+            let got = syscall::Error::demux(unsafe { redox_read_v1(sock, sqe.as_mut_ptr(), SQE_SIZE) });
+            if got != Ok(SQE_SIZE) {
+                say(mode, &format!("setup: the service read {got:?}, not one request"));
+                break;
+            }
+            if !answer {
+                break;
+            }
+            // Sqe: opcode, flags (bit 0: one way, no answer), _, tag (u32 at 4).
+            if sqe[1] & 1 == 0 {
+                // Cqe: flags (RespondRegular = 0), 3 bytes, tag, result (u64).
+                let mut cqe = [0u8; 16];
+                cqe[4..8].copy_from_slice(&sqe[4..8]);
+                let _ = unsafe { redox_write_v1(sock, cqe.as_ptr(), cqe.len()) };
+            }
         }
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -370,6 +413,136 @@ fn scheme_dead_tester(mode: &str, file: usize) -> u8 {
     u8::from(!ok)
 }
 
+/// One `poll()` for POLLIN on `file` in its own process, with `timeout_ms`.
+/// Exits 0 when it returns 1 with POLLHUP or POLLERR within `max_ms`.
+fn dead_poller(mode: &str, what: &str, file: usize, timeout_ms: i32, max_ms: u128) -> libc::pid_t {
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        let mut pfd = libc::pollfd { fd: file as i32, events: libc::POLLIN, revents: 0 };
+        let t0 = std::time::Instant::now();
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        let err = std::io::Error::last_os_error();
+        let ms = t0.elapsed().as_millis();
+        let res = if rc < 0 {
+            format!("rc=-1 ({err})")
+        } else {
+            format!("rc={rc} revents={:#x}", pfd.revents)
+        };
+        say(mode, &format!("{what}: {res} after {ms} ms"));
+        let ok = rc == 1 && pfd.revents & (libc::POLLHUP | libc::POLLERR) != 0 && ms <= max_ms;
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    pid
+}
+
+/// The calling side of `scheme_dead_poll`, a child of the service.
+fn scheme_dead_poll_tester(mode: &str, file: usize) -> u8 {
+    let service = unsafe { libc::getppid() };
+    // Waits in poll() while the service ends 1 s later.
+    let before = dead_poller(mode, "poll() started before the service ended", file, 6000, 2500);
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    unsafe { libc::kill(service, libc::SIGKILL) };
+    let mut ok = dead_collect(mode, &[("poll() before", before)], 8000);
+    let after = dead_poller(mode, "poll() started after the service ended", file, 3000, 1000);
+    ok &= dead_collect(mode, &[("poll() after", after)], 5000);
+    say(mode, if ok { "both poll() calls got POLLHUP" } else { "FAIL: not both poll() calls got POLLHUP" });
+    u8::from(!ok)
+}
+
+/// Free memory in KiB, from the memory scheme (as `free` shows it).
+fn free_kib() -> Option<u64> {
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let path = b"/scheme/memory\0";
+    if unsafe { libc::statvfs(path.as_ptr().cast(), &mut st) } != 0 {
+        return None;
+    }
+    Some(st.f_bfree as u64 * st.f_bsize as u64 / 1024)
+}
+
+/// One case of `orphan_reap`: `rounds` parents with four children each.
+/// `case` 0: the children end after their parent; 1: before it, unwaited;
+/// 2: the parent waits for them (control). Returns the pids of the
+/// children nobody waited for (empty for the control).
+fn orphan_round(case: u8, rounds: usize) -> Vec<libc::pid_t> {
+    let mut pids = Vec::new();
+    for _ in 0..rounds {
+        let mut pipe = [0; 2];
+        if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
+            break;
+        }
+        let parent = unsafe { libc::fork() };
+        if parent == 0 {
+            unsafe { libc::close(pipe[0]) };
+            let mut kids = [0 as libc::pid_t; 4];
+            for kid in kids.iter_mut() {
+                let pid = unsafe { libc::fork() };
+                if pid == 0 {
+                    if case != 1 {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    unsafe { libc::_exit(0) };
+                }
+                *kid = pid;
+            }
+            match case {
+                // Ended, not waited for: their statuses are this parent's.
+                1 => std::thread::sleep(std::time::Duration::from_millis(100)),
+                2 => {
+                    for &kid in &kids {
+                        unsafe { libc::waitpid(kid, std::ptr::null_mut(), 0) };
+                    }
+                }
+                _ => {}
+            }
+            unsafe {
+                libc::write(pipe[1], kids.as_ptr().cast(), std::mem::size_of_val(&kids));
+                libc::_exit(0);
+            }
+        }
+        unsafe { libc::close(pipe[1]) };
+        let mut kids = [0 as libc::pid_t; 4];
+        let n = unsafe { libc::read(pipe[0], kids.as_mut_ptr().cast(), std::mem::size_of_val(&kids)) };
+        unsafe {
+            libc::close(pipe[0]);
+            libc::waitpid(parent, std::ptr::null_mut(), 0);
+        }
+        if case != 2 && n as usize == std::mem::size_of_val(&kids) {
+            pids.extend_from_slice(&kids);
+        }
+    }
+    pids
+}
+
+fn orphan_reap(mode: &str, rounds: usize) -> i32 {
+    let names = ["children end after their parent", "children end before their parent, unwaited",
+                 "control: the parent waits"];
+    let mut ok = true;
+    for case in 0..3u8 {
+        let before = free_kib();
+        let pids = orphan_round(case, rounds);
+        // Every child has ended by now; give init the time to collect them.
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let after = free_kib();
+        let kept = pids
+            .iter()
+            .filter(|&&pid| unsafe { libc::kill(pid, 0) } == 0)
+            .count();
+        let mem = match (before, after) {
+            (Some(b), Some(a)) => format!("free {b} -> {a} KiB ({:+} KiB)", a as i64 - b as i64),
+            _ => "free memory n/a".to_string(),
+        };
+        if case == 2 {
+            say(mode, &format!("{}: {rounds} rounds, {mem}", names[case as usize]));
+        } else {
+            say(mode, &format!("{}: {rounds} rounds, {kept} of {} children never collected, {mem}",
+                               names[case as usize], pids.len()));
+            ok &= kept == 0 && pids.len() == 4 * rounds;
+        }
+    }
+    say(mode, if ok { "every orphan was collected" } else { "FAIL: orphans kept for good" });
+    if ok { 0 } else { 1 }
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
@@ -378,8 +551,13 @@ fn main() {
         "regs-float-new" => regs_float_new(&mode),
         "sighandler-edge" => sighandler_edge(&mode),
         "scheme-dead" => scheme_dead(&mode),
+        "scheme-dead-poll" => scheme_dead_poll(&mode),
+        "orphan-reap" => {
+            let rounds = std::env::args().nth(2).and_then(|r| r.parse().ok()).unwrap_or(25);
+            orphan_reap(&mode, rounds)
+        }
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]");
             64
         }
     };
