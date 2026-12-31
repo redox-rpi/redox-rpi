@@ -21,7 +21,7 @@ cd ../../eintr-1728/m
 for f in tools/kerncheck/src/main.rs scripts/regression-set.py patches/experiments/kerncheck/README.md; do cp ../../dead-1212/m/$f $f; done
 cp ../../dead-1212/m/patches/kernel/0106-*.patch patches/kernel/
 git status --short
-. ~/.cargo/env
+. $HOME/.cargo/env
 nice -n 10 timeout 5400 scripts/build-image.sh --no-store --allow-dirty > ../build-1222b.log 2>&1 && echo build=0 || echo build=$?
 grep -n "^error" -A12 ../build-1222b.log | head -40
 cp upstream/redox/build/aarch64/minimal/harddrive.img ../img/poll-0106.img
