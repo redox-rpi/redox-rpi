@@ -86,28 +86,20 @@ takes on the Zero 2 W and the 3B+.
 
 ## Candidates for removal
 
-Nothing is removed yet. The owner of each topic decides. "Last test" is the
+The owner of each topic decides (#693). "Last test" is the
 highest test number whose report or queue row names the experiment; it can
 miss a use that was not written down.
 
 | Experiment | Why | Last test |
 |---|---|---|
-| `kernel-borrow-populate` | result: no effect | none found |
-| `ldso-diagnostics` | result: nothing found | 216 |
-| `t1-memmap` | diagnosis for #1, closed | none found |
-| `kernel-tlb-debug` | parked; diagnosis for #207, closed | 241 |
-| `scheme-dead-reply` | diagnosis for #401, closed | 398 |
 | `usb-hub-drop` | diagnosis for #151, closed | 343 |
 | `sdhost-stats` | only sets one switch of the driver | 230 |
-| `sigentry-x1x2-revert` | puts a fixed bug back, to check a test | none found |
-| `pty-sigint-debug` | QEMU only; goes with `pty-sigint` once #55 is closed | none found |
 | `late-dhcp` | a delay for one old test (27) | none found |
-| `governor-test` | one setting; `echo performance > /scheme/rpi-firmware/governor` does the same on a running Pi | none found |
 | `eth-speed-test` | one setting for `eth-speed` | none found |
 | `prebuilt-programs` | `pkg install` does this now; its open question is #40 | none found |
 | `boot-no-errors` | only a text; belongs into docs | 582 |
 
-**Already default patches:** 41 directories hold no patch any more, only
+**Already default patches:** 42 directories hold no patch any more, only
 their README and sometimes a check script. The names are listed in
 [experiments.md](experiments.md#now-default-patches). `build-image.sh`
 accepts them so that old commands keep working. Proposal: move the check

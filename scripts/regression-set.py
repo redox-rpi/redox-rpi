@@ -42,6 +42,20 @@ Checks, in this order:
   cp-times      #1232: cp -p and cp -a keep a file's modification time.
                 Reported but not failing while the set_times fix is
                 open; becomes a hard check once cp keeps the time
+  ion-jobs      #1255: an ion script starts two background jobs (sleep)
+                and calls `wait`; SIGTERM to the second job's command
+                ends only that job: 3 s later the first job's sleep still
+                runs and `wait` has not returned. Once that sleep is
+                killed too, `wait` returns. (ion's forked job shell once
+                sent SIGTERM to the jobs started before it, so the first
+                job's shell died and `wait` returned early.)
+  driver-status #1689: every running driver of ours serves a read-only
+                status file in its scheme (coding rule "Drivers: a status
+                file in the scheme"). A driver that has the file (no issue
+                in DRIVER_STATUS) fails the check when the file is gone; a
+                driver whose issue is still open is reported, not failed,
+                until that issue lands. Drivers that do not run on this
+                board are left out
   usr-bin       #1231: every program in /usr/bin can start - each
                 script's #! interpreter and each ELF binary's NEEDED
                 libraries are present in the image (static, nothing is
@@ -1403,6 +1417,73 @@ def check_bugreport(sh, check):
     check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
 
 
+# #1689: (daemon, scheme, issue). The scheme is a name in /scheme; a
+# trailing * matches a prefix. issue None: the driver has its status file,
+# a missing one fails. An issue number: the file is still to come, a
+# missing one is reported only. Remove the number when the issue lands.
+DRIVER_STATUS = [
+    ("bcm2835-sdhostd", "disk.mmc", None),
+    ("dwc2d", "network.usb*", None),
+    ("bcm2835-sdiod", "wifi.wlan0", None),
+    ("bcm2835-btuartd", "btuart", None),
+    ("rpi-firmwared", "rpi-firmware", None),
+    ("bcm2835-gpiod", "gpio", 1704),
+    ("bcm2835-i2cd", "i2c", 1705),
+    ("bcm2835-spid", "spi", 1706),
+    ("bcm2835-audiohwd", "audiohw", 1707),
+    ("bcm2835-sdhcid", "disk.mmc", 1708),
+    ("bcmgenetd", "network.genet", 1709),
+    ("bcm2835-sdiod", "network.wlan0", 1710),
+    ("rpi-fbd", "display.rpi", 1711),
+    ("xhcid", "usb.pci*", 1712),
+    ("dwc2d", "disk.usb*", None),
+]
+
+
+def check_driver_status(sh, check):
+    """#1689: the status file of every running driver (DRIVER_STATUS)."""
+    # /scheme/sys/context cuts the path to 32 bytes ("/scheme/initfs/bin/bcm2835-sdhos"),
+    # so a cut name counts when the daemon's name starts with it.
+    seen = set()
+    for line in sh.run("cat /scheme/sys/context"):
+        fields = line.split()
+        if fields and "/" in fields[-1]:
+            seen.add(fields[-1].rsplit("/", 1)[1])
+    running = {d for d, _, _ in DRIVER_STATUS
+               if d in seen or any(len(b) >= 8 and d.startswith(b) for b in seen)}
+    # ls over devsh may print several names per line.
+    schemes = [n.rstrip("/") for l in sh.run("ls /scheme") for n in l.split()]
+    have, missing, gaps = [], [], []
+    for daemon, scheme, issue in DRIVER_STATUS:
+        if daemon not in running:
+            continue
+        if scheme.endswith("*"):
+            names = [n for n in schemes if n.startswith(scheme[:-1])]
+        else:
+            names = [n for n in schemes if n == scheme]
+        for name in names:
+            path = f"/scheme/{name}/status"
+            ok = any(l.strip() == "yes" for l in
+                     sh.run(f"head -n 1 {path} > /dev/null ^> /dev/null && echo yes || echo no"))
+            if ok:
+                have.append(f"{daemon} {name}" + (f" (#{issue} can be closed)" if issue else ""))
+            elif issue:
+                gaps.append(f"{daemon} {name} (#{issue})")
+            else:
+                missing.append(f"{daemon} {name}")
+    parts = []
+    if missing:
+        parts.append("no status file: " + ", ".join(missing))
+    parts.append(f"{len(have)} with a status file" + (": " + ", ".join(have) if have else ""))
+    if gaps:
+        parts.append("still to come: " + ", ".join(gaps))
+    if not have and not missing and not gaps:
+        check("driver-status", None, "none of the drivers in DRIVER_STATUS runs here")
+        return
+    # Known gaps alone do not fail the check (warn mode until #1689 step 2 is done).
+    check("driver-status", not missing, "; ".join(parts))
+
+
 def check_cp_times(sh, check):
     """#1232: cp -p / cp -a should keep the modification time.
 
@@ -1572,6 +1653,50 @@ def check_usr_bin_run(sh, check, args):
           raw=(["cannot start: " + ", ".join(broke)] if broke else None))
 
 
+def sleep_pids(sh):
+    """PIDs of the running sleep processes (pgrep)."""
+    return {int(m.group(1)) for l in sh.run("pgrep sleep")
+            for m in [re.match(r"\s*(\d+)\s*$", l)] if m}
+
+
+def check_ion_jobs(sh, check):
+    """#1255: SIGTERM to one background job's command must not end another."""
+    d = "/tmp/regr-1255"
+    sh.run(f"rm -rf {d}; mkdir -p {d}; echo 'sleep 40 &' > {d}/t.ion; echo 'sleep 41 &' >> {d}/t.ion; "
+           f"echo 'wait' >> {d}/t.ion; echo 'echo WAITED' >> {d}/t.ion", 30)
+    before = sleep_pids(sh)
+    sh.run(f"ion {d}/t.ion &> {d}/log &!", 30)
+    new = []
+    for _ in range(20):
+        time.sleep(0.5)
+        new = sorted(sleep_pids(sh) - before)
+        if len(new) >= 2:
+            break
+    if len(new) != 2:
+        check("ion-jobs", False, f"expected 2 new sleep processes, found {new}")
+        return
+    first, second = new  # the second job's sleep starts after the second job's shell
+    def log():
+        return [ANSI_TEXT.sub("", l).strip() for l in sh.run(f"cat {d}/log")]
+    sh.run(f"kill {second}")
+    time.sleep(3)
+    first_alive = first in sleep_pids(sh)
+    after_kill = log()
+    waited_early = "WAITED" in after_kill
+    sh.run(f"kill {first}")
+    waited = False
+    for _ in range(10):
+        time.sleep(0.5)
+        if "WAITED" in log():
+            waited = True
+            break
+    jobs = "; ".join(l for l in after_kill if l.startswith("ion: (")) or "no job ended"
+    detail = (f"killed sleep {second}: sleep {first} {'still runs' if first_alive else 'gone'}, "
+              f"wait {'returned early' if waited_early else 'still waits'} ({jobs}); "
+              f"after killing {first}: wait {'returned' if waited else 'did not return within 5 s'}")
+    check("ion-jobs", first_alive and not waited_early and waited, detail)
+
+
 def check_service_sleep(sh, check):
     if not has(sh, "/usr/bin/sleeptest"):
         check("service-sleep", None, "no /usr/bin/sleeptest (experiment service-sleep)")
@@ -1728,8 +1853,10 @@ def main():
             ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("cp-times", lambda: check_cp_times(sh, check)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
+            ("ion-jobs", lambda: check_ion_jobs(sh, check)),
             ("usr-bin", lambda: check_usr_bin(sh, check, args)),
             ("usr-bin-run", lambda: check_usr_bin_run(sh, check, args)),
+            ("driver-status", lambda: check_driver_status(sh, check)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,

@@ -1,5 +1,8 @@
 # Experiment: sig-pipe, check that a forked child gets its signals
 
+Test only (`test-only`, #693): kept as a check until it runs in the relibc
+suite or the regression set ([#1694](https://github.com/redox-rpi/redox-rpi/issues/1694)).
+
 The fix is a default patch since #690:
 [`patches/relibc/0020`](../../relibc/0020-redox-rt-a-forked-child-gets-its-signals-again.patch).
 This experiment now only adds the check (`sigrepro.c` and `check.ion`,
