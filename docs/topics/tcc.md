@@ -15,8 +15,10 @@ not here.
 ## Getting it
 
 `tcc` is only in the redox-rpi package repository, the GitHub release of
-[redox-rpi/pkg](https://github.com/redox-rpi/pkg), not upstream. An image
-whose `/etc/pkg.d` has no `flat` line for it needs that line first:
+[redox-rpi/pkg](https://github.com/redox-rpi/pkg), not upstream. Images
+built since [#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)
+name it in `/etc/pkg.d` already. An older image whose `/etc/pkg.d` has no
+`flat` line for it needs that line first:
 
 ```
 echo "flat https://github.com/redox-rpi/pkg/releases/download/v0.10.0" > /etc/pkg.d/30_flat
