@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prep.sh <component> <source dir under upstream>: worktree at pinned rev + main patches as commits
 set -euo pipefail
-C=$1; SRC=$2; ROOT=~/redox-rpi-pi400; W=~/redox-rpi-pi400-wt/bne/$C
+C=$1; SRC=$2; ROOT=$WORK/redox-rpi-pi400; W=$WORK/redox-rpi-pi400-wt/bne/$C
 rev=$(awk -v n=$C '$1==n{print $2}' $ROOT/config/upstream.lock)
 cd $ROOT/$SRC
 git worktree remove --force $W 2>/dev/null || true

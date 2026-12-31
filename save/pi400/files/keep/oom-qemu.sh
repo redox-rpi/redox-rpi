@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # QEMU test for #644: each oomtest case on its own console line.
-cd ~/redox-rpi-pi400-wt/oom
+cd $WORK/redox-rpi-pi400-wt/oom
 CR=$'\r'
 scripts/qemu-raspi3b.sh --test --timeout 1400 \
   --run "free" \

@@ -1,4 +1,4 @@
-set -e; source ~/.cargo/env; W=$WORK/pi400/lockfix; cd $W/base; G="git -c user.name=stephan-xyz -c user.email=stephan@zehrer.xyz"
+set -e; source $HOME/.cargo/env; W=$WORK/pi400/lockfix; cd $W/base; G="git -c user.name=stephan-xyz -c user.email=stephan@zehrer.xyz"
 P=$(ls $W/repo/patches/base/0263-*.patch); c=$(git log --format=%h --grep="^rootcheck: say" -1); tip=$(git rev-parse HEAD)
 git add Cargo.lock; $G commit -q --fixup $c; GIT_SEQUENCE_EDITOR=: $G rebase -q -i --autosquash $c~1
 n=$(git log --format=%h --grep="^rootcheck: say" -1); git format-patch -q -1 $n --stdout > $W/new.patch

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -e
-cd ~/redox-rpi-pi400
+cd $WORK/redox-rpi-pi400
 until grep -q ALLDONE keep/nb-usbtrace2.log 2>/dev/null; do
   pgrep -f "keep/nb-usbtrace.sh" >/dev/null || { echo "netboot script ended without ALLDONE"; exit 1; }
   sleep 15

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # #678: B = without 0061 (so the write blocks: tests 0060/0062), A = all patches.
-cd ~/redox-rpi-pi400-wt/oom || exit 1
+cd $WORK/redox-rpi-pi400-wt/oom || exit 1
 CR=$'\r'
 mm() {
   scripts/qemu-raspi3b.sh --test --timeout 900 --run "sleep 15" \
@@ -14,14 +14,14 @@ mm() {
 }
 P=patches/kernel/0061-memory-a-write-to-a-present-page-of-a-private-file-m.patch
 echo "=== B: without 0061"
-mv $P ~/redox-rpi-pi400/keep/p642/
-scripts/build-image.sh --allow-dirty --experiment mmap-stop > ~/redox-rpi-pi400/keep/b678b.log 2>&1; rc=$?
-mv ~/redox-rpi-pi400/keep/p642/$(basename $P) $P
-[ $rc = 0 ] || { echo build B failed; grep -a -E "^error" -A5 ~/redox-rpi-pi400/keep/b678b.log | head -30; exit 1; }
-tail -1 ~/redox-rpi-pi400/keep/b678b.log
+mv $P $WORK/redox-rpi-pi400/keep/p642/
+scripts/build-image.sh --allow-dirty --experiment mmap-stop > $WORK/redox-rpi-pi400/keep/b678b.log 2>&1; rc=$?
+mv $WORK/redox-rpi-pi400/keep/p642/$(basename $P) $P
+[ $rc = 0 ] || { echo build B failed; grep -a -E "^error" -A5 $WORK/redox-rpi-pi400/keep/b678b.log | head -30; exit 1; }
+tail -1 $WORK/redox-rpi-pi400/keep/b678b.log
 mm
 echo "=== A: all patches"
-scripts/build-image.sh --allow-dirty --experiment mmap-stop > ~/redox-rpi-pi400/keep/b678a.log 2>&1 || { echo build A failed; exit 1; }
-tail -1 ~/redox-rpi-pi400/keep/b678a.log
+scripts/build-image.sh --allow-dirty --experiment mmap-stop > $WORK/redox-rpi-pi400/keep/b678a.log 2>&1 || { echo build A failed; exit 1; }
+tail -1 $WORK/redox-rpi-pi400/keep/b678a.log
 mm
 scripts/regression-qemu.sh 2>&1 | grep -E "^FAIL|pass, |regression set"

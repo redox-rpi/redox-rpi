@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # #690: build with 0020-0022 and the checks, regression set, the three check.ion, chaos signals.
-cd ~/redox-rpi-pi400-wt/oom || exit 1
+cd $WORK/redox-rpi-pi400-wt/oom || exit 1
 scripts/build-image.sh --experiment tcc --experiment sig-pipe --experiment sigcont-restart \
-  --experiment waitpid-signal --experiment chaos > ~/redox-rpi-pi400/keep/b690b.log 2>&1 || { echo build failed; tail -5 ~/redox-rpi-pi400/keep/b690b.log; exit 1; }
-tail -1 ~/redox-rpi-pi400/keep/b690b.log
+  --experiment waitpid-signal --experiment chaos > $WORK/redox-rpi-pi400/keep/b690b.log 2>&1 || { echo build failed; tail -5 $WORK/redox-rpi-pi400/keep/b690b.log; exit 1; }
+tail -1 $WORK/redox-rpi-pi400/keep/b690b.log
 scripts/regression-qemu.sh 2>&1 | grep -E "^(PASS|FAIL)|pass, |regression set"
 CR=$'\r'
 scripts/qemu-raspi3b.sh --test --timeout 1500 --run "sleep 20" \

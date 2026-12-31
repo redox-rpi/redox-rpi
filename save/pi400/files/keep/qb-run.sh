@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # qb-run.sh <name> <append> <seconds>: QEMU direct boot, screen dump every 2 s, lit-pixel %
 set -u
-ROOT=~/redox-rpi-pi400; out=$ROOT/build/fw-direct; d=$ROOT/keep/qb/$1; rm -rf $d; mkdir -p $d
+ROOT=$WORK/redox-rpi-pi400; out=$ROOT/build/fw-direct; d=$ROOT/keep/qb/$1; rm -rf $d; mkdir -p $d
 qemu-system-aarch64 -M raspi3b -smp 4 -m 1024 -kernel $out/kernel8.img -initrd $out/initramfs \
   -dtb $out/qemu.dtb -display none -usb -device usb-kbd ${2:+-append "$2"} \
   -monitor unix:$d/mon,server,nowait -serial file:$d/serial.log -serial null &

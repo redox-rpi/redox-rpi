@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the before/after netboot images for the usb-trace queue row, after the card build.
 set -e
-cd ~/redox-rpi-pi400
+cd $WORK/redox-rpi-pi400
 
 # save the after card
 
