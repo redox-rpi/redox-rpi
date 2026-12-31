@@ -1,0 +1,508 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 215b18b..c9d8de2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -652,6 +652,7 @@ dependencies = [
+ name = "redox-pkg"
+ version = "0.3.3"
+ dependencies = [
++ "blake3",
+  "hex",
+  "indicatif",
+  "pkgar",
+diff --git a/pkg-lib/Cargo.toml b/pkg-lib/Cargo.toml
+index 4a2e3c3..52dda26 100644
+--- a/pkg-lib/Cargo.toml
++++ b/pkg-lib/Cargo.toml
+@@ -17,6 +17,7 @@ path = "tests/integration_test.rs"
+ required-features = ["library"]
+ 
+ [dependencies]
++blake3 = { version = "1.8", optional = true }
+ hex = { version = "0.4", features = ["serde"] }
+ indicatif = { version = "0.18", optional = true, default-features = false }
+ pkgar = { version = "0.2.4", optional = true }
+@@ -29,7 +30,7 @@ toml = "1"
+ [features]
+ default = ["library"]
+ indicatif = ["dep:indicatif"]
+-library = ["pkgar", "pkgar-core", "ureq"]
++library = ["blake3", "pkgar", "pkgar-core", "ureq"]
+ 
+ [dependencies.ureq]
+ version = "3.4"
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index 154dadd..2465091 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -5,13 +5,14 @@ use std::{
+     rc::Rc,
+ };
+ 
+-use pkgar::{PackageFile, Transaction};
++use pkgar::{ext::EntryExt, PackageFile, Transaction};
+ use pkgar_core::PackageSrc;
+ 
+ use super::{Backend, Error};
+ use crate::{
+     backend::wrap_io_err,
+     callback::Callback,
++    net_backend::DownloadBackendWriter,
+     package::{RemotePackage, Repository},
+     package_state::PackageState,
+     repo_manager::RepoManager,
+@@ -234,8 +235,31 @@ impl Backend for PkgarBackend {
+         let old_entries = old.read_entries()?;
+         let new_entries = new.read_entries()?;
+         let (to_install, to_remove) = self.commits.replace_diff(&old_entries, &new_entries)?;
++        // replace_diff (pkgar 0.2.4) lists every new file as changed, and
++        // install_one skips files that exist, so without --nocheck nothing
++        // was replaced. Files the old version installed: skip them when the
++        // content is the same, replace them when nobody changed them since.
++        let old_hashes: std::collections::BTreeMap<PathBuf, blake3::Hash> = old_entries
++            .iter()
++            .filter_map(|e| Some((e.check_path().ok()?.to_path_buf(), e.blake3())))
++            .collect();
++        let mut fresh = Vec::new();
++        let mut replace = Vec::new();
++        for entry in to_install {
++            let path = entry.check_path().map_err(|e| Error::Pkgar(Box::new(e.into())))?;
++            match old_hashes.get(path) {
++                Some(hash) if *hash == entry.blake3() => {}
++                Some(hash) if on_disk_hash(&self.install_path, path).as_ref() == Some(hash) => replace.push(entry),
++                _ => fresh.push(entry),
++            }
++        }
+         self.uninstall_inner(name, &old, to_remove)?;
+-        self.install_inner(package, &mut new, to_install)?;
++        self.install_inner(package, &mut new, fresh)?;
++        let check = self.skip_local_check;
++        self.skip_local_check = true;
++        let replaced = self.install_inner(package, &mut new, replace);
++        self.skip_local_check = check;
++        replaced?;
+         self.create_head(&mut new, name)?;
+         Ok(())
+     }
+@@ -255,12 +279,55 @@ impl Backend for PkgarBackend {
+             .ok_or(Error::ValidRepoNotFound)
+     }
+ 
+-    /// TODO: Multiple repository support
++    /// Merges repo.toml of every remote in /etc/pkg.d order. A package listed
++    /// by several remotes keeps the first one, the remote install downloads it from.
+     fn get_repository_detail(&self) -> Result<Repository, Error> {
+-        let repo_str = PackageName::new("repo".to_string())?;
+-        let (toml, _) = self.repo_manager.get_package_toml(&repo_str)?;
+-
+-        Ok(Repository::from_toml(&toml)?)
++        let mut merged: Option<Repository> = None;
++        let mut last_err = None;
++        for rname in self.repo_manager.remotes.iter() {
++            let mut writer = DownloadBackendWriter::ToBuf(Vec::new());
++            let repo = match self
++                .repo_manager
++                .download("repo.toml", None, Some(rname), &mut writer)
++            {
++                Ok(_) => String::from_utf8(writer.to_inner_buf())
++                    .map_err(|_| Error::ContentIsNotValidUnicode("repo.toml".into()))
++                    .and_then(|toml| Ok(Repository::from_toml(&toml)?)),
++                Err(e) => Err(e),
++            };
++            let repo = match repo {
++                Ok(repo) => repo,
++                Err(e) => {
++                    eprintln!("skipping repository {}: {}", rname, e);
++                    last_err = Some(e);
++                    continue;
++                }
++            };
++            match merged.as_mut() {
++                None => merged = Some(repo),
++                Some(m) => {
++                    for (name, hash) in repo.packages {
++                        m.packages.entry(name).or_insert(hash);
++                    }
++                    for (name, id) in repo.outdated_packages {
++                        if !m.packages.contains_key(&name) {
++                            m.outdated_packages.entry(name).or_insert(id);
++                        }
++                    }
++                }
++            }
++        }
++        match merged {
++            Some(repo) => Ok(repo),
++            None => match last_err {
++                Some(e) => Err(e),
++                None => {
++                    let repo_str = PackageName::new("repo".to_string())?;
++                    let (toml, _) = self.repo_manager.get_package_toml(&repo_str)?;
++                    Ok(Repository::from_toml(&toml)?)
++                }
++            },
++        }
+     }
+ 
+     fn get_package_state(&self) -> PackageState {
+@@ -322,3 +389,19 @@ impl Backend for PkgarBackend {
+         self.skip_local_check = nocheck;
+     }
+ }
++
++/// blake3 of an installed file or symlink target, as pkgar hashes it.
++fn on_disk_hash(install_path: &Path, path: &Path) -> Option<blake3::Hash> {
++    let target = install_path.join(path);
++    let meta = fs::symlink_metadata(&target).ok()?;
++    if meta.is_symlink() {
++        let link = fs::read_link(&target).ok()?;
++        Some(blake3::hash(link.as_os_str().as_encoded_bytes()))
++    } else if meta.is_file() {
++        let mut hasher = blake3::Hasher::new();
++        hasher.update_reader(fs::File::open(&target).ok()?).ok()?;
++        Some(hasher.finalize())
++    } else {
++        None
++    }
++}
+diff --git a/pkg-lib/src/library.rs b/pkg-lib/src/library.rs
+index 2bd6ea9..737cb6d 100644
+--- a/pkg-lib/src/library.rs
++++ b/pkg-lib/src/library.rs
+@@ -1,5 +1,6 @@
+ use crate::backend::{Backend, Error};
+ use crate::callback::Callback;
++use crate::package::RemoteName;
+ use crate::package::{PackageInfo, PackageName, RemotePackage};
+ use crate::repo_manager::RepoManager;
+ use crate::{sorensen, LibraryBuilder, PackageState};
+@@ -12,6 +13,31 @@ pub struct Library {
+     cached_info: BTreeMap<PackageName, RemotePackage>,
+     backend: Box<dyn Backend>,
+     callback: Rc<RefCell<dyn Callback>>,
++    /// installed packages that `install` and `update` leave alone
++    held: BTreeMap<PackageName, Option<RemoteName>>,
++}
++
++/// Packages to keep as installed, one per line (`#` starts a comment), for a
++/// system whose own builds of some packages must not be replaced by the
++/// remote versions. `name` keeps the installed version; `name remote` (the
++/// remote's host, as `pkg info` shows it) still takes new versions from that
++/// one remote.
++const HOLD_PATH: &str = "etc/pkg/hold";
++
++fn read_held(install_path: &Path) -> BTreeMap<PackageName, Option<RemoteName>> {
++    let path = install_path.join(HOLD_PATH);
++    let Ok(data) = std::fs::read_to_string(&path) else {
++        return BTreeMap::new();
++    };
++    let mut held = BTreeMap::new();
++    for line in data.lines() {
++        let mut words = line.split('#').next().unwrap_or("").split_whitespace();
++        let Some(Ok(name)) = words.next().map(PackageName::new) else {
++            continue;
++        };
++        held.insert(name, words.next().map(str::to_string));
++    }
++    held
+ }
+ 
+ impl Library {
+@@ -21,12 +47,14 @@ impl Library {
+         remotes_fn: impl Fn(&mut RepoManager) -> Result<(), Error>, // TODO: move to builder
+     ) -> Result<Self, Error> {
+         let callback = builder.callback.clone();
++        let held = read_held(&builder.install_path());
+         let backend = builder.build(remotes_fn)?;
+         Ok(Library {
+             package_state: backend.get_package_state(),
+             backend,
+             cached_info: BTreeMap::new(),
+             callback,
++            held,
+         })
+     }
+ 
+@@ -81,6 +109,7 @@ impl Library {
+     }
+ 
+     pub fn install(&mut self, packages: Vec<PackageName>) -> Result<(), Error> {
++        let packages = self.without_held(packages)?;
+         self.callback.borrow_mut().fetch_start(packages.len());
+         self.install_inner(packages.clone(), 100)?;
+         self.package_state.mark_as_manual(true, &packages);
+@@ -129,6 +158,41 @@ impl Library {
+         Ok(())
+     }
+ 
++    /// Drops installed packages listed in /etc/pkg/hold, with a note, unless
++    /// the entry names the remote the new version would come from.
++    fn without_held(&mut self, packages: Vec<PackageName>) -> Result<Vec<PackageName>, Error> {
++        let mut keep = Vec::new();
++        for p in packages {
++            if let Some(allowed) = self.held.get(&p).cloned() {
++                if self.package_state.installed.contains_key(&p) {
++                    let remote = match self.cached_info.entry(p.clone()) {
++                        btree_map::Entry::Occupied(e) => e.get().remote.clone(),
++                        btree_map::Entry::Vacant(e) => {
++                            e.insert(self.backend.get_package_detail(&p)?).remote.clone()
++                        }
++                    };
++                    if allowed.as_ref() != Some(&remote) {
++                        match &allowed {
++                            Some(allowed) => eprintln!(
++                                "{} is held to {allowed} ({}), not taking it from {remote}",
++                                p.as_str(),
++                                HOLD_PATH
++                            ),
++                            None => eprintln!(
++                                "{} is held ({}), keeping the installed version",
++                                p.as_str(),
++                                HOLD_PATH
++                            ),
++                        }
++                        continue;
++                    }
++                }
++            }
++            keep.push(p);
++        }
++        Ok(keep)
++    }
++
+     /// if packages is empty then update all installed packages
+     pub fn update(&mut self, mut packages: Vec<PackageName>) -> Result<(), Error> {
+         let repo_list = self.backend.get_repository_detail()?;
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index 6c6995d..0a47f86 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -154,20 +154,19 @@ impl PackageState {
+                 continue;
+             }
+ 
+-            let (manual, dependents, remote) = if let Some(existing) = self.installed.get(&pkg.name)
+-            {
+-                (
+-                    existing.manual,
+-                    existing.dependents.clone(),
+-                    existing.remote.clone(),
+-                )
++            // The remote is always the one this package comes from now. A package installed
++            // again from another remote has a header signed with that remote's key, and the
++            // next update checks the header with the key of the remote recorded here
++            // (redox-rpi#1141). Only manual and dependents carry over.
++            let (manual, dependents) = if let Some(existing) = self.installed.get(&pkg.name) {
++                (existing.manual, existing.dependents.clone())
+             } else {
+                 (
+                     false,
+                     unsatisfied_deps.remove(&pkg.name).unwrap_or_default(),
+-                    rpkg.remote.to_string(),
+                 )
+             };
++            let remote = rpkg.remote.to_string();
+ 
+             let new_state = InstallState::from_package(pkg, remote, manual, dependents);
+ 
+@@ -223,7 +222,15 @@ impl PackageState {
+                 .dependencies
+                 .iter()
+                 .filter(|&dep| {
+-                    !remove_set.contains(dep) && self.installed.get(dep).is_some_and(|p| !p.manual)
++                    // A package that others still need stays: taking it along would
++                    // take them along too, as its dependents.
++                    !remove_set.contains(dep)
++                        && self.installed.get(dep).is_some_and(|p| {
++                            !p.manual
++                                && p.dependents
++                                    .iter()
++                                    .all(|d| remove_set.contains(d) || !self.installed.contains_key(d))
++                        })
+                 })
+                 .cloned()
+                 .collect();
+@@ -409,6 +416,21 @@ mod tests {
+         assert_eq!(db.installed[&cpkg("nano")].manual, true);
+     }
+ 
++    #[test]
++    fn test_reinstall_records_the_new_remote() {
++        let mut db = mock_empty_db();
++        let nano = mock_package("nano", vec![]);
++        assert_eq!(db.install(&[nano.clone()]), vec![]);
++        db.mark_as_manual(true, &[cpkg("nano")]);
++
++        let mut from_other = nano;
++        from_other.remote = "other".into();
++        assert_eq!(db.install(&[from_other]), vec![]);
++
++        assert_eq!(db.installed[&cpkg("nano")].remote, "other");
++        assert_eq!(db.installed[&cpkg("nano")].manual, true);
++    }
++
+     #[test]
+     fn test_install_missing_dependency() {
+         let mut db = mock_empty_db();
+@@ -508,6 +530,42 @@ mod tests {
+         assert_eq!(db.get_installed_list(), vec![cpkg("libiconv")]);
+     }
+ 
++    // As Library::uninstall: repeat until nothing is left to resolve.
++    fn uninstall_all(db: &mut PackageState, name: &str) {
++        let mut packages = vec![cpkg(name)];
++        for _ in 0..100 {
++            packages = db.uninstall(&packages);
++            if packages.is_empty() {
++                return;
++            }
++        }
++        panic!("unresolved: {:?}", packages);
++    }
++
++    #[test]
++    fn test_uninstall_keeps_shared_dependency() {
++        let mut db = mock_empty_db();
++        let sopwith = mock_package("sopwith", vec!["sdl2"]);
++        let sdl2 = mock_package("sdl2", vec!["liborbital"]);
++        let rili = mock_package("ri-li", vec!["liborbital", "sdl1"]);
++        let sdl1 = mock_package("sdl1", vec![]);
++        let liborbital = mock_package("liborbital", vec![]);
++        let missing = db.install(&[sopwith, sdl2, rili, sdl1, liborbital]);
++        assert_eq!(missing, vec![]);
++        db.mark_as_manual(true, &vec![cpkg("sopwith"), cpkg("ri-li")]);
++
++        // liborbital stays with ri-li, which still needs it
++        uninstall_all(&mut db, "sopwith");
++        assert_eq!(
++            db.get_installed_list(),
++            vec![cpkg("liborbital"), cpkg("ri-li"), cpkg("sdl1")]
++        );
++
++        // the last user takes it along
++        uninstall_all(&mut db, "ri-li");
++        assert_eq!(db.get_installed_list(), vec![]);
++    }
++
+     #[test]
+     fn test_toml_integration() -> Result<(), PackageError> {
+         const TOML_DATA: &str = r#"
+diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
+index 524d31c..1a91abe 100644
+--- a/pkg-lib/src/repo_manager.rs
++++ b/pkg-lib/src/repo_manager.rs
+@@ -171,26 +171,42 @@ impl RepoManager {
+     }
+ 
+     /// Add a remote target. The domain url will be used as a host (unique identifier).
++    ///
++    /// A line `flat <url>` names a flat repository: the packages, repo.toml and the
++    /// public key all sit directly at `<url>`, without the `<target>` directory, as in
++    /// the assets of a GitHub release.
+     pub fn add_remote(&mut self, url: &str, target: &str) -> Result<(), Error> {
++        let (url, flat) = match url.strip_prefix("flat ") {
++            Some(url) => (url.trim(), true),
++            None => (url, false),
++        };
++        let url = url.trim_end_matches('/');
+         let host = Self::extract_host(url)
+             .ok_or_else(|| Error::RepoPathInvalid(url.into()))?
+             .to_string();
+ 
+-        if self
+-            .remote_map
+-            .insert(
+-                host.clone(),
+-                RemotePath {
+-                    path: format!("{}/{}", url, target),
+-                    pubpath: format!("{}/{}", url, PUB_TOML),
+-                    name: host.clone(),
+-                    pubkey: None,
++        // A remote is named by its host. Of two lines with the same host (another port or
++        // path), the first one in /etc/pkg.d order counts, as for the order of remotes;
++        // replacing it would keep its place in the order but take the later line's URL.
++        if self.remote_map.contains_key(&host) {
++            eprintln!("pkg: ignoring {url}: a repository on {host} comes earlier in /etc/pkg.d");
++            return Ok(());
++        }
++
++        self.remote_map.insert(
++            host.clone(),
++            RemotePath {
++                path: if flat {
++                    url.to_string()
++                } else {
++                    format!("{}/{}", url, target)
+                 },
+-            )
+-            .is_none()
+-        {
+-            self.remotes.push(host);
+-        };
++                pubpath: format!("{}/{}", url, PUB_TOML),
++                name: host.clone(),
++                pubkey: None,
++            },
++        );
++        self.remotes.push(host);
+ 
+         Ok(())
+     }
+@@ -468,3 +484,57 @@ impl RepoManager {
+         self.remote_map.get(remote)
+     }
+ }
++
++#[cfg(test)]
++mod flat_remote_tests {
++    use super::*;
++    use crate::callback::SilentCallback;
++    use crate::net_backend::DefaultNetBackend;
++
++    fn manager() -> RepoManager {
++        RepoManager::new(
++            Rc::new(RefCell::new(SilentCallback::new())),
++            Box::new(DefaultNetBackend::new().unwrap()),
++        )
++    }
++
++    #[test]
++    fn flat_remote_has_no_target_dir() {
++        let mut m = manager();
++        m.add_remote(
++            "flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0/",
++            "aarch64-unknown-redox",
++        )
++        .unwrap();
++        let r = &m.remote_map["github.com"];
++        assert_eq!(r.path, "https://github.com/redox-rpi/pkg/releases/download/v0.9.0");
++        assert_eq!(
++            r.pubpath,
++            "https://github.com/redox-rpi/pkg/releases/download/v0.9.0/id_ed25519.pub.toml"
++        );
++    }
++
++    #[test]
++    fn first_line_of_a_host_counts() {
++        let mut m = manager();
++        m.add_remote("flat http://192.0.2.1:8099/releases/download/v0.9.0", "aarch64-unknown-redox")
++            .unwrap();
++        m.add_remote("http://192.0.2.1:8080/pkg", "aarch64-unknown-redox")
++            .unwrap();
++        assert_eq!(m.remotes, vec!["192.0.2.1".to_string()]);
++        assert_eq!(
++            m.remote_map["192.0.2.1"].path,
++            "http://192.0.2.1:8099/releases/download/v0.9.0"
++        );
++    }
++
++    #[test]
++    fn plain_remote_keeps_target_dir() {
++        let mut m = manager();
++        m.add_remote("https://static.redox-os.org/pkg", "aarch64-unknown-redox")
++            .unwrap();
++        let r = &m.remote_map["static.redox-os.org"];
++        assert_eq!(r.path, "https://static.redox-os.org/pkg/aarch64-unknown-redox");
++        assert_eq!(r.pubpath, "https://static.redox-os.org/pkg/id_ed25519.pub.toml");
++    }
++}
