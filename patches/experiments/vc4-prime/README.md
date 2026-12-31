@@ -8,11 +8,10 @@ Parts:
 
 - `vc4d` as the display driver (`/usr/lib/init.d/15_vc4d.service`, as
   experiment `vc4d`), from one vc4d commit with `v3d21d`. Its recipe pins
-  vc4d's branch `v3d21-prime-1113` (on `v3d21-branches`, vc4d PR #74),
-  where `v3d21d` imports vc4d's buffers, and replaces `v3d-vc4`'s recipe:
-  list this experiment after `v3d-vc4`. That is why it conflicts with
-  `rpi-fb` and `vc4d`, which pin other vc4d commits; once the v3d21d PRs
-  are merged into vc4d main, the pins meet.
+  vc4d main with vc4d PRs #75 (`v3d21d` imports vc4d's buffers) and #76
+  (clients' BOs in cached memory, #1549), and replaces `v3d-vc4`'s
+  recipe: list this experiment after `v3d-vc4`. It conflicts with
+  `rpi-fb` and `vc4d`, which still pin older vc4d commits.
 - `base/0001`: `rpi-firmwared`'s raw property file, as experiment `vc4d`
   has it; vc4d reads the firmware's HDMI settings through it.
 - `kernel/0049`: memory blocks of up to 16 MiB for contiguous buffers (a
