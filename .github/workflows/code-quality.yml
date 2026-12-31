@@ -87,6 +87,10 @@ jobs:
         run: scripts/check-experiments.py
       - name: experiment needs resolve transitively, no cycles (#1476)
         run: scripts/test-experiment-needs.sh
+      - name: Pi 400 image configs list the pi400 and pi400-mem experiments (#1779)
+        run: scripts/check-pi400-images.py
+      - name: a Pi 400 image config missing the pi400 experiments is caught (#1779)
+        run: scripts/test-check-pi400-images.py
       - name: closing keyword on a pull request is refused (#1545)
         run: scripts/test-check-closes-pr.sh
       - name: merge-next pull requests that share a patch number are caught (#1750)
