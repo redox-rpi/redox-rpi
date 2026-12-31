@@ -137,6 +137,18 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
   since base 0150 the initfs gives its file data back once the root
   filesystem runs, so that path is gone after boot.
+- [`0081`](base/0081-rpi-fbd-read-only-status-file-in-its-scheme-redox-rpi-1711.patch)
+  (#1711, part of #1689): `/scheme/display.rpi/status`, read-only, one
+  `name: value` per line under `## framebuffer`, `## display`,
+  `## settings` and `## counters`: size, pitch, depth, buffers and address
+  from the firmware; display size, requested size, EDID length, monitor
+  name, blanking; DMA or CPU blits, vsync; frames, blit bytes and time,
+  vsync waits, flips, mode switches, blanking and EDID changes, DMA
+  failures, the last error. It uses only values `rpi-fbd` keeps, with no
+  firmware call, so reading it never waits for the VPU.
+  `driver-graphics` gets an optional `status()` in `GraphicsAdapter`
+  (default none, so `vesad`, `ihdgd` and `virtio-gpud` have no status
+  file), served as `status` in the scheme root.
 
 ## What `rpi-fbd` does
 

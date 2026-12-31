@@ -89,6 +89,8 @@ jobs:
         run: scripts/test-experiment-needs.sh
       - name: closing keyword on a pull request is refused (#1545)
         run: scripts/test-check-closes-pr.sh
+      - name: merge-next pull requests that share a patch number are caught (#1750)
+        run: scripts/test-merge-next-numbers.py
       - name: Pi 400 nightly tells a foreign image from a fail (#1363)
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)

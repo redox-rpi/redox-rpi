@@ -31,6 +31,16 @@
 //!   with POLLHUP or POLLERR, the first within 2.5 s of its start, the second
 //!   within 1 s.
 //!
+//! - `orphan-reap [rounds]` (redox-rpi#1221): not a kernel call but the
+//!   process manager. Each round, a parent forks four children and exits
+//!   without waiting for them: (a) the children end after it (they become
+//!   init's), (b) they end before it (their exit statuses were the parent's).
+//!   Then nobody collected them: procmgr kept each for good (about 4.7 KB).
+//!   Expected: 1 s after the last round, `kill(pid, 0)` gives ESRCH for
+//!   every one of them (init collected it). Prints free memory before and
+//!   after each case; (c) is the control, a parent that waits. 25 rounds
+//!   per case unless given.
+//!
 //! Prints `kerncheck <mode>: <result>` and exits 0 when the call failed with
 //! the expected error, 1 when it returned something else, 2 when the setup
 //! failed, 64 for a wrong mode. A kernel panic stops the system instead.
@@ -439,6 +449,100 @@ fn scheme_dead_poll_tester(mode: &str, file: usize) -> u8 {
     u8::from(!ok)
 }
 
+/// Free memory in KiB, from the memory scheme (as `free` shows it).
+fn free_kib() -> Option<u64> {
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let path = b"/scheme/memory\0";
+    if unsafe { libc::statvfs(path.as_ptr().cast(), &mut st) } != 0 {
+        return None;
+    }
+    Some(st.f_bfree as u64 * st.f_bsize as u64 / 1024)
+}
+
+/// One case of `orphan_reap`: `rounds` parents with four children each.
+/// `case` 0: the children end after their parent; 1: before it, unwaited;
+/// 2: the parent waits for them (control). Returns the pids of the
+/// children nobody waited for (empty for the control).
+fn orphan_round(case: u8, rounds: usize) -> Vec<libc::pid_t> {
+    let mut pids = Vec::new();
+    for _ in 0..rounds {
+        let mut pipe = [0; 2];
+        if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
+            break;
+        }
+        let parent = unsafe { libc::fork() };
+        if parent == 0 {
+            unsafe { libc::close(pipe[0]) };
+            let mut kids = [0 as libc::pid_t; 4];
+            for kid in kids.iter_mut() {
+                let pid = unsafe { libc::fork() };
+                if pid == 0 {
+                    if case != 1 {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    unsafe { libc::_exit(0) };
+                }
+                *kid = pid;
+            }
+            match case {
+                // Ended, not waited for: their statuses are this parent's.
+                1 => std::thread::sleep(std::time::Duration::from_millis(100)),
+                2 => {
+                    for &kid in &kids {
+                        unsafe { libc::waitpid(kid, std::ptr::null_mut(), 0) };
+                    }
+                }
+                _ => {}
+            }
+            unsafe {
+                libc::write(pipe[1], kids.as_ptr().cast(), std::mem::size_of_val(&kids));
+                libc::_exit(0);
+            }
+        }
+        unsafe { libc::close(pipe[1]) };
+        let mut kids = [0 as libc::pid_t; 4];
+        let n = unsafe { libc::read(pipe[0], kids.as_mut_ptr().cast(), std::mem::size_of_val(&kids)) };
+        unsafe {
+            libc::close(pipe[0]);
+            libc::waitpid(parent, std::ptr::null_mut(), 0);
+        }
+        if case != 2 && n as usize == std::mem::size_of_val(&kids) {
+            pids.extend_from_slice(&kids);
+        }
+    }
+    pids
+}
+
+fn orphan_reap(mode: &str, rounds: usize) -> i32 {
+    let names = ["children end after their parent", "children end before their parent, unwaited",
+                 "control: the parent waits"];
+    let mut ok = true;
+    for case in 0..3u8 {
+        let before = free_kib();
+        let pids = orphan_round(case, rounds);
+        // Every child has ended by now; give init the time to collect them.
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let after = free_kib();
+        let kept = pids
+            .iter()
+            .filter(|&&pid| unsafe { libc::kill(pid, 0) } == 0)
+            .count();
+        let mem = match (before, after) {
+            (Some(b), Some(a)) => format!("free {b} -> {a} KiB ({:+} KiB)", a as i64 - b as i64),
+            _ => "free memory n/a".to_string(),
+        };
+        if case == 2 {
+            say(mode, &format!("{}: {rounds} rounds, {mem}", names[case as usize]));
+        } else {
+            say(mode, &format!("{}: {rounds} rounds, {kept} of {} children never collected, {mem}",
+                               names[case as usize], pids.len()));
+            ok &= kept == 0 && pids.len() == 4 * rounds;
+        }
+    }
+    say(mode, if ok { "every orphan was collected" } else { "FAIL: orphans kept for good" });
+    if ok { 0 } else { 1 }
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let code = match mode.as_str() {
@@ -448,8 +552,12 @@ fn main() {
         "sighandler-edge" => sighandler_edge(&mode),
         "scheme-dead" => scheme_dead(&mode),
         "scheme-dead-poll" => scheme_dead_poll(&mode),
+        "orphan-reap" => {
+            let rounds = std::env::args().nth(2).and_then(|r| r.parse().ok()).unwrap_or(25);
+            orphan_reap(&mode, rounds)
+        }
         _ => {
-            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll");
+            eprintln!("usage: kerncheck sendfd-empty|sendfd-huge|regs-float-new|sighandler-edge|scheme-dead|scheme-dead-poll|orphan-reap [rounds]");
             64
         }
     };
