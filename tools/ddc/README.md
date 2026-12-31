@@ -17,6 +17,10 @@ ddc get brightness
 ```
 
 `ddcd` drives the DDC controller itself, so it works next to any display
-driver. With `vc4d` as the display driver it ends at once and `vc4d`
+driver, and the package needs no other one (the `i2c` package is bus 1,
+not the HDMI DDC bus). `pkg install ddc` starts it at once through a
+package trigger (`ddcd --background`, #1741), and its service starts it at
+every boot. When `ddcd` does not run, `ddc` says so; as root,
+`ddcd --background` starts it again. With `vc4d` as the display driver it ends at once and `vc4d`
 serves `/scheme/ddc`. Only root may open `/scheme/ddc`, unless experiment
 `rpi-fb` (group `display`) is in the image.

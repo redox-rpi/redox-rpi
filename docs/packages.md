@@ -326,9 +326,12 @@ scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/har
   a `pkg update` in the same session, whose downloads stay until the next
   start ([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)).
 - **`pkg update` replaces your own builds** with the release's packages when
-  their hashes differ, also the kernel and the drivers. To keep yours, write
-  the package's name alone into `/etc/pkg/hold`: `relibc` instead of
-  `relibc github.com`. `pkg` then says `relibc is held` and leaves it.
+  those are newer builds, also the kernel and the drivers. An older build in
+  a repository is left out with a note (`has an older build ... keeping it`,
+  [#1751](https://github.com/redox-rpi/redox-rpi/issues/1751)). To keep yours
+  in any case, write the package's name alone into `/etc/pkg/hold`: `relibc`
+  instead of `relibc github.com`. `pkg` then says `relibc is held` and
+  leaves it.
 - Without `--release`, `pkg-repo` names the build server of the lab
   instead and needs its address.
 - With changes of your own, commit them first, and do not pass the card on

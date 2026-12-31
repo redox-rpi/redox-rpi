@@ -89,6 +89,8 @@ jobs:
         run: scripts/test-experiment-needs.sh
       - name: closing keyword on a pull request is refused (#1545)
         run: scripts/test-check-closes-pr.sh
+      - name: merge-next pull requests that share a patch number are caught (#1750)
+        run: scripts/test-merge-next-numbers.py
       - name: Pi 400 nightly tells a foreign image from a fail (#1363)
         run: scripts/test-pi400-foreign-image.sh
       - name: package-origins keeps a ./-listed patch (#1361)
@@ -97,6 +99,8 @@ jobs:
         run: scripts/test-check-pkg-repo.py
       - name: a duplicate patch number that lands on main is caught (#1750)
         run: scripts/test-check-patch-numbers.py
+      - name: stale upstream pins vs origin/main are caught (#1753)
+        run: scripts/test-pin-drift.py
       - name: Experiment whole-recipe patches are all present (#1353)
         run: scripts/test-recipe-patches.sh
 
