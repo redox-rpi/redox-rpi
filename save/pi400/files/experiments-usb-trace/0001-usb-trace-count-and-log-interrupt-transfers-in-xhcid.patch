@@ -1,0 +1,107 @@
+From ea75bbeb270b1885c97307aec20d5591316e632d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Fri, 20 Nov 2026 16:07:46 +0000
+Subject: [PATCH] usb-trace: count and log interrupt transfers in xhcid, report
+ counter in usbhidd (temporary)
+
+---
+ drivers/input/usbhidd/src/main.rs    | 21 ++++++++++++++++
+ drivers/usb/xhcid/src/xhci/scheme.rs | 37 ++++++++++++++++++++++++++++
+ 2 files changed, 58 insertions(+)
+
+diff --git a/drivers/input/usbhidd/src/main.rs b/drivers/input/usbhidd/src/main.rs
+index 7aaf479c..0a0a0c8b 100644
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -415,6 +415,26 @@ fn main() -> Result<()> {
+         None => None,
+     };
+ 
++    // usb-trace experiment: a report counter, logged every 10 s while it
++    // changes and every 60 s while it stands still.
++    static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    {
++        let tag = format!("port {} iface {}", port, interface_num);
++        thread::spawn(move || {
++            let mut last = 0;
++            let mut quiet = 0;
++            loop {
++                thread::sleep(time::Duration::from_secs(10));
++                let n = REPORTS.load(std::sync::atomic::Ordering::Relaxed);
++                quiet = if n == last { quiet + 1 } else { 0 };
++                if n != last || quiet % 6 == 0 {
++                    log::info!("usb-trace: {} reports {}", tag, n);
++                }
++                last = n;
++            }
++        });
++    }
++
+     let mut report_buffer = vec![0u8; report_len];
+     let report_ty = ReportTy::Input;
+     let report_id = 0;
+@@ -450,6 +470,7 @@ fn main() -> Result<()> {
+             .context("failed to get report")?;
+         }
+ 
++        REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         let mut mouse_pos = last_mouse_pos;
+         let mut mouse_dx = 0i32;
+         let mut mouse_dy = 0i32;
+diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
+index 9bbe847d..4098249a 100644
+--- a/drivers/usb/xhcid/src/xhci/scheme.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme.rs
+@@ -790,8 +790,16 @@ impl<const N: usize> Xhci<N> {
+ 
+         drop(port_state);
+ 
++        usb_trace(port_num, endp_num, "submit", None, 0);
+         let trbs = future.await;
+         let event_trb = trbs.event_trb;
++        usb_trace(
++            port_num,
++            endp_num,
++            "event",
++            Some(event_trb.completion_code()),
++            event_trb.transfer_length(),
++        );
+         let transfer_trb = trbs.src_trb.ok_or(Error::new(EIO))?;
+ 
+         handle_transfer_event_trb("EXECUTE_TRANSFER", &event_trb, &transfer_trb)?;
+@@ -2971,3 +2979,32 @@ where
+         a / b
+     }
+ }
++
++
++/// usb-trace experiment: count submitted and completed transfers on
++/// non-control endpoints and log the first 20 of each, then every 100th,
++/// and every completion that is not Success or Short Packet.
++fn usb_trace(port: PortId, endp: EndpNum, what: &str, cc: Option<u8>, len: u32) {
++    use std::collections::HashMap;
++    use std::sync::Mutex;
++    static COUNTS: LazyLock<Mutex<HashMap<(String, u8, bool), u64>>> =
++        LazyLock::new(|| Mutex::new(HashMap::new()));
++    if endp.get() == 0 {
++        return;
++    }
++    let done = cc.is_some();
++    let n = {
++        let mut map = COUNTS.lock().unwrap();
++        let n = map.entry((port.to_string(), endp.get(), done)).or_insert(0);
++        *n += 1;
++        *n
++    };
++    let bad = matches!(cc, Some(c) if c != TrbCompletionCode::Success as u8
++        && c != TrbCompletionCode::ShortPacket as u8);
++    if n <= 20 || n % 100 == 0 || bad {
++        match cc {
++            Some(c) => info!("usb-trace: port {} ep {} {} #{} cc {} left {}", port, endp.get(), what, n, c, len),
++            None => info!("usb-trace: port {} ep {} {} #{}", port, endp.get(), what, n),
++        }
++    }
++}
+-- 
+2.53.0
+
