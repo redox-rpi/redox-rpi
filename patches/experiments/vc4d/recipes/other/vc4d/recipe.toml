@@ -22,13 +22,39 @@ cmd = "vc4d"
 inherit_envs = ["VC4D", "VC4D_FAKE", "VC4D_LOG", "VC4D_FLIP", "VC4D_CHECK", "VC4D_IRQ_PROBE", "VC4D_VBLANK", "VC4D_DDCCI"]
 type = "notify"
 SERVICE
-# The monitor app in the desktop launcher (#917). No display icon in
-# orbdata yet; the photo viewer's stands in.
-mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+# The monitor app in the desktop launcher (#917), with an icon of its own
+# (#1755): orbdata has no display icon. The PNG is made by
+# patches/experiments/vc4d/monitor-icon.py, here as base64, because the
+# build copies only patches next to this recipe.
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps" "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi"
+base64 -d > "${COOKBOOK_STAGE}/usr/share/icons/redox-rpi/display-monitor.png" <<'ICON'
+iVBORw0KGgoAAAANSUhEUgAAADMAAAAzCAYAAAA6oTAqAAAEpklEQVR42uWaS28TVxiG+Qf+F3V6
+TeMsSpEqr2Drn0CyaEtLoagXIUijUVUhVIFQFbkpQrRKCRcFFyUNLRCI6rYqpTfoBeEknlDJIaSL
+MdiLLqpuvr7vlPjMGeYc32NbHOnReD5/Z773YWxFyLNp06O2Hvs6FwMp4HQAzo01L/FVLgmyQLoA
+5kjWLRGfx52Yx+Z5XKT7yDJfbSKXc/2gFL+Sk66F+ZDTLnIpFwOl+Bw2dDvMeclyh+IXcAsvorFX
+QN5Ikb4vcsn4l2joMZj7YZnZXLbvPN7sNWZDd6fv84UYkB5GfXf6phdSQHqYVEXm8XMLDhAbO6/d
+kdW//5WNXJzHudWyMb+SyUAmg6KBnVfvSCcX59vyMb+SmYLMFIoGNvqORN0hWz7mVzJnIHMGRQPh
+Nf1nWdI3vbbB64eXLR/zV2SeOLXgADGhidwui603zHOZJUn/4fnHevZxTnBV6Q/InITMSRQNBFf6
+d09svWG2Xy74+3isZx/naDL2/oDMiUUHiAlN5jdPbL3b5wryae6edu7L4Lhe4/vB8yg4R5Ox9DK/
+kpmAzASKBjSZXz2x9Z64de//j6Nb9s83n8rL0MWCf+Q561zss12HczQZSy/zV2Se/GTRAWIiuD68
+4Ymtl0zny7L/2zX/9dazyzJ0oeAfec463692Dc4Jrir9AZnjkDmOogFN5rontt4g+79Z0/byvNa9
+nKPJ2PsDMscgcwxFA5rML15kz+YJfJzOF3z4euvp5ci/GayHe6OuxzmajCUf81dknjq66AAxocn8
+7EX2sL6+hmYLPlEr/F4t1+Oy5WN+JTMOmXEUDWgyP3mRPc9/jH/tmYIPX2+bjL4zrId7o67HOZqM
+JR/zK5k0ZNIoGtBkfvTE1htkZF7/zvC81r2co8nY+wMyY5AZQ9GAJvODJ7ZeMp0ry8iVNf/1tonb
+MnxuxT/ynHW+X+0anKPJ2PuVzNMfLDlATATX+LWi2Honb9z3+2Zulf3zLR+5MvzZin/kOetc7LNd
+h3OCy9bL/ErmCGSOoGhAk/m+KLbe4bMrMnn9vnbOxeN6je8Hz6PgHE3G0sv8SuYwZA6jaECTuVoU
+W2+Y4akHMjjWs49zNBl7f0DmEGQOoWgguGZulsXWG2bLmCvj3xX9Yz37OEeTsfcrmWfeX3KAmAgv
+DmLAdhEW4bLlY34lcxAyB1E0sFrq8P80Md+Wj/mVzAHIHEDRwOuZ1Y7KcL4tH/NXZPrfW3KA2Ngz
+tSp3N/gOcR7nVsvG/Erm3bwDpNVErXbMYX4l40DGQbHFRMq0YQ7zK5lRyIyi2GIiZdowh/krMs+O
+5B0grSZqtWMO8yuZfZDZh2KDjGb+auqLzv3NzGd+JbMXMntRbJBWrGbmM39FZuDtfApIoyze/acp
+Ee5vZj7zK5m38rGBN1FskBfeWZajc8WG4f5m5jO/9oPTwBv5LJAe5OHfNQf2uEkgPUj0gw6J3W4W
+SA+RNf50ntjlxhKvuSUgPUCJea0PNiRedftBCUgXw3z9NT1ykngFd2gHPnI7sLH7yDJf3Q8EDb7s
+JgdfcrNAuoAs8zT9qNbgi24MpIDTATg39sg95Pcfx0ZchD7v5w0AAAAASUVORK5CYII=
+ICON
 cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/40_monitor" <<'APP'
 name=Monitor
 binary=/usr/bin/monitor
-icon=/usr/share/icons/apps/multimedia-photo-viewer.png
+icon=/usr/share/icons/redox-rpi/display-monitor.png
 author=redox-rpi
 description=Switch the monitor's input, set brightness and volume, standby (DDC/CI)
 APP
