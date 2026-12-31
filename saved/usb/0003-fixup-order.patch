@@ -1,0 +1,36 @@
+From fbd20cdd42ac7bfe5c1c76dd9c7d2470d065d45d Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 19:58:24 +0000
+Subject: [PATCH] fixup order
+
+---
+ drivers/usb/dwc2d/src/dwc2.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 057c1787..974030a8 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -486,8 +486,8 @@ impl Dwc2 {
+             }
+             if start.elapsed() > timeout {
+                 health::timeout(phase.dev_addr);
+-                self.stop_channel(ch);
+                 self.note_timeout(ch);
++                self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+             std::hint::spin_loop();
+@@ -716,8 +716,8 @@ impl Dwc2 {
+             if start.elapsed() > timeout {
+                 // Halt the channel so it can be reused.
+                 health::timeout(phase.dev_addr);
+-                self.stop_channel(ch);
+                 self.note_timeout(ch);
++                self.stop_channel(ch);
+                 return Err(Error::Timeout("channel halt"));
+             }
+             std::hint::spin_loop();
+-- 
+2.53.0
+
