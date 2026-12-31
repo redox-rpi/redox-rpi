@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 24 Nov 2026 14:17:10 +0000
+Subject: [PATCH] memory: do not hold the current context Ref across switch
+ (Quality, #678)
+
+---
+ src/context/memory.rs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index c404a40f..20a84994 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -2840,7 +2840,9 @@ fn correct_inner<'l>(
+                 .request_fmap(scheme_number, offset, 1, flags, &mut token)
+                 .unwrap();
+ 
+-            let context_lock = crate::context::current();
++            // Clone the Arc: a Ref of the current context held across
++            // switch() makes switch_to panic (RefCell already borrowed).
++            let context_lock = Arc::clone(&crate::context::current());
+             context_lock
+                 .write(token.token())
+                 .hard_block(HardBlockedReason::AwaitingMmap { file_ref });
+-- 
+2.53.0
+
