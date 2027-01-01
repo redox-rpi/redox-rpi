@@ -12,7 +12,7 @@ name from this table.
 | **Dev** | 3B+ | Built from main every night, booted over the network, checked on the lab Pi. Has sound and test programs, no display driver and no desktop | `stable` (network boot) | [stable-image.conf](../config/stable-image.conf) |
 | **Dev Pi 400** | Pi 400 | The same for the lab Pi 400, with its board support and the framebuffer console | `stable-pi400` (network boot) | [stable-image-pi400.conf](../config/stable-image-pi400.conf) |
 | **Open firmware** | 3B+, Zero 2 W | Our own firmware with a minimal Redox, for a fast boot; released in [rpi-open-firmware](https://github.com/redox-rpi/rpi-open-firmware) | `redox-rpi-rof` | that repository |
-| **Pi 400 daily** | Pi 400 | For daily use: boots with the Redox logo and goes to the desktop without a login. German keyboard | `redox-rpi-pi400-daily` | manifest of the last image |
+| **Pi 400 Desktop** | Pi 400 | For daily use: boots with the Redox logo and goes to the desktop without a login. German keyboard | `redox-rpi-pi400-desktop` (until 2026-12-24 `redox-rpi-pi400-daily`) | manifest of the last image |
 | **Pi 400 minimal** | Pi 400 | Small card with a login; the rest comes with `pkg install`. Only until the release card runs on the Pi 400 ([#1382](https://github.com/redox-rpi/redox-rpi/issues/1382)) | `redox-rpi-pi400-min-direct` | manifest of the last image |
 | **Zero 2 W with SSH** | Zero 2 W | A development system without a desktop, reached over SSH, with TinyCC | lab only | manifest of the last image |
 
