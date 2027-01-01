@@ -19,10 +19,10 @@ redox-rpi #1503
  4 files changed, 99 insertions(+), 1 deletion(-)
 
 diff --git a/src/compositor/display.rs b/src/compositor/display.rs
-index 7d17ba4..8a6da8d 100644
+index 4f4d510..c1fa24b 100644
 --- a/src/compositor/display.rs
 +++ b/src/compositor/display.rs
-@@ -92,6 +92,18 @@ impl V2DisplayMap {
+@@ -102,6 +102,18 @@ impl V2DisplayMap {
          Ok(true)
      }
  
@@ -41,7 +41,7 @@ index 7d17ba4..8a6da8d 100644
      fn image_mut(&mut self) -> ImageRef<'_> {
          let (width, height) = self.buffer.buffer().size();
          let display_slice = unsafe {
-@@ -401,6 +413,10 @@ impl Display {
+@@ -411,6 +423,10 @@ impl Display {
          )
      }
  
@@ -78,7 +78,7 @@ index 140baf8..fe15649 100644
          if request.is_empty() {
              return;
 diff --git a/src/core.rs b/src/core.rs
-index adae979..142a71a 100644
+index dcc598a..43348c1 100644
 --- a/src/core.rs
 +++ b/src/core.rs
 @@ -1,6 +1,7 @@
@@ -90,15 +90,15 @@ index adae979..142a71a 100644
      mem,
      os::unix::io::AsRawFd,
      rc::Rc,
-@@ -131,6 +132,7 @@ impl Orbital {
-                 Scheme,
-                 Input,
-                 DisplayHandle,
-+                Timer,
-             }
-         }
+@@ -82,6 +83,7 @@ user_data! {
+         DisplayHandle,
+         WaylandSocket,
+         WaylandDisplay,
++        Timer,
+     }
+ }
  
-@@ -160,6 +162,40 @@ impl Orbital {
+@@ -184,6 +186,40 @@ impl Orbital {
              event::EventFlags::READ,
          )?;
  
@@ -139,7 +139,7 @@ index adae979..142a71a 100644
          let mut session = login_cmd.spawn()?;
          // With ORBITAL_EXIT_WITH_SESSION set, Orbital ends when the session
          // it started ends: the desktop can then be quit, and the console
-@@ -286,6 +322,17 @@ impl Orbital {
+@@ -310,6 +346,17 @@ impl Orbital {
                                      }
                                  }
  
@@ -157,9 +157,9 @@ index adae979..142a71a 100644
                                  self.handler.handle_input(events);
                              }
                              ConsumerHandleEvent::Handoff => {}
-@@ -297,6 +344,23 @@ impl Orbital {
-                     self.handler.handle_display_event();
-                     self.handle_after()?;
+@@ -331,6 +378,23 @@ impl Orbital {
+                     #[cfg(feature = "wayland")]
+                     let _ = wayland_display.handle_display(&mut self);
                  }
 +                Source::Timer => {
 +                    let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) else {
