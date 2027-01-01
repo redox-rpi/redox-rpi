@@ -7,7 +7,15 @@ experiments `sshd` and `timerd` (file `needs`); `timesync` is in every image. Th
 setitimer) are needed by the client too. `timesync` sets the clock, so the
 backup folders get real dates instead of 1970-01-01.
 
-- Package `rsync` (upstream `net/rsync` 3.4.1, with openssl3, zstd, lz4,
+- **As a package** on a card with a redox-rpi package repository:
+  `sudo pkg install homesync` also brings `rsync` and `openssh-client`
+  (the dependencies in `tools/homesync/recipe.toml`). `openssh-client` is
+  this experiment's recipe `recipes/net/openssh-client`: the sshd experiment's
+  OpenSSH build without `sshd`, its boot unit and its trigger, so a card
+  that only backs up runs no login server. The daily push is not part of
+  the package: it needs `timerd` and its boot unit, which only the
+  experiment `timerd` puts on an image.
+- Package `rsync` (upstream `net/rsync` 3.5.1, with openssl3, zstd, lz4,
   xxhash).
 - Package `homesync` (`tools/homesync`), a small command around ssh and
   rsync:
