@@ -45,6 +45,13 @@ if not orbital_runs
     export VT=3
     export ORBITAL_EXIT_WITH_SESSION=1
     export ORBITAL_VT_FILE=/tmp/desktop.vt
+    # Screen off after 10 minutes without input (orbital 0003, #1503);
+    # /etc/desktop-idle-blank holds other seconds, 0 for never.
+    let blank = 600
+    if test -f /etc/desktop-idle-blank
+        let blank = $(cat /etc/desktop-idle-blank)
+    end
+    export ORBITAL_IDLE_BLANK=$blank
     # &! runs it in the background, disowned: else ion waits for it before
     # this script ends.
     orbital /usr/bin/desktop-runas $who /usr/bin/desktop-session &> /tmp/desktop.log &!
