@@ -1,0 +1,4 @@
+name=Test chat
+binary=/usr/bin/testchat
+icon=/usr/share/icons/redox-rpi/testchat.png
+description=Shows the Pi Tests agent's steps and sends back your answers

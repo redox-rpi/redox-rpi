@@ -90,6 +90,7 @@ Wi-Fi or compiler.
 | [`video-player`](../patches/experiments/video-player/) | P | – (the window with `orbital` `desktop`, the console with a `vc4d` that has YUV planes, sound with `sound`) | the package `video-player`: `vidplay` in a desktop window with a file list and a bar, or on the console (#1261) |
 | [`vc4d`](../patches/experiments/vc4d/) | K B P | – (on the Pi 4 and 400 with `pi400`) | VideoCore display driver instead of `rpi-fbd` (Pi 4 and 400) |
 | [`gamepad-test`](../patches/experiments/gamepad-test/) | P | – (after the desktop experiments when built with them) | a window that shows a gamepad live |
+| [`testchat`](../patches/experiments/testchat/) | P | – (a window needs the desktop experiments; `--console` does not) | test chat for person tests: the agent's steps in a window or on a console, answers back with a Pi and a host timestamp; test only (#1373) |
 | [`iced-demo`](../patches/experiments/iced-demo/) | P | `orbital` | a small iced app drawn with tiny-skia (counter and text field), the example for iced apps (#1180) |
 | [`sdl1-orbital`](../patches/experiments/sdl1-orbital/) | P | – | SDL 1.2 with fixes to its Orbital video driver (full screen, typed characters, small windows, pointer), for the SDL 1.2 programs below |
 | [`tuxtype`](../patches/experiments/tuxtype/) | P | `orbital` `desktop` `sdl1-orbital` (sound with `sound`) | Tux Typing with German lessons |
