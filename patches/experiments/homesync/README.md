@@ -21,13 +21,17 @@ backup folders get real dates instead of 1970-01-01.
   rsync:
 
   ```
-  homesync setup <user>@<host>[:<port>]:<dir>   key, test login, remember the server
+  homesync setup '<user>@<host>[:<port>]:<dir>'   key, test login, remember the server
   homesync push                                copy changes to <dir>/current/
   homesync pull [<path>]                       restore into ~/restore-<date>/
   homesync status                              server, last push, what would change
   homesync daily [on [HH:MM] [<user>] | off | apply]   optional daily push (#1038)
   ```
 
+  - Put the address in single quotes, as above: the shell ion reads
+    `@name` as an array variable even inside a word, so a bare
+    `user@host` stops with `Variable "host" does not exist`
+    ([#1786](https://github.com/redox-rpi/redox-rpi/issues/1786)).
   - `setup` makes `~/.ssh/id_ed25519` if it is missing and prints the
     public key for the server account's `authorized_keys`. The server's
     host key is pinned on first use (`StrictHostKeyChecking=accept-new`).
