@@ -9,6 +9,8 @@
 //!
 //! or, line by line, with `nc <address> 2323`.
 
+mod utmpx;
+
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -86,6 +88,9 @@ fn serve(stream: TcpStream) -> io::Result<()> {
     });
 
     let _ = child.wait();
+    // login writes DEAD_PROCESS when its shell ends; after a hang-up it was
+    // killed, so write it here (redox-rpi #1719).
+    utmpx::write(utmpx::DEAD_PROCESS, login_pid as u32, &tty, "");
     done.store(true, Ordering::SeqCst);
     let _ = stream.shutdown(Shutdown::Both);
     let _ = copier.join();

@@ -12,7 +12,10 @@
 #   --base <rev>  also check the patches and pins of commit <rev> (a pull
 #                 request's base) and fail on what this tree breaks there:
 #                 an experiment that applies at <rev> but not here, a new
-#                 experiment that does not apply (#672)
+#                 experiment that does not apply (#672). Defaults to the
+#                 merge-base with origin/main so a local run matches CI, which
+#                 always passes the pull request's base (#1726); pass a rev to
+#                 override, and see "Without --base" below for the no-base case
 #   --report <f>  write the experiments that do not apply and are not
 #                 parked to <f> as a Markdown list (the nightly's report)
 #
@@ -42,10 +45,12 @@
 # They never fail the check.
 #
 # Exit status 1 if a default patch set does not apply, if a directory uses
-# a patch number twice, or with --base if this tree breaks an experiment;
-# 0 otherwise. Without --base, experiments that do not apply are reported
-# as warnings. With --base, a duplicate number the base has too is a
-# warning: it is not the pull request's doing.
+# a patch number twice, or with a base (given or the origin/main merge-base
+# default) if this tree breaks an experiment; 0 otherwise. With a base, a
+# duplicate number the base has too is a warning (not the pull request's
+# doing). Only when no base is in effect at all — on origin/main itself, or
+# with origin/main not known locally — are non-applying experiments mere
+# warnings; the run then ends with a loud reminder that CI would FAIL them.
 
 set -euo pipefail
 
@@ -69,6 +74,20 @@ while [ $# -gt 0 ]; do
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
+
+# Without --base, an experiment that no longer applies is only a warning here,
+# but CI always passes the pull request's base and FAILs on it (#1726): a local
+# run then said 0 FAIL while CI said several. So default --base to the
+# merge-base with origin/main, which is a branch's base. No-op on origin/main
+# itself (the merge-base is HEAD) and when origin/main is not known locally
+# (offline); the summary then ends with a loud reminder instead.
+if [ -z "$base" ] && git -C "$ROOT" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    mb="$(git -C "$ROOT" merge-base HEAD origin/main 2>/dev/null || true)"
+    if [ -n "$mb" ] && [ "$mb" != "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" ]; then
+        base="$mb"
+        echo "check-patches: no --base given; using the merge-base with origin/main ($base) to match CI" >&2
+    fi
+fi
 
 # component   repository
 repos="kernel     https://gitlab.redox-os.org/redox-os/kernel.git
@@ -394,5 +413,13 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf '%s\n' "${dups[@]}"
         fi
     } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+# If no base was in effect (on origin/main, or origin/main not known locally),
+# the non-applying experiments above are only warnings here but FAIL in CI,
+# which always runs with the pull request's base (#1726). Say so loudly.
+if [ -z "$base_root" ] && [ ${#broken[@]} -gt 0 ]; then
+    echo
+    echo "WARNING: ran WITHOUT a base, so the ${#broken[@]} non-applying experiment(s) above are only warnings here. CI runs with the pull request's base and FAILs on them. Run on a branch with origin/main fetched, or pass --base <ref>, to see the result CI will give." >&2
 fi
 exit "$failed"

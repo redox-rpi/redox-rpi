@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 06:17:22 +0000
+Subject: [PATCH] udsd: getsockopt(SO_SNDBUF) on a datagram socket gives its
+ length (redox-rpi #1580)
+
+The SO_SNDBUF answer of a Unix datagram socket wrote 4 bytes but
+returned 0, and relibc passes that return value to the program as
+optlen. Return the number of bytes written, as the stream sockets and
+netstack do.
+---
+ udsd/src/dgram.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/udsd/src/dgram.rs b/udsd/src/dgram.rs
+index f3cddb1b..5b2b5af1 100644
+--- a/udsd/src/dgram.rs
++++ b/udsd/src/dgram.rs
+@@ -338,7 +338,8 @@ impl super::scheme::Socket for Socket {
+                 let sndbuf: i32 = socket.snd_buf_size.try_into().unwrap_or(i32::MAX);
+                 let sndbuf = sndbuf.to_le_bytes();
+                 payload[..sndbuf.len()].copy_from_slice(&sndbuf);
+-                Ok(0)
++                // relibc gives this to the program as optlen (redox-rpi #1580).
++                Ok(sndbuf.len())
+             }
+             _ => {
+                 eprintln!(
+-- 
+2.53.0
+

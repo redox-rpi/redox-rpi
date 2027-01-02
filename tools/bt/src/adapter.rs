@@ -206,9 +206,21 @@ impl<T: Transport> Scheme<T> {
         if !self.ready() {
             return Err(Error::new(ENODEV));
         }
-        let fine = !self.transport.lost() && self.version().is_some_and(|ret| ret.first() == Some(&0) && self.transport.healthy(&ret));
-        if !fine {
-            println!("{}: {}: the adapter was reset or does not answer, starting it again", self.transport.kind(), self.name);
+        let why = if self.transport.lost() {
+            Some("lost its power".to_string())
+        } else {
+            match self.version() {
+                None => Some("no answer to Read Local Version".to_string()),
+                Some(ret) if ret.first() != Some(&0) || !self.transport.healthy(&ret) => {
+                    Some(format!("Read Local Version gave {}", ret.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(why) = why {
+            // Why, for the log: the start after it may fail too (#1329).
+            self.log.push(format!("check: {why}"));
+            println!("{}: {}: the adapter was reset or does not answer ({why}), starting it again", self.transport.kind(), self.name);
             self.stop();
             self.start(None).map_err(|_| Error::new(EIO))?;
         }

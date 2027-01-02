@@ -21,9 +21,10 @@ whole core on polling the keyboard.
   text console on VT 2 is turned off (`30_console_switch`, upstream's
   config file). The start file comes from the package `orbital-boot` ([`tools/orbital-boot/`](../../../tools/orbital-boot/),
   #1487), so `pkg update` can fix them. The serial console keeps its login.
-- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849): Orbital pinned to
-  56620bba; the upstream recipe has no rev and today's master needs
-  libxkbcommon.
+- [`recipes/gui/orbital/`](recipes/gui/orbital/) (#849, #1574): Orbital
+  pinned to 2e3a4157 and built without its default feature `wayland`
+  (smithay, libxkbcommon); the upstream recipe has no rev. Before #1574,
+  56620bba.
 - [`recipes/gui/orbutils/`](recipes/gui/orbutils/) (#616): `orbutils`
   (`orblogin`, the launcher) built from source, pinned, with
   [`0001`](recipes/gui/orbutils/0001-orblogin-keep-the-login-picture-only-at-window-size.patch):
@@ -44,6 +45,12 @@ whole core on polling the keyboard.
   (#943): the menu's last entry, which ends the launcher and with it the
   session, takes its name from `LAUNCHER_EXIT_LABEL` (unset: "Logout").
   Experiment `desktop` sets it to "Exit".
+  [`0005`](recipes/gui/orbutils/0005-launcher-pick-up-apps-installed-or-removed-while-it-.patch)
+  (#1505): an app installed with `pkg` while the desktop runs showed up
+  only after a restart, since the launcher read the app directories once.
+  Every five seconds (on its clock tick) it now compares the entry names
+  of `/usr/share/ui/apps` and the XDG `applications` directories and
+  builds the bar and the start menu again when they changed.
 - Two `rpi-fbd` patches it needs, in experiment `rpi-fb` (branch
   `graphics-gui`):
   - [`0064`](../rpi-fb/base/0064-rpi-fbd-remember-only-the-frame-s-own-damage-for-the.patch):

@@ -1,0 +1,509 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 06:54:28 +0000
+Subject: [PATCH] printf: %e, %f and %g as POSIX says, with the sign flags
+
+%g gave one significant digit too few below 1 (%.5g of 0.481211825 was
+0.4812): the digits after the radix character were P - 1 - max(X, 0)
+instead of P - 1 - X. %e and %g found the exponent by dividing or
+multiplying by 10 again and again, which is not exact, and took X before
+rounding (9.9999995 with %g must give 10). The + and space flags were
+ignored for %e, %f, %g and for infinity and NaN.
+
+fmt_float_finite now writes %e, %f and %g: the digits come from Rust's
+{:.p} and {:.pe}, which round the exact binary value as glibc does; %g
+takes X from the value rounded to P digits and trims the zeros unless #;
+then sign, zero padding and width as for %a. Infinity and NaN take the
++ and space flags too.
+
+Test stdio/printf_float: 29 formats on 19 values, infinity and NaN with
+flags, %.20f, %Lg; expected output from glibc, except %#g of 999999.5,
+where glibc drops the zeros that # keeps (1.e+06, POSIX 1.00000e+06).
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1697
+---
+ src/header/stdio/printf.rs               | 282 +++++++++++------------
+ tests/Makefile.tests.mk                  |   1 +
+ tests/expected/stdio/printf_float.stdout |  37 +++
+ tests/stdio/printf_float.c               |  49 ++++
+ 4 files changed, 216 insertions(+), 153 deletions(-)
+ create mode 100644 tests/expected/stdio/printf_float.stdout
+ create mode 100644 tests/stdio/printf_float.c
+
+diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
+index d4c71a67..8e668ed3 100644
+--- a/src/header/stdio/printf.rs
++++ b/src/header/stdio/printf.rs
+@@ -4,7 +4,7 @@ use alloc::{
+     string::{String, ToString},
+     vec::Vec,
+ };
+-use core::{cmp, ffi::VaList, fmt, num::FpCategory, ops::Range, slice};
++use core::{ffi::VaList, fmt, num::FpCategory, ops::Range, slice};
+ 
+ use crate::{
+     c_str::{self, CStr, NulStr},
+@@ -470,114 +470,111 @@ fn pad<W: Write>(
+     Ok(())
+ }
+ 
+-fn float_string(float: c_double, precision: usize, trim: bool, alternate: bool) -> String {
+-    // The Rust format! macro doesn't keep the dot on precision = 0 and alternate = true,
+-    // so we have to perform a fix-up
+-    //
+-    // POSIX.1-2024 says "... if the precision is zero and no '#' flag is present,
+-    // no radix character shall appear."
+-    //
+-    // This case is covered here.
+-    let mut string = format!("{:.p$}", float, p = precision);
+-    //
+-    // Additionally, it says "For a, A, e, E, f, F, g, and G conversion specifiers,
+-    // the result shall always contain a radix character, even if no digits follow
+-    // the radix character."
+-    //
++/// `%.pf` of a non-negative value: Rust rounds the exact binary value to
++/// nearest, ties to even, as glibc does. With `#`, precision 0 keeps the
++/// radix character.
++fn float_fixed(abs: c_double, precision: usize, alternate: bool) -> String {
++    let mut string = format!("{:.p$}", abs, p = precision);
+     if alternate && precision == 0 {
+         string.push('.');
+-    } else if trim && string.contains('.') {
+-        let truncate = {
+-            let slice = string.trim_end_matches('0');
+-            let mut truncate = slice.len();
+-            if slice.ends_with('.') {
+-                truncate -= 1;
+-            }
+-            truncate
+-        };
+-        string.truncate(truncate);
+     }
+     string
+ }
+ 
+-fn float_exp(mut float: c_double) -> (c_double, isize) {
+-    let mut exp: isize = 0;
+-    while float.abs() >= 10.0 {
+-        float /= 10.0;
+-        exp += 1;
++/// `%.pe` of a non-negative value: one digit, the radix character, `p`
++/// digits, then the exponent with its sign and at least two digits.
++fn float_sci(abs: c_double, precision: usize, alternate: bool, upper: bool) -> String {
++    let rust = format!("{:.p$e}", abs, p = precision);
++    let (mantissa, exp) = rust.split_once('e').unwrap_or((&rust, "0"));
++    let exp: i32 = exp.parse().unwrap_or(0);
++    let mut string = String::from(mantissa);
++    if alternate && precision == 0 {
++        string.push('.');
+     }
+-    while f64::EPSILON < float.abs() && float.abs() < 1.0 {
+-        float *= 10.0;
+-        exp -= 1;
++    string.push(if upper { 'E' } else { 'e' });
++    string.push_str(&format!("{:+03}", exp));
++    string
++}
++
++/// The decimal exponent X of a non-negative value rounded to `digits`
++/// significant digits, as `%g` needs it (9.9999995 to 6 digits is 1e1).
++fn float_decimal_exp(abs: c_double, digits: usize) -> isize {
++    let rust = format!("{:.p$e}", abs, p = digits.saturating_sub(1));
++    rust.split_once('e')
++        .and_then(|(_, exp)| exp.parse().ok())
++        .unwrap_or(0)
++}
++
++/// Remove trailing zeros of the fraction and then a trailing radix
++/// character, in front of an exponent if there is one (`%g` without `#`).
++fn float_trim(string: &mut String) {
++    let end = string.find(['e', 'E']).unwrap_or(string.len());
++    if !string[..end].contains('.') {
++        return;
+     }
+-    (float, exp)
++    let mantissa = string[..end].trim_end_matches('0').trim_end_matches('.');
++    let mut trimmed = String::from(mantissa);
++    trimmed.push_str(&string[end..]);
++    *string = trimmed;
+ }
+ 
++/// `%e`, `%f` and `%g` of a finite value (POSIX.1-2024 fprintf, redox-rpi
++/// #1697): the sign (`-`, or `+` and space by the flags), then zeros up to
++/// the width with the `0` flag, then the digits.
+ #[expect(clippy::too_many_arguments)]
+-fn fmt_float_exp<W: Write>(
++fn fmt_float_finite<W: Write>(
+     w: &mut W,
+-    exp_fmt: char,
+-    trim: bool,
+-    alternate: bool,
+-    precision: usize,
+     float: c_double,
+-    exp: isize,
++    kind: FmtKind,
++    upper: bool,
++    precision: Option<usize>,
++    alternate: bool,
++    sign_always: bool,
++    sign_reserve: bool,
+     left: bool,
+     pad_space: usize,
+     pad_zero: usize,
+ ) -> io::Result<()> {
+-    let mut exp2 = exp;
+-    let mut exp_len = 1;
+-    while exp2 >= 10 {
+-        exp2 /= 10;
+-        exp_len += 1;
+-    }
+-
+-    let string = float_string(float, precision, trim, alternate);
+-    let len = string.len() + 2 + 2.max(exp_len);
+-
+-    pad(w, !left, b' ', len..pad_space)?;
+-    let bytes = if string.starts_with('-') {
+-        w.write_all(b"-")?;
+-        &string.as_bytes()[1..]
++    let abs = float.abs();
++    let precision = precision.unwrap_or(6);
++    let body = match kind {
++        FmtKind::Decimal => float_fixed(abs, precision, alternate),
++        FmtKind::Scientific => float_sci(abs, precision, alternate, upper),
++        _ => {
++            // %g: P significant digits (0 counts as 1); style e when the
++            // exponent X is below -4 or at least P, else style f with
++            // P - 1 - X digits after the radix character.
++            let p = precision.max(1);
++            let x = float_decimal_exp(abs, p);
++            let mut string = if x < -4 || x >= p.cast_signed() {
++                float_sci(abs, p - 1, alternate, upper)
++            } else {
++                float_fixed(abs, (p.cast_signed() - 1 - x).cast_unsigned(), alternate)
++            };
++            if !alternate {
++                float_trim(&mut string);
++            }
++            string
++        }
++    };
++    let sign = if float.is_sign_negative() {
++        "-"
++    } else if sign_always {
++        "+"
++    } else if sign_reserve {
++        " "
+     } else {
+-        string.as_bytes()
++        ""
+     };
++    let len = sign.len() + body.len();
++    pad(w, !left, b' ', len..pad_space)?;
++    w.write_all(sign.as_bytes())?;
+     pad(w, !left, b'0', len..pad_zero)?;
+-    w.write_all(bytes)?;
+-    write!(w, "{}{:+03}", exp_fmt, exp)?;
++    w.write_all(body.as_bytes())?;
+     pad(w, left, b' ', len..pad_space)?;
+-
+     Ok(())
+ }
+ 
+-#[expect(clippy::too_many_arguments)]
+-fn fmt_float_normal<W: Write>(
+-    w: &mut W,
+-    trim: bool,
+-    alternate: bool,
+-    precision: usize,
+-    float: c_double,
+-    left: bool,
+-    pad_space: usize,
+-    pad_zero: usize,
+-) -> io::Result<usize> {
+-    let string = float_string(float, precision, trim, alternate);
+-
+-    pad(w, !left, b' ', string.len()..pad_space)?;
+-    let bytes = if string.starts_with('-') {
+-        w.write_all(b"-")?;
+-        &string.as_bytes()[1..]
+-    } else {
+-        string.as_bytes()
+-    };
+-    pad(w, true, b'0', string.len()..pad_zero)?;
+-    w.write_all(bytes)?;
+-    pad(w, left, b' ', string.len()..pad_space)?;
+-
+-    Ok(string.len())
+-}
+-
+ /// A finite floating-point value split up for `%a`: `lead.frac * 2^exp`.
+ /// `frac` holds `frac_bits` bits; `lead` is 1 for normal numbers and 0 for
+ /// zero and subnormals.
+@@ -735,6 +732,8 @@ fn fmt_float_nonfinite<W: Write>(
+     w: &mut W,
+     float: c_double,
+     case: FmtCase,
++    sign_always: bool,
++    sign_reserve: bool,
+     left: bool,
+     pad_space: usize,
+     pad_zero: usize,
+@@ -754,13 +753,21 @@ fn fmt_float_nonfinite<W: Write>(
+         }
+     };
+ 
++    let sign = if float.is_sign_negative() {
++        "-"
++    } else if sign_always {
++        "+"
++    } else if sign_reserve {
++        " "
++    } else {
++        ""
++    };
++    let len = sign.len() + string.len();
+     // Infinity is always padded with spaces, rather than zeroes
+-    pad(w, !left, b' ', string.len()..pad_space + pad_zero)?;
+-    if float.is_sign_negative() {
+-        w.write_all(b"-")?;
+-    }
++    pad(w, !left, b' ', len..pad_space + pad_zero)?;
++    w.write_all(sign.as_bytes())?;
+     w.write_all(string.as_bytes())?;
+-    pad(w, left, b' ', string.len()..pad_space + pad_zero)?;
++    pad(w, left, b' ', len..pad_space + pad_zero)?;
+ 
+     Ok(())
+ }
+@@ -1164,7 +1171,7 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+ 
+                 pad(w, left, b' ', final_len..pad_space)?;
+             }
+-            FmtKind::Scientific => {
++            FmtKind::Scientific | FmtKind::Decimal | FmtKind::AnyNotation => {
+                 let float = match unsafe {
+                     varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
+                 } {
+@@ -1173,70 +1180,30 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+                     _ => panic!("this should not be possible"),
+                 };
+                 if float.is_finite() {
+-                    let (float, exp) = float_exp(float);
+-                    let precision = precision.unwrap_or(6);
+-
+-                    fmt_float_exp(
+-                        w, fmt, false, alternate, precision, float, exp, left, pad_space, pad_zero,
++                    fmt_float_finite(
++                        w,
++                        float,
++                        arg.fmtkind,
++                        matches!(fmtcase, Some(FmtCase::Upper)),
++                        precision,
++                        alternate,
++                        sign_always,
++                        sign_reserve,
++                        left,
++                        pad_space,
++                        pad_zero,
+                     )?;
+                 } else {
+-                    fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
+-                }
+-            }
+-            FmtKind::Decimal => {
+-                let float = match unsafe {
+-                    varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
+-                } {
+-                    VaArg::c_double(i) => i,
+-                    VaArg::c_longdouble(i) => unsafe { relibc_ldtod(&raw const i) },
+-                    _ => panic!("this should not be possible"),
+-                };
+-                if float.is_finite() {
+-                    let precision = precision.unwrap_or(6);
+-
+-                    fmt_float_normal(
+-                        w, false, alternate, precision, float, left, pad_space, pad_zero,
++                    fmt_float_nonfinite(
++                        w,
++                        float,
++                        fmtcase.unwrap(),
++                        sign_always,
++                        sign_reserve,
++                        left,
++                        pad_space,
++                        pad_zero,
+                     )?;
+-                } else {
+-                    fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
+-                }
+-            }
+-            FmtKind::AnyNotation => {
+-                let float = match unsafe {
+-                    varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
+-                } {
+-                    VaArg::c_double(i) => i,
+-                    VaArg::c_longdouble(i) => unsafe { relibc_ldtod(&raw const i) },
+-                    _ => panic!("this should not be possible"),
+-                };
+-                if float.is_finite() {
+-                    let (log, exp) = float_exp(float);
+-                    // TODO: .is_uppercase()?
+-                    let exp_fmt = if fmt as u32 & 32 == 32 { 'e' } else { 'E' };
+-                    let precision = precision.unwrap_or(6);
+-                    let use_exp_format = exp < -4 || exp >= precision as isize;
+-
+-                    if use_exp_format {
+-                        // Length of integral part will always be 1 here,
+-                        // because that's how x/floor(log10(x)) works
+-                        let precision = precision.saturating_sub(1);
+-                        fmt_float_exp(
+-                            w, exp_fmt, !alternate, alternate, precision, log, exp, left,
+-                            pad_space, pad_zero,
+-                        )?;
+-                    } else {
+-                        // Length of integral part will be the exponent of
+-                        // the unused logarithm, unless the exponent is
+-                        // negative which in case the integral part must
+-                        // of course be 0, 1 in length
+-                        let len = 1 + cmp::max(0, exp).cast_unsigned();
+-                        let precision = precision.saturating_sub(len);
+-                        fmt_float_normal(
+-                            w, !alternate, alternate, precision, float, left, pad_space, pad_zero,
+-                        )?;
+-                    }
+-                } else {
+-                    fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
+                 }
+             }
+             FmtKind::HexFloat => {
+@@ -1261,7 +1228,16 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
+                         pad_zero,
+                     )?,
+                     Err(float) => {
+-                        fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?
++                        fmt_float_nonfinite(
++                        w,
++                        float,
++                        fmtcase.unwrap(),
++                        sign_always,
++                        sign_reserve,
++                        left,
++                        pad_space,
++                        pad_zero,
++                    )?
+                     }
+                 }
+             }
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..5b726b2f 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -83,6 +83,7 @@ EXPECT_NAMES=\
+ 	stdio/all \
+ 	stdio/buffer \
+ 	stdio/dprintf \
++	stdio/printf_float \
+ 	stdio/fgets \
+ 	stdio/fputs \
+ 	stdio/fread \
+diff --git a/tests/expected/stdio/printf_float.stdout b/tests/expected/stdio/printf_float.stdout
+new file mode 100644
+index 00000000..8790d3c9
+--- /dev/null
++++ b/tests/expected/stdio/printf_float.stdout
+@@ -0,0 +1,37 @@
++%g        [0] [-0] [0.481212] [1] [1.5] [2.5] [100] [123456] [1.23457e+06] [0.0001] [1e-05] [0.000123456] [10] [1e+06] [1e+100] [-1e-300] [3.14159] [-2.71828] [0.1]
++%.5g      [0] [-0] [0.48121] [1] [1.5] [2.5] [100] [1.2346e+05] [1.2346e+06] [0.0001] [1e-05] [0.00012346] [10] [1e+06] [1e+100] [-1e-300] [3.1416] [-2.7183] [0.1]
++%+.5g     [+0] [-0] [+0.48121] [+1] [+1.5] [+2.5] [+100] [+1.2346e+05] [+1.2346e+06] [+0.0001] [+1e-05] [+0.00012346] [+10] [+1e+06] [+1e+100] [-1e-300] [+3.1416] [-2.7183] [+0.1]
++% g       [ 0] [-0] [ 0.481212] [ 1] [ 1.5] [ 2.5] [ 100] [ 123456] [ 1.23457e+06] [ 0.0001] [ 1e-05] [ 0.000123456] [ 10] [ 1e+06] [ 1e+100] [-1e-300] [ 3.14159] [-2.71828] [ 0.1]
++%#g       [0.00000] [-0.00000] [0.481212] [1.00000] [1.50000] [2.50000] [100.000] [123456.] [1.23457e+06] [0.000100000] [1.00000e-05] [0.000123456] [10.0000] [1.00000e+06] [1.00000e+100] [-1.00000e-300] [3.14159] [-2.71828] [0.100000]
++%.0g      [0] [-0] [0.5] [1] [2] [2] [1e+02] [1e+05] [1e+06] [0.0001] [1e-05] [0.0001] [1e+01] [1e+06] [1e+100] [-1e-300] [3] [-3] [0.1]
++%#.0g     [0.] [-0.] [0.5] [1.] [2.] [2.] [1.e+02] [1.e+05] [1.e+06] [0.0001] [1.e-05] [0.0001] [1.e+01] [1.e+06] [1.e+100] [-1.e-300] [3.] [-3.] [0.1]
++%.10g     [0] [-0] [0.481211825] [1] [1.5] [2.5] [100] [123456] [1234567] [0.0001] [1e-05] [0.000123456] [9.9999995] [999999.5] [1e+100] [-1e-300] [3.141592654] [-2.718281828] [0.1]
++%G        [0] [-0] [0.481212] [1] [1.5] [2.5] [100] [123456] [1.23457E+06] [0.0001] [1E-05] [0.000123456] [10] [1E+06] [1E+100] [-1E-300] [3.14159] [-2.71828] [0.1]
++%12.4g    [           0] [          -0] [      0.4812] [           1] [         1.5] [         2.5] [         100] [   1.235e+05] [   1.235e+06] [      0.0001] [       1e-05] [   0.0001235] [          10] [       1e+06] [      1e+100] [     -1e-300] [       3.142] [      -2.718] [         0.1]
++%-12.4g|  [0           |] [-0          |] [0.4812      |] [1           |] [1.5         |] [2.5         |] [100         |] [1.235e+05   |] [1.235e+06   |] [0.0001      |] [1e-05       |] [0.0001235   |] [10          |] [1e+06       |] [1e+100      |] [-1e-300     |] [3.142       |] [-2.718      |] [0.1         |]
++%012.4g   [000000000000] [-00000000000] [0000000.4812] [000000000001] [0000000001.5] [0000000002.5] [000000000100] [0001.235e+05] [0001.235e+06] [0000000.0001] [00000001e-05] [0000.0001235] [000000000010] [00000001e+06] [0000001e+100] [-000001e-300] [00000003.142] [-0000002.718] [0000000000.1]
++%+012.4g  [+00000000000] [-00000000000] [+000000.4812] [+00000000001] [+000000001.5] [+000000002.5] [+00000000100] [+001.235e+05] [+001.235e+06] [+000000.0001] [+0000001e-05] [+000.0001235] [+00000000010] [+0000001e+06] [+000001e+100] [-000001e-300] [+0000003.142] [-0000002.718] [+000000000.1]
++%e        [0.000000e+00] [-0.000000e+00] [4.812118e-01] [1.000000e+00] [1.500000e+00] [2.500000e+00] [1.000000e+02] [1.234560e+05] [1.234567e+06] [1.000000e-04] [1.000000e-05] [1.234560e-04] [9.999999e+00] [9.999995e+05] [1.000000e+100] [-1.000000e-300] [3.141593e+00] [-2.718282e+00] [1.000000e-01]
++%.0e      [0e+00] [-0e+00] [5e-01] [1e+00] [2e+00] [2e+00] [1e+02] [1e+05] [1e+06] [1e-04] [1e-05] [1e-04] [1e+01] [1e+06] [1e+100] [-1e-300] [3e+00] [-3e+00] [1e-01]
++%#.0e     [0.e+00] [-0.e+00] [5.e-01] [1.e+00] [2.e+00] [2.e+00] [1.e+02] [1.e+05] [1.e+06] [1.e-04] [1.e-05] [1.e-04] [1.e+01] [1.e+06] [1.e+100] [-1.e-300] [3.e+00] [-3.e+00] [1.e-01]
++%+.3e     [+0.000e+00] [-0.000e+00] [+4.812e-01] [+1.000e+00] [+1.500e+00] [+2.500e+00] [+1.000e+02] [+1.235e+05] [+1.235e+06] [+1.000e-04] [+1.000e-05] [+1.235e-04] [+1.000e+01] [+1.000e+06] [+1.000e+100] [-1.000e-300] [+3.142e+00] [-2.718e+00] [+1.000e-01]
++%E        [0.000000E+00] [-0.000000E+00] [4.812118E-01] [1.000000E+00] [1.500000E+00] [2.500000E+00] [1.000000E+02] [1.234560E+05] [1.234567E+06] [1.000000E-04] [1.000000E-05] [1.234560E-04] [9.999999E+00] [9.999995E+05] [1.000000E+100] [-1.000000E-300] [3.141593E+00] [-2.718282E+00] [1.000000E-01]
++%14.3e    [     0.000e+00] [    -0.000e+00] [     4.812e-01] [     1.000e+00] [     1.500e+00] [     2.500e+00] [     1.000e+02] [     1.235e+05] [     1.235e+06] [     1.000e-04] [     1.000e-05] [     1.235e-04] [     1.000e+01] [     1.000e+06] [    1.000e+100] [   -1.000e-300] [     3.142e+00] [    -2.718e+00] [     1.000e-01]
++%-14.3e|  [0.000e+00     |] [-0.000e+00    |] [4.812e-01     |] [1.000e+00     |] [1.500e+00     |] [2.500e+00     |] [1.000e+02     |] [1.235e+05     |] [1.235e+06     |] [1.000e-04     |] [1.000e-05     |] [1.235e-04     |] [1.000e+01     |] [1.000e+06     |] [1.000e+100    |] [-1.000e-300   |] [3.142e+00     |] [-2.718e+00    |] [1.000e-01     |]
++%014.3e   [000000.000e+00] [-00000.000e+00] [000004.812e-01] [000001.000e+00] [000001.500e+00] [000002.500e+00] [000001.000e+02] [000001.235e+05] [000001.235e+06] [000001.000e-04] [000001.000e-05] [000001.235e-04] [000001.000e+01] [000001.000e+06] [00001.000e+100] [-0001.000e-300] [000003.142e+00] [-00002.718e+00] [000001.000e-01]
++%f        [0.000000] [-0.000000] [0.481212] [1.000000] [1.500000] [2.500000] [100.000000] [123456.000000] [1234567.000000] [0.000100] [0.000010] [0.000123] [9.999999] [999999.500000] [-0.000000] [3.141593] [-2.718282] [0.100000]
++%.0f      [0] [-0] [0] [1] [2] [2] [100] [123456] [1234567] [0] [0] [0] [10] [1000000] [-0] [3] [-3] [0]
++%#.0f     [0.] [-0.] [0.] [1.] [2.] [2.] [100.] [123456.] [1234567.] [0.] [0.] [0.] [10.] [1000000.] [-0.] [3.] [-3.] [0.]
++%+.2f     [+0.00] [-0.00] [+0.48] [+1.00] [+1.50] [+2.50] [+100.00] [+123456.00] [+1234567.00] [+0.00] [+0.00] [+0.00] [+10.00] [+999999.50] [-0.00] [+3.14] [-2.72] [+0.10]
++% .2f     [ 0.00] [-0.00] [ 0.48] [ 1.00] [ 1.50] [ 2.50] [ 100.00] [ 123456.00] [ 1234567.00] [ 0.00] [ 0.00] [ 0.00] [ 10.00] [ 999999.50] [-0.00] [ 3.14] [-2.72] [ 0.10]
++%10.3f    [     0.000] [    -0.000] [     0.481] [     1.000] [     1.500] [     2.500] [   100.000] [123456.000] [1234567.000] [     0.000] [     0.000] [     0.000] [    10.000] [999999.500] [    -0.000] [     3.142] [    -2.718] [     0.100]
++%-10.3f|  [0.000     |] [-0.000    |] [0.481     |] [1.000     |] [1.500     |] [2.500     |] [100.000   |] [123456.000|] [1234567.000|] [0.000     |] [0.000     |] [0.000     |] [10.000    |] [999999.500|] [10000000000000000159028911097599180468360808563945281389781327557747838772170381060813469985856815104.000|] [-0.000    |] [3.142     |] [-2.718    |] [0.100     |]
++%010.3f   [000000.000] [-00000.000] [000000.481] [000001.000] [000001.500] [000002.500] [000100.000] [123456.000] [1234567.000] [000000.000] [000000.000] [000000.000] [000010.000] [999999.500] [-00000.000] [000003.142] [-00002.718] [000000.100]
++%f        [inf] [-inf] [nan]
++%+f       [+inf] [-inf] [+nan]
++% e       [ inf] [-inf] [ nan]
++%8g       [     inf] [    -inf] [     nan]
++%-8G|     [INF     |] [-INF    |] [NAN     |]
++%08.2f    [     inf] [    -inf] [     nan]
++%.20f of 0.1: 0.10000000000000000555
++%Lg of 1/3: 0.333333, %.3Le of 2/3: 6.667e-01
+diff --git a/tests/stdio/printf_float.c b/tests/stdio/printf_float.c
+new file mode 100644
+index 00000000..ce9cfc34
+--- /dev/null
++++ b/tests/stdio/printf_float.c
+@@ -0,0 +1,49 @@
++// printf %e, %f and %g: precision, flags and the switch between the two
++// styles of %g (POSIX.1-2024 fprintf; redox-rpi #1697). Expected output
++// from glibc, except %#g of 999999.5: POSIX wants 1.00000e+06 (# keeps the
++// trailing zeros), as musl prints; glibc prints 1.e+06 when the rounding
++// carries into a new digit.
++#include <math.h>
++#include <stdio.h>
++#include <string.h>
++
++static const double values[] = {
++    0.0, -0.0, 0.481211825, 1.0, 1.5, 2.5, 100.0, 123456.0, 1234567.0,
++    0.0001, 0.00001, 0.000123456, 9.9999995, 999999.5, 1e100, -1e-300,
++    3.14159265358979, -2.718281828459045, 0.1,
++};
++static const char *formats[] = {
++    "%g", "%.5g", "%+.5g", "% g", "%#g", "%.0g", "%#.0g", "%.10g", "%G",
++    "%12.4g", "%-12.4g|", "%012.4g", "%+012.4g",
++    "%e", "%.0e", "%#.0e", "%+.3e", "%E", "%14.3e", "%-14.3e|", "%014.3e",
++    "%f", "%.0f", "%#.0f", "%+.2f", "% .2f", "%10.3f", "%-10.3f|", "%010.3f",
++};
++
++int main(void) {
++    for (size_t f = 0; f < sizeof(formats) / sizeof(formats[0]); f++) {
++        printf("%-9s", formats[f]);
++        for (size_t v = 0; v < sizeof(values) / sizeof(values[0]); v++) {
++            // %f of 1e100 is 101 digits; leave that one out.
++            if (formats[f][1] != 'g' && formats[f][strlen(formats[f]) - 1] == 'f' && values[v] > 1e50)
++                continue;
++            printf(" [");
++            printf(formats[f], values[v]);
++            printf("]");
++        }
++        printf("\n");
++    }
++    const double special[] = {INFINITY, -INFINITY, NAN};
++    const char *sformats[] = {"%f", "%+f", "% e", "%8g", "%-8G|", "%08.2f"};
++    for (size_t f = 0; f < sizeof(sformats) / sizeof(sformats[0]); f++) {
++        printf("%-9s", sformats[f]);
++        for (size_t v = 0; v < 3; v++) {
++            printf(" [");
++            printf(sformats[f], special[v]);
++            printf("]");
++        }
++        printf("\n");
++    }
++    printf("%%.20f of 0.1: %.20f\n", 0.1);
++    printf("%%Lg of 1/3: %Lg, %%.3Le of 2/3: %.3Le\n", 1.0L / 3, 2.0L / 3);
++    return 0;
++}
+-- 
+2.53.0
+
