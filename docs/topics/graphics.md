@@ -72,9 +72,11 @@ address 0x37).
   a failed transfer again.
 - Our own small tool instead of a ddcutil port: Redox has no i2c-dev, and
   ddcutil needs GLib.
-- On the Pi 4 and 400, vc4d needs its EDID read (`/etc/vc4d-edid-on`),
-  which takes the bus from the firmware; `ddcd` takes it at the first use. The monitor needs DDC/CI switched
-  on in its menu.
+- On the Pi 4 and 400, vc4d reads the EDID only with `/etc/vc4d-edid-on`,
+  which takes the bus from the firmware at start. Without that file it
+  serves `/scheme/ddc` too and, as `ddcd`, takes the bus at the first use
+  ([#1648](https://github.com/redox-rpi/redox-rpi/issues/1648)). The
+  monitor needs DDC/CI switched on in its menu.
 - Input codes are the monitor's own: the lab's HP 27 uses 15 for DVI,
   17 for HDMI and 19 for USB, not the MCCS table (`/etc/ddc-inputs`
   names them for the `monitor` app, [#917](https://github.com/redox-rpi/redox-rpi/issues/917)).

@@ -394,6 +394,16 @@ check_boot() {
     else
         echo "FAIL boot $n usbhidd not running"; ok=0
     fi
+    # As regression-set.py's ddc-scheme (#1648, #1782): a live server refuses
+    # a path below /scheme/ddc before it touches the bus. With a monitor on
+    # at power-on that server is vc4d, without one ddcd.
+    start="$(size)"; serial_type 'cat /scheme/ddc/probe'
+    sleep 5
+    if since "$start" | grep -aq 'Permission denied'; then
+        echo "PASS boot $n ddc: /scheme/ddc answers"
+    else
+        echo "FAIL boot $n ddc: nothing serves /scheme/ddc"; ok=0
+    fi
     [ "$ok" = 1 ]
 }
 

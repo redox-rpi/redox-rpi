@@ -1,13 +1,14 @@
 # vc4d next to rpi-fbd (#967): only the vc4d binary and vc4shot (its
-# screenshot tool, for checks), from the same pinned commit of
-# redox-rpi/vc4d (GPL-2.0-only) as package ddc; no vc4d source in
-# redox-rpi. Its start file (15_vc4d.service, part of the package) sets
+# screenshot tool, for checks), from a pinned commit of redox-rpi/vc4d
+# (GPL-2.0-only); no vc4d source in redox-rpi. Package ddc (tools/ddc) has
+# its own pin: a fix in vc4d's /scheme/ddc reaches the image only through
+# the pin here (#1782). Its start file (15_vc4d.service, part of the package) sets
 # VC4D_OPT_IN=1, so it runs only when DISPLAY_DRIVER=vc4d is set at boot.
 # Experiment vc4d has its own recipe at the same path (all binaries) and
 # does not go together with rpi-fb.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "701ad86d5df0a03468de4b3c1f65fa9790b0c3ae"
+rev = "bceeece132b74caaf10653f66a4cabd970e9b7da"
 
 [build]
 template = "custom"
