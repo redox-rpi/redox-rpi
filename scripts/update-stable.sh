@@ -336,7 +336,12 @@ run_pkg_repo_check() {
     image="${REDOX_PI400_MIN_IMAGE:-}"
     [ -n "$image" ] ||
         image="$(ls -t "$TFTP"/sdcard/redox-rpi-pi400-min-v*.img.xz 2>/dev/null | head -1 || true)"
-    if [ -n "$image" ] && [ -f "$image" ]; then
+    # The image is mounted with the redoxfs of an earlier build (mount-image.sh).
+    # A new clone has none, which says nothing about the repository.
+    if [ ! -x "${REDOXFS:-upstream/redox/build/fstools/bin/redoxfs}" ] && ! command -v redoxfs > /dev/null; then
+        image=""
+        log "pkg-repo: no redoxfs before this clone's first build, the completeness check only"
+    elif [ -n "$image" ] && [ -f "$image" ]; then
         image_args=(--image "$image")
         log "pkg-repo: checking $PKG_MIN_REPO against $(basename "$image")"
     else
@@ -509,6 +514,7 @@ push_kpis_only() {
     return 0
 }
 
+mkdir -p build    # a new clone has none yet
 run_clippy_redox
 run_kpis
 run_experiments
@@ -687,6 +693,9 @@ trap 'rm -f "$report" "$output" "$netrec" "$tccrec" "$exprep" "$0"' EXIT
 # (QEMU first; the 3B+ follows through a pi-tests row once it is stable).
 if [ "$CHAOS_MINUTES" -gt 0 ] && grep -q '"chaos"' "$manifest"; then
     log "chaos in QEMU, $CHAOS_MINUTES min"
+    # QEMU boots the image through our U-Boot; a new clone has to build it.
+    [ -f build/u-boot/u-boot.bin ] || scripts/build-uboot.sh > build/u-boot.log 2>&1 ||
+        log "U-Boot does not build, see build/u-boot.log"
     chaos_out="build/regression/chaos-$(date -u +%Y%m%dT%H%M%S)"
     mkdir -p build/regression
     DEVSH_PORT=12731 SSH_PORT=12732 timeout $((CHAOS_MINUTES * 60 + 900)) scripts/regression-qemu.sh \
