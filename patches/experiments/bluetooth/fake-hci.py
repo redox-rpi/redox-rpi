@@ -14,13 +14,18 @@ come back, as the chip does.
 Writes what it was sent to the log file.
 
 Usage: fake-hci.py <port> <log>
+FAKE_SUBVERSION (hex, default 6119, the 3B+'s BCM4345C0) sets the
+subversion of Read Local Version: 410c plays the Zero 2 W's CYW43436
+(zero-qemu-check.sh, #1329).
 """
 
+import os
 import socket
 import struct
 import sys
 
 port, log_path = int(sys.argv[1]), sys.argv[2]
+SUBVERSION = int(os.environ.get("FAKE_SUBVERSION", "6119"), 16)
 log = open(log_path, "w", buffering=1)
 
 
@@ -92,8 +97,8 @@ def answer(opcode, params, state):
         state["reset_in_scan"] = True
         return complete(opcode, b"\x00")
     if opcode == 0x1001:
-        # HCI 7 (4.1), revision = build, LMP 7, Broadcom, subversion 0x6119
-        return complete(opcode, b"\x00" + struct.pack("<BHBHH", 7, state["build"], 7, 15, 0x6119))
+        # HCI 7 (4.1), revision = build, LMP 7, Broadcom, subversion
+        return complete(opcode, b"\x00" + struct.pack("<BHBHH", 7, state["build"], 7, 15, SUBVERSION))
     if opcode == 0x1009:
         return complete(opcode, b"\x00" + ADDR)
     if opcode == 0x0C14:

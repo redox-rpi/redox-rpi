@@ -28,8 +28,8 @@ de map, AltGr and dead keys. `pkg` needs the network and experiment
 `--pkg-only sdl1-orbital --pkg-only tuxtype` after `orbital-apps` and
 `--closure tuxtype`
 ([docs/packages.md](../../../docs/packages.md), "The release's package
-set"). Both experiments have a recipe for `sdl1-mixer`; the one listed last
-counts, and this one plays Ri-li's music as well. `rpi-games` does not
+set"). Both experiments have the same recipe for `sdl1-mixer`
+(#903), so the order does not matter; it plays Ri-li's music as well. `rpi-games` does not
 contain Tux Typing.
 [`qemu-pkg-games-check.sh`](../desktop-via-pkg/qemu-pkg-games-check.sh)
 `alone` and `size` check the package on such a card.

@@ -42,10 +42,36 @@ Checks, in this order:
   cp-times      #1232: cp -p and cp -a keep a file's modification time.
                 Reported but not failing while the set_times fix is
                 open; becomes a hard check once cp keeps the time
+  ion-jobs      #1255: an ion script starts two background jobs (sleep)
+                and calls `wait`; SIGTERM to the second job's command
+                ends only that job: 3 s later the first job's sleep still
+                runs and `wait` has not returned. Once that sleep is
+                killed too, `wait` returns. (ion's forked job shell once
+                sent SIGTERM to the jobs started before it, so the first
+                job's shell died and `wait` returned early.)
+  driver-status #1689: every running driver of ours serves a read-only
+                status file in its scheme (coding rule "Drivers: a status
+                file in the scheme"). A driver that has the file (no issue
+                in DRIVER_STATUS) fails the check when the file is gone; a
+                driver whose issue is still open is reported, not failed,
+                until that issue lands. Drivers that do not run on this
+                board are left out
   usr-bin       #1231: every program in /usr/bin can start - each
                 script's #! interpreter and each ELF binary's NEEDED
                 libraries are present in the image (static, nothing is
                 run; needs --image; c_rehash/perl is allowlisted)
+  usr-bin-run   #1231: boot-time sweep - every program in /usr/bin still
+                starts. Runs each program not on
+                config/usr-bin-run-baseline.txt as --help then --version
+                (stdin from /dev/null). "Starts" is the test: one the shell
+                cannot find or the loader cannot load fails; one that
+                launches and keeps running (a monitor, an interactive tool)
+                has started. A newly added program that cannot start is the
+                breakage this guards against. Daemons, drivers,
+                system-changing commands, the missing-interpreter scripts
+                and the panic-on-bad-argument tools (#1463-#1465) are on the
+                baseline and left unrun, so the sweep starts no second daemon
+                and provokes no panic (the serial check catches those)
   sig-pipe      #205: /usr/share/sig-pipe/check.ion prints "SIGREPRO: pass"
                 (skip without the experiments sig-pipe and tcc)
   scanf-pipe    #338: /usr/share/scanf-pipe/check.ion passes for its own
@@ -79,6 +105,13 @@ Checks, in this order:
                 the service writes more than 16 pages, it gets EFAULT; udsd
                 lives (it once died on the second; compiled with tcc; skip
                 without the experiment tcc)
+  lent-unmap    #1216, #1644: a thread unmaps the payload of a read() while
+                the service has it, 50 times: the call ends and no page
+                stays mapped; then 50 times it makes the payload read-only:
+                the pages stay unwritten; then 50 normal calls work.
+                Runs `kerncheck lent-unmap` (every test image); an older
+                image without that mode builds the C program with tcc, and
+                skips without either
   tcc           REQ-TCC-1 criterion 5: /usr/share/tcc-tests/run.ion (package
                 tcc-bench) reaches "TCC-TEST done", and these steps give
                 their output: hello.c built dynamically and run; tcc -run
@@ -91,8 +124,10 @@ Checks, in this order:
                 experiment tcc)
   kill-sleep    #1201: 600 children that call pause(), each sent SIGKILL 0
                 to 3 ms after its fork: every one ends within 2 s. A kill
-                that came before the child blocked once had no effect
-                (compiled with tcc; skip without the experiment tcc)
+                that came before the child blocked once had no effect.
+                Runs `kerncheck kill-sleep` (every test image); an older
+                image without that mode builds the C program with tcc, and
+                skips without either
   dns           #358, #374, REQ-NET-7 (docs/requirements/network.md): a
                 name server is set (from DHCP); an unknown name, fully
                 qualified and short, gives "Name does not resolve" within
@@ -105,14 +140,14 @@ Checks, in this order:
                 dns-silent with --dead-dns as name server: "Try again"
                 within 10 s for a fully qualified name and within 15 s for
                 a short name with a local domain set (criterion 4); with an
-                IPv6 name server from the router also "Name does not
-                resolve" from that server, after at least 5 s of waiting
-                for the silent one (#1061) -- there the resolver first waits
-                the silent server out (~6 s), so the limits grow by
-                DNS_DEAD_NS6_EXTRA_S per crossing (once for the fully
-                qualified name, twice for the short one); after the name
-                server is set back, an unknown name gives "Name does not
-                resolve" again
+                IPv6 name server from the router, that server's "Name does
+                not resolve" instead. The resolver asks all name servers at
+                once (#1568), so the short name, looked up second, must
+                answer within DNS_UNKNOWN_S; the fully qualified name keeps
+                its 10 s (on a LAN the silent address is on-link, and its
+                ARP holds up neighbor discovery for the IPv6 server, #1571).
+                After the name server is set back, an unknown name gives
+                "Name does not resolve" again
   service-sleep #1218: sleeptest (experiment service-sleep, a test
                 experiment): a service that sleeps 1 ms in each read answers
                 200 reads, none later than 5 s. A lost wake-up leaves the
@@ -136,8 +171,9 @@ Checks, in this order:
                 with exec) in between; so is a waiter in the forked child at
                 the same address, and one in another process through
                 MAP_SHARED and shm_open() memory. The wake-up after a fork
-                was once lost (compiled with tcc; skip without the
-                experiment tcc)
+                was once lost. Runs `kerncheck futex-fork` (every test
+                image); an older image without that mode builds the C
+                program with tcc, and skips without either
   ifconfig-mac  #444, #171: `ifconfig eth0` shows the MAC address netstack
                 has (/scheme/netcfg/ifaces/eth0/mac), not 00:00:00:00:00:00;
                 skip while ifconfig still prints the netmask as a prefix
@@ -148,12 +184,29 @@ Checks, in this order:
                 line holds A with X, Y and RZ set (skip without
                 gamepad-test, experiment gamepad-test, or when it reports
                 no controllers handle or no --console: #455)
+  glmark2       #1549: glmark2-es2-null (experiment glmark2) on the GPU:
+                six short scenes at 320x240 (build, texture, phong shading,
+                loop, conditionals, function; the last three need shader
+                branches), each with FPS, a score, and no Mesa line saying
+                the GPU refused a job ("Draw call returned", "wait failed").
+                Skip without glmark2-es2-null or when Mesa runs on
+                softpipe or llvmpipe (QEMU: no GPU); a run that names no
+                renderer (glmark2 or Mesa did not start) fails
   kerncheck     #673, #1052: every mode of kerncheck (experiment kerncheck, a
                 test experiment) makes a call that once panicked the kernel
                 and must exit 0 (the call failed with the expected error):
                 sendfd-empty (#1052), sendfd-huge (#1056),
                 regs-float-new (#1055), sighandler-edge (#1053). A panic shows as a lost devsh here and
-                in the end and serial checks. Skip without /usr/bin/kerncheck
+                in the end and serial checks. scheme-dead (#1212) is a hang,
+                not a panic: callers of a service that ends during their
+                calls must all get ENODEV. scheme-dead-poll (#1222): a
+                poll() started before and one started after such a service
+                ended must both return POLLHUP. orphan-reap (#1221): 100
+                children that end after their parent and 100 that end
+                before it, unwaited, must all be collected by init. A
+                kerncheck that does not know a
+                mode yet (exit 64, an older image) is noted, not failed.
+                Skip without /usr/bin/kerncheck
   oom           #644, #662: oomtest (experiment oom-test, a test experiment)
                 in its three modes, touch, touch with 4 idle threads and
                 pipe: each ends by SIGKILL (exit status 137), not with exit
@@ -207,7 +260,9 @@ Checks, in this order:
                 the RAM root keeps the files the checks wrote)
   serial        with --serial-log: no kernel panic, "panicked at",
                 "RELIBC PANIC", "UNHANDLED EXCEPTION" or "main loop stuck"
-                (#92, #151) in the whole log, and no pcid or rtcd (base 0030)
+                (#92, #151) in the whole log, no init unit that "failed with
+                exit status" except SERIAL_INIT_FAIL_ALLOW (#1602), and no
+                pcid or rtcd (base 0030)
 
 Prints one line per check (PASS, FAIL or SKIP) and, with --report, appends a
 Markdown table to that file. Every failed check keeps its raw output (#611):
@@ -262,11 +317,20 @@ def _recorded_run(self, command, timeout=120):
 pi_test.Shell.run = _recorded_run
 
 SERIAL_BAD = re.compile(r"kernel panic|panicked at|RELIBC PANIC|UNHANDLED EXCEPTION|main loop stuck", re.I)
+# An init unit that exits non-zero logs `init: <command> failed with exit
+# status: N`. Every such line fails the serial check (#1602: our pkgutils had
+# no `trigger` subcommand, so upstream's 40_pkg_trigger unit failed on every
+# boot and the regression set passed anyway).
+SERIAL_INIT_FAIL = re.compile(r"init: .*failed with exit status", re.I)
+# Init failures that are expected and cannot be fixed. Keep each pattern
+# specific (match the unit or command, not just "failed"). None now.
+SERIAL_INIT_FAIL_ALLOW = ()
 SERIAL_PCID = re.compile(r"^(pcid|rtcd)\b|\b(pcid|rtcd): ", re.M)
 ANSI_TEXT = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RAW_MAX = 200  # lines of raw output printed and in the report per failed check (the last ones)
 RAW_FILE_BYTES = 256 * 1024  # raw output file per failed check (the end kept)
-KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge")  # tools/kerncheck; one per fixed kernel panic
+KERNCHECK_MODES = ("sendfd-empty", "sendfd-huge", "regs-float-new", "sighandler-edge",
+                   "scheme-dead", "scheme-dead-poll", "orphan-reap")  # tools/kerncheck; one per fixed kernel panic
 CHAOS_KINDS = "memory,procs,threads,fds,signals"
 CHAOS_BATCH = 5  # rounds per chaos run; each round has chaos's 60 s deadline
 CHAOS_ROUND = re.compile(r"round (\d+) (ok|FAIL kind=(\S+): ([^;]*?)(?:, health check failed)? \(\d+ ms\); repeat: (.*))")
@@ -543,8 +607,11 @@ BIG_CALL_C = (
     "t(\"read\",2,1024);t(\"write\",2,512);t(\"none\",2,0);t(\"write17\",17,512);"
     "f=socket(1,2,0);int r=getsockopt(f,1,7,&o,&l);printf(\"BIG-CALL done r=%d\\n\",r);return 0;}"
 )
-BIG_CALL_WANT = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+# udsd answers with the length it wrote, 4 (#1580); an older udsd answered 0.
+BIG_CALL_WANT = ["read r=4 changed=8192", "write r=4 changed=0", "none r=-14 changed=0",
                  "write17 r=-14 changed=0", "done r=0"]
+BIG_CALL_WANT_OLD = ["read r=0 changed=8192", "write r=0 changed=0", "none r=-14 changed=0",
+                     "write17 r=-14 changed=0", "done r=0"]
 
 
 def check_big_call(sh, check, tcc):
@@ -554,7 +621,42 @@ def check_big_call(sh, check, tcc):
     out = sh.run(f"echo '{BIG_CALL_C}' > /tmp/regr-big-call.c; "
                  "tcc -o /tmp/regr-big-call /tmp/regr-big-call.c && /tmp/regr-big-call", 60)
     got = [l.strip()[len("BIG-CALL "):] for l in out if l.strip().startswith("BIG-CALL ")]
-    check("big-call", got == BIG_CALL_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
+    check("big-call", got in (BIG_CALL_WANT, BIG_CALL_WANT_OLD), "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
+
+
+# A service made by the check holds a read() of four pages while a thread of
+# the caller unmaps them, 50 times; then 50 times while the thread makes them
+# read-only; then 50 normal calls. The service can still write, nothing stays
+# mapped in the caller, and a page made read-only stays unwritten (#1644).
+LENT_UNMAP_C = (
+    "int fork(void);int pipe(int*);int close(int);int open(const char*,int,...);void _exit(int);unsigned alarm(unsigned);int waitpid(int,int*,int);int printf(const char*,...);int fflush(void*); "
+    "long read(int,void*,unsigned long);long write(int,const void*,unsigned long);void*mmap(void*,unsigned long,int,int,int,long);int munmap(void*,unsigned long);int mprotect(void*,unsigned long,int);void*memcpy(void*,const void*,unsigned long);void*memset(void*,int,unsigned long); "
+    "int pthread_create(void*,void*,void*(*)(void*),void*);int pthread_join(unsigned long,void**);long redox_read_v1(unsigned long,void*,unsigned long);long redox_dup_v1(unsigned long,const void*,unsigned long); "
+    "static int a[2],b[2],t[2];static char*p;static int mode; "
+    "static void*un(void*x){char c;read(a[0],&c,1);if(mode)mprotect(p,16384,1);else munmap(p,16384);write(b[1],&c,1);return 0;} "
+    "static void serve(int s){unsigned char q[64],r[16];char*m;long v;char c=0;while(read(s,q,64)==64){if(q[0]==27||q[0]==3)return;if(q[1]&1)continue;memset(r,0,16);memcpy(r+4,q+4,4);v=0; "
+    "if(q[0]==5){memcpy(&m,q+16,8);memcpy(&v,q+24,8);write(a[1],&c,1);read(b[0],&c,1);memset(m,85,v);}memcpy(r+8,&v,8);write(s,r,16);}} "
+    "int main(void){long n[4],s,f,r;unsigned long h;int i,k,st,left=0,bad=0;char c=0;memset(n,0,32);pipe(a);pipe(b);pipe(t);s=redox_dup_v1(open(\"/scheme/namespace/scheme-creation-cap\",0x10000),\"create-scheme\",13);f=redox_dup_v1(s,n,32);if(f<0)return 1;k=fork(); "
+    "if(!k){close(s);alarm(20);for(i=0;i<50;i++){p=mmap(0,16384,3,34,-1,0);pthread_create(&h,0,un,0);r=redox_read_v1(f,p,16384);pthread_join(h,0);if(r!=16384&&r!=-14)bad++;for(k=0;k<4;k++)if(write(t[1],p+k*4096,1)==1){read(t[0],&c,1);left++;}} "
+    "printf(\"LENT unmapped calls=%d bad=%d pages-left=%d\\n\",i,bad,left);mode=1;bad=0;left=0; "
+    "for(i=0;i<50;i++){p=mmap(0,16384,3,34,-1,0);pthread_create(&h,0,un,0);r=redox_read_v1(f,p,16384);pthread_join(h,0);if(r!=16384&&r!=-14)bad++;for(k=0;k<16384;k++)if(p[k]){left++;break;}munmap(p,16384);} "
+    "printf(\"LENT readonly calls=%d bad=%d written=%d\\n\",i,bad,left);bad=0;for(i=0;i<50;i++){p=mmap(0,16384,3,34,-1,0);write(b[1],&c,1);r=redox_read_v1(f,p,16384);read(a[0],&c,1);if(r!=16384||p[0]!=85||p[16383]!=85)bad++;munmap(p,16384);} "
+    "printf(\"LENT normal calls=%d bad=%d\\n\",i,bad);fflush(0);_exit(0);} "
+    "close(f);serve(s);waitpid(k,&st,0);printf(\"LENT done %d\\n\",st);return 0;} "
+)
+LENT_UNMAP_WANT = ["unmapped calls=50 bad=0 pages-left=0", "readonly calls=50 bad=0 written=0", "normal calls=50 bad=0", "done 0"]
+
+
+def check_lent_unmap(sh, check, tcc):
+    out = kerncheck_mode(sh, "lent-unmap", 60)
+    if out is None:
+        if not tcc:
+            check("lent-unmap", None, "no kerncheck lent-unmap and no tcc in the image")
+            return
+        out = sh.run(f"echo '{LENT_UNMAP_C}' > /tmp/regr-lent-unmap.c; "
+                     "tcc -o /tmp/regr-lent-unmap /tmp/regr-lent-unmap.c && /tmp/regr-lent-unmap", 60)
+    got = [l.strip()[len("LENT "):] for l in out if l.strip().startswith("LENT ")]
+    check("lent-unmap", got == LENT_UNMAP_WANT, "; ".join(got) or "; ".join(out[-3:]) or "no output", raw=out)
 
 
 def check_old_call(sh, check, tcc):
@@ -629,7 +731,7 @@ def check_ion(sh, check, name, script, tcc, done, passed):
 
 DNS_LAN_S = 2        # REQ-NET-7 criterion 1, each lookup of an existing LAN name
 DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
-                     # well under 1 s, a silent-server retry >= 5 s (DNS_DEAD_WAIT_S).
+                     # well under 1 s, a silent-server retry about 6 s.
                      # 1 s went red at random in QEMU (#1277); cause open -- not
                      # relibc #1264 (an A/B with/without #1266 showed no
                      # difference, nor did the two highest-load rounds), so the
@@ -638,19 +740,6 @@ DNS_UNKNOWN_S = 3    # REQ-NET-7 criterion 3; a correct fast NXDOMAIN is
                      # >= 5 s retry failure.
 DNS_DEAD_FQDN_S = 10  # criterion 4, a fully qualified name
 DNS_DEAD_SHORT_S = 15  # criterion 4, a short name (tried in the local domain first)
-DNS_DEAD_WAIT_S = 5    # the resolver waits 1 + 2 + 3 s for a silent server (relibc 0018)
-DNS_DEAD_NS6_EXTRA_S = 10  # criterion 4, extra budget per silent-server crossing
-                     # when an IPv6 name server from a router advertisement
-                     # (resolv/nameserver6) is present: the resolver waits the
-                     # silent server out (1 + 2 + 3 s, ~6-7 s under QEMU load)
-                     # before that second server answers. The fully qualified
-                     # lookup crosses the silent server once, the short name
-                     # twice (local domain, then bare). The 10/15 s limits were
-                     # set for a single server (#1061) and went red on an IPv6
-                     # LAN: 12.8 s / 25.5 s measured 2026-12-12. The upper
-                     # bound only guards against the silent server holding the
-                     # lookup (a hang hits lookup()'s 60 s cap); the >= 5 s
-                     # lower bound in failed_fast still proves it waited.
 REAL = re.compile(r"real\s+([0-9.]+)s")
 
 
@@ -759,12 +848,25 @@ KILL_SLEEP_C = (
 KILL_SLEEP_RE = re.compile(r"KILL-SLEEP n=(\d+) lost=(\d+) refused=(\d+)")
 
 
+def kerncheck_mode(sh, mode, timeout):
+    """The output of `kerncheck <mode>`, or None when the image has no
+    kerncheck with that mode (exit 64: an older image)."""
+    if not has(sh, "/usr/bin/kerncheck"):
+        return None
+    out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout)
+    if re.search(r"KC-RC 64\b", "\n".join(out)):
+        return None
+    return out
+
+
 def check_kill_sleep(sh, check, tcc):
-    if not tcc:
-        check("kill-sleep", None, "no tcc in the image (experiment tcc)")
-        return
-    out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
-                 "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
+    out = kerncheck_mode(sh, "kill-sleep", 120)
+    if out is None:
+        if not tcc:
+            check("kill-sleep", None, "no kerncheck kill-sleep and no tcc in the image")
+            return
+        out = sh.run(f"echo '{KILL_SLEEP_C}' > /tmp/regr-kill-sleep.c; "
+                     "tcc -o /tmp/regr-kill-sleep /tmp/regr-kill-sleep.c && /tmp/regr-kill-sleep", 120)
     m = next((KILL_SLEEP_RE.search(l) for l in out if KILL_SLEEP_RE.search(l)), None)
     if not m:
         check("kill-sleep", False, "; ".join(out[-3:]) or "no output", raw=out)
@@ -817,10 +919,10 @@ def check_dns(sh, check, args):
     #    or 15 s (short, with a local domain set)
     if args.dead_dns:
         # On a LAN with IPv6, a router advertisement can give a second name
-        # server (resolv/nameserver6, read-only) that the resolver asks after
-        # the silent one. Its answer ("Name does not resolve") within the
-        # limit passes too: the silent server must not hold the lookup
-        # (#1061).
+        # server (resolv/nameserver6, read-only) that the resolver asks
+        # together with the silent one (#1568). Then that server's answer
+        # ("Name does not resolve") is expected, and the silent server must
+        # not hold the lookup (#1061).
         ns6 = [l.strip() for l in sh.run("cat /scheme/netcfg/resolv/nameserver6") if ":" in l]
         sh.run(f"echo {args.dead_dns} > /scheme/netcfg/resolv/nameserver")
         if not orig_dom:
@@ -832,21 +934,21 @@ def check_dns(sh, check, args):
             sh.run(f"echo {orig} > /scheme/netcfg/resolv/nameserver")
             if not orig_dom:
                 sh.run("echo > /scheme/netcfg/resolv/domain")
-        def failed_fast(out, secs):
-            # "Name does not resolve" is a server's answer (no server: "Try
-            # again"). It counts only with an IPv6 name server present and
-            # after the wait for the silent one (5 s of its 6 s): then that
-            # second server answered, after the silent one was asked first.
-            return says(out, "Try again") or (
-                bool(ns6) and says(out, "Name does not resolve") and secs >= DNS_DEAD_WAIT_S)
-        # With an IPv6 name server present the resolver waits the silent
-        # server out before that server answers, so allow for it: the fully
-        # qualified lookup crosses the silent server once, the short name
-        # twice (local domain, then bare).
-        fqdn_limit = DNS_DEAD_FQDN_S + (DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
-        short_limit = DNS_DEAD_SHORT_S + (2 * DNS_DEAD_NS6_EXTRA_S if ns6 else 0)
-        fqdn = failed_fast(out1, s1) and s1 <= fqdn_limit
-        short = failed_fast(out2, s2) and s2 <= short_limit
+        def failed_right(out):
+            # Without a second server: "Try again" (no server answered).
+            # With an IPv6 name server from the router: its answer, "Name
+            # does not resolve" (#1568: it is asked at the same time as the
+            # silent one).
+            if ns6:
+                return says(out, "Name does not resolve")
+            return says(out, "Try again")
+        # The silent server must not hold a lookup when another server
+        # answers: the short name, the second lookup, within DNS_UNKNOWN_S.
+        # The first keeps DNS_DEAD_FQDN_S (#1571 on a LAN).
+        fqdn_limit = DNS_DEAD_FQDN_S
+        short_limit = DNS_UNKNOWN_S if ns6 else DNS_DEAD_SHORT_S
+        fqdn = failed_right(out1) and s1 <= fqdn_limit
+        short = failed_right(out2) and s2 <= short_limit
         answer = lambda out: ("Try again" if says(out, "Try again") else
                               "Name does not resolve" if says(out, "Name does not resolve") else
                               "; ".join(out[:2])[:60])
@@ -859,7 +961,7 @@ def check_dns(sh, check, args):
         back = says(out3, "Name does not resolve") and restored
         check("dns-silent", fqdn and short and back,
               f"silent name server {args.dead_dns}"
-              + (" (IPv6 name server from the router answers after it)" if ns6 else "")
+              + (" (IPv6 name server from the router answers beside it)" if ns6 else "")
               + f": fully qualified {s1:.1f} s " + answer(out1)
               + f" (limit {fqdn_limit} s), short name {s2:.1f} s " + answer(out2)
               + f" (limit {short_limit} s); set back: "
@@ -1051,13 +1153,15 @@ FUTEX_FORK_RE = re.compile(r"FUTEX-FORK none=(\d) fork=(\d) exec=(\d) child=(\d)
 
 
 def check_futex_fork(sh, check, tcc):
-    if not tcc:
-        check("futex-fork", None, "no tcc in the image (experiment tcc)")
-        return
-    src = "/tmp/regr-futex-fork.c"
-    sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
-    out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
-                 f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
+    out = kerncheck_mode(sh, "futex-fork", 180)
+    if out is None:
+        if not tcc:
+            check("futex-fork", None, "no kerncheck futex-fork and no tcc in the image")
+            return
+        src = "/tmp/regr-futex-fork.c"
+        sh.run(f"rm -f {src}; " + "; ".join(f"echo '#include {h}' >> {src}" for h in FUTEX_FORK_H))
+        out = sh.run(f"echo '{FUTEX_FORK_C}' >> {src}; "
+                     f"tcc -o /tmp/regr-futex-fork {src} -lpthread && /tmp/regr-futex-fork", 180)
     m = next((FUTEX_FORK_RE.search(l) for l in out if FUTEX_FORK_RE.search(l)), None)
     if not m:
         check("futex-fork", False, "; ".join(out[-3:]) or "no output", raw=out)
@@ -1118,6 +1222,51 @@ def check_gamepad_console(sh, check, args):
     else:
         detail += f"; last: {last.split(':', 2)[-1].strip()[:100]}"
     check("gamepad-console", ok, detail)
+
+
+GLMARK2_SCENES = [
+    "build:use-vbo=true",
+    "texture:texture-filter=linear",
+    "shading:shading=phong",
+    "loop:vertex-steps=5:fragment-steps=5:fragment-loop=true",
+    "conditionals:vertex-steps=5:fragment-steps=5",
+    "function:fragment-steps=5",
+]
+# What Mesa prints when the kernel side (v3d21d, v3dd) refuses a job or a
+# wait: the scene runs on but draws nothing (Tests 1312, 1313).
+GLMARK2_REFUSED = ("Draw call returned", "wait failed", "Expect corruption")
+
+
+def glmark2_run(sh, scenes, size, timeout):
+    args = " ".join(f"-b {b}:duration=2.0" for b in scenes)
+    return sh.run(f"glmark2-es2-null --off-screen -s {size} {args} &> /tmp/regr-gm.out; echo GM-RC $?; "
+                  "cat /tmp/regr-gm.out", timeout)
+
+
+def check_glmark2(sh, check):
+    if not has(sh, "/usr/bin/glmark2-es2-null"):
+        check("glmark2", None, "no glmark2-es2-null (experiment glmark2)")
+        return
+    # A short first run names the renderer: on softpipe (QEMU has no GPU)
+    # the scenes would take minutes and say nothing about the GPU path.
+    probe = glmark2_run(sh, ["build:use-vbo=true"], "64x64", 120)
+    renderer = next((l.split(":", 1)[1].strip() for l in probe if "GL_RENDERER" in l), "")
+    if not renderer:  # glmark2 or Mesa did not start: a failure, never a skip (Test 1319)
+        check("glmark2", False, "did not start: " + "; ".join(l.strip() for l in probe[-3:])[:120], raw=probe)
+        return
+    if any(w in renderer.lower() for w in ("softpipe", "llvmpipe")):
+        check("glmark2", None, f"no GPU: renderer {renderer}")
+        return
+    out = glmark2_run(sh, GLMARK2_SCENES, "320x240", 300)
+    fps = [l for l in out if "FPS:" in l]
+    score = next((l.split(":", 1)[1].strip() for l in out if "glmark2 Score" in l), "")
+    refused = [l.strip() for l in out if any(r in l for r in GLMARK2_REFUSED)]
+    rc = next((l.split()[-1] for l in out if l.startswith("GM-RC")), "?")
+    ok = rc == "0" and len(fps) == len(GLMARK2_SCENES) and score.isdigit() and int(score) > 0 and not refused
+    detail = f"{renderer}: score {score or 'none'}, {len(fps)} of {len(GLMARK2_SCENES)} scenes with FPS, exit {rc}"
+    if refused:
+        detail += f", {len(refused)} refused-job lines: {refused[0][:80]}"
+    check("glmark2", ok, detail, raw=None if ok else out[-40:])
 
 
 def chaos_batch(sh, seed):
@@ -1205,6 +1354,9 @@ def check_kerncheck(sh, check):
         out = sh.run(f"kerncheck {mode}; echo KC-RC $?", timeout=60)
         rc = re.search(r"KC-RC (\d+)", "\n".join(out))
         said = [l.strip() for l in out if l.strip().startswith("kerncheck ")]
+        if rc and rc.group(1) == "64":
+            notes.append(f"{mode}: not in this kerncheck (older image)")
+            continue
         good = bool(rc) and rc.group(1) == "0"
         ok &= good
         notes.append(said[-1] if said else f"{mode}: " + (f"exit {rc.group(1)}" if rc else "no exit status"))
@@ -1263,6 +1415,73 @@ def check_bugreport(sh, check):
     detail = (f"{path.rsplit('/', 1)[-1]}, {size} bytes, board {board.group(1).strip() if board else '?'}; "
               + ("; ".join(problems) if problems else "all sections, no home file, MACs cut"))
     check("bugreport", not problems, detail, raw=None if not problems else text.splitlines()[:60])
+
+
+# #1689: (daemon, scheme, issue). The scheme is a name in /scheme; a
+# trailing * matches a prefix. issue None: the driver has its status file,
+# a missing one fails. An issue number: the file is still to come, a
+# missing one is reported only. Remove the number when the issue lands.
+DRIVER_STATUS = [
+    ("bcm2835-sdhostd", "disk.mmc", None),
+    ("dwc2d", "network.usb*", None),
+    ("bcm2835-sdiod", "wifi.wlan0", None),
+    ("bcm2835-btuartd", "btuart", None),
+    ("rpi-firmwared", "rpi-firmware", None),
+    ("bcm2835-gpiod", "gpio", None),
+    ("bcm2835-i2cd", "i2c", None),
+    ("bcm2835-spid", "spi", None),
+    ("bcm2835-audiohwd", "audiohw", 1707),
+    ("bcm2835-sdhcid", "disk.mmc", 1708),
+    ("bcmgenetd", "network.genet", 1709),
+    ("bcm2835-sdiod", "network.wlan0", 1710),
+    ("rpi-fbd", "display.rpi", 1711),
+    ("xhcid", "usb.pci*", 1712),
+    ("dwc2d", "disk.usb*", None),
+]
+
+
+def check_driver_status(sh, check):
+    """#1689: the status file of every running driver (DRIVER_STATUS)."""
+    # /scheme/sys/context cuts the path to 32 bytes ("/scheme/initfs/bin/bcm2835-sdhos"),
+    # so a cut name counts when the daemon's name starts with it.
+    seen = set()
+    for line in sh.run("cat /scheme/sys/context"):
+        fields = line.split()
+        if fields and "/" in fields[-1]:
+            seen.add(fields[-1].rsplit("/", 1)[1])
+    running = {d for d, _, _ in DRIVER_STATUS
+               if d in seen or any(len(b) >= 8 and d.startswith(b) for b in seen)}
+    # ls over devsh may print several names per line.
+    schemes = [n.rstrip("/") for l in sh.run("ls /scheme") for n in l.split()]
+    have, missing, gaps = [], [], []
+    for daemon, scheme, issue in DRIVER_STATUS:
+        if daemon not in running:
+            continue
+        if scheme.endswith("*"):
+            names = [n for n in schemes if n.startswith(scheme[:-1])]
+        else:
+            names = [n for n in schemes if n == scheme]
+        for name in names:
+            path = f"/scheme/{name}/status"
+            ok = any(l.strip() == "yes" for l in
+                     sh.run(f"head -n 1 {path} > /dev/null ^> /dev/null && echo yes || echo no"))
+            if ok:
+                have.append(f"{daemon} {name}" + (f" (#{issue} can be closed)" if issue else ""))
+            elif issue:
+                gaps.append(f"{daemon} {name} (#{issue})")
+            else:
+                missing.append(f"{daemon} {name}")
+    parts = []
+    if missing:
+        parts.append("no status file: " + ", ".join(missing))
+    parts.append(f"{len(have)} with a status file" + (": " + ", ".join(have) if have else ""))
+    if gaps:
+        parts.append("still to come: " + ", ".join(gaps))
+    if not have and not missing and not gaps:
+        check("driver-status", None, "none of the drivers in DRIVER_STATUS runs here")
+        return
+    # Known gaps alone do not fail the check (warn mode until #1689 step 2 is done).
+    check("driver-status", not missing, "; ".join(parts))
 
 
 def check_cp_times(sh, check):
@@ -1338,6 +1557,146 @@ def check_usr_bin(sh, check, args):
     check("usr-bin", r.returncode == 0, detail, raw=out or r.stderr.splitlines())
 
 
+# usr-bin-run: a program "did not start" only when the shell cannot find it or
+# the dynamic loader cannot load it - the interpreter or a shared library is
+# missing (the #1231 concern). This is deliberately narrow: a program that ran
+# and then complained about a missing file *argument* (gzip treats --version as
+# a file name: "No such file or directory") has started, so those generic
+# phrases are NOT here.
+USR_BIN_NO_START = re.compile(r"command not found|error while loading shared|"
+                              r"cannot (load|open shared)|not a dynamic executable", re.I)
+USR_BIN_RUN_BASELINE = os.path.join(HERE, "..", "config", "usr-bin-run-baseline.txt")
+
+
+def load_run_baseline(path=USR_BIN_RUN_BASELINE):
+    """Programs the usr-bin-run sweep must not execute: name -> reason."""
+    names = {}
+    if os.path.exists(path):
+        for ln in open(path):
+            body = ln.split("#", 1)
+            name = body[0].strip()
+            if name:
+                names[name] = body[1].strip() if len(body) > 1 else ""
+    return names
+
+
+def check_usr_bin_run(sh, check, args):
+    """#1231: boot-time sweep - every program in /usr/bin still starts.
+
+    Runs each program not on config/usr-bin-run-baseline.txt as `--help` then
+    `--version`, with stdin from /dev/null, over devsh. "Starts" is the test:
+    a program that the shell cannot find or the loader cannot load (a missing
+    interpreter or shared library) fails; one that launches and keeps running
+    (a monitor like tload, an interactive tool like cur) has started and is
+    fine - the probe times out, the program is left running and the session is
+    reconnected. Crashes are not this check's job: a panic is caught by the
+    serial check, and the programs that panic on a bad argument are on the
+    baseline so the sweep never provokes one. The baseline also holds the
+    daemons, drivers, system-changing commands and the missing-interpreter
+    scripts (#1231, #1463-#1465), left unrun so the sweep starts no second
+    daemon and touches no hardware. A newly added program that cannot start is
+    the breakage this guards against."""
+    baseline = load_run_baseline()
+    progs = sorted({tok for l in sh.run("ls /usr/bin", 60) for tok in l.split()})
+    if not progs:
+        check("usr-bin-run", False, "no /usr/bin listing")
+        return
+    PROBE_TIMEOUT = 8  # a program still running after this is "started", not broken
+    ran, broke, running = [], [], []
+    skipped = [p for p in progs if p in baseline]
+    for p in progs:
+        if p in baseline:
+            continue
+        started, keeps_running = False, False
+        for a in ("--help", "--version"):
+            t0 = time.time()
+            try:
+                out = sh.run(f"/usr/bin/{p} {a} < /dev/null ^>/tmp/regr-ub.err; "
+                             "echo UB-RC=$?; cat /tmp/regr-ub.err", PROBE_TIMEOUT)
+            except (RuntimeError, OSError):
+                keeps_running = True
+                break
+            # No END marker within the timeout: the program launched and did not
+            # exit (a monitor/interactive tool). run_once then waits ~5 s for the
+            # prompt, so the call takes PROBE_TIMEOUT+5 s. It started.
+            if time.time() - t0 > PROBE_TIMEOUT:
+                keeps_running = True
+                break
+            # ion prints "command not found" to the console and aborts the rest
+            # of the line (no UB-RC marker, the error in `out`); a program that
+            # was found keeps the marker even on a non-zero exit. A loader or
+            # not-found error, and not a "usage" line, means it did not start.
+            text = "\n".join(l for l in out if not l.startswith("UB-RC="))
+            if USR_BIN_NO_START.search(text) and not text.strip().lower().startswith("usage"):
+                continue  # try the next probe
+            started = True
+            break
+        if keeps_running:
+            running.append(p)
+            # The program is still running in the session: drop it and log in
+            # again so the rest of the sweep keeps a live devsh.
+            try:
+                sh.close()
+            except OSError:
+                pass
+            sh.login()
+        elif started:
+            ran.append(p)
+        else:
+            broke.append(p)
+    probed = len(progs) - len(skipped)
+    detail = (f"{len(ran) + len(running)} of {probed} probed programs start "
+              f"({len(running)} launch and keep running, e.g. monitors; "
+              f"{len(skipped)} on the baseline, not run)"
+              + (f"; {len(broke)} cannot start: {', '.join(broke)}" if broke else ""))
+    check("usr-bin-run", not broke, detail,
+          raw=(["cannot start: " + ", ".join(broke)] if broke else None))
+
+
+def sleep_pids(sh):
+    """PIDs of the running sleep processes (pgrep)."""
+    return {int(m.group(1)) for l in sh.run("pgrep sleep")
+            for m in [re.match(r"\s*(\d+)\s*$", l)] if m}
+
+
+def check_ion_jobs(sh, check):
+    """#1255: SIGTERM to one background job's command must not end another."""
+    d = "/tmp/regr-1255"
+    sh.run(f"rm -rf {d}; mkdir -p {d}; echo 'sleep 40 &' > {d}/t.ion; echo 'sleep 41 &' >> {d}/t.ion; "
+           f"echo 'wait' >> {d}/t.ion; echo 'echo WAITED' >> {d}/t.ion", 30)
+    before = sleep_pids(sh)
+    sh.run(f"ion {d}/t.ion &> {d}/log &!", 30)
+    new = []
+    for _ in range(20):
+        time.sleep(0.5)
+        new = sorted(sleep_pids(sh) - before)
+        if len(new) >= 2:
+            break
+    if len(new) != 2:
+        check("ion-jobs", False, f"expected 2 new sleep processes, found {new}")
+        return
+    first, second = new  # the second job's sleep starts after the second job's shell
+    def log():
+        return [ANSI_TEXT.sub("", l).strip() for l in sh.run(f"cat {d}/log")]
+    sh.run(f"kill {second}")
+    time.sleep(3)
+    first_alive = first in sleep_pids(sh)
+    after_kill = log()
+    waited_early = "WAITED" in after_kill
+    sh.run(f"kill {first}")
+    waited = False
+    for _ in range(10):
+        time.sleep(0.5)
+        if "WAITED" in log():
+            waited = True
+            break
+    jobs = "; ".join(l for l in after_kill if l.startswith("ion: (")) or "no job ended"
+    detail = (f"killed sleep {second}: sleep {first} {'still runs' if first_alive else 'gone'}, "
+              f"wait {'returned early' if waited_early else 'still waits'} ({jobs}); "
+              f"after killing {first}: wait {'returned' if waited else 'did not return within 5 s'}")
+    check("ion-jobs", first_alive and not waited_early and waited, detail)
+
+
 def check_service_sleep(sh, check):
     if not has(sh, "/usr/bin/sleeptest"):
         check("service-sleep", None, "no /usr/bin/sleeptest (experiment service-sleep)")
@@ -1400,10 +1759,13 @@ def check_end(check, args, first_free):
 def check_serial(check, args):
     text = serial_text(args.serial_log)
     bad = [l.strip()[:100] for l in text.splitlines() if SERIAL_BAD.search(l)]
+    bad += [l.strip()[:100] for l in text.splitlines()
+            if SERIAL_INIT_FAIL.search(l) and not any(a.search(l) for a in SERIAL_INIT_FAIL_ALLOW)]
     pcid = SERIAL_PCID.findall(text)
     detail = (f"{len(bad)} bad lines" + (": " + "; ".join(bad[:3]) if bad else "")
               + ("; pcid or rtcd started" if pcid else "; no pcid, no rtcd"))
-    raw = [l for l in text.splitlines() if SERIAL_BAD.search(l) or SERIAL_PCID.search(l)]
+    raw = [l for l in text.splitlines()
+           if SERIAL_BAD.search(l) or SERIAL_INIT_FAIL.search(l) or SERIAL_PCID.search(l)]
     check("serial", not bad and not pcid, detail, raw=raw)
 
 
@@ -1491,7 +1853,10 @@ def main():
             ("fs-wake", lambda: check_fs_wake(sh, check, tcc)),
             ("cp-times", lambda: check_cp_times(sh, check)),
             ("unix-socket", lambda: check_unix_socket(sh, check, tcc)),
+            ("ion-jobs", lambda: check_ion_jobs(sh, check)),
             ("usr-bin", lambda: check_usr_bin(sh, check, args)),
+            ("usr-bin-run", lambda: check_usr_bin_run(sh, check, args)),
+            ("driver-status", lambda: check_driver_status(sh, check)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
@@ -1503,6 +1868,7 @@ def main():
             ("kill-heap", lambda: check_kill_heap(sh, check, tcc)),
             ("old-call", lambda: check_old_call(sh, check, tcc)),
             ("big-call", lambda: check_big_call(sh, check, tcc)),
+            ("lent-unmap", lambda: check_lent_unmap(sh, check, tcc)),
             ("tcc", lambda: check_tcc(sh, check, tcc)),
             ("kill-sleep", lambda: check_kill_sleep(sh, check, tcc)),
             ("dns", lambda: check_dns(sh, check, args)),
@@ -1514,6 +1880,7 @@ def main():
             ("ifconfig-mac", lambda: check_ifconfig_mac(sh, check, args)),
             ("gamepad-console", lambda: check_gamepad_console(sh, check, args)),
             ("bugreport", lambda: check_bugreport(sh, check)),
+            ("glmark2", lambda: check_glmark2(sh, check)),
             ("kerncheck", lambda: check_kerncheck(sh, check)),
             ("oom", lambda: check_oom(sh, check)),
             # Last: after nc, the next command in the same devsh session gave

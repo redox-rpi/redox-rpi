@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 05:36:31 +0000
+Subject: [PATCH] sched.h: sched_getparam, sched_setscheduler and the rest
+
+The six functions were todo!() stubs, not exported. Redox has one
+scheduler, a weighted fair one, with no real-time policy and no priority
+these calls could set. So:
+- sched_getscheduler gives SCHED_OTHER and sched_getparam priority 0.
+- sched_setscheduler and sched_setparam accept only SCHED_OTHER with
+  priority 0 (changing nothing); SCHED_FIFO and SCHED_RR give EINVAL.
+- sched_get_priority_min/max give 1..99 for SCHED_FIFO and SCHED_RR and
+  0..0 for SCHED_OTHER, as on Linux; EINVAL for another policy.
+- sched_rr_get_interval gives the kernel's base slice, about 20 ms.
+- A pid other than 0 and the caller's is checked with kill(pid, 0):
+  ESRCH when it does not exist, EINVAL when negative.
+The sporadic server members (SCHED_SPORADIC, sched_ss_*) stay out: they
+would change the size of struct sched_param, which pthread_attr_t holds.
+
+Test sched/sched_param, its expected output from glibc.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/sched/mod.rs                 | 165 ++++++++++++++++++++----
+ tests/Makefile.tests.mk                 |   1 +
+ tests/expected/sched/sched_param.stdout |  14 ++
+ tests/sched/sched_param.c               |  38 ++++++
+ 4 files changed, 193 insertions(+), 25 deletions(-)
+ create mode 100644 tests/expected/sched/sched_param.stdout
+ create mode 100644 tests/sched/sched_param.c
+
+diff --git a/src/header/sched/mod.rs b/src/header/sched/mod.rs
+index db38b9b7..de4425a0 100644
+--- a/src/header/sched/mod.rs
++++ b/src/header/sched/mod.rs
+@@ -3,11 +3,15 @@
+ //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sched.h.html>.
+ 
+ use crate::{
+-    error::ResultExt,
+-    header::time::timespec,
++    error::{Errno, ResultExt},
++    header::{
++        errno::{EINVAL, EPERM},
++        time::timespec,
++    },
+     platform::{
+-        Pal, Sys,
+-        types::{c_int, pid_t},
++        self, Pal, Sys,
++        PalSignal,
++        types::{c_int, c_long, pid_t},
+     },
+ };
+ 
+@@ -35,50 +39,161 @@ pub const SCHED_RR: c_int = 1;
+ /// Another scheduling policy.
+ pub const SCHED_OTHER: c_int = 2;
+ 
++// Redox has one scheduler: a weighted fair one, with no real-time policy and
++// no priority a program can set through these calls. So every process runs
++// under SCHED_OTHER with priority 0; SCHED_FIFO and SCHED_RR cannot be
++// chosen (EINVAL). The priority ranges are Linux's, so programs that size
++// their tables from them keep working.
++
++/// Priority range of SCHED_FIFO and SCHED_RR, as on Linux.
++const RT_PRIORITY_MIN: c_int = 1;
++const RT_PRIORITY_MAX: c_int = 99;
++/// The kernel's base time slice: 9 ticks of about 2.25 ms.
++const SLICE_NS: c_long = 20_250_000;
++
++/// Checks that `pid` (0 for the caller) names a process.
++fn check_pid(pid: pid_t) -> Result<(), Errno> {
++    if pid < 0 {
++        return Err(Errno(EINVAL));
++    }
++    if pid == 0 || pid == Sys::getpid() {
++        return Ok(());
++    }
++    match Sys::kill(pid, 0) {
++        // EPERM: it exists, but belongs to someone else.
++        Ok(()) => Ok(()),
++        Err(e) if e.0 == EPERM => Ok(()),
++        Err(e) => Err(e),
++    }
++}
++
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_get_priority_max.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
++///
++/// 99 for SCHED_FIFO and SCHED_RR, 0 for SCHED_OTHER; -1 and EINVAL for
++/// another policy.
++#[unsafe(no_mangle)]
+ pub extern "C" fn sched_get_priority_max(policy: c_int) -> c_int {
+-    todo!()
++    match policy {
++        SCHED_FIFO | SCHED_RR => RT_PRIORITY_MAX,
++        SCHED_OTHER => 0,
++        _ => {
++            platform::ERRNO.set(EINVAL);
++            -1
++        }
++    }
+ }
+ 
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_get_priority_max.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_get_priority_min.html>.
++///
++/// 1 for SCHED_FIFO and SCHED_RR, 0 for SCHED_OTHER; -1 and EINVAL for
++/// another policy.
++#[unsafe(no_mangle)]
+ pub extern "C" fn sched_get_priority_min(policy: c_int) -> c_int {
+-    todo!()
++    match policy {
++        SCHED_FIFO | SCHED_RR => RT_PRIORITY_MIN,
++        SCHED_OTHER => 0,
++        _ => {
++            platform::ERRNO.set(EINVAL);
++            -1
++        }
++    }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_getparam.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
++///
++/// The priority is always 0 (SCHED_OTHER).
++#[unsafe(no_mangle)]
+ pub unsafe extern "C" fn sched_getparam(pid: pid_t, param: *mut sched_param) -> c_int {
+-    todo!()
++    if param.is_null() {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    }
++    match check_pid(pid) {
++        Ok(()) => {
++            unsafe { (*param).sched_priority = 0 };
++            0
++        }
++        Err(e) => {
++            e.sync();
++            -1
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_getscheduler.html>.
++///
++/// Always SCHED_OTHER.
++#[unsafe(no_mangle)]
++pub extern "C" fn sched_getscheduler(pid: pid_t) -> c_int {
++    match check_pid(pid) {
++        Ok(()) => SCHED_OTHER,
++        Err(e) => {
++            e.sync();
++            -1
++        }
++    }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_rr_get_interval.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub extern "C" fn sched_rr_get_interval(pid: pid_t, time: *const timespec) -> c_int {
+-    todo!()
++///
++/// The kernel's base time slice, about 20 ms.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn sched_rr_get_interval(pid: pid_t, interval: *mut timespec) -> c_int {
++    if interval.is_null() {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    }
++    if let Err(e) = check_pid(pid) {
++        e.sync();
++        return -1;
++    }
++    unsafe {
++        (*interval).tv_sec = 0;
++        (*interval).tv_nsec = SLICE_NS;
++    }
++    0
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_setparam.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
++///
++/// Only priority 0, the one of SCHED_OTHER, is valid; it changes nothing.
++#[unsafe(no_mangle)]
+ pub unsafe extern "C" fn sched_setparam(pid: pid_t, param: *const sched_param) -> c_int {
+-    todo!()
++    if param.is_null() || unsafe { (*param).sched_priority } != 0 {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    }
++    match check_pid(pid) {
++        Ok(()) => 0,
++        Err(e) => {
++            e.sync();
++            -1
++        }
++    }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_setscheduler.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub extern "C" fn sched_setscheduler(
++///
++/// Only SCHED_OTHER with priority 0 is valid; it returns the former policy,
++/// SCHED_OTHER. SCHED_FIFO and SCHED_RR give EINVAL: Redox has no
++/// real-time scheduling.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn sched_setscheduler(
+     pid: pid_t,
+     policy: c_int,
+     param: *const sched_param,
+ ) -> c_int {
+-    todo!()
++    if policy != SCHED_OTHER || param.is_null() || unsafe { (*param).sched_priority } != 0 {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    }
++    match check_pid(pid) {
++        Ok(()) => SCHED_OTHER,
++        Err(e) => {
++            e.sync();
++            -1
++        }
++    }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sched_yield.html>.
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..fbfab8f3 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -116,6 +116,7 @@ EXPECT_NAMES=\
+ 	stdlib/mkostemps \
+ 	stdlib/qsort \
+ 	stdlib/rand \
++	sched/sched_param \
+ 	stdlib/rand48 \
+ 	stdlib/random \
+ 	stdlib/strtod \
+diff --git a/tests/expected/sched/sched_param.stdout b/tests/expected/sched/sched_param.stdout
+new file mode 100644
+index 00000000..97ef6ae3
+--- /dev/null
++++ b/tests/expected/sched/sched_param.stdout
+@@ -0,0 +1,14 @@
++policy is SCHED_OTHER: yes
++own pid too: yes
++priority: 0
++SCHED_OTHER range: 0..0
++SCHED_RR range: 1..99
++SCHED_FIFO range: 1..99
++bad policy: -1, EINVAL yes
++rr interval under 1 s and not negative: yes
++setparam 0: 0
++setscheduler OTHER 0 ok: yes
++setscheduler FIFO fails: yes
++still SCHED_OTHER: yes
++pid -1: -1, EINVAL yes
++no such pid: -1, ESRCH yes
+diff --git a/tests/sched/sched_param.c b/tests/sched/sched_param.c
+new file mode 100644
+index 00000000..ef1b112d
+--- /dev/null
++++ b/tests/sched/sched_param.c
+@@ -0,0 +1,38 @@
++// sched.h: policy, parameters, priority ranges, RR interval
++// (redox-rpi #1478). Prints only what holds on Linux and Redox alike.
++#include <errno.h>
++#include <sched.h>
++#include <stdio.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++int main(void) {
++    printf("policy is SCHED_OTHER: %s\n", sched_getscheduler(0) == SCHED_OTHER ? "yes" : "no");
++    printf("own pid too: %s\n", sched_getscheduler(getpid()) == SCHED_OTHER ? "yes" : "no");
++    struct sched_param p = {.sched_priority = 7};
++    ERROR_IF(sched_getparam, sched_getparam(0, &p), == -1);
++    printf("priority: %d\n", p.sched_priority);
++    printf("SCHED_OTHER range: %d..%d\n", sched_get_priority_min(SCHED_OTHER), sched_get_priority_max(SCHED_OTHER));
++    printf("SCHED_RR range: %d..%d\n", sched_get_priority_min(SCHED_RR), sched_get_priority_max(SCHED_RR));
++    printf("SCHED_FIFO range: %d..%d\n", sched_get_priority_min(SCHED_FIFO), sched_get_priority_max(SCHED_FIFO));
++    errno = 0;
++    int r = sched_get_priority_max(12345);
++    printf("bad policy: %d, EINVAL %s\n", r, errno == EINVAL ? "yes" : "no");
++    struct timespec ts = {-1, -1};
++    ERROR_IF(sched_rr_get_interval, sched_rr_get_interval(0, &ts), == -1);
++    printf("rr interval under 1 s and not negative: %s\n", ts.tv_sec == 0 && ts.tv_nsec >= 0 && ts.tv_nsec < 1000000000 ? "yes" : "no");
++    p.sched_priority = 0;
++    printf("setparam 0: %d\n", sched_setparam(0, &p));
++    printf("setscheduler OTHER 0 ok: %s\n", sched_setscheduler(0, SCHED_OTHER, &p) != -1 ? "yes" : "no");
++    p.sched_priority = 10;
++    printf("setscheduler FIFO fails: %s\n", sched_setscheduler(0, SCHED_FIFO, &p) == -1 ? "yes" : "no");
++    printf("still SCHED_OTHER: %s\n", sched_getscheduler(0) == SCHED_OTHER ? "yes" : "no");
++    errno = 0;
++    r = sched_getscheduler(-1);
++    printf("pid -1: %d, EINVAL %s\n", r, errno == EINVAL ? "yes" : "no");
++    errno = 0;
++    r = sched_getscheduler(2147483000);
++    printf("no such pid: %d, ESRCH %s\n", r, errno == ESRCH ? "yes" : "no");
++    return 0;
++}
+-- 
+2.53.0
+

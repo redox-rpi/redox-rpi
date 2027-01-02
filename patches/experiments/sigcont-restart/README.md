@@ -1,5 +1,8 @@
 # A signal the program does not catch gives no EINTR (#386, experiment `sigcont-restart`)
 
+Test only (`test-only`, #693): kept as a check until it runs in the relibc
+suite or the regression set ([#1694](https://github.com/redox-rpi/redox-rpi/issues/1694)).
+
 The fix is a default patch since #690:
 [`patches/relibc/0021`](../../relibc/0021-redox-rt-a-signal-without-a-handler-restarts-the-int.patch).
 This experiment now only adds the check, which needs experiment tcc.

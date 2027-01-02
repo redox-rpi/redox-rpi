@@ -20,7 +20,7 @@ mkdir -p "${COOKBOOK_STAGE}/usr/lib/drivers" "${COOKBOOK_STAGE}/usr/lib/init.d"
 cp -v "${COOKBOOK_BUILD}/${TARGET}/release/bcm2835-btuartd" "${COOKBOOK_STAGE}/usr/lib/drivers/"
 cat > "${COOKBOOK_STAGE}/usr/lib/init.d/50_bcm2835-btuartd.service" << SERVICE
 [unit]
-description = "Mini UART to the Bluetooth chip (Pi 3B+, Pi 400)"
+description = "Mini UART to the Bluetooth chip (Pi 3B+, Pi 400, Pi Zero 2 W)"
 condition_architecture = ["aarch64"]
 condition_board = ["raspi3bp"]
 requires_weak = ["40_bcm2835-gpiod.service"]
