@@ -91,6 +91,18 @@ check(os.path.join(os.path.expanduser("~"), "redox/work/keepme") in _qp,
 check("/root/image/t1450" in cb.queue_protected_paths("img `image/t1450`", "/root"),
       "queue_protected_paths: recognises an image/ path (the host's test-image folder)")
 
+# a token that is the root, above it, or a bare top folder must not protect
+# everything below it (redoxdev: a row held `/home`, keeping every entry).
+_R = "/home/zehrer/redox"
+check(cb.queue_protected_paths("the layout under /home is ...", _R) == set(),
+      "queue_protected_paths: /home (a parent of the root) is ignored")
+check(cb.queue_protected_paths(f"see `{_R}` and `{_R}/scratch` and `{_R}/work`",
+                               _R) == set(),
+      "queue_protected_paths: the root and the bare top folders are ignored")
+check(f"{_R}/scratch/relibc-ssh/1793" in
+      cb.queue_protected_paths(f"keep `{_R}/scratch/relibc-ssh/1793`", _R),
+      "queue_protected_paths: a named topic path is still protected")
+
 # point 3: a process must be at or below the path, not above it
 check(cb.path_in_use("/r/scratch/t/x", {"/r/scratch/t/x"}),
       "path_in_use: a process at the path counts (stays)")
@@ -232,9 +244,13 @@ def kept_reason(text, rel):
 with tempfile.TemporaryDirectory() as tmp:
     tmp = os.path.realpath(tmp)   # match the script's root.resolve()
     root, prot, host, pr_map = build_root(tmp)
+    # The last row carries over-broad tokens (a parent of the root and the bare
+    # top folders); they must not keep topicA/old or merged-clean below.
     queue = (f"| 9 | test | me | img | `{prot}` | on the Pi |\n"
              f"| 8 | t2 | me | img | keep `{root}/scratch/topicB/protected` |"
-             f" on the Pi |\n## Done\n")
+             f" on the Pi |\n"
+             f"| 7 | t3 | me | img | under `{Path(root).parent}`, `{root}/scratch`"
+             f" and `{root}/work` | on the Pi |\n## Done\n")
     # topicC/inuse is held by a process; root and topicA are only parents of
     # other entries (the login-shell-in-home case of point 3).
     used = {str(root / "scratch" / "topicC" / "inuse"),
