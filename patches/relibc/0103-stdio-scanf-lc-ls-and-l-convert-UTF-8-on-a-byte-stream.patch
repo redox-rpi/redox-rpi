@@ -1,0 +1,557 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 2 Jan 2027 08:10:43 +0000
+Subject: [PATCH] stdio: scanf %lc, %ls and %l[ convert UTF-8 on a byte stream
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+On a byte stream (fscanf, sscanf) %lc and %ls were read as plain %c and
+%s: one byte per wchar_t, and only the low byte of each wchar_t written.
+%l[ always stored bytes. POSIX says the input is a sequence of multibyte
+characters, each converted to a wide character as by mbrtowc.
+
+Tux Paint saves a text label as its length in characters and then the
+characters written with %lc, and reads them back with one %lc per
+character. With a non-ASCII character the numbers after the label no
+longer matched, the label's width and height stayed uninitialised and
+Tux Paint hung at start (redox-rpi/redox-rpi#1793).
+
+Now %lc, %ls and %l[ read a whole UTF-8 character on a byte stream and
+store it as one wchar_t; the width counts characters, %n still counts
+bytes. An invalid or cut-off sequence sets errno to EILSEQ and ends the
+conversion. The set of %l[ is read as UTF-8 too. On a byte stream only
+ASCII white space ends %s and %ls (isspace in the C locale): bytes 0x85
+and 0xa0 are the last byte of "Å" and "à", not white space.
+
+Test stdio/scanf_wide; its expected output is glibc's (C.UTF-8).
+Test stdio/scanf read "%5ls" and "%ls" into char arrays and relied on
+the old behaviour (glibc writes wchar_t there too, and "planet" then
+overran string2): it now uses "%5s" and "%s", with the same output.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1793
+---
+ src/header/stdio/scanf.rs              | 173 ++++++++++++++++++++-----
+ tests/Makefile.tests.mk                |   1 +
+ tests/expected/stdio/scanf_wide.stdout |  15 +++
+ tests/stdio/scanf.c                    |   4 +-
+ tests/stdio/scanf_wide.c               | 142 ++++++++++++++++++++
+ 5 files changed, 301 insertions(+), 34 deletions(-)
+ create mode 100644 tests/expected/stdio/scanf_wide.stdout
+ create mode 100644 tests/stdio/scanf_wide.c
+
+diff --git a/src/header/stdio/scanf.rs b/src/header/stdio/scanf.rs
+index a64fd24..d12be18 100644
+--- a/src/header/stdio/scanf.rs
++++ b/src/header/stdio/scanf.rs
+@@ -1,7 +1,8 @@
+ use super::reader::Reader;
+ use crate::{
+     c_str::Kind,
+-    header::stdio::printf::IntKind,
++    header::{errno::EILSEQ, stdio::printf::IntKind, wchar::get_char_encoded_length},
++    platform::ERRNO,
+     platform::types::{
+         c_char, c_double, c_float, c_int, c_long, c_longlong, c_short, c_uchar, c_uint, c_ulong,
+         c_ulonglong, c_ushort, c_void, intmax_t, ptrdiff_t, size_t, ssize_t, uintmax_t, wchar_t,
+@@ -24,6 +25,36 @@ fn next_char<T: Kind>(lar: &mut Peekable<Reader<'_, T>>) -> Result<char, c_int>
+     }
+ }
+ 
++/// The next format character. For `%l[` on a byte stream the set holds
++/// multibyte (UTF-8) characters: their bytes give one character here.
++fn next_char_multibyte<T: Kind>(lar: &mut Peekable<Reader<'_, T>>) -> Result<char, c_int> {
++    let c = next_char(lar)?;
++    let first = u32::from(c);
++    if !T::IS_THIN_NOT_WIDE || first < 0x80 {
++        return Ok(c);
++    }
++    let mut buf = [first as u8, 0, 0, 0];
++    let len = get_char_encoded_length(buf[0]).ok_or(-1)?;
++    for b in buf.iter_mut().take(len).skip(1) {
++        *b = u32::from(next_char(lar)?) as u8;
++    }
++    core::str::from_utf8(&buf[..len])
++        .ok()
++        .and_then(|s| s.chars().next())
++        .ok_or(-1)
++}
++
++/// White space as `isspace` sees it. On a byte stream each byte is a
++/// character: bytes 0x85 and 0xa0 are the last byte of "Å" or "à" in UTF-8,
++/// not U+0085 or U+00A0, so only ASCII white space counts there.
++fn is_space<T: Kind>(c: char) -> bool {
++    if T::IS_THIN_NOT_WIDE {
++        c.is_ascii_whitespace() || c == '\x0b'
++    } else {
++        c.is_whitespace()
++    }
++}
++
+ macro_rules! wc_as_char {
+     ($c:ident) => {
+         char::try_from($c.into()).map_err(|_| -1)?
+@@ -60,6 +91,42 @@ pub unsafe fn inner_scanf<T: Kind>(
+         }};
+     }
+ 
++    // The wide character that starts with `character`, for %lc, %ls and
++    // %l[. On a byte stream a multibyte (UTF-8) character is read to its
++    // last byte, which is then `character` (POSIX: the input is converted
++    // as by mbrtowc). An invalid or cut-off one is an encoding error: errno
++    // EILSEQ, and scanf returns the conversions so far.
++    macro_rules! wide {
++        () => {{
++            let first = u32::from(character);
++            if T::IS_THIN_NOT_WIDE && first >= 0x80 {
++                let mut buf = [first as u8, 0, 0, 0];
++                let len = get_char_encoded_length(buf[0]).unwrap_or(0);
++                let mut complete = true;
++                for b in buf.iter_mut().take(len).skip(1) {
++                    if !read!() {
++                        complete = false;
++                        break;
++                    }
++                    *b = u32::from(character) as u8;
++                }
++                match core::str::from_utf8(&buf[..len])
++                    .ok()
++                    .filter(|_| complete)
++                    .and_then(|s| s.chars().next())
++                {
++                    Some(w) => u32::from(w) as wchar_t,
++                    None => {
++                        ERRNO.set(EILSEQ);
++                        return Ok(matched);
++                    }
++                }
++            } else {
++                first as wchar_t
++            }
++        }};
++    }
++
+     macro_rules! maybe_read {
+         () => {
+             maybe_read!(inner false);
+@@ -89,7 +156,7 @@ pub unsafe fn inner_scanf<T: Kind>(
+         if c.is_ascii_whitespace() {
+             maybe_read!(noreset);
+ 
+-            while (character).is_whitespace() {
++            while is_space::<T>(character) {
+                 if !read!() {
+                     return Ok(matched);
+                 }
+@@ -150,9 +217,10 @@ pub unsafe fn inner_scanf<T: Kind>(
+                     'q' | 'L' => kind = IntKind::LongLong,
+                     't' => kind = IntKind::PtrDiff,
+                     'z' => kind = IntKind::Size,
+-                    // If kind is Long, means we found a 'l' before finding 'c' or 's'. In this
+-                    // case the format corresponds to a wide char/string
+-                    'c' | 's' if kind == IntKind::Long && !T::IS_THIN_NOT_WIDE => {
++                    // If kind is Long, means we found a 'l' before finding 'c', 's' or '['.
++                    // In this case the format corresponds to a wide char/string, on a byte
++                    // stream too: there the multibyte input is converted (#1793).
++                    'c' | 's' | '[' if kind == IntKind::Long => {
+                         c_kind = CharKind::Wide;
+                         break;
+                     }
+@@ -167,7 +235,7 @@ pub unsafe fn inner_scanf<T: Kind>(
+             }
+             match c {
+                 '%' => {
+-                    while (character).is_whitespace() {
++                    while is_space::<T>(character) {
+                         if !read!() {
+                             return Ok(matched);
+                         }
+@@ -181,7 +249,7 @@ pub unsafe fn inner_scanf<T: Kind>(
+                 }
+ 
+                 'd' | 'i' | 'o' | 'u' | 'x' | 'X' | 'f' | 'e' | 'g' | 'E' | 'a' | 'p' => {
+-                    while character.is_whitespace() {
++                    while is_space::<T>(character) {
+                         if !read!() {
+                             return Ok(matched);
+                         }
+@@ -369,8 +437,8 @@ pub unsafe fn inner_scanf<T: Kind>(
+ 
+                 's' => {
+                     macro_rules! parse_string_type {
+-                        ($type:ident) => {
+-                            while character.is_whitespace() {
++                        ($type:ident, $value:expr) => {
++                            while is_space::<T>(character) {
+                                 if !read!() {
+                                     return Ok(matched);
+                                 }
+@@ -379,10 +447,11 @@ pub unsafe fn inner_scanf<T: Kind>(
+                             let mut ptr: Option<*mut $type> =
+                                 if ignore { None } else { Some(ap.next_arg()) };
+ 
+-                            while width.map(|w| w > 0).unwrap_or(true) && !character.is_whitespace()
++                            while width.map(|w| w > 0).unwrap_or(true) && !is_space::<T>(character)
+                             {
++                                let value: $type = $value;
+                                 if let Some(ref mut ptr) = ptr {
+-                                    **ptr = character as $type;
++                                    **ptr = value;
+                                     *ptr = ptr.offset(1);
+                                 }
+                                 width = width.map(|w| w - 1);
+@@ -407,18 +476,18 @@ pub unsafe fn inner_scanf<T: Kind>(
+ 
+                     if c_kind == CharKind::Ascii {
+                         unsafe {
+-                            parse_string_type!(c_char);
++                            parse_string_type!(c_char, character as c_char);
+                         }
+                     } else {
+                         unsafe {
+-                            parse_string_type!(wchar_t);
++                            parse_string_type!(wchar_t, wide!());
+                         }
+                     }
+                 }
+ 
+                 'c' => {
+                     macro_rules! parse_char_type {
+-                        ($type:ident) => {
++                        ($type:ident, $value:expr) => {
+                             let ptr: Option<*mut $type> = if ignore {
+                                 None
+                             } else {
+@@ -426,8 +495,9 @@ pub unsafe fn inner_scanf<T: Kind>(
+                             };
+ 
+                             for i in 0..width.unwrap_or(1) {
++                                let value: $type = $value;
+                                 if let Some(ptr) = ptr {
+-                                    unsafe { *ptr.add(i) = character as $type };
++                                    unsafe { *ptr.add(i) = value };
+                                 }
+                                 width = width.map(|w| w - 1);
+                                 if width.map(|w| w > 0).unwrap_or(true) && !read!() {
+@@ -443,18 +513,26 @@ pub unsafe fn inner_scanf<T: Kind>(
+                     }
+ 
+                     if c_kind == CharKind::Ascii {
+-                        parse_char_type!(c_char);
++                        parse_char_type!(c_char, character as c_char);
+                     } else {
+-                        parse_char_type!(wchar_t);
++                        parse_char_type!(wchar_t, wide!());
+                     }
+                 }
+ 
+                 '[' => {
+-                    c = next_char(&mut format)?;
++                    let wide = c_kind == CharKind::Wide;
++                    let next_set_char = |format: &mut Peekable<Reader<'_, T>>| {
++                        if wide {
++                            next_char_multibyte(format)
++                        } else {
++                            next_char(format)
++                        }
++                    };
++                    c = next_set_char(&mut format)?;
+ 
+                     let mut matches = Vec::new();
+                     let invert = if c == '^' {
+-                        c = next_char(&mut format)?;
++                        c = next_set_char(&mut format)?;
+                         true
+                     } else {
+                         false
+@@ -464,12 +542,12 @@ pub unsafe fn inner_scanf<T: Kind>(
+                     loop {
+                         matches.push(c);
+                         prev = c.into();
+-                        c = next_char(&mut format)?;
++                        c = next_set_char(&mut format)?;
+                         if c == '-' {
+                             if let Ok(b']') = u8::try_from(prev) {
+                                 continue;
+                             }
+-                            c = next_char(&mut format)?;
++                            c = next_set_char(&mut format)?;
+                             if c == ']' {
+                                 matches.push('-');
+                                 break;
+@@ -484,34 +562,65 @@ pub unsafe fn inner_scanf<T: Kind>(
+                         }
+                     }
+ 
+-                    let mut ptr: Option<*mut c_char> = if ignore {
++                    // %[ stores bytes (c_char), %l[ wide characters (wchar_t).
++                    let mut ptr: Option<*mut c_void> = if ignore {
+                         None
+                     } else {
+                         Some(unsafe { ap.next_arg() })
+                     };
+ 
++                    // The input character to match: for %l[ on a byte stream
++                    // a whole multibyte character. One that does not match
++                    // stays in the stream only with its last byte.
++                    macro_rules! current {
++                        () => {
++                            if wide {
++                                let w = wide!();
++                                (char::try_from(w as u32).map_err(|_| -1)?, w)
++                            } else {
++                                (character, character as wchar_t)
++                            }
++                        };
++                    }
++
+                     // While we haven't used up all the width, and it matches
+                     let mut data_stored = false;
+-                    while width.map(|w| w > 0).unwrap_or(true)
+-                        && invert != matches.contains(&character)
++                    let (mut cur, mut value) = current!();
++                    while width.map(|w| w > 0).unwrap_or(true) && invert != matches.contains(&cur)
+                     {
+                         if let Some(ref mut ptr) = ptr {
+-                            unsafe { **ptr = character as c_char };
+-                            *ptr = unsafe { ptr.add(1) };
++                            unsafe {
++                                if wide {
++                                    *ptr.cast::<wchar_t>() = value;
++                                    *ptr = ptr.cast::<wchar_t>().add(1).cast();
++                                } else {
++                                    *ptr.cast::<c_char>() = cur as c_char;
++                                    *ptr = ptr.cast::<c_char>().add(1).cast();
++                                }
++                            }
+                             data_stored = true;
+                         }
+                         // Decrease the width, and read a new character unless the width is 0
+                         width = width.map(|w| w - 1);
+-                        if width.map(|w| w > 0).unwrap_or(true) && !read!() {
+-                            // Reading a new character has failed, return after
+-                            // actually marking this as matched
+-                            eof = true;
+-                            break;
++                        if width.map(|w| w > 0).unwrap_or(true) {
++                            if !read!() {
++                                // Reading a new character has failed, return after
++                                // actually marking this as matched
++                                eof = true;
++                                break;
++                            }
++                            (cur, value) = current!();
+                         }
+                     }
+ 
+                     if data_stored {
+-                        unsafe { *ptr.unwrap() = 0 };
++                        unsafe {
++                            if wide {
++                                *ptr.unwrap().cast::<wchar_t>() = 0;
++                            } else {
++                                *ptr.unwrap().cast::<c_char>() = 0;
++                            }
++                        }
+                         matched += 1;
+                     }
+                 }
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 32af718..f99836f 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -112,6 +112,7 @@ EXPECT_NAMES=\
+ 	stdio/ungetc_multiple \
+ 	stdio/fscanf_offby1 \
+ 	stdio/fscanf_pipe \
++	stdio/scanf_wide \
+ 	stdio/fscanf \
+ 	stdio/printf_neg_pad \
+ 	stdlib/a64l \
+diff --git a/tests/expected/stdio/scanf_wide.stdout b/tests/expected/stdio/scanf_wide.stdout
+new file mode 100644
+index 0000000..1ccb381
+--- /dev/null
++++ b/tests/expected/stdio/scanf_wide.stdout
+@@ -0,0 +1,15 @@
++label: 24 bytes for 8 characters
++length: 1 8
++text: [42 e4 72 20 20ac 31 20 1f600] same
++%u: 1 200
++%d: 1 38
++%lc: 2 [e4 3f] next 78
++%3lc: 2 [e4 f6 fc 3f] next 21
++%ls: 2 [67 72 fc df 65 0] next 20
++%ls à: 1 [e0 c5 62 0]
++%s à: 1 5 bytes
++%2ls: 1 [20ac 20ac 0]
++%l[^\n]: 2 [e4 20 f6 0] next 0a
++%l[äö]: 2 [e4 e4 f6 0] next 78
++%2c: 1 c3 a4
++%[a-b]: 1 ab
+diff --git a/tests/stdio/scanf.c b/tests/stdio/scanf.c
+index 2b597e8..4806adc 100644
+--- a/tests/stdio/scanf.c
++++ b/tests/stdio/scanf.c
+@@ -42,8 +42,8 @@ int main(void) {
+     test("%c%3c", "hello", &p, &p.c, &p.string1);
+     test("test: %2i%n", "test: 0xFF", &p, &p.ia, &p.ib);
+     test("hello world%%", "hello world%", &p);
+-    test("hello %5ls %d", "hello world 42", &p, &p.string1, &p.ia);
+-    test("bye %ls %d", "bye planet 84", &p, &p.string2, &p.ia);
++    test("hello %5s %d", "hello world 42", &p, &p.string1, &p.ia);
++    test("bye %s %d", "bye planet 84", &p, &p.string2, &p.ia);
+     test("h%1[ae]ll%1[^a] wor%1[^\n]%[d]", "hello world", &p, &p.string1, &p.string2, &p.string3, &p.string4);
+     test("h%1[ae]ll%1[^a] wor%1[^\n]%[d]", "halle worfdddddd", &p, &p.string1, &p.string2, &p.string3, &p.string4);
+     test("h%1[ae]ll%1[^a] wor%1[^\n]%[d]", "halle worfdddddd", &p, &p.string1, &p.string2, &p.string3, &p.string4);
+diff --git a/tests/stdio/scanf_wide.c b/tests/stdio/scanf_wide.c
+new file mode 100644
+index 0000000..a0fdfd9
+--- /dev/null
++++ b/tests/stdio/scanf_wide.c
+@@ -0,0 +1,142 @@
++// %lc, %ls and %l[ on a byte stream convert multibyte (UTF-8) input to
++// wide characters, as POSIX says: one wchar_t per character, not one per
++// byte. Tux Paint reads its saved text labels this way, one "%lc" per
++// character followed by numbers; with one byte per "%lc" the numbers that
++// follow a non-ASCII label did not match (redox-rpi #1793).
++#include <locale.h>
++#include <stdio.h>
++#include <string.h>
++#include <wchar.h>
++
++#include "test_helpers.h"
++
++// The length of s with its NUL, at most 16: a wrong result may have none.
++static size_t wlen(const wchar_t *s) {
++    size_t n = 0;
++    while (n < 15 && s[n] != 0) {
++        n++;
++    }
++    return n + 1;
++}
++
++static void print_wide(const wchar_t *s, size_t n) {
++    printf("[");
++    for (size_t i = 0; i < n; i++) {
++        printf("%s%x", i ? " " : "", (unsigned)s[i]);
++    }
++    printf("]");
++}
++
++// Tux Paint's label format: the length in characters, the characters
++// written with "%lc", then numbers, one per line.
++static void label(FILE *f) {
++    const wchar_t text[] = L"Bär €1 😀";
++    size_t len = wcslen(text);
++    fprintf(f, "%zu\n", len);
++    for (size_t i = 0; i < len; i++) {
++        fprintf(f, "%lc", (wint_t)text[i]);
++    }
++    fprintf(f, "\n%u\n%d\n", 200u, 38);
++    printf("label: %ld bytes for %zu characters\n", ftell(f), len);
++    rewind(f);
++
++    unsigned n = 0, r = 0;
++    int h = 0;
++    wchar_t read[16];
++    int ret = fscanf(f, "%u\n", &n);
++    printf("length: %d %u\n", ret, n);
++    for (unsigned i = 0; i < n && i < 16; i++) {
++        read[i] = L'?';
++        ret = fscanf(f, "%lc", &read[i]);
++        if (ret != 1) {
++            printf("%%lc %u: %d\n", i, ret);
++        }
++    }
++    printf("text: ");
++    print_wide(read, n);
++    printf(" %s\n", wmemcmp(read, text, len) == 0 ? "same" : "DIFFERENT");
++    ret = fscanf(f, "\n");
++    ret = fscanf(f, "%u\n", &r);
++    printf("%%u: %d %u\n", ret, r);
++    ret = fscanf(f, "%d\n", &h);
++    printf("%%d: %d %d\n", ret, h);
++}
++
++int main(void) {
++    setlocale(LC_ALL, "C.UTF-8");
++
++    FILE *f = tmpfile();
++    ERROR_IF(tmpfile, f, == NULL);
++    label(f);
++    fclose(f);
++
++    wchar_t w[8];
++    wchar_t ws[16];
++    char next;
++    int ret;
++
++    // Each line ends with the character after the conversion (%c): a
++    // multibyte character is taken whole, no byte of it is left over.
++
++    // %lc: one character.
++    wmemset(w, L'?', 8);
++    ret = sscanf("äx", "%lc%c", &w[0], &next);
++    printf("%%lc: %d ", ret);
++    print_wide(w, 2);
++    printf(" next %02x\n", (unsigned char)next);
++
++    // %3lc: the width counts characters.
++    wmemset(w, L'?', 8);
++    ret = sscanf("äöü!", "%3lc%c", w, &next);
++    printf("%%3lc: %d ", ret);
++    print_wide(w, 4);
++    printf(" next %02x\n", (unsigned char)next);
++
++    // %ls: up to white space, then the NUL.
++    wmemset(ws, L'?', 16);
++    ret = sscanf("  grüße welt", "%ls%c", ws, &next);
++    printf("%%ls: %d ", ret);
++    print_wide(ws, wlen(ws));
++    printf(" next %02x\n", (unsigned char)next);
++
++    // A multibyte character whose last byte is 0xa0 or 0x85 is not white
++    // space: "à" is c3 a0, "Å" is c3 85.
++    wmemset(ws, L'?', 16);
++    ret = sscanf("àÅb c", "%ls", ws);
++    printf("%%ls à: %d ", ret);
++    print_wide(ws, wlen(ws));
++    printf("\n");
++    char cs[16];
++    ret = sscanf("àÅb c", "%15s", cs);
++    printf("%%s à: %d %zu bytes\n", ret, strlen(cs));
++
++    // %2ls: the width counts characters.
++    wmemset(ws, L'?', 16);
++    ret = sscanf("€€€", "%2ls", ws);
++    printf("%%2ls: %d ", ret);
++    print_wide(ws, 3);
++    printf("\n");
++
++    // %l[: the set holds characters, the input is converted.
++    wmemset(ws, L'?', 16);
++    ret = sscanf("ä ö\nrest", "%l[^\n]%c", ws, &next);
++    printf("%%l[^\\n]: %d ", ret);
++    print_wide(ws, wlen(ws));
++    printf(" next %02x\n", (unsigned char)next);
++
++    wmemset(ws, L'?', 16);
++    ret = sscanf("ääöx", "%l[äö]%c", ws, &next);
++    printf("%%l[äö]: %d ", ret);
++    print_wide(ws, wlen(ws));
++    printf(" next %02x\n", (unsigned char)next);
++
++    // Plain %c and %[ still take bytes.
++    char c[4] = {0};
++    ret = sscanf("ä", "%2c", c);
++    printf("%%2c: %d %02x %02x\n", ret, (unsigned char)c[0], (unsigned char)c[1]);
++    char set[8] = {0};
++    ret = sscanf("ab-c", "%7[a-b]", set);
++    printf("%%[a-b]: %d %s\n", ret, set);
++
++    return 0;
++}
+-- 
+2.55.0
+
