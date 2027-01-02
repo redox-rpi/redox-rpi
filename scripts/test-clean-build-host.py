@@ -551,6 +551,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check({f"sdcard/{i['file']}" for i in index} ==
           {s for s in stays if s.startswith("sdcard/")} and "WARNING" not in out,
           "web root: index.json lists the cards that are left")
+    check("rowtest" in (web / "index.html").read_text(),
+          "web root: the start page is written again")
 
 
 print()

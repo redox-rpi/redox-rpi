@@ -811,8 +811,7 @@ def write_indexes(web, queue_text):
         plan.flush()
         if (web / "sdcard").is_dir():
             jobs.append(["sdcard-index.py", str(web / "sdcard"), plan.name])
-        if (ROOT / "scripts/web-index.py").is_file():    # with #1808
-            jobs.append(["web-index.py", "page"])
+        jobs.append(["web-index.py", "page"])
         problems = []
         for script, *args in jobs:
             p = subprocess.run(
