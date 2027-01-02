@@ -154,6 +154,17 @@ pub fn lines(devices: &[Device], connected: impl Fn(&Device) -> bool) -> Vec<Str
     devices.iter().enumerate().map(line).collect()
 }
 
+/// One line of `/scheme/bt/devices` (#1497 decision 4): number, `classic`
+/// or `le`, `connected`, `disconnected` or `held` (disconnected on request),
+/// `audio` if the sound plays there else `-`, the kind as one word, and the
+/// name as the rest of the line. No address, no key.
+pub fn api_line(number: usize, d: &Device, state: &str, audio: bool) -> String {
+    let kind = if d.classic() { class_name(d.class) } else { kind_name(d.appearance) }.replace(' ', "-");
+    let name: String = d.name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let transport = if d.classic() { "classic" } else { "le" };
+    format!("{number} {transport} {state} {} {kind} {name}", if audio { "audio" } else { "-" })
+}
+
 /// The list without the device with this number.
 pub fn without(devices: &[Device], number: usize) -> Result<Vec<Device>, String> {
     if !(1..=devices.len()).contains(&number) {
@@ -173,6 +184,14 @@ pub fn add(devices: &mut Vec<Device>, device: Device) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_lines() {
+        let d = Device { kind: BREDR, address: [1; 6], ltk: [0; 16], irk: None, passkey: false, appearance: 0, class: 0x240418, name: "Test\nheadset".into() };
+        assert_eq!(api_line(2, &d, "connected", true), "2 classic connected audio headphones Test headset");
+        let k = Device { kind: 0, address: [2; 6], ltk: [0; 16], irk: None, passkey: true, appearance: 0x03c1, class: 0, name: "Kb".into() };
+        assert!(api_line(1, &k, "held", false).starts_with("1 le held - "));
+    }
 
     fn device(last: u8, name: &str) -> Device {
         Device { kind: 1, address: [1, 2, 3, 4, 5, last], ltk: [0xab; 16], irk: (last > 1).then_some([7; 16]), passkey: last == 1, appearance: 0x3c1, class: 0, name: name.into() }

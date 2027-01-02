@@ -258,6 +258,8 @@ async def start_headset(link, index, args):
         sink = server.add_sink(sink_capabilities())
 
         def configured():
+            # Counted per stream: each starts its sequence numbers anew.
+            heard.update(packets=0, gaps=0, last=None)
             for capability in sink.configuration:
                 info = getattr(capability, "media_codec_information", None)
                 if info is not None:
@@ -440,6 +442,32 @@ async def read_sources(devices):
             say(f"headset: sdp {len(found)} records")
 
 
+def fresh_on_connect(transport):
+    """Each new connection starts the H4 parser fresh, as a chip's UART does
+    after BT_ON switched it off and on (redox-rpi #1563). Bumble's tcp-server
+    keeps one parser for all connections: when a QEMU run ended in the middle
+    of a packet, the next run's first bytes completed that packet, and every
+    packet after it was read out of frame."""
+    sink, parser = transport.sink, transport.source.parser
+
+    class Fresh(type(sink)):
+        @property
+        def transport(self):
+            return self.__dict__.get("_transport")
+
+        @transport.setter
+        def transport(self, value):
+            if value is not None:
+                if parser.state != type(parser).NEED_TYPE:
+                    say(f"chip: new connection, {len(parser.packet)} bytes of an unfinished packet dropped ({parser.bytes_needed} missing)")
+                parser.reset()
+            self.__dict__["_transport"] = value
+
+    current = sink.transport
+    sink.__class__ = Fresh
+    sink.transport = current
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=12500)
@@ -461,6 +489,7 @@ async def main():
 
     # A program that connects again finds the same chip.
     async with await open_transport(f"tcp-server:127.0.0.1:{args.port}") as transport:
+        fresh_on_connect(transport)
         chip = Chip("chip", host_source=transport.source, host_sink=transport.sink, link=link, public_address="C0:C1:C2:C3:C4:C5")
         chip.headsets = [d for d in devices if d.classic_enabled]
         # The Pi 400's classic buffers: a media packet goes in one piece.

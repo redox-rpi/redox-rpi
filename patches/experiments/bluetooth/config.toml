@@ -4,3 +4,9 @@ bluetooth = "source"
 # (tools/bt-firmware).
 bt = "source"
 bt-firmware = "source"
+
+# Besides root, the members of the group bluetooth may use
+# /scheme/bt/control (#1497 decision 4): the desktop user pairs and
+# connects without sudo. btd checks the group itself.
+[groups.bluetooth]
+members = ["user"]

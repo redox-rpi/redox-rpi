@@ -24,6 +24,12 @@ pub enum Request {
     Records(usize),
     /// Play to these headphones (#1497 step 7), or stop (`None`).
     Audio(Option<usize>),
+    /// Connect a paired device and leave it to btd again; headphones also
+    /// get the sound (#1497 step 9).
+    Connect(usize),
+    /// Disconnect a paired device and hold it: btd does not connect it again
+    /// until `connect` or a restart.
+    Disconnect(usize),
 }
 
 /// Most rounds and bytes of one L2CAP test.
@@ -41,6 +47,12 @@ pub fn number(text: &str) -> Option<u64> {
 pub fn parse_request(text: &str) -> Option<Request> {
     let mut words = text.split_whitespace();
     let request = match (words.next()?, words.next()) {
+        ("scan", Some(seconds)) if words.clone().next() == Some("classic") => {
+            words.next();
+            Request::Inquiry(seconds.parse().ok().filter(|s| (1..=MAX_SCAN).contains(s))?)
+        }
+        ("connect", Some(number)) => Request::Connect(number.parse().ok()?),
+        ("disconnect", Some(number)) => Request::Disconnect(number.parse().ok()?),
         ("scan", Some(seconds)) => Request::Scan(seconds.parse().ok().filter(|s| (1..=MAX_SCAN).contains(s))?),
         ("inquiry", Some(seconds)) => Request::Inquiry(seconds.parse().ok().filter(|s| (1..=MAX_SCAN).contains(s))?),
         ("pair", None) => Request::Pair,
@@ -81,6 +93,9 @@ mod tests {
         assert_eq!(parse_request("records 2\n"), Some(Request::Records(2)));
         assert_eq!(parse_request("audio 1\n"), Some(Request::Audio(Some(1))));
         assert_eq!(parse_request("audio off\n"), Some(Request::Audio(None)));
+        assert_eq!(parse_request("scan 5 classic\n"), Some(Request::Inquiry(5)));
+        assert_eq!(parse_request("connect 2\n"), Some(Request::Connect(2)));
+        assert_eq!(parse_request("disconnect 2\n"), Some(Request::Disconnect(2)));
         assert_eq!(parse_request("audio on\n"), None);
         assert_eq!(parse_request("l2cap 1 0x19 50 0\n"), Some(Request::L2cap { number: 1, psm: 0x19, times: 50, bytes: 0 }));
         assert_eq!(parse_request("l2cap 2 1 1 3000"), Some(Request::L2cap { number: 2, psm: 1, times: 1, bytes: 3000 }));

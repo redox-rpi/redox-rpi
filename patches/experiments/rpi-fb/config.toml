@@ -62,6 +62,9 @@ schemes = [
   "sudo",
   "audio",
   "orbital",
+  # Bluetooth (#1497 decision 4): btd's /scheme/bt lets any user read
+  # status, devices and events, and checks the group bluetooth for control
+  "bt",
   # DDC/CI (#958): ddcd's /scheme/ddc checks the group display itself
   "ddc",
 ]

@@ -9,7 +9,10 @@
 # info 1` reads the headphones' A2DP Sink record, and they read our A2DP
 # Source record. AVDTP (step 7): `bt audio 1` sets a stream up, audiod plays a
 # 2 s tone through btaudio, and libsbc decodes what the headphones heard; the
-# image needs --experiment sound --experiment btaudio next to bluetooth. The
+# image needs --experiment sound --experiment btaudio next to bluetooth. Step
+# 9: the stream starts by itself when paired headphones connect (after
+# pairing, when they come back, after a restart); `bt audio off` keeps it
+# off until they connect again. The
 # chip and the headphones are played by partner/partner.py (Bumble).
 #
 # Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/classic-qemu-check.sh [image]
@@ -45,6 +48,7 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --mini-uart "tcp:127.0.0.1:$port" \
     --run "echo A1; bt list; echo A1 \$?" \
     --run "echo A2; echo 1 | bt pair; echo A2 \$?" \
+    --run "sleep 4; echo Q1; cat /scheme/bt/status; bt devices; bt audio off; echo Q2 \$?" \
     --run "echo A3; bt list" \
     --run "echo A4; head -1 $file/devices; grep -c '^2 ' $file/devices" \
     --run "echo L1; bt l2cap 1 1 50; echo L1 \$?" \
@@ -69,7 +73,7 @@ cp "$qemu_log" "$work/first.log"
 mv "$ROOT/images/run.img" "$work/second.img"
 "$ROOT/scripts/qemu-raspi3b.sh" --image "$work/second.img" --timeout 400 \
     --mini-uart "tcp:127.0.0.1:$port" \
-    --run "sleep 25; echo C7; bt list; cat /scheme/bt/status; echo C8" \
+    --run "sleep 40; echo C7; bt list; cat /scheme/bt/status; sleep 2; audio-output; echo C8" \
     --run "bt forget 1; echo F \$?; sleep 3; bt list; echo C9" > /dev/null 2>&1
 second=$?
 log="$(cat "$work/first.log" "$qemu_log" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
@@ -96,8 +100,14 @@ check "L2CAP: 3000 bytes split and joined, 3 times" L3 L4 "^l2cap: psm 0x1001, 3
 check "L2CAP: a PSM they do not offer" L4 L5 "round 1: the device does not offer this channel"
 check "and that ends with an error" L4 L5 "^L4 [1-9]"
 check "the headphones stay connected" L5 L6 "^1 headphones Test headset \(.*, connected\)$"
-count "the headphones saw 55 channels open (53 + AVDTP's two)" "-eq 55" "^headset: channel (0019|1001) open$" "$partner_log"
-count "and closed" "-eq 55" "^headset: channel (0019|1001) closed$" "$partner_log"
+# 53 of the L2CAP test, and two for each stream (at least four of them).
+count "the headphones saw at least 61 channels open" "-ge 61" "^headset: channel (0019|1001) open$" "$partner_log"
+opened="$(grep -cE "^headset: channel (0019|1001) open$" <<< "$partner_log")"
+count "and as many closed: none leaks" "-eq $opened" "^headset: channel (0019|1001) closed$" "$partner_log"
+# Step 9: the stream starts by itself.
+check "the stream started by itself after pairing" Q1 Q2 "^audio 1$"
+check "devices shows them connected, with the sound" Q1 Q2 "^1 classic connected audio headphones Test headset$"
+check "bt audio off stops it" Q1 Q2 "^audio: stopped$"
 check "SDP: bt info reads the A2DP Sink record" S1 S2 "^service [0-9]+: Audio Sink \(0x110b\); profile A2DP \(0x110d\) 1\.3; L2CAP psm 0x0019, AVDTP [0-9]\.[0-9]"
 check "SDP: and counts the services" S1 S2 "^services: [1-9]"
 check "SDP: bt info ends well" S1 S2 "^S1 0$"
@@ -113,10 +123,13 @@ check "AVDTP: the tone is played" P3 P4 "^P3 0$"
 check "AVDTP: packets sent" P3 P4 "^packets [1-9][0-9]+$"
 check "AVDTP: no sink errors" P3 P4 "^sink_errors 0$"
 check "AVDTP: bt audio off" P4 P6 "^audio: stopped$"
-check "AVDTP: audiod is back on the sound card" P5 P6 "^route hw \(sound card\)$"
-count "AVDTP: the headphones were configured with bitpool 53" "-eq 1" "^headset: a2dp configured, bitpool 53$" "$partner_log"
-count "AVDTP: and started" "-eq 1" "^headset: a2dp started$" "$partner_log"
-count "AVDTP: and closed, every packet in order" "-eq 1" "^headset: a2dp closed after [1-9][0-9]+ packets, 0 gaps$" "$partner_log"
+# audiod keeps the choice bt (step 9) and plays to the sound card meanwhile.
+check "AVDTP: audiod waits for the headphones, sound card meanwhile" P5 P6 "^route bt waiting "
+count "AVDTP: the headphones were configured with bitpool 53 (pairing, bt audio, back, restart)" "-ge 4" "^headset: a2dp configured, bitpool 53$" "$partner_log"
+count "AVDTP: and started" "-ge 4" "^headset: a2dp started$" "$partner_log"
+# A stream gets packets only while audiod plays to it.
+count "AVDTP: streams closed with every packet in order" "-ge 2" "^headset: a2dp closed after [0-9]+ packets, 0 gaps$" "$partner_log"
+count "AVDTP: no stream lost a packet" "-eq 0" "^headset: a2dp closed after .*, [1-9][0-9]* gaps$" "$partner_log"
 grep -E "^(underruns|late|resyncs) " <<< "$(part P3 P4)" | sed 's/^/info: btaudio /'
 grep -E "^headset: a2dp closed" "$partner_log" | sed 's/^/info: /'
 # What the headphones heard, decoded by Google's libsbc (the test oracle, as
@@ -142,11 +155,15 @@ count "Just Works: nobody was asked to compare" "-eq 0" "^confirm" "$log"
 check "they connect again after they were away" A6 A7 "^1 headphones Test headset \(.*, connected\)$"
 count "btd logs both connections" "-ge 2" "^btd: device 1 connected$" "$first"
 count "btd logs that they were away" "-ge 1" "^btd: device 1 disconnected$" "$first"
+count "the stream started by itself when they came back" "-ge 3" "^btd: audio: device 1 playing$" "$first"
+check "after a restart the stream starts by itself" C7 C8 "^audio 1$"
+check "and audiod plays to the headphones, with no command typed" C7 C8 "^route bt \(Bluetooth headphones\)$"
 check "after a restart they connect without pairing" C7 C8 "^1 headphones Test headset \(.*, connected\)$"
 count "with the stored key each time" "-ge 2" "^chip: stored key given$" "$partner_log"
 count "the links are encrypted" "-ge 3" "^chip: classic link encrypted$" "$partner_log"
 check "bt forget" C8 C9 "^F 0$"
-if part C8 C9 | grep -q "headphones"; then fail "the list is empty after bt forget"; else pass "the list is empty after bt forget"; fi
+# bt list's lines only: audiod's log names the headphones too.
+if part C8 C9 | grep -qE "^[0-9]+ headphones"; then fail "the list is empty after bt forget"; else pass "the list is empty after bt forget"; fi
 if [ "$(sed -n '/^C7$/,$p' <<< "$log" | grep -c "^btd: device 1 paired$")" -eq 0 ]; then pass "no new pairing after the restart"; else fail "no new pairing after the restart"; fi
 count "forget ends the link" "-ge 2" "^headset: disconnected" "$partner_log"
 # No keys in the logs: the key file is never printed.

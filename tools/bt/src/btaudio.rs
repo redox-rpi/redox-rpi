@@ -539,6 +539,11 @@ mod tests {
         // 68 packets of 640 frames are the 44 544 written ones less the last
         // part packet; after that the stream goes on with silence.
         let packets: Vec<_> = (0..68).map(|_| rx.recv_timeout(Duration::from_secs(1)).unwrap()).collect();
+        // The pacer counts a packet after the sink took it, and a stop in
+        // between leaves it uncounted. It sends in order, so once the 69th
+        // (silence) has come, the 68th is counted: wait for that, not for
+        // a time.
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
         audio.stop();
         audio.quit();
         pacer.join().unwrap();

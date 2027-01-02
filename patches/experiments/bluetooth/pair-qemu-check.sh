@@ -67,7 +67,7 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo 2 | bt pair > /tmp/cancel &" \
     --run "sleep 14; kill \$(ps | grep '/usr/bin/bt\$' | cut -d' ' -f1); echo KILL \$?" \
     --run "sleep 3; echo B4; grep -c Type /tmp/cancel; bt scan 2; echo B5; bt list" \
-    --run "echo 'bt pair; bt list; cat $file/devices' > /tmp/user.ion; chmod 644 /tmp/user.ion; echo B6" \
+    --run "echo 'bt list; cat $file/devices' > /tmp/user.ion; chmod 644 /tmp/user.ion; echo B6" \
     --run "su user < /tmp/user.ion" \
     --run "echo B7; bt forget 3; echo B7 \$?; bt forget 2; bt list" \
     --run "echo B8; chmod 644 $file/devices; bt list; echo 2 | bt pair; chmod 600 $file/devices; bt list" \
@@ -119,7 +119,8 @@ check "the pairing to cancel showed its passkey" B4 B5 "^1$"
 check "and was killed" B3 B4 "KILL 0$"
 check "a scan works after that and finds the two that are not connected" B4 B5 "^scan: 2 devices$"
 never "and nothing was stored" B5 B6 "^3 "
-if [ "$(part B6 B7 | grep -c "^bt: only root may use Bluetooth$")" = 2 ]; then pass "a normal user can neither pair nor list"; else fail "a normal user can neither pair nor list"; fi
+# #1497 step 9: the image's user is in the group bluetooth and may list.
+check "a user in the group bluetooth lists the devices" B6 B7 "^1 keyboard "
 check "a normal user cannot read the keys" B6 B7 "^cat: .*Permission denied"
 check "bt forget refuses a wrong number" B7 B8 "^bt: there is no paired device with this number$"
 check "bt forget deletes a device" B7 B8 "^1 keyboard Test keyboard \(passkey, connected\)$"
