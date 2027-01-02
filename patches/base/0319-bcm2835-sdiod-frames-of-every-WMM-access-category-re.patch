@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:56:19 +0000
+Subject: [PATCH] bcm2835-sdiod: frames of every WMM access category reach the
+ station (redox-rpi #1737)
+
+Packets with a DSCP precedence of 4 or more (video and voice: AF41, CS5,
+EF, CS6, CS7) never came over Wi-Fi, so plain ssh timed out at connect
+(OpenSSH marks its packets). Before the radio is up the driver now turns
+U-APSD off (wme_apsd 0), or power save if the firmware does not take
+that, and logs one line with the values it found. Sent frames carry the
+802.1D priority of their IP DSCP in the BCDC header, as brcmfmac does.
+---
+ drivers/net/bcm2835-sdiod/src/event.rs   | 40 ++++++++++++++++++++++--
+ drivers/net/bcm2835-sdiod/src/sdpcm.rs   |  2 ++
+ drivers/net/bcm2835-sdiod/src/station.rs | 24 ++++++++++++++
+ 3 files changed, 64 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/bcm2835-sdiod/src/event.rs b/drivers/net/bcm2835-sdiod/src/event.rs
+index 8c3168c4..be9153b6 100644
+--- a/drivers/net/bcm2835-sdiod/src/event.rs
++++ b/drivers/net/bcm2835-sdiod/src/event.rs
+@@ -76,14 +76,27 @@ pub fn ether_frame(payload: &[u8]) -> Result<&[u8], String> {
+         .ok_or(format!("data offset {start} in {} bytes", payload.len()))
+ }
+ 
+-/// Puts the BCDC data header in front of an Ethernet frame, for channel 2.
++/// Puts the BCDC data header in front of an Ethernet frame, for channel 2,
++/// with the frame's priority (redox-rpi #1737).
+ pub fn data_payload(ether: &[u8]) -> Vec<u8> {
+     let mut p = Vec::with_capacity(BCDC_DATA_LEN + ether.len());
+-    p.extend_from_slice(&[BCDC_DATA_VERSION, 0, 0, 0]);
++    p.extend_from_slice(&[BCDC_DATA_VERSION, priority(ether), 0, 0]);
+     p.extend_from_slice(ether);
+     p
+ }
+ 
++/// The 802.1D priority (0 to 7) of an Ethernet frame: the precedence of its
++/// IPv4 or IPv6 DSCP, as Linux maps it (cfg80211_classify8021d); 0 for
++/// anything else. The firmware picks the WMM access category from it.
++pub fn priority(ether: &[u8]) -> u8 {
++    let tos = match (ether.get(12..14), ether.get(14), ether.get(15)) {
++        (Some([0x08, 0x00]), Some(&v), Some(&tos)) if v >> 4 == 4 => tos,
++        (Some([0x86, 0xdd]), Some(&b0), Some(&b1)) if b0 >> 4 == 6 => (b0 << 4) | (b1 >> 4),
++        _ => return 0,
++    };
++    tos >> 5
++}
++
+ /// Parses an event from an Ethernet frame; `None` if it is not one.
+ pub fn parse(ether: &[u8]) -> Option<Event> {
+     if ether.len() < ETH_HEADER + BRCM_HEADER + EVENT_MSG {
+@@ -134,6 +147,29 @@ pub fn build(kind: u32, status: u32, flags: u16, data: &[u8]) -> Vec<u8> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn priority_from_dscp() {
++        let frame = |ethertype: [u8; 2], b14: u8, b15: u8| {
++            let mut f = vec![0u8; 12];
++            f.extend_from_slice(&ethertype);
++            f.extend_from_slice(&[b14, b15, 0, 0]);
++            f
++        };
++        // IPv4: best effort, AF21 (background), AF41 (video), EF (voice), CS7.
++        assert_eq!(priority(&frame([0x08, 0x00], 0x45, 0x00)), 0);
++        assert_eq!(priority(&frame([0x08, 0x00], 0x45, 0x48)), 2);
++        assert_eq!(priority(&frame([0x08, 0x00], 0x45, 0x88)), 4);
++        assert_eq!(priority(&frame([0x08, 0x00], 0x45, 0xb8)), 5);
++        assert_eq!(priority(&frame([0x08, 0x00], 0x45, 0xe0)), 7);
++        // IPv6: traffic class EF (0xb8) across the first two bytes.
++        assert_eq!(priority(&frame([0x86, 0xdd], 0x6b, 0x80)), 5);
++        // ARP, a short frame, a wrong IP version.
++        assert_eq!(priority(&frame([0x08, 0x06], 0x00, 0xff)), 0);
++        assert_eq!(priority(&[0u8; 14]), 0);
++        assert_eq!(priority(&frame([0x08, 0x00], 0x65, 0xb8)), 0);
++        assert_eq!(data_payload(&frame([0x08, 0x00], 0x45, 0xb8))[..4], [BCDC_DATA_VERSION, 5, 0, 0]);
++    }
++
+     #[test]
+     fn link_event() {
+         let ether = build(E_LINK, STATUS_SUCCESS, LINK_UP, &[1, 2, 3]);
+diff --git a/drivers/net/bcm2835-sdiod/src/sdpcm.rs b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+index 64a98875..1f5750d1 100644
+--- a/drivers/net/bcm2835-sdiod/src/sdpcm.rs
++++ b/drivers/net/bcm2835-sdiod/src/sdpcm.rs
+@@ -26,6 +26,8 @@ const BCDC_FLAG_SET: u32 = 0x02;
+ /// Firmware commands.
+ pub const WLC_UP: u32 = 2;
+ pub const WLC_SET_INFRA: u32 = 20;
++pub const WLC_GET_PM: u32 = 85;
++pub const WLC_SET_PM: u32 = 86;
+ pub const WLC_SET_AUTH: u32 = 22;
+ pub const WLC_SET_SSID: u32 = 26;
+ pub const WLC_DISASSOC: u32 = 52;
+diff --git a/drivers/net/bcm2835-sdiod/src/station.rs b/drivers/net/bcm2835-sdiod/src/station.rs
+index 898d135d..9e9d8460 100644
+--- a/drivers/net/bcm2835-sdiod/src/station.rs
++++ b/drivers/net/bcm2835-sdiod/src/station.rs
+@@ -85,11 +85,35 @@ pub fn up(control: &mut Control, bus: &mut Bus) -> Result<(), String> {
+     if let Err(e) = control.set_var_u32(bus, "roam_off", 1) {
+         println!("bcm2835-sdiod: roam_off: {e}");
+     }
++    wmm_delivery(control, bus);
+     control.command(bus, sdpcm::WLC_UP, true, &0u32.to_le_bytes())?;
+     println!("bcm2835-sdiod: radio up");
+     Ok(())
+ }
+ 
++/// Makes the access point deliver frames of every WMM access category at
++/// once (redox-rpi #1737). With U-APSD the firmware tells the access point
++/// to hold video and voice frames while it dozes, until the station sends a
++/// frame in that category; this driver sends everything as best effort, so
++/// a packet with a DSCP mark of precedence 4 or more (OpenSSH's IPQoS) never
++/// came. U-APSD goes off before the radio is up; if the firmware does not
++/// take that, power save goes off instead. One line with what it found.
++fn wmm_delivery(control: &mut Control, bus: &mut Bus) {
++    let pm = control
++        .command(bus, sdpcm::WLC_GET_PM, false, &0u32.to_le_bytes())
++        .ok()
++        .and_then(|v| Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?)));
++    let apsd = control.get_var_u32(bus, "wme_apsd").ok();
++    let show = |v: Option<u32>| v.map_or("unknown".to_string(), |v| v.to_string());
++    match control.set_var_u32(bus, "wme_apsd", 0) {
++        Ok(()) => println!("bcm2835-sdiod: U-APSD off (was {}), power save {}", show(apsd), show(pm)),
++        Err(e) => match control.set_u32(bus, sdpcm::WLC_SET_PM, 0) {
++            Ok(()) => println!("bcm2835-sdiod: wme_apsd: {e}; power save off instead (was {})", show(pm)),
++            Err(e2) => println!("bcm2835-sdiod: wme_apsd: {e}; PM: {e2}; frames of the video and voice categories may not come"),
++        },
++    }
++}
++
+ /// Scans all channels and returns the networks found, strongest first, one
+ /// entry per BSSID.
+ pub fn scan(control: &mut Control, bus: &mut Bus) -> Result<Vec<Bss>, String> {
+-- 
+2.53.0
+
