@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/45_growfs.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 4789463c..480f5288 100644
+index ae9c9e10..5c2da535 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -67,6 +67,7 @@ members = [
@@ -307,5 +307,5 @@ index c2d8e477..2d5b01b9 100644
  [service]
  cmd = "redoxfs"
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

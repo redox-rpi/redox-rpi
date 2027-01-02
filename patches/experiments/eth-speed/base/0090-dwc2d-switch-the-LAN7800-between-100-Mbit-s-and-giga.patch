@@ -98,10 +98,10 @@ index 35b39a6c..5c200e49 100644
  pub fn update_flow(bus: &mut Bus, f: &Lan78xxFunction) -> Result<&'static str, Error> {
      Regs { bus, f }.update_flow()
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 8558a145..46d36df2 100644
+index f4bb9be6..98b6877d 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
-@@ -163,10 +163,16 @@ impl UsbNet {
+@@ -202,10 +202,16 @@ impl UsbNet {
                      // The LAN7800 sets flow control from what the link
                      // partner advertised this time (#661).
                      let flow = match adapter {
@@ -122,7 +122,7 @@ index 8558a145..46d36df2 100644
                          _ => String::new(),
                      };
                      println!("dwc2d: link {state} on the {name} at address {address}{flow}");
-@@ -545,6 +551,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
+@@ -687,6 +693,20 @@ const CYCLE_REQUEST: &str = "/tmp/dwc2d-cycle";
  /// While this file exists, mouse and keyboard events are printed too (tests without a
  /// person); looked at with every rescan.
  const INPUT_LOG: &str = "/tmp/dwc2d-input-log";
@@ -143,7 +143,7 @@ index 8558a145..46d36df2 100644
  /// How long to look for devices at boot when there is no network adapter.
  const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(1);
  /// How long to wait for a device on a root port that is a USB socket (see
-@@ -932,6 +952,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -1082,6 +1102,25 @@ fn daemon(daemon: daemon::Daemon) -> ! {
                      port_timer.fired();
                      port_pending = false;
                  }
@@ -169,6 +169,3 @@ index 8558a145..46d36df2 100644
                  let mut cycled = Vec::new();
                  let mut restart_request = false;
                  let t = Instant::now();
--- 
-2.53.0
-

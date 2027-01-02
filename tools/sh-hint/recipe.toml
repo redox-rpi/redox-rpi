@@ -1,0 +1,14 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# sh-hint (#1231): /usr/bin/sh in every image. bash and sed are packages
+# (experiment bash-sed, whose bash has no /usr/bin/sh link, so the two never
+# share a file): with bash installed, sh runs bash --posix; without, sh and
+# ion's COMMAND_NOT_FOUND (/etc/xdg/ion/initrc) say `pkg install bash sed`.
+[build]
+# Static (#799), like devshd.
+template = "custom"
+script = """
+cookbook_cargo
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/sh-hint" "${COOKBOOK_STAGE}/etc/xdg/ion"
+cp "${COOKBOOK_STAGE}/usr/bin/sh" "${COOKBOOK_STAGE}/usr/lib/sh-hint/sh-hint"
+cp "${COOKBOOK_SOURCE}/etc/initrc" "${COOKBOOK_STAGE}/etc/xdg/ion/initrc"
+"""

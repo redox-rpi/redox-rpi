@@ -12,7 +12,10 @@
 #   --base <rev>  also check the patches and pins of commit <rev> (a pull
 #                 request's base) and fail on what this tree breaks there:
 #                 an experiment that applies at <rev> but not here, a new
-#                 experiment that does not apply (#672)
+#                 experiment that does not apply (#672). Defaults to the
+#                 merge-base with origin/main so a local run matches CI, which
+#                 always passes the pull request's base (#1726); pass a rev to
+#                 override, and see "Without --base" below for the no-base case
 #   --report <f>  write the experiments that do not apply and are not
 #                 parked to <f> as a Markdown list (the nightly's report)
 #
@@ -28,15 +31,26 @@
 # experiments have patches, and reported like an experiment, named
 # `a+b+c`. A set with a parked experiment counts as parked.
 #
+# The full experiment set of each image built by the nightly is checked the
+# same way (#1524): the --experiment options of config/stable-image.conf,
+# config/stable-image-pi400.conf and each row of config/visit-images.conf,
+# plus the test experiments every non-release image also gets
+# (config/test-experiments.conf). Each set's needs are resolved and the whole
+# stack is applied together, so a fuzz that shows only in a real image's
+# combination (and in no single experiment or hand-listed combo) fails here.
+# These are reported like a combo, named `image:<config or visit-<row>>`.
+#
 # Experiments that are knowingly broken are listed in
 # patches/experiments/parked.txt, one per line: the name, then the reason.
 # They never fail the check.
 #
 # Exit status 1 if a default patch set does not apply, if a directory uses
-# a patch number twice, or with --base if this tree breaks an experiment;
-# 0 otherwise. Without --base, experiments that do not apply are reported
-# as warnings. With --base, a duplicate number the base has too is a
-# warning: it is not the pull request's doing.
+# a patch number twice, or with a base (given or the origin/main merge-base
+# default) if this tree breaks an experiment; 0 otherwise. With a base, a
+# duplicate number the base has too is a warning (not the pull request's
+# doing). Only when no base is in effect at all — on origin/main itself, or
+# with origin/main not known locally — are non-applying experiments mere
+# warnings; the run then ends with a loud reminder that CI would FAIL them.
 
 set -euo pipefail
 
@@ -61,6 +75,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Without --base, an experiment that no longer applies is only a warning here,
+# but CI always passes the pull request's base and FAILs on it (#1726): a local
+# run then said 0 FAIL while CI said several. So default --base to the
+# merge-base with origin/main, which is a branch's base. No-op on origin/main
+# itself (the merge-base is HEAD) and when origin/main is not known locally
+# (offline); the summary then ends with a loud reminder instead.
+if [ -z "$base" ] && git -C "$ROOT" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    mb="$(git -C "$ROOT" merge-base HEAD origin/main 2>/dev/null || true)"
+    if [ -n "$mb" ] && [ "$mb" != "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" ]; then
+        base="$mb"
+        echo "check-patches: no --base given; using the merge-base with origin/main ($base) to match CI" >&2
+    fi
+fi
+
 # component   repository
 repos="kernel     https://gitlab.redox-os.org/redox-os/kernel.git
 relibc     https://gitlab.redox-os.org/redox-os/relibc.git
@@ -69,7 +97,13 @@ bootloader https://gitlab.redox-os.org/redox-os/bootloader.git
 redoxfs    https://gitlab.redox-os.org/redox-os/redoxfs.git
 pkgutils   https://gitlab.redox-os.org/redox-os/pkgutils.git
 fdt        https://github.com/repnop/fdt.git
-netutils   https://gitlab.redox-os.org/redox-os/netutils.git"
+redox-scheme https://gitlab.redox-os.org/redox-os/redox-scheme.git
+netutils   https://gitlab.redox-os.org/redox-os/netutils.git
+ion        https://gitlab.redox-os.org/redox-os/ion.git
+coreutils  https://gitlab.redox-os.org/redox-os/coreutils.git
+uutils     https://github.com/uutils/coreutils
+userutils  https://gitlab.redox-os.org/redox-os/userutils.git
+extrautils https://gitlab.redox-os.org/redox-os/extrautils.git"
 
 # Experiments that apply only after others: the experiment's file "needs"
 # (#1018; build-image.sh and CI read it too). $1 the tree, $2 the experiment.
@@ -81,6 +115,40 @@ needs() {
 # from this tree, so --base checks them on the base too.
 combos() {
     sed 's/#.*//' "$ROOT/config/experiment-combos.conf" 2>/dev/null | grep -v '^[[:space:]]*$' || true
+}
+
+# The experiment names in a build-image.sh option list: the token after each
+# --experiment, and the tail of each --experiment=NAME.
+exps_of() {
+    local prev="" tok
+    for tok in "$@"; do
+        case "$tok" in
+            --experiment=*) printf '%s\n' "${tok#--experiment=}" ;;
+            *) [ "$prev" = --experiment ] && printf '%s\n' "$tok" ;;
+        esac
+        prev="$tok"
+    done
+}
+
+# The full experiment set of each nightly image, one line per image
+# "<label> <experiment>...": the --experiment options of the stable 3B+ and
+# Pi 400 configs and of each visit-images.conf row, plus the test experiments
+# every non-release image also gets. Always from this tree's config, so
+# --base checks the same sets on the base (#1524).
+image_sets() {
+    local test_exps f label rest set_exps
+    test_exps="$(sed 's/#.*//' "$ROOT/config/test-experiments.conf" 2>/dev/null | awk 'NF { print $1 }' | tr '\n' ' ' || true)"
+    for f in stable-image stable-image-pi400; do
+        [ -f "$ROOT/config/$f.conf" ] || continue
+        set_exps="$(exps_of $(sed 's/#.*//' "$ROOT/config/$f.conf") | tr '\n' ' ')"
+        [ -n "$set_exps$test_exps" ] && printf '%s %s%s\n' "$f" "$set_exps" "$test_exps"
+    done
+    [ -f "$ROOT/config/visit-images.conf" ] || return 0
+    while read -r label rest; do
+        case "$label" in ''|deadline) continue ;; esac
+        set_exps="$(exps_of $rest | tr '\n' ' ')"
+        [ -n "$set_exps" ] && printf 'visit-%s %s%s\n' "$label" "$set_exps" "$test_exps"
+    done < <(sed 's/#.*//' "$ROOT/config/visit-images.conf")
 }
 
 # The reason a patch set is parked: of the experiment, or of the first
@@ -139,7 +207,7 @@ source_dir() {
 # Check one tree. $1 the tree, $2 the results file: one line
 # "<component> <experiment or -> ok|fail <rev> <first failing patch or count>".
 check_tree() {
-    local root="$1" out="$2" name url rev src short defaults bad base_tree dir exp patches files dep
+    local root="$1" out="$2" name url rev src short defaults bad base_tree dir exp patches files dep label set_exps touching
     : > "$out"
     while read -r name url; do
         if [ "$latest" = 1 ]; then
@@ -177,7 +245,10 @@ check_tree() {
             exp="$(basename "$(dirname "$dir")")"
             git -C "$src" read-tree --reset -u "$base_tree"
             files=()
-            for dep in $(needs "$root" "$exp"); do
+            # $exp with the experiments it needs, resolved transitively and in
+            # build order (#1476); the experiment's own patches are added after.
+            for dep in $(ROOT="$root" "$ROOT/scripts/experiment-needs.sh" "$exp"); do
+                [ "$dep" = "$exp" ] && continue
                 files+=("$root"/patches/experiments/"$dep"/"$name"/*.patch)
             done
             files+=("${patches[@]}")
@@ -192,7 +263,7 @@ check_tree() {
         # change this component.
         while read -r combo; do
             files=()
-            local touching=0
+            touching=0
             for exp in $combo; do
                 patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
                 [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
@@ -206,6 +277,26 @@ check_tree() {
                 echo "$name ${combo// /+} fail $short $bad" >> "$out"
             fi
         done < <(combos)
+
+        # Each nightly image's full experiment set, with needs resolved,
+        # applied together like a combo (#1524): names its needs first, so a
+        # member that applies only on top of another is covered.
+        while read -r label set_exps; do
+            files=()
+            touching=0
+            for exp in $(ROOT="$root" "$ROOT/scripts/experiment-needs.sh" $set_exps); do
+                patches=("$root"/patches/experiments/"$exp"/"$name"/*.patch)
+                [ ${#patches[@]} -eq 0 ] || touching=$((touching + 1))
+                files+=("${patches[@]}")
+            done
+            [ "$touching" -ge 2 ] || continue
+            git -C "$src" read-tree --reset -u "$base_tree"
+            if bad="$(apply "${files[@]}")"; then
+                echo "$name image:$label ok $short -" >> "$out"
+            else
+                echo "$name image:$label fail $short $bad" >> "$out"
+            fi
+        done < <(image_sets)
     done <<< "$repos"
 }
 
@@ -322,5 +413,13 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf '%s\n' "${dups[@]}"
         fi
     } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+# If no base was in effect (on origin/main, or origin/main not known locally),
+# the non-applying experiments above are only warnings here but FAIL in CI,
+# which always runs with the pull request's base (#1726). Say so loudly.
+if [ -z "$base_root" ] && [ ${#broken[@]} -gt 0 ]; then
+    echo
+    echo "WARNING: ran WITHOUT a base, so the ${#broken[@]} non-applying experiment(s) above are only warnings here. CI runs with the pull request's base and FAILs on them. Run on a branch with origin/main fetched, or pass --base <ref>, to see the result CI will give." >&2
 fi
 exit "$failed"

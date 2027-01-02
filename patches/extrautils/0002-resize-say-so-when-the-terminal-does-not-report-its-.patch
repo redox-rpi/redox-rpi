@@ -1,0 +1,87 @@
+From 19cf8e1124a696d92a4e5366d452e32ea2f15689 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:23:02 +0000
+Subject: [PATCH 2/2] resize: say so when the terminal does not report its size
+
+resize moves the cursor to 999,999 and asks the terminal where it is.
+A terminal that never answers (a PTY without a terminal behind it, as
+over devshd) made it panic with "Cursor position detection timed out".
+Now it puts the cursor back, prints the error and exits 1. --help and -h
+print the usage; another argument is an error.
+
+redox-rpi/redox-rpi#1465
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bin/resize.rs | 46 +++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 33 insertions(+), 13 deletions(-)
+
+diff --git a/src/bin/resize.rs b/src/bin/resize.rs
+index 279f52e..9b48cde 100644
+--- a/src/bin/resize.rs
++++ b/src/bin/resize.rs
+@@ -3,28 +3,48 @@ extern crate termion;
+ 
+ use extra::option::OptionalExt;
+ use std::io::{self, Write};
++use std::process::exit;
+ use termion::cursor::{self, DetectCursorPos};
+ use termion::raw::IntoRawMode;
+ 
++const USAGE: &str = "Usage: resize\n\
++Asks the terminal for its size (by moving the cursor to the far corner and\n\
++reading its position back) and prints export lines for COLUMNS and LINES.";
++
+ fn main() {
++    if let Some(arg) = std::env::args().nth(1) {
++        if arg == "--help" || arg == "-h" {
++            println!("{}", USAGE);
++            exit(0);
++        }
++        eprintln!("resize: invalid argument: {}", arg);
++        eprintln!("{}", USAGE);
++        exit(1);
++    }
++
+     let mut stderr = io::stderr();
+ 
+     let terminal = termion::get_tty().try(&mut stderr);
+     let mut terminal = terminal.into_raw_mode().try(&mut stderr);
+ 
+-    write!(terminal, "{}", cursor::Save).unwrap();
+-    terminal.flush().unwrap();
+-
+-    write!(terminal, "{}", cursor::Goto(999, 999)).unwrap();
+-    terminal.flush().unwrap();
+-
+-    let (w, h) = terminal.cursor_pos().unwrap();
+-
+-    write!(terminal, "{}", cursor::Restore).unwrap();
+-    terminal.flush().unwrap();
+-
++    let asked = write!(terminal, "{}{}", cursor::Save, cursor::Goto(999, 999))
++        .and_then(|()| terminal.flush())
++        .and_then(|()| terminal.cursor_pos());
++    // Put the cursor back whether or not the terminal answered.
++    let _ = write!(terminal, "{}", cursor::Restore).and_then(|()| terminal.flush());
+     drop(terminal);
+ 
+-    println!("export COLUMNS={};", w);
+-    println!("export LINES={};", h);
++    match asked {
++        Ok((w, h)) => {
++            println!("export COLUMNS={};", w);
++            println!("export LINES={};", h);
++        }
++        Err(err) => {
++            // A terminal that does not answer the cursor query (a pipe, or
++            // a PTY without a terminal behind it) is not a crash
++            // (redox-rpi#1465).
++            eprintln!("resize: the terminal did not report its size: {}", err);
++            exit(1);
++        }
++    }
+ }
+-- 
+2.53.0
+

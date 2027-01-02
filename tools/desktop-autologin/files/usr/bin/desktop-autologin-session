@@ -1,0 +1,11 @@
+#!/usr/bin/ion
+# Desktop session at boot (package desktop-autologin): desktop-session
+# without the welcome window. The notice when memory runs out (#791), and
+# the launcher in the foreground: Exit in its menu ends the session, and
+# desktop-quit ends the rest. With `launcher &` and `wait`, ion's wait
+# returned when oomnotice ended and the desktop closed after 3 s (pi-tests
+# Test 1258).
+export LAUNCHER_EXIT_LABEL=Exit
+oomnotice &!
+launcher
+/usr/bin/desktop-quit

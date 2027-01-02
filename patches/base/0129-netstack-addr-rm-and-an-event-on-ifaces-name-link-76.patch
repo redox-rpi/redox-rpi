@@ -9,7 +9,6 @@ each device's link (the driver keeps it) at most every 500 ms from its
 poll and, when it changed, posts an event to readers of
 ifaces/<name>/link, so dhcpd can wait for a link instead of asking again.
 Step 1 of RFC 0004 in redox-rpi.
-
 ---
  netstack/src/link/ethernet.rs      |  4 ++++
  netstack/src/link/mod.rs           |  2 ++
@@ -62,7 +61,7 @@ index 8c4cb2e6..aa691777 100644
          for rule in self.rules.iter_mut().filter(|rule| rule.src == old_src) {
              rule.src = new_src;
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index d492c756..62684679 100644
+index e85a5ec6..44f712a5 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -1,4 +1,5 @@
@@ -71,7 +70,7 @@ index d492c756..62684679 100644
  use std::fs::File;
  use std::io::{Read, Write};
  use std::os::fd::{FromRawFd, RawFd};
-@@ -72,6 +73,10 @@ pub struct Smolnetd {
+@@ -71,6 +72,10 @@ pub struct Smolnetd {
  
      /// The groups last given to the link devices
      multicast: Option<Vec<Ipv4Address>>,
@@ -82,7 +81,7 @@ index d492c756..62684679 100644
  }
  
  impl Smolnetd {
-@@ -171,6 +176,8 @@ impl Smolnetd {
+@@ -169,6 +174,8 @@ impl Smolnetd {
                  Rc::clone(&devices),
              )?,
              multicast: None,
@@ -91,7 +90,7 @@ index d492c756..62684679 100644
          })
      }
  
-@@ -273,6 +280,7 @@ impl Smolnetd {
+@@ -271,6 +278,7 @@ impl Smolnetd {
          };
  
          self.update_multicast();
@@ -99,7 +98,7 @@ index d492c756..62684679 100644
          self.notify_sockets()?;
  
          Ok(::std::cmp::min(
-@@ -281,6 +289,30 @@ impl Smolnetd {
+@@ -279,6 +287,30 @@ impl Smolnetd {
          ))
      }
  
@@ -185,5 +184,5 @@ index e21202a9..abee2ef4 100644
      pub fn interface_added(&mut self, name: &str) {
          debug!("netcfg: interface {name} added");
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

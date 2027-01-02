@@ -27,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/40_dwc2d.service
 
 diff --git a/Cargo.lock b/Cargo.lock
-index df66fef6..b698cc5d 100644
+index c885715b..60826695 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -711,6 +711,17 @@ dependencies = [
+@@ -712,6 +712,17 @@ dependencies = [
   "linux-raw-sys 0.9.4",
  ]
  
@@ -49,7 +49,7 @@ index df66fef6..b698cc5d 100644
  name = "e1000d"
  version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 202fd178..ecd23be9 100644
+index ce520ec8..cfea9986 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -69,6 +69,7 @@ members = [
@@ -618,5 +618,5 @@ index 00000000..e9e0ecf0
 +cmd = "dwc2d"
 +type = "notify"
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,4 +1,4 @@
-From 86839d97eeefc8b871c4381e13b8b26bdb41207b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Tue, 15 Dec 2026 08:52:46 +0000
 Subject: [PATCH] user scheme: a handler may write to the payload of a call
@@ -18,14 +18,14 @@ error there, so a payload in read-only memory still works. With WRITE only,
 drop the answer. Whole pages of the payload are still lent read-only:
 refuse the standard calls that answer into them without READ.
 ---
- src/scheme/user.rs | 195 +++++++++++++++++++++++++++++++--------------
- 1 file changed, 136 insertions(+), 59 deletions(-)
+ src/scheme/user.rs | 197 +++++++++++++++++++++++++++++++--------------
+ 1 file changed, 138 insertions(+), 59 deletions(-)
 
 diff --git a/src/scheme/user.rs b/src/scheme/user.rs
-index b7822b7..b1ed800 100644
+index 81194215..1a1827c2 100644
 --- a/src/scheme/user.rs
 +++ b/src/scheme/user.rs
-@@ -425,7 +425,22 @@ impl UserInner {
+@@ -440,7 +440,22 @@ impl UserInner {
          buf: UserSlice<READ, WRITE>,
          token: &mut CleanLockToken,
      ) -> Result<CaptureGuard<READ, WRITE>> {
@@ -49,7 +49,7 @@ index b7822b7..b1ed800 100644
      }
      fn copy_and_capture_tail(
          &self,
-@@ -474,6 +489,7 @@ impl UserInner {
+@@ -489,6 +504,7 @@ impl UserInner {
              base,
              len,
              destroyed: false,
@@ -57,7 +57,7 @@ index b7822b7..b1ed800 100644
              head: CopyInfo {
                  src: Some(tail),
                  dst: None,
-@@ -499,12 +515,19 @@ impl UserInner {
+@@ -514,12 +530,19 @@ impl UserInner {
      fn capture_inner<const READ: bool, const WRITE: bool>(
          context_weak: &Weak<ContextLock>,
          user_buf: UserSlice<READ, WRITE>,
@@ -77,7 +77,7 @@ index b7822b7..b1ed800 100644
          if user_buf.is_empty() {
              // NOTE: Rather than returning NULL, we return a dummy dangling address, which
              // happens to be non-canonical on x86. This relieves scheme handlers from having to
-@@ -515,6 +538,7 @@ impl UserInner {
+@@ -530,6 +553,7 @@ impl UserInner {
              // is thus to simply set the most-significant bit to be compatible with all alignments.
              return Ok(CaptureGuard {
                  destroyed: false,
@@ -85,7 +85,7 @@ index b7822b7..b1ed800 100644
                  base: DANGLING,
                  len: 0,
                  head: CopyInfo {
-@@ -549,6 +573,7 @@ impl UserInner {
+@@ -564,6 +588,7 @@ impl UserInner {
              // Same address space, no need to remap anything!
              return Ok(CaptureGuard {
                  destroyed: false,
@@ -93,7 +93,7 @@ index b7822b7..b1ed800 100644
                  base: user_buf.addr(),
                  len: user_buf.len(),
                  head: CopyInfo {
-@@ -638,7 +663,7 @@ impl UserInner {
+@@ -653,7 +678,7 @@ impl UserInner {
                  &dst_space_lock,
                  Some(free_span.base),
                  ONE,
@@ -102,7 +102,7 @@ index b7822b7..b1ed800 100644
                  None,
                  move |dst_page, page_flags, mapper, flusher| {
                      let is_pinned = true;
-@@ -650,7 +675,7 @@ impl UserInner {
+@@ -665,7 +690,7 @@ impl UserInner {
  
              CopyInfo {
                  src: Some(array),
@@ -111,7 +111,7 @@ index b7822b7..b1ed800 100644
              }
          } else {
              CopyInfo {
-@@ -710,7 +735,7 @@ impl UserInner {
+@@ -725,7 +750,7 @@ impl UserInner {
                  &dst_space_lock,
                  Some(tail_dst_page),
                  ONE,
@@ -120,7 +120,7 @@ index b7822b7..b1ed800 100644
                  None,
                  move |dst_page, page_flags, mapper, flusher| {
                      let is_pinned = true;
-@@ -722,7 +747,7 @@ impl UserInner {
+@@ -737,7 +762,7 @@ impl UserInner {
  
              CopyInfo {
                  src: Some(array),
@@ -129,7 +129,7 @@ index b7822b7..b1ed800 100644
              }
          } else {
              CopyInfo {
-@@ -737,6 +762,7 @@ impl UserInner {
+@@ -752,6 +777,7 @@ impl UserInner {
          let base = free_span.base.start_address().data() + offset;
          Ok(CaptureGuard {
              destroyed: false,
@@ -137,8 +137,8 @@ index b7822b7..b1ed800 100644
              base,
              len: user_buf.len(),
              head,
-@@ -1293,8 +1319,23 @@ impl UserInner {
-         self.todo.condition.into_drop(token);
+@@ -1362,8 +1388,23 @@ impl UserInner {
+         // TODO?
      }
  }
 +/// What happens to an answer in the payload of a call whose caller did not set
@@ -161,7 +161,7 @@ index b7822b7..b1ed800 100644
      base: usize,
      len: usize,
      span: PageSpan,
-@@ -1358,14 +1399,20 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
+@@ -1427,14 +1468,20 @@ impl<const READ: bool, const WRITE: bool> CaptureGuard<READ, WRITE> {
              dst: Some(ref mut dst),
          } = self.head
          {
@@ -184,7 +184,7 @@ index b7822b7..b1ed800 100644
          }
          self.release_inner_drop(token)
      }
-@@ -1406,11 +1453,59 @@ impl UserScheme {
+@@ -1475,17 +1522,66 @@ impl UserScheme {
          UserScheme { inner }
      }
  
@@ -245,15 +245,15 @@ index b7822b7..b1ed800 100644
          metadata: &[u64],
          mut on_response: impl FnMut(bool, &mut CleanLockToken),
          allow_direct_switch: bool,
-@@ -1418,7 +1513,6 @@ impl UserScheme {
+         token: &mut CleanLockToken,
      ) -> Result<usize> {
-         let inner = self.inner.clone();
- 
--        let mut address = inner.capture_user(slice, token)?;
+-        let mut address = self.inner.capture_user(slice, token)?;
++        let inner = self.inner.clone();
++
          let ctx = { context::current().read(token.token()).caller_ctx() };
  
          let mut sqe_flags = SqeFlags::empty();
-@@ -1942,44 +2036,40 @@ impl KernelScheme for UserScheme {
+@@ -1936,44 +2032,40 @@ impl KernelScheme for UserScheme {
          metadata: &[u64],
          token: &mut CleanLockToken,
      ) -> Result<usize> {
@@ -322,7 +322,7 @@ index b7822b7..b1ed800 100644
  
          let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
              desc.write(token.token())
-@@ -1987,28 +2077,15 @@ impl KernelScheme for UserScheme {
+@@ -1981,28 +2073,15 @@ impl KernelScheme for UserScheme {
                  .set(InternalFlags::NOTIFY_ON_NEXT_DETACH, notify_on_detach);
          };
  
@@ -358,5 +358,8 @@ index b7822b7..b1ed800 100644
 +            token,
 +        )
      }
- 
      fn kfdwrite(
+         &self,
+-- 
+2.53.0
+

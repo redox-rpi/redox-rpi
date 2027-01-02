@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 15:58:18 +0000
+Subject: [PATCH] bcm2835-audiohwd: --help and --version print and exit, an
+ unknown argument fails (redox-rpi #1464)
+
+Run with --help or --version the driver started for real and took the
+sound hardware next to the running one. It now prints its usage or its
+version and exits 0; an argument it does not know prints the usage and
+exits 1. Without arguments (init) and with --probe-dvp nothing changes.
+---
+ drivers/audio/bcm2835-audiohwd/src/main.rs | 30 ++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/audio/bcm2835-audiohwd/src/main.rs b/drivers/audio/bcm2835-audiohwd/src/main.rs
+index 2203bc99..0e427aae 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/main.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/main.rs
+@@ -409,9 +409,35 @@ user_data! {
+     }
+ }
+ 
++const USAGE: &str = "\
++Usage: bcm2835-audiohwd [--help | --version]
++
++The sound driver of the Raspberry Pi (headphone jack and HDMI). init starts
++it; it serves /scheme/audiohw for audiod. Run without arguments it takes the
++sound hardware, so do not start a second one.
++
++  -h, --help     print this text and exit
++  -V, --version  print the version and exit";
++
+ fn main() {
+-    if std::env::args().nth(1).as_deref() == Some(hdmi_out::PROBE_ARG) {
+-        hdmi_out::probe_dvp();
++    match std::env::args().nth(1).as_deref() {
++        None => {}
++        Some(arg) if arg == hdmi_out::PROBE_ARG => hdmi_out::probe_dvp(),
++        Some("-h" | "--help") => {
++            println!("{USAGE}");
++            std::process::exit(0);
++        }
++        Some("-V" | "--version") => {
++            println!("bcm2835-audiohwd {}", env!("CARGO_PKG_VERSION"));
++            std::process::exit(0);
++        }
++        // An argument it does not know must not start a second driver on
++        // the live hardware (redox-rpi #1464).
++        Some(arg) => {
++            eprintln!("bcm2835-audiohwd: unknown argument: {arg}");
++            eprintln!("{USAGE}");
++            std::process::exit(1);
++        }
+     }
+     daemon::SchemeDaemon::new(daemon);
+ }

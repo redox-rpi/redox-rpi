@@ -34,7 +34,7 @@ but your computer may offer to check it.
 | Format | |
 |---|---|
 | FAT32, FAT16, FAT12 | yes |
-| exFAT (most sticks over 32 GB as sold) | no, format it as FAT32 ("MS-DOS (FAT)" on a Mac) |
+| exFAT (most sticks over 32 GB as sold) | read only: files can be read and copied from it, not written; `fatfsd` serves it ([#1422](https://github.com/redox-rpi/redox-rpi/issues/1422)). To write, format it as FAT32 ("MS-DOS (FAT)" on a Mac) |
 | NTFS, ext4, APFS | no |
 
 If nothing shows up, look at the log on the screen or the serial console:
@@ -66,4 +66,4 @@ stick is mounted again; files that were open give errors.
 
 The packages and the service are in
 [`config/usb-sticks.toml`](../config/usb-sticks.toml). Tests in QEMU:
-`scripts/test-usb-fat.sh` and `scripts/test-usb-storage.sh`.
+`scripts/test-usb-fat.sh`, `scripts/test-usb-exfat.sh` (with an exFAT stick image made on another system) and `scripts/test-usb-storage.sh`.

@@ -7,7 +7,13 @@
 #         runs in the desktop. Then installs the second game and removes the
 #         first: its entry goes, the second game keeps entry and libraries
 #         and still runs (needs the pkgutils fix of #1270). Then removes the second.
-#         Run it once per order of the games.
+#         Run it once per order of the games. The second game is Ri-li for
+#         Sopwith, Sopwith for the others. The downloads of the first
+#         install are deleted before the second: pkg keeps them, and Tux
+#         Typing's leave no room for another game (docs/packages.md).
+# size:   installs rpi-desktop and one game, boots the same card again (init
+#         empties /tmp, where pkg keeps its downloads) and prints the free
+#         space on the root partition before, after and after the reboot.
 # update: installs rpi-desktop and rpi-games from an older package set whose
 #         rpi-games owns the launcher entries (v0.10.0), then updates from
 #         the new set: each game has exactly one entry and still runs. Needs
@@ -18,20 +24,20 @@
 # Package sets: scripts/publish-pkg-repo.sh --flat (docs/packages.md), both
 # signed with the same key. The card is copied, the original stays as it is.
 #
-# Usage: qemu-pkg-games-check.sh alone <card> <repo> sopwith|ri-li
+# Usage: qemu-pkg-games-check.sh alone|size <card> <repo> sopwith|ri-li|tuxtype
 #        qemu-pkg-games-check.sh update <old card> <old repo> <new repo>
 # PKG_PORT (default 18165) and the two ports after it serve the sets and the steps on 127.0.0.1.
 # Prints PASS or FAIL per step; exit status 0 when every step passes.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-mode="${1:?alone or update}"
+mode="${1:?alone, size or update}"
 card="${2:?card image}"
 repo="$(cd "${3:?repo dir}" && pwd)"
 port="${PKG_PORT:-18165}"
 case "$mode" in
-    alone)
-        first="${4:?sopwith or ri-li}"; new="$repo"
-        case "$first" in sopwith) second=ri-li ;; ri-li) second=sopwith ;; *) echo "no game $first" >&2; exit 2 ;; esac ;;
+    alone | size)
+        first="${4:?sopwith, ri-li or tuxtype}"; new="$repo"
+        case "$first" in sopwith) second=ri-li ;; ri-li | tuxtype) second=sopwith ;; *) echo "no game $first" >&2; exit 2 ;; esac ;;
     update) new="$(cd "${4:?new repo dir}" && pwd)" ;;
     *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac
@@ -62,8 +68,10 @@ helper=
 trap 'kill $http1 $http2 $http3 $helper 2>/dev/null; rm -rf "$work"' EXIT
 sleep 1
 
-binary() { case "$1" in sopwith) echo /usr/bin/sopwith ;; ri-li) echo /usr/bin/Ri_li ;; esac; }
-entry() { case "$1" in sopwith) echo 68_sopwith ;; ri-li) echo 69_ri-li ;; esac; }
+binary() { case "$1" in sopwith) echo /usr/bin/sopwith ;; ri-li) echo /usr/bin/Ri_li ;; tuxtype) echo /usr/bin/tuxtype ;; esac; }
+# What the launcher entry starts: tuxtype-de is a script that runs tuxtype.
+starter() { case "$1" in tuxtype) echo /usr/bin/tuxtype-de ;; *) binary "$1" ;; esac; }
+entry() { case "$1" in sopwith) echo 68_sopwith ;; ri-li) echo 69_ri-li ;; tuxtype) echo 72_tuxtype ;; esac; }
 
 # The desktop starts for the user logged in on the console (#814): log in as
 # root there. Later close the welcome terminal and take the screendump.
@@ -101,12 +109,13 @@ steps="$work/www/steps.ion"
 echo "# written by qemu-pkg-games-check.sh" > "$steps"
 step() { printf '%s\n' "$1" >> "$steps"; }
 pkg_step() { step "pkg --yes $2 &> /tmp/p.txt; echo $1-STATUS \$?; cat /tmp/p.txt; df -h / /tmp; echo $1-END"; }
-state() { step "echo $1-STATE; ls /usr/share/ui/apps /usr/bin/sopwith /usr/bin/Ri_li ^>/dev/null; echo $1-STATE-END"; }
-# $1 = label, $2 = binary: start it in the desktop, look after 20 s, end it.
+state() { step "echo $1-STATE; ls /usr/share/ui/apps /usr/bin/sopwith /usr/bin/Ri_li /usr/bin/tuxtype ^>/dev/null; echo $1-STATE-END"; }
+# $1 = label, $2 = program, $3 = what starts it (default the program): start
+# it in the desktop, look after 20 s (Tux Typing loads longer), end it.
 # The program is named by the launcher entry's binary= line (checked below).
 play() {
-    step "$2 &> /tmp/game.txt &"
-    step "sleep 20; echo $1-PLAY; ps | grep $2; tail -5 /tmp/game.txt; echo $1-PLAY-END"
+    step "${3:-$2} &> /tmp/game.txt &"
+    step "sleep $([ "$2" = /usr/bin/tuxtype ] && echo 60 || echo 20); echo $1-PLAY; ps | grep $2; tail -5 /tmp/game.txt; echo $1-PLAY-END"
 }
 # The first word of ps' line for the program is its process number.
 end_game() { step "let row = [@(ps | grep $1)]; kill @row[0]; sleep 3; kill -KILL @row[0] ^>/dev/null; sleep 2; echo ended"; }
@@ -120,15 +129,19 @@ step "echo \"flat http://10.0.2.2:$port\" > /etc/pkg.d/40_redox-rpi"
 # The hold list names our repository by its host: the test's is 10.0.2.2.
 step "for p in [base base-initfs bootloader kernel relibc pkgutils]; echo \"\$p 10.0.2.2\" >> /tmp/hold; end"
 step "cp /tmp/hold /etc/pkg/hold; cat /etc/pkg/hold"
-if [ "$mode" = alone ]; then
+if [ "$mode" = size ]; then
+    step "df -h /; echo FRESH-END"
+    pkg_step INSTALL1 "install rpi-desktop $first"; state S1
+elif [ "$mode" = alone ]; then
     b1="$(binary "$first")"; b2="$(binary "$second")"
     pkg_step INSTALL1 "install rpi-desktop $first"; state S1
     step "cat /usr/share/ui/apps/$(entry "$first"); echo ENTRY-END"
     start_desktop
-    play G1 "$b1"; step "echo SHOT-NOW; sleep 10"; end_game "$b1"
+    play G1 "$b1" "$(starter "$first")"; step "echo SHOT-NOW; sleep 10"; end_game "$b1"
+    step "rm -rf /tmp/pkg_download"
     pkg_step INSTALL2 "install $second"; state S2
     pkg_step REMOVE1 "remove $first"; state S3
-    play G2 "$b2"; end_game "$b2"
+    play G2 "$b2" "$(starter "$second")"; end_game "$b2"
     pkg_step REMOVE2 "remove $second"; state S4
     step "ls /usr/bin/orbital /usr/bin/desktop; echo DESKTOP-END"
 else
@@ -157,6 +170,15 @@ trap 'kill $http1 $http2 $http3 $helper $watch 2>/dev/null; rm -rf "$work"' EXIT
     --timeout "${QEMU_TIMEOUT:-5400}" --monitor "$mon" --run "sleep 60" \
     --run "curl -s -o /tmp/steps.ion http://10.0.2.2:$((port + 2))/steps.ion" --run "ion /tmp/steps.ion" > "$work/qemu.out" 2>&1
 echo "qemu status $?"
+if [ "$mode" = size ]; then
+    # The card as the first run left it, booted again.
+    cp "$log" "$work/first.log"
+    cp "$ROOT/images/run.img" "$copy"
+    "$ROOT/scripts/qemu-raspi3b.sh" --direct "$work/fw" --image "$copy" --usb-net --timeout 900 \
+        --run "df -h /; ls /tmp /usr/share/ui/apps; echo REBOOT-END" > "$work/qemu2.out" 2>&1
+    echo "qemu status $?"
+    cat "$work/first.log" "$log" > "$work/both.log"; cp "$work/both.log" "$log"
+fi
 pkill -P "$helper" 2>/dev/null
 
 out="$(tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\a]*\a//g')"
@@ -170,11 +192,19 @@ has() { part "$1-STATE" | grep -aq "$2"; }
 game_in() { has "$1" "$(entry "$2")" && has "$1" "$(binary "$2")"; }
 game_out() { ! has "$1" "[0-9]_$2" && ! has "$1" "$(binary "$2")"; }
 runs() { part "$1-PLAY" | grep -aqE "^ *[0-9]+ +[0-9]+ +[0-9]+ .*$2 *\$"; }
-if [ "$mode" = alone ]; then
+if [ "$mode" = size ]; then
+    ok "pkg install rpi-desktop $first" INSTALL1
+    game_in S1 "$first"; check "$first is installed with its launcher entry" $?
+    sed -n '/^S1-STATE-END/,/^REBOOT-END/p' <<< "$out" | grep -aq "$(entry "$first")"
+    check "the entry is there after the reboot" $?
+    for at in FRESH INSTALL1 REBOOT; do
+        echo "free on / ($at): $(sed "/^$at-END/q" <<< "$out" | grep -aE '^/ +[0-9.]+M' | tail -1 | awk '{print $4}')"
+    done
+elif [ "$mode" = alone ]; then
     ok "pkg install rpi-desktop $first" INSTALL1
     game_in S1 "$first"; check "$first is installed with its launcher entry" $?
     game_out S1 "$second"; check "$second did not come along" $?
-    grep -aq "^binary=$b1" <<< "$out"; check "the entry starts $b1" $?
+    grep -aq "^binary=$(starter "$first")\$" <<< "$out"; check "the entry starts $(starter "$first")" $?
     runs G1 "$b1"; check "$first runs in the desktop" $?
     ok "pkg install $second" INSTALL2
     game_in S2 "$first" && game_in S2 "$second"; check "both games with their entries" $?

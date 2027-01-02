@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/src/arch/aarch64/device/irqchip/irq_bcm2835.rs b/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
-index a481d8a6..9f63adea 100644
+index 38960a3c..17190cf9 100644
 --- a/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
 +++ b/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
 @@ -47,6 +47,8 @@ fn ffs(num: u32) -> u32 {
@@ -74,5 +74,5 @@ index adc5b550..1331ab48 100644
          println!("unexpected irq num {}", hwirq);
          // IDs 1020..1023 are special/spurious GIC values and must not be
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -1,0 +1,443 @@
+From 1b483e29c411437de0c6a45e7920cf222a57ccb2 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:07:06 +0000
+Subject: [PATCH 6/6] F_SETLKW: a scheme can hold a lock request until the lock
+ is free
+
+Opt-in with SchemeState::with_waiting_locks(). A Lock call with the
+wait flag (payload: one word, bit 0) that meets a conflict is held
+(SchemeResponse::Pending, Op::handle_sync_or_hold returns None) and
+answered later, by tag, through SchemeState::take_responses:
+- granted, through the same LockSet::lock as F_SETLK, oldest waiter
+  first, after any change that can free bytes: unlock, close of an OFD
+  description, detach of a process, a downgrade, narrowing or split;
+- EINTR when the kernel cancels it (signal, killed caller):
+  SchemeState::cancel; a Cancel for a request no longer held is ignored;
+- EBADF when its handle is closed.
+
+Payload: empty or one word; any other length or an unknown bit is
+EINVAL. Without with_waiting_locks a wait is a plain F_SETLK
+(EWOULDBLOCK on a conflict); the async and readiness paths do not hold.
+No deadlock detection (EDEADLK) yet.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/scheme.rs   | 311 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/wrappers.rs |  10 ++
+ 2 files changed, 316 insertions(+), 5 deletions(-)
+
+diff --git a/src/scheme.rs b/src/scheme.rs
+index 877325f..27dc1e3 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -643,6 +643,9 @@ pub enum SchemeResponse {
+     Regular(Result<usize>),
+     RegularAndNotifyOnDetach(Result<usize>),
+     Opened(Result<OpenResult>),
++    /// The request waits (F_SETLKW); `SchemeState` answers it later, see
++    /// `SchemeState::take_responses`. Only with `SchemeState::with_waiting_locks`.
++    Pending,
+ }
+ 
+ impl From<Result<usize>> for SchemeResponse {
+@@ -663,8 +666,30 @@ impl Op {
+                 Response::new_notify_on_detach(status, self)
+             }
+             SchemeResponse::Regular(reg) => Response::new(reg, self),
++            // A caller of this method does not drain late answers.
++            SchemeResponse::Pending => {
++                state.withdraw(caller.id);
++                Response::new(Err(Error::new(EWOULDBLOCK)), self)
++            }
+         }
+     }
++    /// As `handle_sync`, but a waiting lock is held: `None` means no answer
++    /// now; it comes later from `SchemeState::take_responses`.
++    pub fn handle_sync_or_hold(
++        mut self,
++        caller: CallerCtx,
++        s: &mut impl SchemeSync,
++        state: &mut SchemeState,
++    ) -> Option<Response> {
++        Some(match self.handle_sync_dont_consume(&caller, s, state) {
++            SchemeResponse::Opened(open) => Response::open_dup_like(open, self),
++            SchemeResponse::RegularAndNotifyOnDetach(status) => {
++                Response::new_notify_on_detach(status, self)
++            }
++            SchemeResponse::Regular(reg) => Response::new(reg, self),
++            SchemeResponse::Pending => return None,
++        })
++    }
+     pub fn handle_sync_dont_consume(
+         &mut self,
+         caller: &CallerCtx,
+@@ -936,6 +961,11 @@ impl Op {
+                         SchemeResponse::RegularAndNotifyOnDetach(status) => {
+                             return Response::new_notify_on_detach(status, req);
+                         }
++                        // The async path does not hold requests.
++                        SchemeResponse::Pending => {
++                            state.withdraw(caller.id);
++                            return Response::new(Err(Error::new(EWOULDBLOCK)), req);
++                        }
+                         _ => unreachable!(),
+                     }
+                 } else {
+@@ -1792,12 +1822,92 @@ use crate::advisory_flock::{LockError, LockKind, LockOwner, LockTarget, MountLoc
+ #[cfg(feature = "std")]
+ pub struct SchemeState {
+     flocks: MountLockSet,
++    /// Hold F_SETLKW/F_OFD_SETLKW until the lock is free (#1457); off: they
++    /// answer EWOULDBLOCK on a conflict, as F_SETLK.
++    waiting_locks: bool,
++    /// Waiting lock requests, oldest first.
++    waiters: Vec<LockWaiter>,
++    /// Answers to held requests, for `take_responses`.
++    ready: Vec<Response>,
++}
++
++#[cfg(feature = "std")]
++struct LockWaiter {
++    tag: Id,
++    fd: usize,
++    owner: LockOwner,
++    target: LockTarget,
++    start: u64,
++    len: u64,
++    kind: LockKind,
+ }
+ #[cfg(feature = "std")]
+ impl SchemeState {
+     pub fn new() -> Self {
+         Self {
+             flocks: MountLockSet::new(),
++            waiting_locks: false,
++            waiters: Vec::new(),
++            ready: Vec::new(),
++        }
++    }
++
++    /// F_SETLKW and F_OFD_SETLKW wait for the lock. The scheme must then use
++    /// `Op::handle_sync_or_hold`, pass `RequestKind::Cancellation` to
++    /// `cancel`, and write `take_responses` after every request.
++    pub fn with_waiting_locks() -> Self {
++        Self {
++            waiting_locks: true,
++            ..Self::new()
++        }
++    }
++
++    /// Answers to held requests that are due: granted locks, cancelled waits.
++    pub fn take_responses(&mut self) -> Vec<Response> {
++        core::mem::take(&mut self.ready)
++    }
++
++    /// The caller of a held request got a signal or was killed: answer EINTR.
++    /// A request that is no longer held (just granted and answered) is left
++    /// alone; its lock stays, as on Linux. Returns whether it was held.
++    pub fn cancel(&mut self, tag: Id) -> bool {
++        match self.waiters.iter().position(|w| w.tag == tag) {
++            Some(i) => {
++                let w = self.waiters.remove(i);
++                self.ready.push(Response::err(EINTR, Tag(w.tag)));
++                true
++            }
++            None => false,
++        }
++    }
++
++    /// Forgets a held request without answering it (its caller answers).
++    pub(crate) fn withdraw(&mut self, tag: Id) {
++        self.waiters.retain(|w| w.tag != tag);
++    }
++
++    /// Grants the waiters of `target` (all targets with `None`) whose range
++    /// is free now, oldest first, through the same path as F_SETLK.
++    fn wake(&mut self, target: Option<LockTarget>) {
++        let mut i = 0;
++        while i < self.waiters.len() {
++            let w = &self.waiters[i];
++            if target.is_some_and(|t| t != w.target) {
++                i += 1;
++                continue;
++            }
++            match self.flocks.lock(w.kind, w.owner, w.target, w.start, w.len) {
++                Ok(()) => {
++                    let w = self.waiters.remove(i);
++                    let tag = Tag(w.tag);
++                    self.ready.push(if w.owner.is_process() {
++                        Response::new_notify_on_detach(Ok(0), tag)
++                    } else {
++                        Response::new(Ok(0), tag)
++                    });
++                }
++                Err(_) => i += 1,
++            }
+         }
+     }
+ 
+@@ -1829,14 +1939,48 @@ impl SchemeState {
+                     },
+                 );
+ 
++                // Payload: empty, or one word of flags; bit 0: wait
++                // (F_SETLKW, F_OFD_SETLKW). Anything else is EINVAL, so the
++                // format can grow.
++                let wait = match payload.len() {
++                    0 => false,
++                    8 => {
++                        let flags = u64::from_ne_bytes(payload[..8].try_into().unwrap());
++                        if flags & !1 != 0 {
++                            return Some(SchemeResponse::Regular(Err(Error::new(EINVAL))));
++                        }
++                        flags & 1 == 1
++                    }
++                    _ => return Some(SchemeResponse::Regular(Err(Error::new(EINVAL)))),
++                };
++
+                 match self.flocks.lock(kind, owner, target, start, len) {
+-                    Ok(()) if owner.is_process() => SchemeResponse::RegularAndNotifyOnDetach(Ok(0)),
+-                    Ok(()) if !owner.is_process() => SchemeResponse::Regular(Ok(0)),
++                    Ok(()) => {
++                        // A lock of the same owner can free bytes: a write
++                        // lock made a read lock, a range narrowed or split.
++                        self.wake(Some(target));
++                        if owner.is_process() {
++                            SchemeResponse::RegularAndNotifyOnDetach(Ok(0))
++                        } else {
++                            SchemeResponse::Regular(Ok(0))
++                        }
++                    }
++                    Err(LockError::Conflict) if wait && self.waiting_locks => {
++                        self.waiters.push(LockWaiter {
++                            tag: ctx.id,
++                            fd: id,
++                            owner,
++                            target,
++                            start,
++                            len,
++                            kind,
++                        });
++                        SchemeResponse::Pending
++                    }
+                     Err(LockError::Conflict) => {
+                         SchemeResponse::Regular(Err(Error::new(EWOULDBLOCK)))
+                     }
+                     Err(LockError::Overflow) => SchemeResponse::Regular(Err(Error::new(EINVAL))),
+-                    _ => unreachable!(),
+                 }
+             }),
+ 
+@@ -1854,8 +1998,11 @@ impl SchemeState {
+                 );
+ 
+                 match self.flocks.unlock(owner, target, start, len) {
+-                    Ok(()) => SchemeResponse::Regular(Ok(0)),
+-                    _ => unreachable!(),
++                    Ok(()) => {
++                        self.wake(Some(target));
++                        SchemeResponse::Regular(Ok(0))
++                    }
++                    Err(_) => SchemeResponse::Regular(Err(Error::new(EINVAL))),
+                 }
+             }),
+ 
+@@ -1922,6 +2069,17 @@ impl SchemeState {
+         // handle with the same id or a later file with the same inode was
+         // locked.
+         self.flocks.unlock_owner(LockOwner::Resource { fd: id });
++        // A wait on the closed handle cannot be granted any more.
++        let mut i = 0;
++        while i < self.waiters.len() {
++            if self.waiters[i].fd == id {
++                let w = self.waiters.remove(i);
++                self.ready.push(Response::err(EBADF, Tag(w.tag)));
++            } else {
++                i += 1;
++            }
++        }
++        self.wake(None);
+     }
+ 
+     pub fn on_detach(&mut self, id: usize, inode: usize, pid: usize) {
+@@ -1932,6 +2090,149 @@ impl SchemeState {
+             .unlock_all(LockOwner::Resource { fd: id }, LockTarget::Inode { inode });
+         self.flocks
+             .unlock_all(LockOwner::Process { pid }, LockTarget::Inode { inode });
++        self.wake(Some(LockTarget::Inode { inode }));
++    }
++}
++
++#[cfg(all(test, feature = "std"))]
++mod waiting_lock_tests {
++    use super::*;
++
++    const INODE: usize = 7;
++    const OFD: u64 = 1 << 63;
++    const WRITE: u64 = 1 << 63;
++
++    fn ctx(pid: usize, id: u32) -> CallerCtx {
++        CallerCtx { pid, uid: 0, gid: 0, id: Id(id) }
++    }
++
++    /// An OFD lock call on handle `fd`; `wait`: the payload flag.
++    fn lock(
++        st: &mut SchemeState,
++        fd: usize,
++        tag: u32,
++        start: u64,
++        len: u64,
++        write: bool,
++        wait: bool,
++    ) -> SchemeResponse {
++        let meta = StdFsCallMeta::new(
++            StdFsCallKind::Lock,
++            start | OFD,
++            len | if write { WRITE } else { 0 },
++        );
++        let mut flags = 1u64.to_ne_bytes();
++        let payload: &mut [u8] = if wait { &mut flags } else { &mut [] };
++        st.std_fs_call(fd, StdFsCallKind::Lock, Some(INODE), meta, payload, &ctx(1, tag))
++            .unwrap()
++    }
++
++    fn unlock(st: &mut SchemeState, fd: usize, start: u64, len: u64) {
++        let meta = StdFsCallMeta::new(StdFsCallKind::Unlock, start | OFD, len);
++        let r = st.std_fs_call(fd, StdFsCallKind::Unlock, Some(INODE), meta, &mut [], &ctx(1, 99));
++        assert!(matches!(r, Some(SchemeResponse::Regular(Ok(0)))));
++    }
++
++    /// (tag, result) of the answers that are due.
++    fn answers(st: &mut SchemeState) -> Vec<(u32, Result<usize>)> {
++        st.take_responses()
++            .into_iter()
++            .map(|r| (r.0.tag, Error::demux(r.0.result as usize)))
++            .collect()
++    }
++
++    #[test]
++    fn a_waiter_gets_the_lock_when_it_is_freed() {
++        let mut st = SchemeState::with_waiting_locks();
++        assert!(matches!(lock(&mut st, 1, 1, 0, 0, true, false), SchemeResponse::Regular(Ok(0))));
++        assert!(matches!(lock(&mut st, 2, 2, 10, 5, true, true), SchemeResponse::Pending));
++        assert!(answers(&mut st).is_empty());
++        unlock(&mut st, 1, 0, 0);
++        assert_eq!(answers(&mut st), vec![(2, Ok(0))]);
++        // fd 2 holds it now: fd 1 cannot take it.
++        assert!(matches!(
++            lock(&mut st, 1, 3, 12, 1, true, false),
++            SchemeResponse::Regular(Err(Error { errno: EWOULDBLOCK }))
++        ));
++    }
++
++    #[test]
++    fn cancel_answers_eintr_once_and_not_after_the_grant() {
++        let mut st = SchemeState::with_waiting_locks();
++        lock(&mut st, 1, 1, 0, 0, true, false);
++        assert!(matches!(lock(&mut st, 2, 2, 0, 0, true, true), SchemeResponse::Pending));
++        assert!(st.cancel(Id(2)));
++        assert_eq!(answers(&mut st), vec![(2, Err(Error::new(EINTR)))]);
++        assert!(!st.cancel(Id(2)));
++
++        // Granted first, cancelled after: the Cancel is ignored and the
++        // lock stays.
++        assert!(matches!(lock(&mut st, 2, 4, 0, 0, true, true), SchemeResponse::Pending));
++        unlock(&mut st, 1, 0, 0);
++        assert_eq!(answers(&mut st), vec![(4, Ok(0))]);
++        assert!(!st.cancel(Id(4)));
++        assert!(answers(&mut st).is_empty());
++        assert!(matches!(
++            lock(&mut st, 1, 5, 0, 1, false, false),
++            SchemeResponse::Regular(Err(Error { errno: EWOULDBLOCK }))
++        ));
++    }
++
++    #[test]
++    fn a_downgrade_wakes_a_reader_and_close_wakes_a_writer() {
++        let mut st = SchemeState::with_waiting_locks();
++        lock(&mut st, 1, 1, 0, 0, true, false);
++        assert!(matches!(lock(&mut st, 2, 2, 0, 10, false, true), SchemeResponse::Pending));
++        assert!(matches!(lock(&mut st, 3, 3, 0, 10, true, true), SchemeResponse::Pending));
++        // Write lock made a read lock: the reader may go, the writer not.
++        lock(&mut st, 1, 4, 0, 0, false, false);
++        assert_eq!(answers(&mut st), vec![(2, Ok(0))]);
++        st.on_close(1);
++        assert!(answers(&mut st).is_empty());
++        st.on_close(2);
++        assert_eq!(answers(&mut st), vec![(3, Ok(0))]);
++    }
++
++    #[test]
++    fn a_wait_on_a_closed_handle_ends_with_ebadf() {
++        let mut st = SchemeState::with_waiting_locks();
++        lock(&mut st, 1, 1, 0, 0, true, false);
++        assert!(matches!(lock(&mut st, 2, 2, 0, 0, true, true), SchemeResponse::Pending));
++        st.on_close(2);
++        assert_eq!(answers(&mut st), vec![(2, Err(Error::new(EBADF)))]);
++    }
++
++    #[test]
++    fn the_payload_is_parsed_strictly() {
++        let mut st = SchemeState::with_waiting_locks();
++        let meta = StdFsCallMeta::new(StdFsCallKind::Lock, OFD, WRITE);
++        for bad in [&mut [0u8; 4][..], &mut 2u64.to_ne_bytes()[..], &mut [0u8; 16][..]] {
++            let r = st.std_fs_call(1, StdFsCallKind::Lock, Some(INODE), meta, bad, &ctx(1, 1));
++            assert!(matches!(r, Some(SchemeResponse::Regular(Err(Error { errno: EINVAL })))));
++        }
++        // An empty payload and a flags word of 0 are plain locks.
++        assert!(matches!(lock(&mut st, 1, 1, 0, 0, true, false), SchemeResponse::Regular(Ok(0))));
++        let r = st.std_fs_call(2, StdFsCallKind::Lock, Some(INODE), meta, &mut 0u64.to_ne_bytes(), &ctx(1, 2));
++        assert!(matches!(r, Some(SchemeResponse::Regular(Err(Error { errno: EWOULDBLOCK })))));
++    }
++
++    #[test]
++    fn without_waiting_locks_a_wait_is_a_plain_lock() {
++        let mut st = SchemeState::new();
++        lock(&mut st, 1, 1, 0, 0, true, false);
++        assert!(matches!(
++            lock(&mut st, 2, 2, 0, 0, true, true),
++            SchemeResponse::Regular(Err(Error { errno: EWOULDBLOCK }))
++        ));
++    }
++
++    #[test]
++    fn an_out_of_range_lock_is_einval_not_a_panic() {
++        let mut st = SchemeState::with_waiting_locks();
++        assert!(matches!(
++            lock(&mut st, 1, 1, (i64::MAX as u64) - 1, 10, true, false),
++            SchemeResponse::Regular(Err(Error { errno: EINVAL }))
++        ));
+     }
+ }
+ 
+diff --git a/src/wrappers.rs b/src/wrappers.rs
+index 0826ccf..5b0d55e 100644
+--- a/src/wrappers.rs
++++ b/src/wrappers.rs
+@@ -119,6 +119,12 @@ impl<'sock> ReadinessBased<'sock> {
+                         Response::new_notify_on_detach(status, op)
+                     }
+                     SchemeResponse::Opened(o) => Response::open_dup_like(o, op),
++                    // This wrapper does not drain held lock requests: answer
++                    // as F_SETLK does.
++                    SchemeResponse::Pending => {
++                        self.state.withdraw(caller.id);
++                        Response::err(errno::EWOULDBLOCK, op)
++                    }
+                 };
+             self.responses_to_write.push_back(resp);
+         }
+@@ -161,6 +167,10 @@ impl<'sock> ReadinessBased<'sock> {
+             SchemeResponse::RegularAndNotifyOnDetach(status) => {
+                 Response::new_notify_on_detach(status, op)
+             }
++            SchemeResponse::Pending => {
++                state.withdraw(caller.id);
++                Response::err(errno::EWOULDBLOCK, op)
++            }
+         };
+         Ok(ControlFlow::Break(resp))
+     }
+-- 
+2.53.0
+

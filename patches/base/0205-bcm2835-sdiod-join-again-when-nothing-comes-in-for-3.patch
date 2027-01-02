@@ -96,5 +96,5 @@ index 8aaa556f..656fd3de 100644
          if same || idle {
              println!("bcm2835-sdiod: reload: no change");
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

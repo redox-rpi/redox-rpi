@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 18:19:35 +0100
-Subject: [PATCH] dwc2d, bcm2835-sdiod, testnetd: tell readers about
- received frames (redox-rpi #790)
+Subject: [PATCH] dwc2d, bcm2835-sdiod, testnetd: tell readers about received
+ frames (redox-rpi #790)
 
 Upstream split driver-network's tick(): it now only serves scheme
 requests, and notify_readers() posts the read event for received
@@ -98,5 +98,5 @@ index 53e30576..6c7ce34c 100644
                  hotplug.arm(HOTPLUG_INTERVAL);
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
