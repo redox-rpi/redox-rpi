@@ -1,5 +1,14 @@
 # Experiment: pkg-repo, redox-rpi's own package repository
 
+Every build gets this experiment and `pkg-hold` by default
+(`config/default-experiments.conf`, [#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)).
+Then the image keeps `pkg-hold`'s plain hold list, so `pkg` never replaces
+our patched packages, and a build on the build host also gets
+`/etc/pkg.d/45_redox-rpi-release`, the GitHub release of the newest release
+tag. `--no-pkg-repo` leaves it out; a build without `REDOX_BUILD_SERVER` and
+without `--release` leaves it out by itself. Naming `--experiment pkg-repo`
+keeps the hold list described below.
+
 `pkg` normally knows only `static.redox-os.org`, which has the upstream
 builds. Our builds of `kernel`, `relibc`, `base`, `bootloader` and
 `pkgutils` (with the Pi patches) and our own tools (`redox-fatfs2`,
@@ -22,7 +31,10 @@ This experiment adds `/etc/pkg.d/40_redox-rpi` with
 line is `flat https://github.com/redox-rpi/pkg/releases/download/<tag>`
 instead, the assets of the GitHub release with the release's tag (a
 candidate's `-rcN` dropped), and the hold list names `github.com`: a
-release image never names the build server (#1020). `pkg` reads the files in
+release image never names the build server (#1020). With
+`--pkg-repo <name>` the line is `flat http://<build-server>:8080/pkg/<name>`,
+a card family's own repository on the build host (the Pi 400 min cards
+take `pi400-min`, Pi test 1353). `pkg` reads the files in
 `/etc/pkg.d` in name order, so it asks our repository before
 `50_redox`:
 

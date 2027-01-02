@@ -1,0 +1,48 @@
+# The OpenSSH client alone (ssh, ssh-keygen, scp, sftp, ssh-add, ssh-agent,
+# ssh-keyscan), for homesync installed with pkg on a desktop card (#712):
+# a backup client needs no login server, and the openssh package starts sshd
+# at install and at every boot (#1365). Same source, patches and configure
+# flags as the sshd experiment's openssh recipe (same_as), so the two
+# packages ship the same client files; only this one has no sshd, no
+# trigger and no boot unit.
+[package]
+description = "OpenSSH client and ssh-keygen, without the server"
+
+[source]
+same_as = "../openssh"
+
+[build]
+template = "custom"
+dependencies = [
+    "openssl3",
+    "libldns",
+    "libedit",
+    "zlib",
+    "zstd",
+]
+script = """
+DYNAMIC_INIT
+COOKBOOK_CONFIGURE_FLAGS+=(
+    --disable-strip
+    --with-ldns
+    --with-libedit
+    --sysconfdir=/etc/ssh
+    --disable-utmpx
+)
+export CFLAGS+=" -DSYSTEMD_NOTIFY=1"
+cookbook_configure
+# The same install as the openssh package, minus the server: sshd, its
+# helpers, its config and man pages.
+rm -f "${COOKBOOK_STAGE}"/usr/sbin/sshd "${COOKBOOK_STAGE}"/usr/bin/sshd
+rmdir "${COOKBOOK_STAGE}"/usr/sbin 2>/dev/null || true
+rm -f "${COOKBOOK_STAGE}"/usr/libexec/sshd-* "${COOKBOOK_STAGE}"/usr/libexec/sftp-server
+rm -f "${COOKBOOK_STAGE}"/etc/ssh/sshd_config "${COOKBOOK_STAGE}"/etc/ssh/moduli
+rm -f "${COOKBOOK_STAGE}"/usr/share/man/man5/sshd_config.5 "${COOKBOOK_STAGE}"/usr/share/man/man5/moduli.5
+rm -f "${COOKBOOK_STAGE}"/usr/share/man/man8/sshd.8 "${COOKBOOK_STAGE}"/usr/share/man/man8/sftp-server.8
+# Nothing of the server may be left.
+if find "${COOKBOOK_STAGE}" -name "*sshd*" | grep -q .; then
+    echo "openssh-client: server files left in the stage" >&2
+    exit 1
+fi
+test -x "${COOKBOOK_STAGE}"/usr/bin/ssh && test -x "${COOKBOOK_STAGE}"/usr/bin/ssh-keygen
+"""
