@@ -1,6 +1,7 @@
 //! sbc-check gen <out.wav> <rate> <channels> <seconds>   test signal
 //! sbc-check snr <reference.wav> <decoded.wav>           SNR and delay
 //! sbc-check mini <in.sbc> <channels> <subbands> <out.wav> decode with mini_sbc
+//! sbc-check tone <decoded.wav> <hz>                    the test tone in it: stretches, length, Hz, SNR
 use std::process::exit;
 
 fn main() {
@@ -33,11 +34,16 @@ fn main() {
                 }
             }
         }
+        Some("tone") if a.len() == 3 => {
+            let (rate, ch, pcm) = sbc_check::read_wav(&a[1]).unwrap();
+            let r = sbc_check::tone_report(&pcm, ch, rate, num(2));
+            println!("runs {}\nseconds {:.2}\nhz {:.1}\nsnr {:.1}", r.runs, r.seconds, r.hz, r.snr);
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
-    eprintln!("usage: sbc-check gen <out.wav> <rate> <channels> <seconds> | snr <ref.wav> <dec.wav> | mini <in.sbc> <channels> <subbands> <out.wav>");
+    eprintln!("usage: sbc-check gen <out.wav> <rate> <channels> <seconds> | snr <ref.wav> <dec.wav> | mini <in.sbc> <channels> <subbands> <out.wav> | tone <dec.wav> <hz>");
     exit(2)
 }

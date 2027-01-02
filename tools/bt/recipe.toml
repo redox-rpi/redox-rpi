@@ -1,2 +1,11 @@
 [build]
-template = "cargo"
+# btaudio uses the SBC encoder of tools/sbc (path ../sbc). The cookbook
+# copies only tools/bt, so put a copy of tools/sbc next to it first
+# (COOKBOOK_ROOT is upstream/redox in this repository).
+template = "custom"
+script = """
+rm -rf "${COOKBOOK_SOURCE}/../sbc"
+cp -r "${COOKBOOK_ROOT}/../../tools/sbc" "${COOKBOOK_SOURCE}/../sbc"
+rm -rf "${COOKBOOK_SOURCE}/../sbc/target"
+cookbook_cargo
+"""

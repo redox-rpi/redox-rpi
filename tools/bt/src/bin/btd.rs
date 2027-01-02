@@ -29,6 +29,11 @@
 //! then, so `bt`'s debug commands work.
 //!
 //! It logs no names, addresses, keys or passkeys.
+//!
+//! btd also serves `/scheme/btaudio`, the Bluetooth sound output for
+//! `audiod` (#1497 step 8, [`bt::btaudio`]). `btd --audio-only --fake-sink
+//! <file>` serves only that, with no chip: a stream that writes the SBC
+//! frames to the file, for tests.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -40,6 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bt::btaudio::{BtAudio, FileSink, Stream, FAKE_PAYLOAD_MAX};
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
 use bt::transport;
@@ -55,6 +61,9 @@ use syscall::error::*;
 use syscall::flag::{MODE_DIR, MODE_FILE, O_ACCMODE, O_RDONLY, O_STAT};
 use syscall::schemev2::NewFdFlags;
 use syscall::{EventFlags, Stat};
+
+#[path = "../btaudio_scheme.rs"]
+mod btaudio_scheme;
 
 /// How long the chip stays on after the last request.
 const KEEP_ON: Duration = Duration::from_secs(60);
@@ -111,6 +120,8 @@ struct Chip {
     on: bool,
     /// The adapter btd uses.
     adapter: Option<String>,
+    /// `/scheme/btaudio`: a stream to headphones plays through it.
+    audio: Arc<BtAudio>,
 }
 
 impl Chip {
@@ -214,7 +225,8 @@ impl Chip {
         };
         let bell = self.bell.clone();
         let started = Instant::now();
-        let result = session::run(port, &bell, devices, self);
+        let audio = self.audio.clone();
+        let result = session::run(port, &bell, devices, self, &audio);
         // Ends what the session left behind.
         if let Some(mut hci) = self.adapter.as_deref().and_then(|name| Hci::adapter(name, |_| {}).ok()) {
             hci.command(RESET, &[]).ok();
@@ -579,7 +591,7 @@ impl SchemeSync for BtScheme {
     }
 }
 
-fn serve() -> io::Result<()> {
+fn serve(audio: Arc<BtAudio>) -> io::Result<()> {
     let socket = Arc::new(Socket::create()?);
     let shared = Arc::new(Mutex::new(Shared {
         chip: "off",
@@ -609,6 +621,7 @@ fn serve() -> io::Result<()> {
         again: Cell::new(false),
         on: false,
         adapter: None,
+        audio,
     };
     thread::spawn(move || chip.run());
     let mut scheme = BtScheme { shared, cancel, requests, bell, handles: BTreeMap::new(), next_id: 1 };
@@ -634,7 +647,42 @@ fn serve() -> io::Result<()> {
 }
 
 fn main() {
-    if let Err(err) = serve() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let audio_only = args.iter().any(|a| a == "--audio-only");
+    let fake = args.iter().position(|a| a == "--fake-sink").map(|i| args.get(i + 1).cloned());
+    let audio = BtAudio::new();
+    if let Some(path) = fake {
+        let Some(path) = path else {
+            eprintln!("usage: btd [--audio-only] [--fake-sink file]");
+            process::exit(2);
+        };
+        let started = FileSink::create(std::path::Path::new(&path)).map_err(|err| err.to_string()).and_then(|sink| {
+            let config = sbc::Config::a2dp(sbc::SampleRate::Hz44100);
+            let stream = Stream { config, payload_max: FAKE_PAYLOAD_MAX, sink: Box::new(sink) };
+            audio.start(stream).map_err(|err| format!("{err:?}"))
+        });
+        match started {
+            Ok(()) => println!("btd: btaudio: fake sink {path}"),
+            Err(err) => {
+                eprintln!("btd: btaudio: fake sink {path}: {err}");
+                process::exit(1);
+            }
+        }
+    }
+    if audio_only {
+        if let Err(err) = btaudio_scheme::serve(audio) {
+            eprintln!("btd: btaudio: {err}");
+            process::exit(1);
+        }
+        return;
+    }
+    let scheme_audio = audio.clone();
+    thread::spawn(move || {
+        if let Err(err) = btaudio_scheme::serve(scheme_audio) {
+            eprintln!("btd: btaudio: {err}");
+        }
+    });
+    if let Err(err) = serve(audio) {
         eprintln!("btd: {err}");
         process::exit(1);
     }

@@ -310,6 +310,9 @@ pub struct Classic {
     /// it has not finished, by link.
     pub credits: Option<u16>,
     inflight: BTreeMap<u16, u16>,
+    /// The media channel of a stream to headphones and btaudio's packets
+    /// for it (step 7).
+    pub media: Option<(u16, std::sync::Arc<crate::avdtp::Media>)>,
 }
 
 impl Classic {
@@ -327,11 +330,13 @@ impl Classic {
             l2cap: crate::l2cap::L2cap::serving_sdp(),
             credits: None,
             inflight: BTreeMap::new(),
+            media: None,
         }
     }
 
     /// Sends queued ACL packets while the chip has buffers for them.
     fn pump(&mut self) {
+        crate::avdtp::pump(self);
         while self.credits.is_some_and(|n| n > 0) {
             let Some((handle, packet)) = self.l2cap.out.pop_front() else { break };
             if !self.links.values().any(|link| link.handle == handle) {
@@ -356,7 +361,13 @@ impl Classic {
         let routed = self.router.route(p);
         let got = routed.classic.is_some();
         if let Some(classic) = routed.classic {
-            // Nobody reads data of classic links before step 4.
+            // Data goes to L2CAP at once: a burst of pieces (an echo, an
+            // SDP answer) is longer than the queue, and a lost start makes
+            // the whole frame lost. L2CAP limits what it keeps itself.
+            if classic.first() == Some(&PACKET_ACL) {
+                crate::l2cap::acl_in(self, &classic);
+                return (routed.le, got);
+            }
             if self.packets.len() >= 64 {
                 self.packets.pop_front();
             }

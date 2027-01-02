@@ -6,7 +6,13 @@
 //! audio-output jack     switch to the headphone jack and keep the choice
 //! audio-output hdmi     switch to HDMI and keep the choice
 //! audio-output restore  set the kept choice (startup sound, at boot)
+//! audio-output bt       switch to Bluetooth headphones and keep the choice
 //! ```
+//!
+//! `bt` sends `audiod`'s sound to `/scheme/btaudio` (btd) whenever
+//! headphones stream. While they are away the wired output plays, and audiod
+//! switches over by itself when btd starts their stream again. `jack` and
+//! `hdmi` leave the headphones (redox-rpi #1497).
 //!
 //! Switching needs root. The choice is kept in `/etc/audio-output`; on
 //! network and direct boot, where `/` lives in RAM, in
@@ -21,7 +27,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const SCHEME: &str = "/scheme/audiohw/output";
-const USAGE: &str = "usage: audio-output [jack | hdmi | restore]";
+/// `hw` or `bt`: where audiod sends the sound.
+const ROUTE: &str = "/scheme/audio/output";
+const USAGE: &str = "usage: audio-output [jack | hdmi | bt | restore]";
 
 /// Where the choice is kept: the data partition on images that have one
 /// (they run / from RAM), else /etc.
@@ -37,6 +45,22 @@ fn read_state() -> Result<String, String> {
     fs::read_to_string(SCHEME).map_err(|err| format!("{SCHEME}: {err} (no sound driver?)"))
 }
 
+/// Sends audiod's sound to the sound card (`hw`) or the headphones (`bt`).
+/// An audiod without the file only knows the sound card.
+fn route(to: &str) -> Result<(), String> {
+    match fs::write(ROUTE, to) {
+        Ok(()) => Ok(()),
+        Err(err) if to == "hw" && err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(match err.kind() {
+            ErrorKind::PermissionDenied => format!("switching needs root: sudo audio-output {to}"),
+                        _ if err.kind() == ErrorKind::NotFound => {
+                format!("{ROUTE}: not there, audiod too old for Bluetooth headphones")
+            }
+            _ => format!("{ROUTE}: {err}"),
+        }),
+    }
+}
+
 fn switch(name: &str) -> Result<(), String> {
     fs::write(SCHEME, name).map_err(|err| match err.kind() {
         ErrorKind::PermissionDenied => format!("switching needs root: sudo audio-output {name}"),
@@ -47,15 +71,47 @@ fn switch(name: &str) -> Result<(), String> {
 
 fn run(arg: Option<&str>) -> Result<(), String> {
     let Some(arg) = arg else {
+        match fs::read_to_string(ROUTE).as_deref().map(str::trim) {
+            Ok("bt") => println!("route bt (Bluetooth headphones)"),
+            Ok("bt waiting") => println!("route bt waiting (no headphones playing, sound card meanwhile)"),
+            Ok(_) => println!("route hw (sound card)"),
+            Err(_) => {}
+        }
         print!("{}", read_state()?);
         return Ok(());
     };
+    if arg == "bt" {
+        route("bt")?;
+        // Keep the wired choice behind it: "bt jack".
+        let path = saved_path();
+        let wired = fs::read_to_string(path).ok().and_then(|text| {
+            text.split_whitespace().find(|w| matches!(*w, "jack" | "hdmi")).map(str::to_string)
+        });
+        let kept = match wired {
+            Some(wired) => format!("bt {wired}\n"),
+            None => "bt\n".to_string(),
+        };
+        if let Err(err) = fs::write(path, kept) {
+            eprintln!("audio-output: not kept, {path}: {err}");
+        }
+        println!("bt");
+        return Ok(());
+    }
     if arg == "restore" {
         let path = saved_path();
         let Ok(text) = fs::read_to_string(path) else {
             return Ok(());
         };
-        let name = text.split_whitespace().next().unwrap_or("");
+        let mut words = text.split_whitespace();
+        let mut name = words.next().unwrap_or("");
+        if name == "bt" {
+            route("bt")?;
+            println!("audio-output: bt from {path}");
+            name = match words.next() {
+                Some(wired) => wired,
+                None => return Ok(()),
+            };
+        }
         if !matches!(name, "jack" | "hdmi") {
             return Err(format!("{path}: not jack or hdmi: {name}"));
         }
@@ -77,6 +133,7 @@ fn run(arg: Option<&str>) -> Result<(), String> {
         return Err(USAGE.to_string());
     }
     switch(arg)?;
+    route("hw")?;
     let path = saved_path();
     if let Err(err) = fs::write(path, format!("{arg}\n")) {
         eprintln!("audio-output: not kept, {path}: {err}");
