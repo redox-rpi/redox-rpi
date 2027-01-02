@@ -7,7 +7,8 @@
 //!   redoxfs-file <file> mkfs <uuid> [<readme-file>]
 //!   redoxfs-file <image> uuid [<new-uuid>]
 //!
-//! For get and put the RedoxFS partition is located through the GPT, and for
+//! For get and put the RedoxFS partition is located through the GPT (or the
+//! file is a RedoxFS as a whole), and for
 //! `put` a missing target file is created with the local file's permission
 //! bits (without group/other write), so executables stay executable; an
 //! existing one is truncated and overwritten and keeps its mode. `put` then
@@ -154,20 +155,7 @@ fn mkfs(path: &str, uuid: &str, readme: Option<&str>) {
 
 fn uuid(path: &str, new: Option<&str>) {
     let new = new.map(|text| parse_uuid(text).unwrap_or_else(|| fail(format!("invalid uuid {text}"))));
-    let mut magic = [0; 8];
-    let whole = File::open(path).and_then(|f| f.read_exact_at(&mut magic, 0)).is_ok() && &magic == b"RedoxFS\0";
-    let mut fs = if whole {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(new.is_some())
-            .open(path)
-            .unwrap_or_else(|e| fail(format!("failed to open {path}: {e}")));
-        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-        FileSystem::open(PartitionDisk { file, offset: 0, size }, None, None, new.is_some())
-            .unwrap_or_else(|e| fail(format!("failed to open RedoxFS in {path}: {e}")))
-    } else {
-        open_image(path, new.is_some()).0
-    };
+    let mut fs = open_image(path, new.is_some()).0;
     if let Some(new) = new {
         set_uuid(&mut fs, new).unwrap_or_else(|e| fail(format!("failed to write the uuid: {e}")));
     }
@@ -188,6 +176,16 @@ fn open_image(image: &str, write: bool) -> (FileSystem<PartitionDisk>, String) {
         .write(write)
         .open(image)
         .unwrap_or_else(|e| fail(format!("failed to open {image}: {e}")));
+
+    // A file that is a RedoxFS as a whole, e.g. a partition cut out of a
+    // card with an MBR (scripts/test-sysswap.sh).
+    let mut magic = [0; 8];
+    if file.read_exact_at(&mut magic, 0).is_ok() && &magic == b"RedoxFS\0" {
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let fs = FileSystem::open(PartitionDisk { file, offset: 0, size }, None, None, write)
+            .unwrap_or_else(|e| fail(format!("failed to open RedoxFS in {image}: {e}")));
+        return (fs, "whole file".to_string());
+    }
 
     let partitions =
         gpt_partitions(&file).unwrap_or_else(|e| fail(format!("failed to read partition table: {e}")));
