@@ -3,11 +3,11 @@
 # on the real Pi and make it the stable image if it passes
 # (lab.md in redox-rpi/pi-tests, "Stable image").
 #
-# Runs on the build host from its own clone (default ~/redox-rpi-stable),
+# Runs on the build host from its own clone (~/redox/build/nightly/redox-rpi),
 # started nightly by a timer on the build server (set up by the admins), or by hand:
 #
 #   scripts/update-stable.sh [--force] [--taken <N>] [--no-push] [--ref <ref>]
-#                            [--queue-only]
+#                            [--queue-only] [--no-pi]
 #
 #   --force     build and test even if nothing that goes into the image
 #               changed since the current stable image
@@ -18,6 +18,10 @@
 #   --ref       build this ref instead of origin/main (for testing the script)
 #   --queue-only  only step 2: say whether the Pi 3B+ is free, then exit
 #               (0 free, 3 taken), for testing the queue check
+#   --no-pi     build and check in QEMU only: nothing is staged, the stable
+#               image stays, no issue about the Pi is opened, exit 0 when the
+#               build works. The script does the same by itself, and says why,
+#               when the Pi's serial console is not there
 #
 # Steps:
 #   1. Exit if patches/, config/, scripts/ and tools/ on origin/main are the
@@ -68,12 +72,13 @@
 #   runs the resim tests; scripts/tcc-track-pi.py
 #   compares both on the Pi when it exists and no row is on the Pi; the
 #   record (scripts/tcc-track-record.py) goes into tcc.jsonl in
-#   redox-rpi/pi-tests. Logs in ~/redox-rpi/logs/tcc-track/<date>/.
+#   redox-rpi/pi-tests. Logs in tcc-track/<date>/ in REDOX_LAB_LOGS.
 #
 # GitHub access: a token in ~/.config/redox-rpi/github-token (mode 600) with
 # write access to issues of redox-rpi/redox-rpi and to contents of
 # redox-rpi/pi-tests. The pi-tests clone is $PI_TESTS_CLONE (default
-# ~/pi-tests-stable); the script clones it if it is missing.
+# pi-tests in REDOX_NIGHTLY_DIR); the script clones it if it is missing.
+# Folders and lab values: scripts/lab-env.sh, docs/build-host.md "Nightly".
 
 set -euo pipefail
 
@@ -94,25 +99,25 @@ fi
 trap 'rm -f "$0"' EXIT
 REPO=redox-rpi/redox-rpi
 TESTS_REPO=redox-rpi/pi-tests
-TESTS="${PI_TESTS_CLONE:-$HOME/pi-tests-stable}"
-TFTP=/srv/tftp
+TFTP="${REDOX_TFTP_DIR:-/srv/tftp}"
 STABLE_LINK="$TFTP/stable"
 # Build server and test Pi addresses: scripts/lab-env.sh (lab.env).
 . "$ROOT/scripts/lab-env.sh"
-lab_need REDOX_BUILD_SERVER REDOX_PI REDOX_PI_SERIAL
-SERVER="$REDOX_BUILD_SERVER"
-PI="$REDOX_PI"
+TESTS="${PI_TESTS_CLONE:-$(lab_folder "$REDOX_NIGHTLY_DIR/pi-tests" "$HOME/pi-tests-stable")}"
+TCC_WORK="$(lab_folder "$REDOX_NIGHTLY_DIR/tcc-track" "$HOME/rpi-project/tcc-vc4/tcc-track")"
+SERVER="${REDOX_BUILD_SERVER:-}"
+PI="${REDOX_PI:-}"
 # The test Pi's serial console: REDOX_PI_SERIAL in lab.env, a by-path name,
 # because ttyUSB numbers move between adapters across host restarts (the
 # Zero's adapter became ttyUSB0 on 2026-11-19); no guessed default. Only
 # printf writes to it: stty can hang on some adapters.
-SERIAL_DEV="$REDOX_PI_SERIAL"
-SERIAL_LOG="$HOME/redox-rpi/logs/serial.log"
+SERIAL_DEV="${REDOX_PI_SERIAL:-}"
+SERIAL_LOG="$REDOX_LAB_LOGS/serial.log"
 TOKEN_FILE="$HOME/.config/redox-rpi/github-token"
 # Minutes of chaos in QEMU before the Pi test (#677); 0 leaves it out.
 CHAOS_MINUTES="${CHAOS_MINUTES:-15}"
 # Serial logs of the lab Pis, read for the panic KPI (#675).
-SERIAL_LOGS="${SERIAL_LOGS:-$HOME/redox-rpi/logs}"
+SERIAL_LOGS="${SERIAL_LOGS:-$REDOX_LAB_LOGS}"
 ISSUE_TITLE="Nightly: main fails on the Pi"
 ISSUE_TITLE_PKG="Nightly: the pi400-min package repository is broken"
 # The pi400-min pkg repository on the build host (Game, Graphics and Apps
@@ -135,6 +140,7 @@ push=1
 ref=origin/main
 taken=""
 queue_only=0
+no_pi=""     # why this run leaves the Pi alone; empty: it does not
 while [ $# -gt 0 ]; do
     case "$1" in
         --force) force=1; shift ;;
@@ -142,11 +148,26 @@ while [ $# -gt 0 ]; do
         --ref) ref="$2"; shift 2 ;;
         --taken) taken="$2"; shift 2 ;;
         --queue-only) queue_only=1; shift ;;
+        --no-pi) no_pi="--no-pi"; shift ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
+
+# Without the serial console there is no Pi test: that says nothing about
+# main, so it is not a failure on the Pi.
+if [ -n "$no_pi" ]; then
+    :
+elif [ -z "$PI" ] || [ -z "$SERIAL_DEV" ]; then
+    no_pi="REDOX_PI or REDOX_PI_SERIAL is not set in $lab_env_file"
+elif [ ! -c "$SERIAL_DEV" ]; then
+    no_pi="no serial console at $SERIAL_DEV (REDOX_PI_SERIAL)"
+elif [ ! -r "$SERIAL_LOG" ]; then
+    no_pi="no serial log at $SERIAL_LOG"
+else
+    lab_need REDOX_BUILD_SERVER
+fi
 
 # pi3_busy [<ignore row>]: true while a row of the test queue has the lab Pi
 # 3B+, printing those rows; notes on rows on other boards and on stale marks
@@ -172,9 +193,11 @@ pi3_busy() {
 # fail the night on the first try (#1335): on 2026-12-22 the night failed only
 # because gitlab.redox-os.org did not resolve for a few minutes while the
 # kernel source was fetched.
+# "Unable to sync keys" is the cookbook without the package server's key: the
+# try after a lost connection can still fail on it, the one after that works.
 network_failure() {
     grep -qaiE \
-        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable' \
+        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable|unable to sync keys' \
         "$1"
 }
 
@@ -315,7 +338,12 @@ run_pkg_repo_check() {
     image="${REDOX_PI400_MIN_IMAGE:-}"
     [ -n "$image" ] ||
         image="$(ls -t "$TFTP"/sdcard/redox-rpi-pi400-min-v*.img.xz 2>/dev/null | head -1 || true)"
-    if [ -n "$image" ] && [ -f "$image" ]; then
+    # The image is mounted with the redoxfs of an earlier build (mount-image.sh).
+    # A new clone has none, which says nothing about the repository.
+    if [ ! -x "${REDOXFS:-upstream/redox/build/fstools/bin/redoxfs}" ] && ! command -v redoxfs > /dev/null; then
+        image=""
+        log "pkg-repo: no redoxfs before this clone's first build, the completeness check only"
+    elif [ -n "$image" ] && [ -f "$image" ]; then
         image_args=(--image "$image")
         log "pkg-repo: checking $PKG_MIN_REPO against $(basename "$image")"
     else
@@ -327,6 +355,9 @@ run_pkg_repo_check() {
     local out rc=0
     out="$(mktemp)"
     timeout 900 scripts/check-pkg-repo.py "${image_args[@]}" "$PKG_MIN_REPO" > "$out" 2>&1 || rc=$?
+    # A script that crashed (a missing tool, a failed mount) also exits with 1,
+    # but found nothing out about the repository.
+    if [ "$rc" = 1 ] && grep -q '^Traceback ' "$out"; then rc=2; fi
     log "pkg-repo: $(tail -n 1 "$out")"
     if [ "$rc" != 1 ]; then
         # 0: whole. 2/124/other: the check could not run (no pkgar, mount or
@@ -387,19 +418,22 @@ run_tcc_track() {
     tccrec="$(mktemp)"
     [ -x scripts/tcc-track.sh ] || { log "no scripts/tcc-track.sh at $ref, no TCC track"; return 0; }
     local dir pi=() queue
-    dir="$HOME/redox-rpi/logs/tcc-track/$(date -u +%Y-%m-%d)"
+    dir="$REDOX_LAB_LOGS/tcc-track/$(date -u +%Y-%m-%d)"
     mkdir -p "$dir"
     log "TCC track: host part (log in $dir)"
     rm -f "$dir/host.json" "$dir/pi.json"
-    timeout 1200 scripts/tcc-track.sh --out "$dir" > "$dir/run.log" 2>&1 ||
+    timeout 1200 scripts/tcc-track.sh --out "$dir" --work "$TCC_WORK" > "$dir/run.log" 2>&1 ||
         log "TCC track: host part failed: $(tail -n 1 "$dir/run.log")"
     if [ -x scripts/tcc-track-pi.py ] && [ -s "$dir/G.bin" ] && [ -s "$dir/T.bin" ]; then
         # The night's own check (step 2) did not run on a night without changes.
-        if pi3_busy > /dev/null; then
+        if [ -n "$no_pi" ]; then
+            log "TCC track: no Pi part ($no_pi)"
+        elif pi3_busy > /dev/null; then
             log "TCC track: a test is on the Pi (or no queue), no Pi part"
         else
             log "TCC track: Pi part"
             timeout 900 scripts/tcc-track-pi.py --g "$dir/G.bin" --t "$dir/T.bin" --out "$dir/pi.json" \
+                --rbc-load "$TCC_WORK/rpi-open-firmware/bootcode/rbc-load.sh" \
                 --pi "$PI" --serial "$SERIAL_DEV" >> "$dir/run.log" 2>&1 || log "TCC track: Pi part failed"
             pi=(--pi "$dir/pi.json")
             # Not back on Redox (or no answer at all): tell the Pi test agent
@@ -485,6 +519,7 @@ push_kpis_only() {
     return 0
 }
 
+mkdir -p build    # a new clone has none yet
 run_clippy_redox
 run_kpis
 run_experiments
@@ -515,17 +550,21 @@ if [ "$force" = 0 ] && [ -n "$stable_commit" ] &&
 fi
 
 # 2. Is the Pi free? The queue is queue.md on main of pi-tests, whatever --ref is.
-[ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS"
-queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)" ||
-    { log "cannot read the test queue from $TESTS_REPO, not touching the Pi"; exit 1; }
-if on_pi="$(pi3_busy "$taken")"; then
-    log "a test is on the Pi (queue.md in $TESTS_REPO), not touching it"
-    echo "$on_pi" | cut -c1-200
-    exit 0
-fi
-if [ -n "$taken" ] && ! grep -q "^| $taken |.*\*\*on the Pi\*\*" <<< "$queue"; then
-    log "test $taken is not marked on the Pi in queue.md of $TESTS_REPO; take the Pi first"
-    exit 1
+if [ -n "$no_pi" ]; then
+    log "no test on the Pi tonight: $no_pi"
+else
+    [ -d "$TESTS/.git" ] || git clone -q "https://github.com/$TESTS_REPO" "$TESTS"
+    queue="$(PI_TESTS_CLONE="$TESTS" scripts/pi-tests-queue.sh)" ||
+        { log "cannot read the test queue from $TESTS_REPO, not touching the Pi"; exit 1; }
+    if on_pi="$(pi3_busy "$taken")"; then
+        log "a test is on the Pi (queue.md in $TESTS_REPO), not touching it"
+        echo "$on_pi" | cut -c1-200
+        exit 0
+    fi
+    if [ -n "$taken" ] && ! grep -q "^| $taken |.*\*\*on the Pi\*\*" <<< "$queue"; then
+        log "test $taken is not marked on the Pi in queue.md of $TESTS_REPO; take the Pi first"
+        exit 1
+    fi
 fi
 
 # 3. Build.
@@ -659,6 +698,9 @@ trap 'rm -f "$report" "$output" "$netrec" "$tccrec" "$exprep" "$0"' EXIT
 # (QEMU first; the 3B+ follows through a pi-tests row once it is stable).
 if [ "$CHAOS_MINUTES" -gt 0 ] && grep -q '"chaos"' "$manifest"; then
     log "chaos in QEMU, $CHAOS_MINUTES min"
+    # QEMU boots the image through our U-Boot; a new clone has to build it.
+    [ -f build/u-boot/u-boot.bin ] || scripts/build-uboot.sh > build/u-boot.log 2>&1 ||
+        log "U-Boot does not build, see build/u-boot.log"
     chaos_out="build/regression/chaos-$(date -u +%Y%m%dT%H%M%S)"
     mkdir -p build/regression
     DEVSH_PORT=12731 SSH_PORT=12732 timeout $((CHAOS_MINUTES * 60 + 900)) scripts/regression-qemu.sh \
@@ -670,6 +712,12 @@ if [ "$CHAOS_MINUTES" -gt 0 ] && grep -q '"chaos"' "$manifest"; then
     else
         log "chaos in QEMU gave no report, see $chaos_out.log"
     fi
+fi
+if [ -n "$no_pi" ]; then
+    push_kpis_only
+    log "$build_id builds, but was NOT tested on the Pi: $no_pi"
+    log "the stable image stays ${stable_id:-none}"
+    exit 0
 fi
 stage "$image"
 log "staged $build_id on $TFTP/redox"
@@ -683,7 +731,7 @@ if reset_pi record; then
     oom_ok=1
     # Raw output of a failed check stays in the logs (#611); the report is a temp file.
     python3 scripts/regression-set.py "$PI" --only oom --only end --report "$report" \
-        --raw-dir "$HOME/redox-rpi/logs/regression-raw/$build_id" 2>&1 | tee "$output" ||
+        --raw-dir "$REDOX_LAB_LOGS/regression-raw/$build_id" 2>&1 | tee "$output" ||
         oom_ok=0
     log "running scripts/pi-test.py"
     if python3 scripts/pi-test.py "$PI" --manifest "$manifest" --report "$report" --extended \
@@ -812,7 +860,7 @@ Failing checks:
 $failed
 \`\`\`
 
-The stable image \`$stable_id\` is staged again. Log: \`~/redox-rpi/logs/stable/\` on the build host."
+The stable image \`$stable_id\` is staged again. The log is on the build host, with the nightly's logs."
 if [ "$push" = 0 ]; then
     log "--no-push: would open or update the issue \"$ISSUE_TITLE\":"
     echo "$body"

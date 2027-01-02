@@ -125,7 +125,7 @@ Notes:
   from a toolchain cache, not from static.redox-os.org: Redox replaces those
   archives in place, and a new set broke fresh clones (#1624). The archives
   and their sha256 are in `config/toolchain.lock`; the cache is
-  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/redox/cache/toolchain`), with the
   files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
   needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
@@ -245,6 +245,58 @@ set `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=120`, so a
 git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
 slow" and the step names the URL (#1079). Set them in the environment to
 change the limit.
+
+## Nightly
+
+`scripts/update-stable.sh` builds main every night, tests it on the Pi and
+makes it the stable image if it passes (its header has the steps). The timer
+is set up by the host's admin; this is what it relies on (#1805).
+
+**Folders and lab values** come from `~/.config/redox-rpi/lab.env`
+(`KEY=value` lines, full paths, read by `scripts/lab-env.sh`):
+
+| Name | What for | Without it |
+|---|---|---|
+| `REDOX_LAB_LOGS` | serial console logs (`serial.log`, `serial-pi400.log`), logs of the nightly's parts | `~/redox/test/logs` |
+| `REDOX_NIGHTLY_DIR` | the nightly's clones `pi-tests`, `visit`, `tcc-track` | `~/redox/build/nightly` |
+| `REDOX_TOOLCHAIN_CACHE` | pinned toolchain archives | `~/redox/cache/toolchain` |
+| `REDOX_PKG_STORE` | package store that the nightly fills | no store |
+| `REDOX_BUILD_SERVER` | address the Pi boots and installs from | images without our package repository; needed for the Pi test |
+| `REDOX_PI`, `REDOX_PI_SERIAL` | the test Pi and its serial console | a night without the Pi |
+| `REDOX_PI400_SERIAL` | the Pi 400's serial console | no Pi 400 image |
+
+On a host that still has the earlier folders (`~/redox-rpi/logs`,
+`~/pi-tests-stable`, `~/rpi-project/toolchain-cache`, …) those stay the
+default.
+
+**A night without the Pi:** with `--no-pi`, or by itself when the Pi's
+settings, its serial device or its serial log are missing, the script builds
+main, fills the package store, runs chaos in QEMU and writes the reports. It
+stages nothing, keeps the stable image, publishes no packages and opens no
+issue about the Pi. The log ends with `… builds, but was NOT tested on the
+Pi: <reason>`.
+
+**What the admin sets up:**
+- `lab.env` with the names above, and the GitHub token in
+  `~/.config/redox-rpi/github-token` (mode 600). For the packages also the
+  signing key in `~/.config/redox-rpi/pkg-key/`, for the CI image mirror
+  `~/.config/redox-rpi/ci-image-token`.
+- A clone of this repository for the nightly alone, in
+  `~/redox/build/nightly/redox-rpi`. Nobody else works there.
+  The check of the package repository needs `build/tools/bin/pkgar` in it;
+  `scripts/publish-pkg-repo.sh` names the command and installs it at the
+  first publish. Until then the log says that the check did not run.
+- A service that runs a copy of the clone's `scripts/update-stable.sh` in a
+  login shell, with `UPDATE_STABLE_ROOT` set to the clone, and appends the
+  output to a file per day; and a timer for it. The script deletes the copy.
+- A reader that appends each serial console to its file in
+  `REDOX_LAB_LOGS`, as the only reader of the port.
+- `/srv/tftp`, writable for the nightly's user, with the
+  [services above](#what-the-project-needs-from-a-build-server).
+- For the TCC track, in the service's environment: `VC4EMUL` (resim's
+  program) and the folder of the VC4 compiler (`scripts/tcc-track.sh`).
+- Only one host runs the nightly with pushing on: two would both write the
+  night's records into pi-tests. Try a new host with `--no-push`.
 
 ## Nightly clean-up
 

@@ -97,6 +97,8 @@ jobs:
         run: scripts/test-merge-next-numbers.py
       - name: Pi 400 nightly tells a foreign image from a fail (#1363)
         run: scripts/test-pi400-foreign-image.sh
+      - name: nightly takes its folders from lab.env and runs without a Pi (#1805)
+        run: scripts/test-nightly-settings.sh
       - name: package-origins keeps a ./-listed patch (#1361)
         run: scripts/test-package-origins.py
       - name: pi400-min package repository is whole (#1418)
