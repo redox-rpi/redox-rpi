@@ -1,0 +1,4 @@
+name=iced demo
+binary=/usr/bin/iced-demo
+icon=/usr/share/icons/redox-rpi/iced-demo.png
+description=A small iced app: counter and text field, software rendered

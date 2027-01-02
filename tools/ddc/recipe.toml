@@ -1,0 +1,38 @@
+# Package ddc (#958, in every image since #693): ddcd, which serves
+# /scheme/ddc (RFC 0008) next to any display driver (with vc4d it exits and
+# vc4d serves it), the `ddc` tool and ddcd's init service. Both programs
+# live in redox-rpi/vc4d (GPL-2.0-only); this recipe only builds a pinned
+# commit of it, no vc4d source in redox-rpi, so it has its own [source]
+# (scripts/build-image.sh copies it as it is). The service starts ddcd at
+# boot; the trigger below starts it right after `pkg install ddc`, so `ddc`
+# works without a reboot (#1741). ddcd needs no other package: it drives
+# the HDMI DDC controller itself (the `i2c` package is bus 1, unrelated).
+[source]
+git = "https://github.com/redox-rpi/vc4d.git"
+rev = "145ca3e317e75a34faee687b69d150e52de698d2"
+
+[build]
+template = "custom"
+script = """
+cookbook_cargo --bin ddcd --bin ddc
+mkdir -p "${COOKBOOK_STAGE}/usr/lib/init.d"
+cat > "${COOKBOOK_STAGE}/usr/lib/init.d/16_ddcd.service" <<'SERVICE'
+[unit]
+description = "DDC/CI to the monitor on /scheme/ddc, without vc4d (ddcd)"
+requires_weak = ["00_base.target"]
+condition_architecture = ["aarch64"]
+
+[service]
+cmd = "ddcd"
+inherit_envs = ["DDCD"]
+type = "oneshot_async"
+SERVICE
+"""
+
+# pkg runs this after an install or update on Redox, and `pkg trigger` at
+# boot runs it once for an image that has the package already (then the
+# service's ddcd is there and it ends at once). `ddcd --background` returns
+# once /scheme/ddc is there; the ddcd it starts keeps nothing of pkg's
+# output, which pkg waits for.
+[[package.triggers]]
+action = ["usr/bin/ddcd", "--background"]

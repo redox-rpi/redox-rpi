@@ -1,4 +1,4 @@
-From e0bc8188eb7d2e01f83dd8f0b560a5f054b17bda Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 14:14:19 +0100
 Subject: [PATCH] netstack: IPv6 multicast groups for programs
@@ -14,7 +14,7 @@ Other IPPROTO_IPV6 options are accepted and ignored.
  4 files changed, 50 insertions(+), 15 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index fd84f9f6..c69baab8 100644
+index bc2959bd..1dcd1cb5 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -10,7 +10,7 @@ use smoltcp::storage::PacketMetadata;
@@ -26,7 +26,7 @@ index fd84f9f6..c69baab8 100644
      Ipv6Address, Ipv6Cidr, Ipv6Packet, Ipv6Repr, NdiscNeighborFlags, NdiscPrefixInfoFlags,
      NdiscRepr, RawHardwareAddress,
  };
-@@ -767,15 +767,21 @@ impl LinkDevice for EthernetLink {
+@@ -766,15 +766,21 @@ impl LinkDevice for EthernetLink {
          !matches!(file.read_at(&mut state, 0), Ok(1) if state[0] == b'0')
      }
  
@@ -75,7 +75,7 @@ index 812e36dc..49a62098 100644
      /// Whether the device has a link; devices that cannot tell say yes
      fn link_up(&self) -> bool {
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 104bef1e..050d132b 100644
+index 2b1e73ee..c7cecfc2 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -75,7 +75,7 @@ pub struct Smolnetd {
@@ -87,7 +87,7 @@ index 104bef1e..050d132b 100644
      /// The link state last told to netcfg readers, per device (#764)
      links: BTreeMap<Rc<str>, bool>,
      /// When the links were read last
-@@ -397,7 +397,7 @@ impl Smolnetd {
+@@ -396,7 +396,7 @@ impl Smolnetd {
  
      /// Give the link devices the joined multicast groups when they changed.
      fn update_multicast(&mut self) {
@@ -96,7 +96,7 @@ index 104bef1e..050d132b 100644
              .ip_scheme
              .multicast_groups()
              .chain(self.udp_scheme.multicast_groups())
-@@ -659,7 +659,7 @@ where
+@@ -652,7 +652,7 @@ where
          Ok(result)
      }
  
@@ -106,19 +106,19 @@ index 104bef1e..050d132b 100644
      }
  
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 43525d1c..4b5731a9 100644
+index b90ea72f..1b1985a2 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
 @@ -14,7 +14,7 @@ use redox_scheme::scheme::{register_scheme_inner, Op, SchemeSync};
  use redox_scheme::{CallerCtx, OpenResult, Socket};
  use scheme_utils::HandleMap;
  use smoltcp::socket::AnySocket;
--use smoltcp::wire::Ipv4Address;
+-use smoltcp::wire::{IpAddress, Ipv4Address};
 +use smoltcp::wire::{IpAddress, Ipv4Address, Ipv6Address};
  use syscall::data::TimeSpec;
- use syscall::flag::{EVENT_READ, EVENT_WRITE};
  use syscall::schemev2::NewFdFlags;
-@@ -36,12 +36,15 @@ const IPPROTO_IP: u64 = 0;
+ use syscall::{
+@@ -121,12 +121,15 @@ const IPPROTO_IP: u64 = 0;
  const IPPROTO_TCP: u64 = 6;
  const IP_ADD_MEMBERSHIP: usize = 35;
  const IP_DROP_MEMBERSHIP: usize = 36;
@@ -136,7 +136,7 @@ index 43525d1c..4b5731a9 100644
  }
  
  pub struct NullFile {
-@@ -349,8 +352,8 @@ where
+@@ -453,8 +456,8 @@ where
          Ok(scheme)
      }
  
@@ -147,7 +147,7 @@ index 43525d1c..4b5731a9 100644
          self.context.multicast_groups.keys()
      }
  
-@@ -528,7 +531,30 @@ where
+@@ -632,7 +635,30 @@ where
          if !group.is_multicast() || group.is_broadcast() {
              return Err(SyscallError::new(EINVAL));
          }
@@ -178,7 +178,7 @@ index 43525d1c..4b5731a9 100644
          let mut iface = self.context.iface.borrow_mut();
          let groups = &mut self.context.multicast_groups;
          if join {
-@@ -593,6 +619,9 @@ where
+@@ -697,6 +723,9 @@ where
                      Handle::SchemeRoot => Err(SyscallError::new(syscall::EBADF)),
                  }
              }
@@ -188,3 +188,6 @@ index 43525d1c..4b5731a9 100644
              SocketCall::SetSockOpt => {
                  // currently not used
                  // self.handle_setsockopt(id, metadata[1] as i32, &payload)
+-- 
+2.53.0
+

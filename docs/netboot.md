@@ -69,8 +69,15 @@ Then power-cycle the Pi.
 
 ```sh
 scripts/build-uboot.sh
-scripts/make-sdcard.sh --tftp-dir /srv/tftp
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --keymap de
 ```
+
+`--keymap de` writes `KEYMAP=de` into `cmdline.txt`, so the card starts
+with the German layout; lab and other internal cards use it. Without it
+the layout is US, as on release cards (#36). The layout's own place is
+`/etc/keymap` in the image (`build-image.sh --keymap de`, #1089), but a lab
+card boots whatever image is on TFTP, also ones built without it, so lab
+cards keep `KEYMAP=` on the command line, which wins over the file.
 
 Run this once, after the first `scripts/netboot.sh`: it takes `boot.scr`,
 which holds `<server-ip>`, from the TFTP directory. Writes
@@ -101,11 +108,94 @@ without a key it boots the default.
 
 The first network entry is the directory the script came from, the second
 `stable/` (or `redox/` when the script came from `stable/`).
-`scripts/netboot.sh --menu-delay <s>` sets the wait; `0` skips the menu.
+The menu waits 3 s on cards with Redox on them. On a network-only card it
+is skipped (delay 0, #890): it has only network entries, and the wait slowed
+every lab boot. `setenv redox_menu_delay 3; saveenv` in U-Boot brings it back
+on that card; `scripts/netboot.sh --menu-delay <s>` sets the wait for all
+cards (`0` skips the menu, `-1` waits for a key).
 Cards with Redox on them get the menu as their `boot.scr` (`boot-local.scr`
 from `netboot.sh`), so they no longer network-boot by accident. The menu needs
 a U-Boot with `bootmenu` (since #243); an older one on a card boots the
 default without showing it.
+
+## A Pi in daily use: system on the card, kernel from the server
+
+For a Pi that people use every day, and not for tests
+([#1320](https://github.com/redox-rpi/redox-rpi/issues/1320)). The server
+gives only the kernel and the initfs; the system, the programs and the home
+directories are on the SD card. So the system is not limited to 256 MiB, it
+does not take RAM, and files stay. Written for the Pi 400 (`--board pi4`),
+which needs a card driver in the image (experiment `pi400`).
+
+One image makes both sides, and they must come from the same one:
+
+```sh
+img=<harddrive.img>; v=<version>; m=<its manifest in build/manifests/>
+tools/redoxfs-file/target/release/redoxfs-file $img uuid 7265646f-7872-7069-2d72-6f6f74000001
+for d in daily daily/$v; do
+    scripts/netboot.sh --server <server-ip> --board pi4 --dir $d --tftp-dir /srv/tftp \
+        --retry --card-root --image $img --manifest $m
+done
+scripts/make-sdcard.sh --local $img --board pi4 --data-size 0 --dir daily \
+    --tftp-dir /srv/tftp --boot-version $v --manifest $m --out build/daily.img
+```
+
+- **The same UUID on every card.** The initfs finds the root by it, so the
+  kernel of a later version also finds cards that are in use already.
+  Setting it changes the image's hash; `--manifest` names the manifest that
+  belongs to it. Set it in a copy of the image.
+- **A directory of its own** (`daily` here), which no test and no nightly
+  build writes to. Below it is one directory for each version. `boot.scr`
+  on the card comes from `daily/`, everything else from `daily/<version>/`.
+- **The card** has two partitions: FAT32 (63 MiB) with the Pi firmware,
+  U-Boot and `boot.scr`, and the root. The root grows to the end of the card
+  at the first start, with one restart in between.
+- **One card image for several Pis.** Each Pi has its own MAC address, so
+  the router gives each its own IP address. They all have the same host
+  name: leave out the experiment `mdns`, or change `/etc/hostname`.
+
+### Without the server
+
+When the cable is out, the server is off or the files are missing, the
+screen says which of these it is, and the Pi starts the kernel and the initfs
+on the card (`redox-bootloader.efi` on partition 1, and `usr/lib/boot` on the
+root). It asks the server again at the next start. U-Boot waits about 16 s
+for a server that is off.
+
+A network-boot card without a system (`netboot.sh --retry` alone, without
+`--boot-version`) has nothing to start. It shows the same message and tries
+again every 10 seconds.
+
+### Which version a card starts
+
+`redox-boot.txt` on partition 1 names it, in one line: `redox_version=<version>`.
+Keep a version's directory on the server as long as a card names it.
+
+### Update and way back
+
+Each version on the server has the packages of its build next to it
+(`scripts/publish-pkg-repo.sh --image <its harddrive.img> --out
+/srv/tftp/daily/<version>/pkg`), every installed package with the image's
+hash. Kernel, initfs and system must change together:
+
+1. Make the card's `pkg` take the new version's packages: the line in
+   `/etc/pkg.d/40_redox-rpi` names `http://<server-ip>:8080/daily/<version>/pkg`.
+2. `pkg --yes update`.
+3. Name the new version on the card:
+   `fatfsd /scheme/disk.mmc/0p0 boot &`, then
+   `echo "redox_version=<version>" > /scheme/boot/redox-boot.txt`
+   (experiment `redox-fatfs2`), then `reboot`.
+
+The way back is the same with the older version: `pkg update` compares
+hashes, not version numbers, so it installs the older packages too. A
+package that the older set does not have comes from the next repository in
+`/etc/pkg.d`, so give every version a complete set. If step 2 stops in
+the middle, run it again: the card still starts its old kernel, which
+belongs to the packages it had.
+
+For a directory without versions, `netboot.sh --keep-previous` keeps the image
+before as `<dir>.previous`, and `netboot.sh --back --dir <dir>` exchanges the
+two.
 
 ## What the Pi loads
 
@@ -141,7 +231,7 @@ image, 128 MiB instead of 256, and its own directory:
 ```sh
 scripts/build-image.sh --zero2w
 scripts/netboot.sh --server <server-ip> --board zero2w --tftp-dir /srv/tftp
-scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w \
+scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir redox-zero2w --keymap de \
     --boot-size 32 --data-size 0 --out build/sdcard-netboot-zero2w.img
 ```
 
@@ -190,7 +280,7 @@ on the server needs no new card, and the data partition is kept.
   because cards of the same nominal size differ. For a 32 GB card:
 
   ```sh
-  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w \
+  scripts/make-sdcard.sh --tftp-dir /srv/tftp --dir homenode-zero2w --keymap de \
       --boot-size 32 --data-size 28900 --out build/homenode-zero2w.img
   ```
 
@@ -332,10 +422,23 @@ there. Release candidates are family `redox-rpi`, version
 - The bootloader's resolution menu still waits for **Enter** on the serial
   console.
 - RAM: the unpacked image (256 MiB) sits at 256 MiB, the compressed one
-  after it, and the bootloader copies the 222 MiB RedoxFS once more. That
+  after it, and the bootloader copies the 253 MiB RedoxFS once more. That
   fits the Pi 3B+ (1 GB), but not the Zero 2 W (512 MB), which gets the
   128 MiB image (`--board zero2w`, see above). Transferring only the
   RedoxFS partition would save more.
+- Image size: a network-boot image is at most **256 MiB** (128 MiB on the
+  Zero 2 W). U-Boot unpacks it between `redox_img_addr` and `redox_gz_addr`.
+  Raising `redox_gz_addr` lets a larger image unpack, but then the live
+  bootloader's copy of the RedoxFS overwrites the image, its hash check
+  fails and it stops with a setup panic; the Pi needs a power cycle (pi-tests
+  Test 881, #979). So `scripts/build-image.sh` stops when a network-boot
+  image (`minimal`, `--release-netboot`, `--zero2w`) is larger, and
+  `scripts/netboot.sh` refuses to stage one. A config or experiment that
+  raises `filesystem_size` above that does not network-boot.
+- EFI partition: 1 MiB in the 256 MiB images (`efi_partition_size = 1`;
+  the Pi 3B+ and the Pi 400, #1068). A network boot never reads it, so the
+  rest goes to the RedoxFS. The Zero 2 W image keeps 8 MiB: the live copy
+  of the RedoxFS takes RAM, which the Zero has least of.
 - On the Zero 2 W, Redox has no network driver for the HAT's RTL8152 yet
   (experiment `rtl8152`, branch `rtl8152`): without it, only the serial
   console reaches the shell.

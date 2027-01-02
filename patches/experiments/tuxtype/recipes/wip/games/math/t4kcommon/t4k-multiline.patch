@@ -1,0 +1,91 @@
+T4K_BlackOutline without SDL_Pango: render a text with line breaks line by
+line (redox-rpi#900). SDL_ttf draws one line only.
+
+--- a/src/t4k_sdl.c	2026-12-04 00:00:20.790367532 +0000
++++ b/src/t4k_sdl.c	2026-12-04 00:00:20.790655158 +0000
+@@ -1333,6 +1333,73 @@
+ }
+ 
+ 
++#if !HAVE_LIBSDL_PANGO
++/* SDL_ttf draws one line only, so a text with line breaks (from
++   T4K_LineWrapInsBreaks, as in the menu's description panel) showed the
++   breaks as gaps on one long line. Here each line gets its own outlined
++   surface, and they are stacked into one (redox-rpi#900). */
++static SDL_Surface* black_outline_lines(const char* t, int size, const SDL_Color* c)
++{
++    SDL_Surface* lines[64];
++    SDL_Surface* bg;
++    SDL_Surface* out;
++    TTF_Font* font = get_font(size);
++    char buf[256];
++    const char* p = t;
++    int n = 0, w = 0, h, i, y = 0, skip;
++
++    if (!font)
++	return NULL;
++    skip = TTF_FontLineSkip(font);
++    while (n < 64)
++    {
++	const char* end = strchr(p, '\n');
++	size_t len = end ? (size_t)(end - p) : strlen(p);
++	if (len >= sizeof(buf))
++	    len = sizeof(buf) - 1;
++	memcpy(buf, p, len);
++	buf[len] = '\0';
++	lines[n] = buf[0] ? T4K_BlackOutline(buf, size, c) : NULL;
++	if (lines[n] && lines[n]->w > w)
++	    w = lines[n]->w;
++	n++;
++	if (!end)
++	    break;
++	p = end + 1;
++    }
++    /* Drop empty lines at the end (the wrap code ends with a break). */
++    while (n > 0 && !lines[n - 1])
++	n--;
++    if (w == 0)
++	return NULL;
++    h = (n - 1) * skip + lines[n - 1]->h;
++    bg = SDL_CreateRGBSurface(SDL_SWSURFACE, w, h, 32, rmask, gmask, bmask, amask);
++    if (!bg)
++    {
++	for (i = 0; i < n; i++)
++	    if (lines[i])
++		SDL_FreeSurface(lines[i]);
++	return NULL;
++    }
++    SDL_FillRect(bg, NULL, SDL_MapRGBA(bg->format, 0, 0, 0, 0));
++    for (i = 0; i < n; i++, y += skip)
++    {
++	SDL_Rect dst;
++	if (!lines[i])
++	    continue;
++	dst.x = 0;
++	dst.y = y;
++	/* Copy the pixels with their alpha instead of blending them. */
++	SDL_SetAlpha(lines[i], 0, SDL_ALPHA_OPAQUE);
++	SDL_BlitSurface(lines[i], NULL, bg, &dst);
++	SDL_FreeSurface(lines[i]);
++    }
++    out = SDL_DisplayFormatAlpha(bg);
++    SDL_FreeSurface(bg);
++    return out;
++}
++#endif
++
+ /* T4K_BlackOutline() creates a surface containing text of the designated */
+ /* foreground color, surrounded by a black shadow, on a transparent    */
+ /* background.  The appearance can be tuned by adjusting the number of */
+@@ -1375,6 +1442,11 @@
+ 	return NULL;
+     }
+ 
++#if !HAVE_LIBSDL_PANGO
++    if (strchr(t, '\n'))
++	return black_outline_lines(t, size, c);
++#endif
++
+     DEBUGMSG(debug_sdl, "Entering T4K_BlackOutline():\n");
+     DEBUGMSG(debug_sdl, "BlackOutline of \"%s\"\n", t );
+ 

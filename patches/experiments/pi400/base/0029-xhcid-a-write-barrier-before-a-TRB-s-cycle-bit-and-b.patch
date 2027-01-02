@@ -1,8 +1,8 @@
-From 574ed917939d3206b197a53d3af2b404dcaf518c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 18:00:12 +0000
-Subject: [PATCH 29/29] xhcid: a write barrier before a TRB's cycle bit and
- before a doorbell (#749)
+Subject: [PATCH] xhcid: a write barrier before a TRB's cycle bit and before a
+ doorbell (#749)
 
 DMA memory is normal non-cacheable memory on aarch64, where stores can
 become visible out of order. A TRB's control word, which holds the
@@ -12,14 +12,14 @@ words, and a doorbell before the TRBs it announces. Linux puts wmb()
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/usb/xhcid/src/xhci/irq_reactor.rs |  2 ++
- drivers/usb/xhcid/src/xhci/trb.rs         | 17 +++++++++++++++++
+ .../usb/xhcid/src/xhci/transfer/irq_reactor.rs  |  2 ++
+ drivers/usb/xhcid/src/xhci/transfer/trb.rs      | 17 +++++++++++++++++
  2 files changed, 19 insertions(+)
 
-diff --git a/drivers/usb/xhcid/src/xhci/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/irq_reactor.rs
-index 13a97e1e..c11e8b63 100644
---- a/drivers/usb/xhcid/src/xhci/irq_reactor.rs
-+++ b/drivers/usb/xhcid/src/xhci/irq_reactor.rs
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index 492b754b..a4404b29 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
 @@ -630,6 +630,8 @@ impl EventDoorbell {
  
      pub fn ring(self) {
@@ -29,10 +29,10 @@ index 13a97e1e..c11e8b63 100644
          self.dbs.lock().unwrap()[self.index].write(self.data);
          trace!("Doorbell was rung.");
      }
-diff --git a/drivers/usb/xhcid/src/xhci/trb.rs b/drivers/usb/xhcid/src/xhci/trb.rs
-index 8069b1ea..82b8616e 100644
---- a/drivers/usb/xhcid/src/xhci/trb.rs
-+++ b/drivers/usb/xhcid/src/xhci/trb.rs
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/trb.rs b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
+index 485594c2..c6562fb3 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/trb.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/trb.rs
 @@ -151,6 +151,11 @@ impl Trb {
          self.data_low.write(data as u32);
          self.data_high.write((data >> 32) as u32);
@@ -62,5 +62,5 @@ index 8069b1ea..82b8616e 100644
 +    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 +}
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

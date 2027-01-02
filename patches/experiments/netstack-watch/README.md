@@ -38,6 +38,14 @@ heartbeat and no devsh answer for 2 min marks a halted Pi (Pi Tests'
 crash rows, #673). This is a
 diagnostic, not a fix.
 
+Each line goes out in pieces of at most 8 bytes, with a yield after each
+piece ([#1116](https://github.com/redox-rpi/redox-rpi/issues/1116)). The
+kernel writes to the UART byte by byte and waits for each one (about 87 µs
+at 115200 baud) without giving the CPU up. A heartbeat of about 90 bytes held
+one CPU for about 8 ms, once a minute, and threads whose sleep ended on that
+CPU woke that late (Test 1003). With the yields a piece takes about 0.7 ms
+and the scheduler can run them in between.
+
 **On by default in test images** (`config/test-experiments.conf`): every
 `scripts/build-image.sh` build gets it, so stable, nightly and Pi test-row
 images have it until #92 and #217 are caught. Releases (`--release`) never

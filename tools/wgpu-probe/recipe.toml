@@ -1,0 +1,10 @@
+# The [build] part of the recipe; scripts/build-image.sh adds [source].
+# wgpu-probe (#1215): prints wgpu's adapter. Linked dynamically: wgpu loads
+# Mesa's libEGL at run time.
+[build]
+template = "custom"
+script = """
+DYNAMIC_INIT
+"${COOKBOOK_SOURCE}/fetch-wgpu.sh"
+cookbook_cargo
+"""

@@ -28,3 +28,13 @@ enable_gic=1
 # hands over (with a 1920x1080 EDID to 1824x984), and with it the console (#304,
 # as in config/config.txt, #347).
 disable_overscan=1
+
+# Always set up HDMI 0 and a framebuffer, also without a monitor at power-on
+# (#538 criterion 2, #667; as hdmi_force_hotplug=1 in config/config.txt for
+# the Pi 3, #824): without it the Pi 400 firmware gives no framebuffer when
+# nothing is on HDMI 0 at power-on, so neither rpi-fbd nor vc4d has a display
+# and a monitor plugged in later stays black (pi-tests Test 934). With a
+# monitor the mode still comes from its EDID and vc4d is the default driver
+# (#667); without one the firmware uses its default mode and rpi-fbd draws
+# the console. Only HDMI 0 (:0): the second port stays off.
+hdmi_force_hotplug:0=1

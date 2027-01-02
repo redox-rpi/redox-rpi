@@ -1,4 +1,4 @@
-From 737a02d5a55f615aadda0edb7bd9819028e8a8ff Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Thu, 29 Oct 2026 13:26:01 +0100
 Subject: [PATCH] netstack: IPv6 endpoints in socket paths, DNS server from
@@ -13,12 +13,13 @@ router advertisement (RFC 8106) gives an IPv6 name server, shown in
  netstack/src/link/mod.rs          |  2 ++
  netstack/src/scheme/mod.rs        | 53 ++++++++++++++++++++++++-------
  netstack/src/scheme/netcfg/mod.rs | 10 ++++++
- netstack/src/scheme/tcp.rs        | 16 +++-------
- netstack/src/scheme/udp.rs        | 22 +++----------
- 6 files changed, 91 insertions(+), 43 deletions(-)
+ netstack/src/scheme/socket.rs     | 20 ++++++++++++
+ netstack/src/scheme/tcp.rs        | 11 +++----
+ netstack/src/scheme/udp.rs        | 16 +++-------
+ 7 files changed, 110 insertions(+), 33 deletions(-)
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 47b52c5f..fd84f9f6 100644
+index 940abf7e..bc2959bd 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
 @@ -45,6 +45,7 @@ struct Ipv6State {
@@ -65,7 +66,7 @@ index 47b52c5f..fd84f9f6 100644
  fn solicited_node(addr: Ipv6Address) -> Ipv6Address {
      let a = addr.octets();
      Ipv6Address::from([
-@@ -396,9 +419,12 @@ impl EthernetLink {
+@@ -397,9 +420,12 @@ impl EthernetLink {
                          });
                      }
                  }
@@ -80,7 +81,7 @@ index 47b52c5f..fd84f9f6 100644
                  );
              }
              _ => {}
-@@ -788,6 +814,7 @@ impl LinkDevice for EthernetLink {
+@@ -787,6 +813,7 @@ impl LinkDevice for EthernetLink {
              link_local: Ipv6Cidr::new(self.ipv6.link_local?, 64),
              global: self.ipv6.global,
              router: self.ipv6.router,
@@ -102,10 +103,10 @@ index b250e238..812e36dc 100644
  
  /// Represent a link layer device (eth0, loopback...)
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index f9c6170e..104bef1e 100644
+index 9446b0d8..2b1e73ee 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
-@@ -15,7 +15,8 @@ use smoltcp::phy::Tracer;
+@@ -16,7 +16,8 @@ use smoltcp::phy::Tracer;
  use smoltcp::socket::AnySocket;
  use smoltcp::time::{Duration, Instant};
  use smoltcp::wire::{
@@ -115,7 +116,7 @@ index f9c6170e..104bef1e 100644
  };
  use syscall::data::TimeSpec;
  use syscall::{self, Error as SyscallError};
-@@ -447,20 +448,48 @@ fn post_fevent(socket: &Socket, id: usize, flags: usize) -> syscall::error::Resu
+@@ -446,20 +447,48 @@ fn post_fevent(socket: &Socket, id: usize, flags: usize) -> syscall::error::Resu
  }
  
  fn parse_endpoint(socket: &str) -> IpListenEndpoint {
@@ -176,7 +177,7 @@ index f9c6170e..104bef1e 100644
      until: Option<TimeSpec>,
      cancelling: bool,
 diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
-index 4e41cb90..96a6f10f 100644
+index 2efc3af0..a9918a95 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
 @@ -78,6 +78,16 @@ fn mk_root_node(
@@ -196,49 +197,69 @@ index 4e41cb90..96a6f10f 100644
              "nameserver" => {
                  rw [dns_config, notifier] (Option<Ipv4Address>, None)
                  || {
+diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
+index 239d2881..eb7e2415 100644
+--- a/netstack/src/scheme/socket.rs
++++ b/netstack/src/scheme/socket.rs
+@@ -43,6 +43,26 @@ pub struct InAddr {
+ 
+ impl SockAddr for InAddr {
+     fn try_from_raw(bytes: &[u8]) -> Option<Self> {
++        // relibc sends the sockaddr of the program as it is: sockaddr_in,
++        // or sockaddr_in6 for IPv6 (redox-rpi IPv6 support).
++        if bytes.len() == size_of::<libc::sockaddr_in6>() {
++            let sa = unsafe { bytes.as_ptr().cast::<libc::sockaddr_in6>().read_unaligned() };
++            if sa.sin6_family != libc::AF_INET6 as libc::sa_family_t {
++                warn!("expected AF_INET6 found sin6_family={}", sa.sin6_family);
++                return None;
++            }
++            let addr = Ipv6Address::from_octets(sa.sin6_addr.s6_addr);
++            // A v4-mapped address (::ffff:a.b.c.d) is the IPv4 address.
++            let addr = match addr.to_ipv4_mapped() {
++                Some(v4) => IpAddress::Ipv4(v4),
++                None => IpAddress::Ipv6(addr),
++            };
++            return Some(Self {
++                addr,
++                port: u16::from_be(sa.sin6_port),
++            });
++        }
++
+         if bytes.len() != size_of::<libc::sockaddr_in>() {
+             return None;
+         }
 diff --git a/netstack/src/scheme/tcp.rs b/netstack/src/scheme/tcp.rs
-index bc490db5..c80fd795 100644
+index c9331a75..633915ba 100644
 --- a/netstack/src/scheme/tcp.rs
 +++ b/netstack/src/scheme/tcp.rs
-@@ -8,7 +8,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
- use syscall::{self, Error as SyscallError, Result as SyscallResult};
+@@ -11,7 +11,7 @@ use syscall::{
+ };
  
  use super::socket::{Context, DupResult, SchemeFile, SchemeSocket, SocketFile};
--use super::{parse_endpoint, SchemeWrapper, SocketSet};
-+use super::{parse_endpoint, PathEndpoint, SchemeWrapper, SocketSet};
+-use super::{SchemeWrapper, SocketSet};
++use super::{PathEndpoint, SchemeWrapper, SocketSet};
  use crate::port_set::PortSet;
+ use crate::scheme::socket::{InAddr, IpUnspecifiedError};
  
- const SO_SNDBUF: usize = 7;
-@@ -317,25 +317,19 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
-         FpathWriter::with(buf, "tcp", |w| {
+@@ -476,15 +476,12 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+             // (* remote *) <IP> "/" (* local *) <IP>
              let unspecified = "0.0.0.0:0";
-             match self.remote_endpoint() {
--                Some(endpoint) => write!(w, "{}", endpoint).unwrap(),
+             match file.data.remote_endpoint() {
+-                Some(endpoint) => write!(w, "{endpoint}").unwrap(),
 +                Some(endpoint) => write!(w, "{}", PathEndpoint::from(endpoint)).unwrap(),
                  None => w.push_str(unspecified),
              }
              w.push_str("/");
-             match (self.local_endpoint(), file) {
--                (Some(endpoint), _) => write!(w, "{}", endpoint).unwrap(),
-+                (Some(endpoint), _) => write!(w, "{}", PathEndpoint::from(endpoint)).unwrap(),
-                 (
-                     None,
-                     SchemeFile::Socket(SocketFile {
-                         data: Some(endpoint),
-                         ..
-                     }),
--                ) => {
--                    if endpoint.is_specified() {
--                        write!(w, "{}", endpoint).unwrap()
--                    } else {
--                        write!(w, "0.0.0.0:{}", endpoint.port).unwrap()
--                    }
--                }
-+                ) => write!(w, "{}", PathEndpoint::from(*endpoint)).unwrap(),
-                 _ => w.push_str(unspecified),
+             match file.data.local_endpoint() {
+-                Some(endpoint) if endpoint.is_specified() => write!(w, "{endpoint}").unwrap(),
+-                // [`ListenEndpoint`] displays an unspecified IP address as `*`. relibc requires it
+-                // to be in the dotted decimal notation.
+-                Some(endpoint) => write!(w, "0.0.0.0:{}", endpoint.port).unwrap(),
++                Some(endpoint) => write!(w, "{}", PathEndpoint::from(endpoint)).unwrap(),
+                 None => w.push_str(unspecified),
              }
- 
-@@ -382,7 +376,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
+             Ok(())
+@@ -530,7 +527,7 @@ impl<'a> SchemeSocket for TcpSocket<'a> {
                  return Err(SyscallError::new(syscall::EINVAL));
              }
              let address = match self.remote_endpoint() {
@@ -248,44 +269,37 @@ index bc490db5..c80fd795 100644
              };
  
 diff --git a/netstack/src/scheme/udp.rs b/netstack/src/scheme/udp.rs
-index 3a35d5cd..5912e83a 100644
+index 80610905..202165fa 100644
 --- a/netstack/src/scheme/udp.rs
 +++ b/netstack/src/scheme/udp.rs
-@@ -10,7 +10,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
- use syscall::{self, Error as SyscallError, Result as SyscallResult};
+@@ -13,7 +13,7 @@ use syscall::{
+ };
  
  use super::socket::{Context, DupResult, SchemeFile, SchemeSocket, SocketFile};
--use super::{parse_endpoint, SchemeWrapper, Smolnetd, SocketSet};
-+use super::{parse_endpoint, PathEndpoint, SchemeWrapper, Smolnetd, SocketSet};
+-use super::{SchemeWrapper, Smolnetd, SocketSet};
++use super::{PathEndpoint, SchemeWrapper, Smolnetd, SocketSet};
  use crate::port_set::PortSet;
  use crate::router::Router;
- 
-@@ -277,22 +277,13 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
-             // remote
-             match file {
-                 SchemeFile::Socket(SocketFile { data: endpoint, .. }) => {
--                    if endpoint.is_specified() {
--                        write!(w, "{}", endpoint).unwrap()
--                    } else {
--                        write!(w, "0.0.0.0:{}", endpoint.port).unwrap()
--                    }
-+                    write!(w, "{}", PathEndpoint::from(*endpoint)).unwrap()
-                 }
-                 _ => w.push_str(unspecified),
+ use crate::scheme::parse_endpoint;
+@@ -382,15 +382,12 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
+             // (* remote *) <IP> "/" (* local *) <IP>
+             let unspecified = "0.0.0.0:0";
+             match file.data.remote_endpoint {
+-                Some(endpoint) => write!(w, "{endpoint}").unwrap(),
++                Some(endpoint) => write!(w, "{}", PathEndpoint::from(endpoint)).unwrap(),
+                 None => w.push_str(unspecified),
              }
              w.push_str("/");
-             // local
--            let endpoint = self.endpoint();
--            if endpoint.is_specified() {
--                write!(w, "{}", endpoint).unwrap()
--            } else {
--                write!(w, "0.0.0.0:{}", endpoint.port).unwrap()
--            }
-+            write!(w, "{}", PathEndpoint::from(self.endpoint())).unwrap();
- 
+             match file.data.local_endpoint {
+-                Some(endpoint) if endpoint.is_specified() => write!(w, "{endpoint}").unwrap(),
+-                // [`ListenEndpoint`] displays an unspecified IP address as `*`. relibc requires it
+-                // to be in the dotted decimal notation.
+-                Some(endpoint) => write!(w, "0.0.0.0:{}", endpoint.port).unwrap(),
++                Some(endpoint) => write!(w, "{}", PathEndpoint::from(endpoint)).unwrap(),
+                 None => w.push_str(unspecified),
+             }
              Ok(())
-         })
-@@ -348,12 +339,7 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
+@@ -447,12 +444,7 @@ impl<'a> SchemeSocket for UdpSocket<'a> {
  
              //Address Handling
              let address_formatted = if prepared_name_len > 0 {
@@ -299,3 +313,6 @@ index 3a35d5cd..5912e83a 100644
              } else {
                  String::from("")
              };
+-- 
+2.53.0
+

@@ -66,3 +66,25 @@ is upstream's recipe with one change: the tarball comes from
 `downloads.sourceforge.net` instead of the fixed mirror
 `pilotfiber.dl.sourceforge.net`, which no longer answers. The blake3 is
 upstream's, so the bytes are checked as before. ri-li needs libmodplug1.
+
+## One package per game (#1265)
+
+The packages `sopwith` and `ri-li` each bring their launcher entry
+(`68_sopwith`, `69_ri-li`); `rpi-games` has no files and depends on both.
+Up to v0.10.0 `rpi-games` owned the entries, as `70_sopwith` and
+`71_ri-li`. The new names are needed for the update from there: `pkg
+update` leaves out a file of the new `sopwith` that exists already, and the
+new `rpi-games` then removes it as its own old file, so under the old names
+both entries would be gone. Do not use the two old names again.
+
+`recipes/games/sopwith/recipe.toml` is upstream's recipe with our patch and
+the entry.
+
+**SDL 1.2** (`recipes/libs/sdl1`, [#1701](https://github.com/redox-rpi/redox-rpi/issues/1701)):
+the same recipe as experiment [`sdl1-orbital`](../sdl1-orbital/README.md),
+with its fixes to the Orbital video driver. An image with this experiment
+has that SDL 1.2 whether or not `sdl1-orbital` is in the build, so SDL 1.2
+programs installed later from a package repository (Tux Paint, Tux
+Typing, NetSurf) find the SDL they were built for. pkg does not replace
+an installed `sdl1`. `scripts/check-experiments.py` keeps the two copies
+equal.

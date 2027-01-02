@@ -13,11 +13,15 @@ later read returns EOF. On a regular file it works. Upstream relibc master
 (3e4160f6, 2026-11-10) has the same code; upstream has no issue or merge
 request about it.
 
-**The fix** (`relibc/0001`): no seeking. Each character's bytes go back
+**The fix** (this experiment's `relibc/0001` until #338 moved it into the
+default relibc patches as
+[`0089`](../../relibc/0089-stdio-scanf-keeps-its-look-ahead-character-on-a-pipe.patch);
+the experiment keeps only the check below): no seeking. Each character's bytes go back
 into the `FILE`'s `unget` buffer (as with `ungetc`) and are taken out when
 the next character is read, so the stream ends where it did before on a
 file, and now also on a pipe. `wscanf` uses the same reader. The patch adds
-relibc test `stdio/fscanf_pipe` (expected output from glibc).
+relibc test `stdio/fscanf_pipe` (a pipe, a file and stdin; expected output
+from glibc).
 
 **A second, older bug that the fix exposed** (ld.so, [#375](https://github.com/redox-rpi/redox-rpi/issues/375)): with
 `0001` alone, timesync and devshd panicked at boot (`RELIBC PANIC …

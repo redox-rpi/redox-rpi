@@ -1,0 +1,1326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 17:24:53 +0000
+Subject: [PATCH] headers: strict POSIX namespace for sockets, signal, stdio,
+ stdlib, unistd
+
+Second round of the strict-POSIX switch (__RELIBC_HIDE_EXT,
+__RELIBC_HIDE_XSI, see features.h) for the headers os-test still found
+polluted.
+
+- Hidden when strict, as os-test names them: the Linux socket options and
+  PF_* names, MSG_DONTWAIT, SCM_CREDENTIALS, the source-specific
+  multicast names and their structs (ip_mreq, ip_mreq_source, group_req,
+  group_source_req), the old resolver names in netdb.h (gethostbyname,
+  herror, HOST_NOT_FOUND, ...), NSIG and the signal functions POSIX.1-2024
+  removed, gets/getw/putw/tempnam/renameat2/setlinebuf, memalign, valloc,
+  mktemp, mkstemps, brk/sbrk, chroot, daemon, getpagesize, usleep and
+  the rest of the legacy unistd.h names. XSI names (killpg, sigaltstack,
+  the drand48 and random families, ptsname, putenv, nice, sync, crypt,
+  ...) stay visible with _XOPEN_SOURCE.
+- CMSG_DATA, CMSG_NXTHDR, CMSG_FIRSTHDR, CMSG_SPACE and CMSG_LEN are
+  macros only, as POSIX says; the header declared them as functions too.
+  The functions stay exported for programs built before. CMSG_ALIGN is
+  non-POSIX; the other macros use __CMSG_ALIGN.
+- Reserved struct tags: struct __siginfo, __ucontext, __mcontext,
+  __sigaltstack and __FILE. POSIX names only the typedefs siginfo_t,
+  ucontext_t, mcontext_t, stack_t and FILE, which stay; glibc has no
+  such tags either. The FILE macro (for libgmp) is non-POSIX.
+- strtold's parameter names in stdlib.h are reserved.
+- sys/socket.h, netinet/in.h, arpa/inet.h, stdlib.h, unistd.h and
+  sys/wait.h include <features.h> themselves.
+
+Tests: header_strict_posix and header_default_ext cover these headers.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ src/header/netdb/mod.rs             | 26 ++++++++++++++
+ src/header/netinet_in/cbindgen.toml |  2 +-
+ src/header/netinet_in/mod.rs        |  8 +++++
+ src/header/signal/cbindgen.toml     | 11 ++++--
+ src/header/signal/constants.rs      | 12 +++++++
+ src/header/signal/mod.rs            | 16 +++++++++
+ src/header/stdio/cbindgen.toml      |  8 ++++-
+ src/header/stdio/constants.rs       | 20 +++++++++++
+ src/header/stdio/mod.rs             | 12 +++++++
+ src/header/stdlib/cbindgen.toml     |  4 +--
+ src/header/stdlib/mod.rs            | 54 +++++++++++++++++++++++++++++
+ src/header/sys_socket/cbindgen.toml | 13 +++++--
+ src/header/sys_socket/constants.rs  | 44 +++++++++++++++++++++++
+ src/header/sys_wait/cbindgen.toml   |  2 +-
+ src/header/unistd/brk.rs            |  4 +++
+ src/header/unistd/cbindgen.toml     |  2 +-
+ src/header/unistd/getpass.rs        |  2 ++
+ src/header/unistd/mod.rs            | 40 +++++++++++++++++++++
+ tests/header_default_ext.c          | 24 +++++++++++++
+ tests/header_strict_posix.c         | 48 +++++++++++++++++++++++++
+ 20 files changed, 340 insertions(+), 12 deletions(-)
+
+diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
+index bea27183..205489f8 100644
+--- a/src/header/netdb/mod.rs
++++ b/src/header/netdb/mod.rs
+@@ -202,6 +202,8 @@ pub const EAI_AGAIN: c_int = -3;
+ /// A non-recoverable error occurred.
+ pub const EAI_FAIL: c_int = -4;
+ // TODO should be guarded by _GNU_SOURCE
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
+ /// The specified network host exists but does not have any network addresses
+ /// defined.
+@@ -214,6 +216,8 @@ pub const EAI_SOCKTYPE: c_int = -7;
+ /// The service passed was not recognized for the specified socket type.
+ pub const EAI_SERVICE: c_int = -8;
+ // TODO should be guarded by _GNU_SOURCE
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
+ /// The specified network host does not have any network adresses in the
+ /// requested address family.
+@@ -226,9 +230,13 @@ pub const EAI_SYSTEM: c_int = -11;
+ pub const EAI_OVERFLOW: c_int = -12;
+ 
+ // TODO should be guarded by _GNU_SOURCE
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getnameinfo.3.html>.
+ pub const NI_MAXHOST: c_int = 1025;
+ // TODO should be guarded by _GNU_SOURCE
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getnameinfo.3.html>.
+ pub const NI_MAXSERV: c_int = 32;
+ 
+@@ -246,12 +254,20 @@ pub const NI_DGRAM: c_int = 0x0010;
+ #[thread_local]
+ pub static H_ERRNO: Cell<c_int> = Cell::new(0);
+ const H_UNSET: c_int = 0;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Removed in POSIX issue 7.
+ pub const HOST_NOT_FOUND: c_int = 1;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Removed in POSIX issue 7.
+ pub const NO_DATA: c_int = 2;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Removed in POSIX issue 7.
+ pub const NO_RECOVERY: c_int = 3;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Removed in POSIX issue 7.
+ pub const TRY_AGAIN: c_int = 4;
+ 
+@@ -283,6 +299,8 @@ pub unsafe extern "C" fn endservent() {
+     SERV_STATE.lock().endservent();
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
+ /// Resolve a host name from a given network address.
+ ///
+@@ -339,6 +357,8 @@ pub unsafe extern "C" fn gethostbyaddr(
+     }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
+ /// Resolve host information by name or IP address.
+ ///
+@@ -364,6 +384,8 @@ pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut hostent {
+     }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://man7.org/linux/man-pages/man3/gethostbyname.3.html>.
+ /// Resolve host information by name or IP address using AF_INET or AF_INET6.
+ ///
+@@ -837,6 +859,8 @@ pub extern "C" fn __h_errno_location() -> *mut c_int {
+ }
+ 
+ #[unsafe(no_mangle)]
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ #[deprecated]
+ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
+     match errcode {
+@@ -850,6 +874,8 @@ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
+     .as_ptr()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Print error message associated with [`H_ERRNO`] to stderr.
+ ///
+ /// # Arguments
+diff --git a/src/header/netinet_in/cbindgen.toml b/src/header/netinet_in/cbindgen.toml
+index ba645446..86686f73 100644
+--- a/src/header/netinet_in/cbindgen.toml
++++ b/src/header/netinet_in/cbindgen.toml
+@@ -14,7 +14,7 @@
+ # - splitting out functions (htonl, htons, ntohl, ntohs) into bits/arpainet.h
+ #
+ # bits/arpainet.h brings in inttypes.h
+-sys_includes = ["sys/socket.h"]
++sys_includes = ["sys/socket.h", "features.h"]
+ after_includes = """
+ #include <bits/arpainet.h> // for htonl, htons, ntohl, ntohs
+ """
+diff --git a/src/header/netinet_in/mod.rs b/src/header/netinet_in/mod.rs
+index e9fc8643..dea1c6ff 100644
+--- a/src/header/netinet_in/mod.rs
++++ b/src/header/netinet_in/mod.rs
+@@ -140,6 +140,8 @@ pub const INADDR_ALLRTRS_GROUP: u32 = 0xE000_0002;
+ /// Non-POSIX.
+ pub const INADDR_MAX_LOCAL_GROUP: u32 = 0xE000_00FF;
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/ip.7.html>.
+ #[repr(C)]
+ pub struct ip_mreq_source {
+@@ -148,6 +150,8 @@ pub struct ip_mreq_source {
+     pub imr_sourceaddr: in_addr,
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/ip.7.html>.
+ #[repr(C)]
+ pub struct ip_mreq {
+@@ -155,6 +159,8 @@ pub struct ip_mreq {
+     pub imr_interface: in_addr,
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX.
+ #[repr(C)]
+ pub struct group_req {
+@@ -162,6 +168,8 @@ pub struct group_req {
+     pub gr_group: sockaddr_storage,
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX.
+ #[repr(C)]
+ pub struct group_source_req {
+diff --git a/src/header/signal/cbindgen.toml b/src/header/signal/cbindgen.toml
+index 63bc43e9..863182ba 100644
+--- a/src/header/signal/cbindgen.toml
++++ b/src/header/signal/cbindgen.toml
+@@ -37,9 +37,10 @@ after_includes = """
+ typedef void (*sighandler_t)(int);
+ #endif
+ 
+-typedef struct siginfo siginfo_t;
+-typedef struct ucontext ucontext_t;
+-typedef struct mcontext mcontext_t;
++// The struct tags are reserved names; POSIX only names the typedefs.
++typedef struct __siginfo siginfo_t;
++typedef struct __ucontext ucontext_t;
++typedef struct __mcontext mcontext_t;
+ typedef long sig_atomic_t;
+ 
+ struct sigaction {
+@@ -79,4 +80,8 @@ include = [
+ 
+ [export.rename]
+ "sigaction" = "struct sigaction"
++"siginfo" = "__siginfo"
++"ucontext" = "__ucontext"
++"mcontext" = "__mcontext"
++"sigaltstack" = "__sigaltstack"
+ "timespec" = "struct timespec"
+diff --git a/src/header/signal/constants.rs b/src/header/signal/constants.rs
+index 247925b2..b5702ab9 100644
+--- a/src/header/signal/constants.rs
++++ b/src/header/signal/constants.rs
+@@ -107,6 +107,8 @@ pub const SIGPWR: usize = 30;
+ /// Default action: A
+ pub const SIGSYS: usize = 31;
+ // TODO add `NSIG_MAX` to limits.h and `_SC_NSIG` to unistd.h sysconf
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX.
+ ///
+ /// Intended to define the maximum number of signals supported by this
+@@ -127,13 +129,19 @@ pub const SIGRTMAX: usize = 64;
+ /// on child termination. See `sigaction()`.
+ pub const SA_NOCLDWAIT: usize = 2;
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Process is executing on an alternate signal stack.
+ pub const SS_ONSTACK: usize = 1;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Alternate signal stack is disabled.
+ pub const SS_DISABLE: usize = 2;
+ 
+ // Redox note: should include both SigStack size, and some extra room for the libc handler
+ // Linux note: Those two should be updated from kernel headers
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Minimum stack size for a signal handler.
+ pub const MINSIGSTKSZ: usize = 2048;
+ /// Default size in bytes for the alternate signal stack.
+@@ -197,8 +205,12 @@ pub const BUS_ADRERR: i32 = 2;
+ /// Object-specific hardware error.
+ pub const BUS_OBJERR: i32 = 3;
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Process breakpoint.
+ pub const TRAP_BRKPT: i32 = 1;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Process trace trap.
+ pub const TRAP_TRACE: i32 = 2;
+ 
+diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
+index c956466f..dfe8c1bf 100644
+--- a/src/header/signal/mod.rs
++++ b/src/header/signal/mod.rs
+@@ -278,6 +278,8 @@ pub extern "C" fn sigqueue(pid: pid_t, signo: c_int, value: sigval) -> c_int {
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/killpg.html>.
+ ///
+ /// Sends the signali specified by `sig` to the process group specified by
+@@ -386,6 +388,8 @@ pub unsafe extern "C" fn sigaddset(set: *mut sigset_t, signo: c_int) -> c_int {
+     0
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaltstack.html>.
+ ///
+ /// Allows a process to define and examine the state of an alternate stack for
+@@ -465,6 +469,8 @@ pub unsafe extern "C" fn sigfillset(set: *mut sigset_t) -> c_int {
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
+ ///
+ /// Adds `sig` to the signal mask of the calling process.
+@@ -493,6 +499,8 @@ pub unsafe extern "C" fn sighold(sig: c_int) -> c_int {
+     unsafe { sigprocmask(SIG_BLOCK, &raw const set, ptr::null_mut()) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
+ ///
+ /// Sets the disposition of `sig` to `SIG_IGN`.
+@@ -521,6 +529,8 @@ pub extern "C" fn sigignore(sig: c_int) -> c_int {
+     unsafe { sigaction(sig, &raw const sa, ptr::null_mut()) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/siginterrupt.html>.
+ ///
+ /// Changes the restart behaviour when a function is interrupted by the
+@@ -610,6 +620,8 @@ pub extern "C" fn signal(
+     unsafe { old_sa.assume_init() }.sa_handler
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
+ ///
+ /// Removes `sig` from the signal mask of the calling process and suspend the
+@@ -695,6 +707,8 @@ pub unsafe extern "C" fn sigprocmask(
+     .or_minus_one_errno()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
+ ///
+ /// Removes `sig` from the signal mask of the calling process.
+@@ -723,6 +737,8 @@ pub unsafe extern "C" fn sigrelse(sig: c_int) -> c_int {
+     unsafe { sigprocmask(SIG_UNBLOCK, &raw const set, ptr::null_mut()) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html>.
+ ///
+ /// Modifies signal dispositions.
+diff --git a/src/header/stdio/cbindgen.toml b/src/header/stdio/cbindgen.toml
+index b74e8639..b681f447 100644
+--- a/src/header/stdio/cbindgen.toml
++++ b/src/header/stdio/cbindgen.toml
+@@ -23,14 +23,18 @@ trailer = """
+ #define _RELIBC_BITS_STDIO_H
+ 
+ // XXX: this is only here because cbindgen can't handle string constants
++#if !defined(__RELIBC_HIDE_EXT)
+ #define P_tmpdir "/tmp"
++#endif
+ 
+ // TODO: figure out why this duplicate is needed to compile libiconv
+-typedef struct FILE FILE;
++typedef struct __FILE FILE;
+ 
+ // A typedef doesn't suffice, because libgmp uses this definition to check if
+ // STDIO was loaded.
++#if !defined(__RELIBC_HIDE_EXT)
+ #define FILE FILE
++#endif
+ // Likewise, stdin, stdout, and stderr are expected to be macros.
+ #define stdin stdin
+ #define stdout stdout
+@@ -48,3 +52,5 @@ prefix_with_name = true
+ 
+ [export.rename]
+ "AtomicBool" = "volatile char"
++# POSIX names FILE as a typedef only: the struct tag is reserved.
++"FILE" = "__FILE"
+diff --git a/src/header/stdio/constants.rs b/src/header/stdio/constants.rs
+index d746b434..79b83ee7 100644
+--- a/src/header/stdio/constants.rs
++++ b/src/header/stdio/constants.rs
+@@ -5,19 +5,37 @@ pub const EOF: c_int = -1;
+ /// Size of stdio.h buffers.
+ pub const BUFSIZ: c_int = 1024;
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const UNGET: c_int = 8;
+ 
+ /// Maximum size in bytes of the longest pathname that the implementation
+ /// guarantees can be opened.
+ pub const FILENAME_MAX: c_int = 4096;
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_PERM: c_int = 1;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_NORD: c_int = 4;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_NOWR: c_int = 8;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_EOF: c_int = 16;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_ERR: c_int = 32;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_SVB: c_int = 64;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_APP: c_int = 128;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const F_BADJ: c_int = 256;
+ 
+ // SEEK_SET, SEEK_CUR and SEEK_END defined in fcntl bits header
+@@ -31,6 +49,8 @@ pub const _IONBF: c_int = 2;
+ 
+ // renameat2
+ // (uint instead of int is intentional)
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Rename but don't replace the target if it exists.
+ pub const RENAME_NOREPLACE: c_uint = 0x01;
+ /// Atomically swap two files.
+diff --git a/src/header/stdio/mod.rs b/src/header/stdio/mod.rs
+index c9fe3820..0ae23951 100644
+--- a/src/header/stdio/mod.rs
++++ b/src/header/stdio/mod.rs
+@@ -1131,6 +1131,8 @@ pub unsafe extern "C" fn getchar_unlocked() -> c_int {
+     unsafe { getc_unlocked(&raw mut *stdin) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/gets.html>.
+ ///
+ /// Marked obsolescent in issue 7.
+@@ -1143,6 +1145,8 @@ pub unsafe extern "C" fn gets(s: *mut c_char) -> *mut c_char {
+     unsafe { fgets(s, c_int::MAX, &raw mut *stdin) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getw.html>.
+ ///
+ /// Was marked legacy and removed in issue 6.
+@@ -1364,6 +1368,8 @@ pub unsafe extern "C" fn puts(s: *const c_char) -> c_int {
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/putw.html>.
+ ///
+ /// Marked legacy in SUS Version 2.
+@@ -1421,6 +1427,8 @@ pub unsafe extern "C" fn renameat(
+         .or_minus_one_errno()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://www.man7.org/linux/man-pages/man2/rename.2.html>.
+ ///
+ /// Non-POSIX. Seems to be a GNU extension.
+@@ -1462,6 +1470,8 @@ pub unsafe extern "C" fn setbuf(stream: *mut FILE, buf: *mut c_char) {
+     };
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://www.man7.org/linux/man-pages/man3/setlinebuf.3.html>.
+ ///
+ /// Non-POSIX.
+@@ -1518,6 +1528,8 @@ pub unsafe extern "C" fn setvbuf(
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009604599/functions/tempnam.html>.
+ ///
+ /// Marked obsolescent in issue 7.
+diff --git a/src/header/stdlib/cbindgen.toml b/src/header/stdlib/cbindgen.toml
+index 7e8b9ec4..f8b92204 100644
+--- a/src/header/stdlib/cbindgen.toml
++++ b/src/header/stdlib/cbindgen.toml
+@@ -12,7 +12,7 @@
+ # stdint.h needed for unintptr_t for __stack_chk_guard
+ # sys/wait.h brings in signal.h which brings in features.h
+ # features required for deprecated and no return annotations
+-sys_includes = ["stddef.h", "sys/wait.h", "stdint.h"]
++sys_includes = ["stddef.h", "sys/wait.h", "stdint.h", "features.h"]
+ include_guard = "_RELIBC_STDLIB_H"
+ after_includes = """
+ #include <bits/open-flags.h> // for O_* constants, shared with fcntl.h
+@@ -25,7 +25,7 @@ trailer = """
+ extern "C" {
+ #endif
+ 
+-long double strtold(const char *nptr, char **endptr);
++long double strtold(const char *__nptr, char **__endptr);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/header/stdlib/mod.rs b/src/header/stdlib/mod.rs
+index 08bbc007..2271c82c 100644
+--- a/src/header/stdlib/mod.rs
++++ b/src/header/stdlib/mod.rs
+@@ -74,6 +74,8 @@ pub extern "C" fn _Exit(status: c_int) -> ! {
+     unistd::_exit(status);
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/a64l.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
+@@ -299,6 +301,8 @@ pub extern "C" fn div(numer: c_int, denom: c_int) -> div_t {
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Panics
+@@ -329,6 +333,8 @@ pub extern "C" fn ecvt(
+     unimplemented!();
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Safety
+@@ -522,6 +528,8 @@ pub unsafe extern "C" fn getsubopt(
+     -1
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/grantpt.html>.
+ ///
+ /// Grants access to the subterm pseudo-terminal device.
+@@ -535,6 +543,8 @@ pub extern "C" fn grantpt(_fildes: c_int) -> c_int {
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
+ // Ported from musl
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn initstate(seed: c_uint, state: *mut c_char, size: size_t) -> *mut c_char {
+     if size < 8 {
+@@ -559,6 +569,8 @@ pub unsafe extern "C" fn initstate(seed: c_uint, state: *mut c_char, size: size_
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Safety
+@@ -579,6 +591,8 @@ pub unsafe extern "C" fn jrand48(xsubi: *mut c_ushort) -> c_long {
+     new_xsubi_value.get_i32()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/a64l.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn l64a(value: c_long) -> *mut c_char {
+@@ -629,6 +643,8 @@ pub extern "C" fn labs(i: c_long) -> c_long {
+     i.abs()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Safety
+@@ -691,6 +707,8 @@ pub extern "C" fn lldiv(numer: c_longlong, denom: c_longlong) -> lldiv_t {
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Panics
+@@ -714,6 +732,8 @@ pub unsafe extern "C" fn malloc(size: size_t) -> *mut c_void {
+     ptr
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/posix_memalign.3.html>.
+ #[deprecated]
+ #[unsafe(no_mangle)]
+@@ -831,6 +851,8 @@ pub unsafe extern "C" fn mkostemp(name: *mut c_char, flags: c_int) -> c_int {
+     unsafe { mkostemps(name, 0, flags) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/mkstemp.3.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mkostemps(
+@@ -858,12 +880,16 @@ pub unsafe extern "C" fn mkstemp(name: *mut c_char) -> c_int {
+     unsafe { mkostemps(name, 0, 0) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/mkstemp.3.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mkstemps(name: *mut c_char, suffix_len: c_int) -> c_int {
+     unsafe { mkostemps(name, suffix_len, 0) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/mktemp.html>.
+ ///
+ /// # Deprecation
+@@ -887,6 +913,8 @@ pub unsafe extern "C" fn mktemp(name: *mut c_char) -> *mut c_char {
+     name
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Panics
+@@ -900,6 +928,8 @@ pub extern "C" fn mrand48() -> c_long {
+     xsubi.get_i32()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Safety
+@@ -939,6 +969,8 @@ pub unsafe extern "C" fn posix_memalign(
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/posix_openpt.html>.
+ ///
+ /// Establishes a connection between a manager device for a pseudo-terminal and
+@@ -961,6 +993,8 @@ pub unsafe extern "C" fn posix_openpt(flags: c_int) -> c_int {
+     r
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/ptsname.html>.
+ ///
+ /// Returns the name of the subsidiary pseudo-terminal device associated with a
+@@ -989,6 +1023,8 @@ pub unsafe extern "C" fn ptsname(fildes: c_int) -> *mut c_char {
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/ptsname.html>.
+ ///
+ /// Stores the name of the subsidiary pseudo-terminal device corresponding to
+@@ -1055,6 +1091,8 @@ unsafe fn put_new_env(insert: *mut c_char) {
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/putenv.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn putenv(insert: *mut c_char) -> c_int {
+@@ -1132,6 +1170,8 @@ pub unsafe extern "C" fn rand() -> c_int {
+     }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/rand.html>.
+ ///
+ /// # Deprecation
+@@ -1157,6 +1197,8 @@ pub unsafe extern "C" fn rand_r(seed: *mut c_uint) -> c_int {
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
+ // Ported from musl
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn random() -> c_long {
+     let mut random_state = random::state_lock();
+@@ -1260,6 +1302,8 @@ pub unsafe extern "C" fn secure_getenv(name: *const c_char) -> *mut c_char {
+     unimplemented!();
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Safety
+@@ -1362,6 +1406,8 @@ pub unsafe extern "C" fn setkey(key: *const c_char) {
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
+ // Ported from musl. The state parameter is no longer const in newer versions of POSIX.
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn setstate(state: *mut c_char) -> *mut c_char {
+     let mut random_state = random::state_lock();
+@@ -1378,6 +1424,8 @@ pub unsafe extern "C" fn srand(seed: c_uint) {
+     unsafe { RNG = Some(XorShiftRng::from_seed([seed as u8; 16])) };
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
+ ///
+ /// # Panics
+@@ -1399,6 +1447,8 @@ pub extern "C" fn srand48(seedval: c_long) {
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
+ // Ported from musl
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn srandom(seed: c_uint) {
+     let mut random_state = random::state_lock();
+@@ -1692,6 +1742,8 @@ pub extern "C" fn ttyslot() -> c_int {
+     unimplemented!();
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlockpt.html>.
+ ///
+ /// Unlocks the subterm pseudo-terminal device associated with the manager
+@@ -1748,6 +1800,8 @@ pub unsafe extern "C" fn unsetenv(key: *const c_char) -> c_int {
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/valloc.html>.
+ ///
+ /// # Deprecation
+diff --git a/src/header/sys_socket/cbindgen.toml b/src/header/sys_socket/cbindgen.toml
+index 178ad9e1..f803fbfd 100644
+--- a/src/header/sys_socket/cbindgen.toml
++++ b/src/header/sys_socket/cbindgen.toml
+@@ -7,6 +7,7 @@
+ #
+ # bits/iovec.h brings in size_t
+ # bits/socklen_t brings in bits/uint32-t.h for uint32_t for socklen_t
++sys_includes = ["features.h"]
+ include_guard = "_RELIBC_SYS_SOCKET_H"
+ after_includes = """
+ #include <bits/iovec.h>      // for iovec from sys/uio.h
+@@ -39,9 +40,12 @@ struct sockaddr_storage {
+     ? 0 : (struct cmsghdr *)__CMSG_NEXT(cmsg))
+ #define CMSG_FIRSTHDR(mhdr) ((size_t) (mhdr)->msg_controllen >= sizeof (struct cmsghdr) ? (struct cmsghdr *) (mhdr)->msg_control : (struct cmsghdr *) 0)
+ 
+-#define CMSG_ALIGN(len) (((len) + sizeof (size_t) - 1) & (size_t) ~(sizeof (size_t) - 1))
+-#define CMSG_SPACE(len) (CMSG_ALIGN (len) + CMSG_ALIGN (sizeof (struct cmsghdr)))
+-#define CMSG_LEN(len)   (CMSG_ALIGN (sizeof (struct cmsghdr)) + (len))
++#define __CMSG_ALIGN(len) (((len) + sizeof (size_t) - 1) & (size_t) ~(sizeof (size_t) - 1))
++#define CMSG_SPACE(len) (__CMSG_ALIGN (len) + __CMSG_ALIGN (sizeof (struct cmsghdr)))
++#define CMSG_LEN(len)   (__CMSG_ALIGN (sizeof (struct cmsghdr)) + (len))
++#if !defined(__RELIBC_HIDE_EXT)
++#define CMSG_ALIGN(len) __CMSG_ALIGN(len)
++#endif
+ // } from musl, license MIT
+ 
+ #endif // _RELIBC_BITS_SYS_SOCKET_H
+@@ -59,6 +63,9 @@ include = [
+     "linger",
+     "cmsghdr",
+ ]
++# POSIX: these are macros (trailer). The functions stay exported for
++# programs built before, but are not declared.
++exclude = ["CMSG_DATA", "CMSG_NXTHDR", "CMSG_FIRSTHDR", "CMSG_ALIGN", "CMSG_SPACE", "CMSG_LEN"]
+ 
+ [export.rename]
+ "iovec" = "struct iovec"
+diff --git a/src/header/sys_socket/constants.rs b/src/header/sys_socket/constants.rs
+index dcee28ea..741a192b 100644
+--- a/src/header/sys_socket/constants.rs
++++ b/src/header/sys_socket/constants.rs
+@@ -8,6 +8,8 @@ pub const SOCK_STREAM: c_int = 1;
+ pub const SOCK_DGRAM: c_int = 2;
+ /// Raw Protocol Interface.
+ pub const SOCK_RAW: c_int = 3;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/socket.2.html>.
+ ///
+ /// Provides a reliable datagram layer that does not guarantee ordering.
+@@ -57,10 +59,14 @@ pub const SO_RCVBUF: c_int = 8;
+ pub const SO_KEEPALIVE: c_int = 9;
+ /// Out-of-band data is transmitted inline.
+ pub const SO_OOBINLINE: c_int = 10;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, found in LwIP.
+ ///
+ /// Don't create UDP checksum.
+ pub const SO_NO_CHECK: c_int = 11;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// Set the protocol-defined priority for all packets to be sent on this
+@@ -68,19 +74,27 @@ pub const SO_NO_CHECK: c_int = 11;
+ pub const SO_PRIORITY: c_int = 12;
+ /// Socket lingers on close.
+ pub const SO_LINGER: c_int = 13;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// Enable BSD bug-to-bug compatibility.
+ pub const SO_BSDCOMPAT: c_int = 14;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// Permits multiple `AF_INET` or `AF_INET6` sockets to be bound to an
+ /// identical socket address.
+ pub const SO_REUSEPORT: c_int = 15;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// Enable or disable the receiving of the `SCM_CREDENTIALS` control message.
+ pub const SO_PASSCRED: c_int = 16;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// Return the credentials of the peer process connected to this socket.
+@@ -95,15 +109,21 @@ pub const SO_RCVTIMEO: c_int = 20;
+ pub const SO_SNDTIMEO: c_int = 21;
+ /// Socket is accepting connections.
+ pub const SO_ACCEPTCONN: c_int = 30;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/SO_PEERSEC.2const.html>.
+ ///
+ /// Get the security context of a peer socket.
+ pub const SO_PEERSEC: c_int = 31;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// A privileged (`CAP_NET_ADMIN`) process can perform the same task as
+ /// `SO_SNDBUF`, but the `wmem_max` limit can be overridden.
+ pub const SO_SNDBUFFORCE: c_int = 32;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/socket.7.html>.
+ ///
+ /// A privileged (`CAP_NET_ADMIN`) process can perform the same task as
+@@ -133,6 +153,8 @@ pub const MSG_OOB: c_int = 1;
+ pub const MSG_PEEK: c_int = 2;
+ /// Normal data truncated.
+ pub const MSG_TRUNC: c_int = 32;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/send.2.html>.
+ ///
+ /// Enables nonblocking operation.
+@@ -148,19 +170,27 @@ pub const MSG_CMSG_CLOEXEC: c_int = 0x40000000;
+ 
+ // End of `mag_flags`
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/IP_ADD_SOURCE_MEMBERSHIP.2const.html>.
+ ///
+ /// Join a multicast group and allow receiving data only from a specified
+ /// source.
+ pub const IP_ADD_SOURCE_MEMBERSHIP: c_int = 70;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/IP_DROP_SOURCE_MEMBERSHIP.2const.html>.
+ ///
+ /// Leave a source-specific multicast group.
+ pub const IP_DROP_SOURCE_MEMBERSHIP: c_int = 71;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://datatracker.ietf.org/doc/html/rfc3678#section-5.1.2>.
+ ///
+ /// Join a source-specific group.
+ pub const MCAST_JOIN_SOURCE_GROUP: c_int = 46;
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://datatracker.ietf.org/doc/html/rfc3678#section-5.1.2>.
+ ///
+ /// Leave a source-specific group.
+@@ -172,6 +202,8 @@ pub const MCAST_LEAVE_SOURCE_GROUP: c_int = 47;
+ pub const AF_INET: c_int = 2;
+ /// Internet domain sockets for use with IPv6 sockets.
+ pub const AF_INET6: c_int = 10;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/unix.7.html>.
+ ///
+ /// Alias for `AF_UNIX`.
+@@ -188,14 +220,24 @@ pub const AF_UNSPEC: c_int = 0;
+ // Recommended to use AF constants everywhere instead.
+ // See <https://www.man7.org/linux/man-pages/man2/socket.2.html>.
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See `AF_INET`.
+ pub const PF_INET: c_int = 2;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See `AF_INET6`.
+ pub const PF_INET6: c_int = 10;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See `AF_LOCAL`.
+ pub const PF_LOCAL: c_int = PF_UNIX;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See `AF_UNIX`.
+ pub const PF_UNIX: c_int = 1;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See `AF_UNSPEC`.
+ pub const PF_UNSPEC: c_int = 0;
+ 
+@@ -213,6 +255,8 @@ pub const SHUT_WR: c_int = 1;
+ /// Indicates that the data array contains the access rights to be sent or
+ /// received.
+ pub const SCM_RIGHTS: c_int = 1;
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man7/unix.7.html>.
+ ///
+ /// Send or receive UNIX credentials.
+diff --git a/src/header/sys_wait/cbindgen.toml b/src/header/sys_wait/cbindgen.toml
+index 4a6dcf69..fd5a7c11 100644
+--- a/src/header/sys_wait/cbindgen.toml
++++ b/src/header/sys_wait/cbindgen.toml
+@@ -4,7 +4,7 @@
+ # - "The <sys/wait.h> header shall define the id_t and pid_t types as described in <sys/types.h>."
+ # - "The <sys/wait.h> header shall define the siginfo_t type and the sigval union as described in <signal.h>."
+ # - "Inclusion of the <sys/wait.h> header may also make visible all symbols from <signal.h>."
+-sys_includes = ["signal.h"]
++sys_includes = ["signal.h", "features.h"]
+ include_guard = "_RELIBC_SYS_WAIT_H"
+ after_includes = """
+ #include <bits/id-t.h>  // for id_t from sys/types.h
+diff --git a/src/header/unistd/brk.rs b/src/header/unistd/brk.rs
+index 65d65441..90b9cd51 100644
+--- a/src/header/unistd/brk.rs
++++ b/src/header/unistd/brk.rs
+@@ -11,6 +11,8 @@ use crate::{
+ 
+ static mut BRK: *mut c_void = ptr::null_mut();
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/brk.html>.
+ ///
+ /// # Deprecation
+@@ -29,6 +31,8 @@ pub unsafe extern "C" fn brk(addr: *mut c_void) -> c_int {
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/brk.html>.
+ ///
+ /// # Deprecation
+diff --git a/src/header/unistd/cbindgen.toml b/src/header/unistd/cbindgen.toml
+index b08b7a79..c9280d78 100644
+--- a/src/header/unistd/cbindgen.toml
++++ b/src/header/unistd/cbindgen.toml
+@@ -16,7 +16,7 @@
+ # fcntl.h brings in sys/stat.h bringing in off_t, gid_t and uid_t
+ # fcntl.h brings in pid_t
+ # bits/useconds-t.h brings in features.h (for deprecated annotations)
+-sys_includes = ["stddef.h", "stdint.h", "fcntl.h"]
++sys_includes = ["stddef.h", "stdint.h", "fcntl.h", "features.h"]
+ include_guard = "_RELIBC_UNISTD_H"
+ after_includes = """
+ #include <bits/ssize-t.h>    // for ssize_t from sys/types.h
+diff --git a/src/header/unistd/getpass.rs b/src/header/unistd/getpass.rs
+index 6f926bd2..a5c0ffeb 100644
+--- a/src/header/unistd/getpass.rs
++++ b/src/header/unistd/getpass.rs
+@@ -57,6 +57,8 @@ fn getpass_rs(prompt: CStr, passbuff: &mut [u8]) -> Result<*mut c_char, io::Erro
+     Ok(passbuff.as_mut_ptr().cast::<c_char>())
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getpass.html>.
+ ///
+ /// # Deprecation
+diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
+index c8d98a4e..0d159834 100644
+--- a/src/header/unistd/mod.rs
++++ b/src/header/unistd/mod.rs
+@@ -84,6 +84,8 @@ pub const STDIN_FILENO: c_int = 0;
+ pub const STDOUT_FILENO: c_int = 1;
+ pub const STDERR_FILENO: c_int = 2;
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ pub const L_cuserid: usize = 9;
+ 
+ /// This symbol shall be defined to be the value of a character that shall
+@@ -208,6 +210,8 @@ pub unsafe extern "C" fn chown(path: *const c_char, owner: uid_t, group: gid_t)
+         .or_minus_one_errno()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/chroot.html>.
+ ///
+ /// # Deprecation
+@@ -265,6 +269,8 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) ->
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/crypt.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn crypt(key: *const c_char, salt: *const c_char) -> *mut c_char {
+@@ -272,6 +278,8 @@ pub unsafe extern "C" fn crypt(key: *const c_char, salt: *const c_char) -> *mut
+     unsafe { crypt_r(key, salt, &raw mut data) }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/daemon.3.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn daemon(nochdir: c_int, noclose: c_int) -> c_int {
+@@ -557,6 +565,8 @@ pub unsafe extern "C" fn getcwd(mut buf: *mut c_char, mut size: size_t) -> *mut
+     }
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getdtablesize.html>.
+ ///
+ /// # Deprecation
+@@ -694,6 +704,8 @@ pub extern "C" fn getlogin_r(name: *mut c_char, namesize: size_t) -> c_int {
+     -1
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/7908799/xsh/getpagesize.html>.
+ ///
+ /// # Deprecation
+@@ -749,6 +761,8 @@ pub extern "C" fn getppid() -> pid_t {
+     Sys::getppid()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getresgid.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn getresgid(rgid: *mut gid_t, egid: *mut gid_t, sgid: *mut gid_t) -> c_int {
+@@ -761,6 +775,8 @@ pub unsafe extern "C" fn getresgid(rgid: *mut gid_t, egid: *mut gid_t, sgid: *mu
+     .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getresuid.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn getresuid(ruid: *mut uid_t, euid: *mut uid_t, suid: *mut uid_t) -> c_int {
+@@ -804,6 +820,8 @@ pub extern "C" fn getuid() -> uid_t {
+     Sys::getuid()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/getwd.html>.
+ ///
+ /// # Deprecation
+@@ -865,6 +883,8 @@ pub unsafe extern "C" fn linkat(
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lockf.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn lockf(fildes: c_int, function: c_int, size: off_t) -> c_int {
+@@ -909,6 +929,8 @@ pub extern "C" fn lseek(fildes: c_int, offset: off_t, whence: c_int) -> off_t {
+     Sys::lseek(fildes, offset, whence).or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/nice.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn nice(incr: c_int) -> c_int {
+@@ -1155,6 +1177,8 @@ pub extern "C" fn setpgid(pid: pid_t, pgid: pid_t) -> c_int {
+     Sys::setpgid(pid, pgid).map(|()| 0).or_minus_one_errno()
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9699919799/functions/setpgrp.html>.
+ ///
+ /// # Deprecation
+@@ -1166,6 +1190,8 @@ pub extern "C" fn setpgrp() -> pid_t {
+     setpgid(0, 0)
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setregid.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn setregid(rgid: gid_t, egid: gid_t) -> c_int {
+@@ -1174,6 +1200,8 @@ pub extern "C" fn setregid(rgid: gid_t, egid: gid_t) -> c_int {
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setresgid.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn setresgid(rgid: gid_t, egid: gid_t, sgid: gid_t) -> c_int {
+@@ -1182,6 +1210,8 @@ pub extern "C" fn setresgid(rgid: gid_t, egid: gid_t, sgid: gid_t) -> c_int {
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setresuid.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn setresuid(ruid: uid_t, euid: uid_t, suid: uid_t) -> c_int {
+@@ -1190,6 +1220,8 @@ pub extern "C" fn setresuid(ruid: uid_t, euid: uid_t, suid: uid_t) -> c_int {
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/setreuid.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn setreuid(ruid: uid_t, euid: uid_t) -> c_int {
+@@ -1257,6 +1289,8 @@ pub extern "C" fn sleep(seconds: c_uint) -> c_uint {
+     }
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/swab.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn swab(src: *const c_void, dest: *mut c_void, nbytes: ssize_t) {
+@@ -1292,6 +1326,8 @@ pub unsafe extern "C" fn symlinkat(path1: *const c_char, fd: c_int, path2: *cons
+         .or_minus_one_errno()
+ }
+ 
++// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
++#[cfg(not(relibc_hide_xsi))]
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sync.html>.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn sync() {
+@@ -1388,6 +1424,8 @@ pub extern "C" fn ttyname_r(fildes: c_int, name: *mut c_char, namesize: size_t)
+     0
+ }
+ 
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/ualarm.html>.
+ ///
+ /// # Deprecation
+@@ -1445,6 +1483,8 @@ pub unsafe extern "C" fn unlinkat(fd: c_int, path: *const c_char, flags: c_int)
+         .map(|()| 0)
+         .or_minus_one_errno()
+ }
++// Non-POSIX: hidden in a strict POSIX build (see features.h).
++#[cfg(not(relibc_hide_ext))]
+ /// See <https://pubs.opengroup.org/onlinepubs/009695399/functions/usleep.html>.
+ ///
+ /// # Deprecation
+diff --git a/tests/header_default_ext.c b/tests/header_default_ext.c
+index ecbf121e..b995d097 100644
+--- a/tests/header_default_ext.c
++++ b/tests/header_default_ext.c
+@@ -22,6 +22,11 @@
+ #include <sys/time.h>
+ #include <syslog.h>
+ #include <tar.h>
++#include <netdb.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <sys/socket.h>
++#include <unistd.h>
+ #include <termios.h>
+ 
+ int main(void) {
+@@ -63,6 +68,25 @@ int main(void) {
+             return 1;
+         }
+     }
++    if (PF_INET != AF_INET || NSIG <= 0 || L_cuserid <= 0
++        || CMSG_ALIGN(1) != sizeof(size_t) || NI_MAXHOST <= 0) {
++        puts("constants 2");
++        return 1;
++    }
++#ifndef FILE
++    puts("FILE macro");
++    return 1;
++#endif
++    fn more[] = {
++        (fn)killpg, (fn)drand48, (fn)random, (fn)setresuid,
++        (fn)renameat2, (fn)mkstemps, (fn)getresuid, (fn)ptsname_r,
++    };
++    for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); i++) {
++        if (more[i] == (fn)0) {
++            printf("function 2 %zu\n", i);
++            return 1;
++        }
++    }
+     struct itimerval it = {0};
+     struct timezone tz = {0};
+     (void)it;
+diff --git a/tests/header_strict_posix.c b/tests/header_strict_posix.c
+index c46bc67e..227b2fc9 100644
+--- a/tests/header_strict_posix.c
++++ b/tests/header_strict_posix.c
+@@ -25,6 +25,21 @@
+ #include <syslog.h>
+ #include <tar.h>
+ #include <termios.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#if defined(PF_INET) || defined(MSG_DONTWAIT) || defined(SO_REUSEPORT) \
++    || defined(CMSG_ALIGN) || defined(NI_MAXHOST) || defined(HOST_NOT_FOUND) \
++    || defined(MCAST_JOIN_SOURCE_GROUP) || defined(NSIG) || defined(SS_ONSTACK) \
++    || defined(MINSIGSTKSZ) || defined(L_cuserid) || defined(P_tmpdir) \
++    || defined(FILE) || defined(RENAME_NOREPLACE)
++#error a non-POSIX or XSI macro is visible
++#endif
+ 
+ #if defined(AT_EMPTY_PATH) || defined(BLOCKSIZE) || defined(HEADER_SIZE) \
+     || defined(IFF_UP) || defined(MADV_DONTNEED) || defined(MADV_DODUMP) \
+@@ -46,11 +61,44 @@ static int mknod UNUSED, mknodat UNUSED, madvise UNUSED, mremap UNUSED;
+ static int seekdir UNUSED, telldir UNUSED, fdclosedir UNUSED;
+ static int gettimeofday UNUSED, settimeofday UNUSED, getitimer UNUSED,
+     setitimer UNUSED;
++static int gethostbyname UNUSED, herror UNUSED, killpg UNUSED,
++    sigaltstack UNUSED, sighold UNUSED, sigset UNUSED, gets UNUSED,
++    tempnam UNUSED, renameat2 UNUSED, drand48 UNUSED, random UNUSED,
++    putenv UNUSED, mktemp UNUSED, valloc UNUSED, brk UNUSED, chroot UNUSED,
++    usleep UNUSED, getpagesize UNUSED, nice UNUSED, sync UNUSED, crypt UNUSED;
+ /* Struct tags that are not reserved. */
++struct siginfo { int unused; };
++struct ucontext { int unused; };
++struct mcontext { int unused; };
++struct sigaltstack { int unused; };
++struct FILE { int unused; };
++struct ip_mreq { int unused; };
++struct group_req { int unused; };
+ struct itimerval { int unused; };
+ struct timezone { int unused; };
+ 
+ int main(void) {
++    /* What stays: CMSG_* as macros, FILE, siginfo_t and stack_t. */
++    union {
++        struct cmsghdr hdr;
++        char buf[CMSG_SPACE(sizeof(int))];
++    } control;
++    struct msghdr msg = {0};
++    msg.msg_control = control.buf;
++    msg.msg_controllen = sizeof(control.buf);
++    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++    if (cmsg == NULL || CMSG_DATA(cmsg) != (unsigned char *)(cmsg + 1)
++        || CMSG_LEN(sizeof(int)) > sizeof(control.buf)
++        || CMSG_NXTHDR(&msg, cmsg) != NULL) {
++        puts("CMSG");
++        return 1;
++    }
++    FILE *f = stdout;
++    siginfo_t info;
++    stack_t stack;
++    (void)f;
++    (void)info;
++    (void)stack;
+     /* What stays: DIR and struct dirent. */
+     DIR *dir = opendir("/");
+     if (dir == NULL) {
+-- 
+2.53.0
+

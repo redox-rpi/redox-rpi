@@ -1,0 +1,6 @@
+# Experiment iced-demo (#1180): a small iced app with the tiny-skia software
+# renderer and its launcher entry. Build after the desktop experiments
+# (orbital, desktop, ...).
+
+[packages]
+iced-demo = "source"

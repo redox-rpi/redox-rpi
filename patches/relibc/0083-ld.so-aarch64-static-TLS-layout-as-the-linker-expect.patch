@@ -1,0 +1,172 @@
+From f5e89cff57005aeb1c200d2354d99839523b389d Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Fri, 25 Dec 2026 22:16:49 +0000
+Subject: [PATCH] ld.so: aarch64 static TLS layout as the linker expects
+ (variant I)
+
+The static TLS blocks were placed like on x86_64. On aarch64 the linker
+puts the first block at align_up(16, p_align) from the thread pointer and
+each further block at the next aligned offset after the previous one;
+R_AARCH64_TLS_TPREL is an offset above the thread pointer.
+
+Before: thread-local data aligned to more than 16 lost its initial
+values (copied to tp + 16, read at tp + align_up(16, align)), and
+initial-exec TLS of shared libraries pointed below the thread pointer.
+That includes libc.so's own thread-ID cache behind the FILE lock owner
+check, so ftrylockfile succeeded in a second thread while another one
+held the lock.
+
+Now Master::static_offset gives each block its start in the static TLS
+area (16 bytes above the thread pointer), copy_masters and the DTV use it
+for every block (no special case for the first one any more), and TPREL
+adds the block start and the 16-byte TCB. Static programs get the same
+layout. Other architectures are unchanged.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#14.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ld_so/dso.rs | 10 +++++++---
+ src/ld_so/mod.rs | 17 ++++++++++-------
+ src/ld_so/tcb.rs | 35 ++++++++++++++++++++++++++---------
+ 3 files changed, 43 insertions(+), 19 deletions(-)
+
+diff --git a/src/ld_so/dso.rs b/src/ld_so/dso.rs
+index bfdf4c58..11cf9f81 100644
+--- a/src/ld_so/dso.rs
++++ b/src/ld_so/dso.rs
+@@ -438,7 +438,7 @@ impl DSO {
+                     image_size: usize::try_from(ph.p_filesz(NativeEndian))
+                         .expect("always within bounds"),
+                     segment_size: memsz,
+-                    offset: (tls_offset + memsz).next_multiple_of(align),
++                    offset: Master::static_offset(tls_offset, memsz, align),
+                     dlopened: false,
+                 }
+             })
+@@ -863,7 +863,7 @@ impl DSO {
+                         image_size: usize::try_from(ph.p_filesz(endian))
+                             .expect("always within bounds"),
+                         segment_size: memsz,
+-                        offset: (tls_offset + memsz).next_multiple_of(align),
++                        offset: Master::static_offset(tls_offset, memsz, align),
+                         dlopened,
+                     });
+                     log::trace!("  tcb master {:x?}", tcb_master);
+@@ -1418,7 +1418,11 @@ impl DSO {
+                     0
+                 };
+ 
+-                set_usize(if reloc.kind == RelocationKind::TPOFF {
++                set_usize(if cfg!(target_arch = "aarch64") {
++                    // Variant I: an offset above the thread pointer, past the
++                    // 16-byte TCB, to the block's start (Master::static_offset).
++                    a + b + tls_obj.tls_offset + 16
++                } else if reloc.kind == RelocationKind::TPOFF {
+                     (a + b).wrapping_sub(tls_obj.tls_offset)
+                 } else {
+                     tls_obj.tls_offset.wrapping_sub(a + b)
+diff --git a/src/ld_so/mod.rs b/src/ld_so/mod.rs
+index f046d049..52e94f98 100644
+--- a/src/ld_so/mod.rs
++++ b/src/ld_so/mod.rs
+@@ -150,18 +150,21 @@ fn static_init(
+         let vsize = (p_memsz + voff).div_ceil(page_size) * page_size;
+ 
+         if p_type == elf::PT_TLS {
+-            let valign = if p_align > 0 {
+-                p_memsz.div_ceil(p_align) * p_align
+-            } else {
+-                p_memsz
+-            };
++            let offset = Master::static_offset(0, p_memsz, p_align.max(1));
+ 
+             unsafe {
+                 STATIC_TCB_MASTER.ptr = p_vaddr as *const u8;
+                 STATIC_TCB_MASTER.image_size = p_filesz;
+-                STATIC_TCB_MASTER.offset = valign;
++                STATIC_TCB_MASTER.segment_size = p_memsz;
++                STATIC_TCB_MASTER.offset = offset;
+ 
+-                let tcb = Tcb::new(vsize).expect("failed to allocate TCB");
++                // On aarch64 the block may start after an alignment gap.
++                let size = if cfg!(target_arch = "aarch64") {
++                    vsize.max(offset + p_memsz)
++                } else {
++                    vsize
++                };
++                let tcb = Tcb::new(size).expect("failed to allocate TCB");
+                 tcb.masters_ptr = ptr::addr_of_mut!(STATIC_TCB_MASTER);
+                 tcb.masters_len = mem::size_of::<Master>();
+                 tcb.copy_masters().expect("failed to copy TLS master data");
+diff --git a/src/ld_so/tcb.rs b/src/ld_so/tcb.rs
+index c1a212a4..270fb57e 100644
+--- a/src/ld_so/tcb.rs
++++ b/src/ld_so/tcb.rs
+@@ -31,7 +31,32 @@ pub struct Master {
+     pub dlopened: bool,
+ }
+ 
++/// Thread control block size above the thread pointer in the aarch64 TLS
++/// layout (variant I): the static TLS area starts 16 bytes after it.
++#[cfg(target_arch = "aarch64")]
++pub const TLS_TCB_SIZE: usize = 16;
++
+ impl Master {
++    /// Offset in the static TLS area of a block of `memsz` bytes aligned to
++    /// `align`, placed after `start` bytes of earlier blocks.
++    ///
++    /// On aarch64 (variant I) the linker puts the first block at
++    /// `align_up(16, align)` from the thread pointer and each further one at
++    /// the next aligned offset after the previous one. The area starts 16
++    /// bytes after the thread pointer, so the offset is the block's start.
++    /// On the other architectures it is the block's end, counted backwards.
++    pub fn static_offset(start: usize, memsz: usize, align: usize) -> usize {
++        #[cfg(target_arch = "aarch64")]
++        {
++            let _ = memsz;
++            (TLS_TCB_SIZE + start).next_multiple_of(align) - TLS_TCB_SIZE
++        }
++        #[cfg(not(target_arch = "aarch64"))]
++        {
++            (start + memsz).next_multiple_of(align)
++        }
++    }
++
+     /// The initial data for this TLS region
+     pub unsafe fn data(&self) -> &'static [u8] {
+         unsafe { slice::from_raw_parts(self.ptr, self.image_size) }
+@@ -158,19 +183,14 @@ impl Tcb {
+         if let Some(tls) = unsafe { self.tls() }
+             && let Some(masters) = self.masters()
+         {
+-            for (i, master) in masters.iter().skip(self.num_copied_masters).enumerate() {
++            for master in masters.iter().skip(self.num_copied_masters) {
+                 if master.dlopened || master.image_size == 0 {
+                     continue;
+                 }
+ 
+-                let master_idx = self.num_copied_masters + i;
+                 let range = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+                     // x86{_64} TLS layout is backwards
+                     self.tls_len - master.offset..self.tls_len - master.offset + master.image_size
+-                } else if cfg!(target_arch = "aarch64") {
+-                    // AArch64 p_vaddr is ignored for first master, this is experimentally determined
+-                    let start = if master_idx == 0 { 0 } else { master.offset };
+-                    start..start + master.image_size
+                 } else {
+                     master.offset..master.offset + master.image_size
+                 };
+@@ -243,9 +263,6 @@ impl Tcb {
+                     let offset = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+                         // x86{_64} TLS layout is backwards
+                         self.tls_len - master.offset
+-                    } else if cfg!(target_arch = "aarch64") {
+-                        // AArch64 p_vaddr is ignored for first master
+-                        if i == 0 { 0 } else { master.offset }
+                     } else {
+                         master.offset
+                     };
+-- 
+2.53.0
+

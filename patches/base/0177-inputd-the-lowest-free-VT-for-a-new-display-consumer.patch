@@ -15,9 +15,10 @@ desktop is on VT 3 again.
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
+index 65f06514..90a8a63a 100644
 --- a/drivers/inputd/src/main.rs
 +++ b/drivers/inputd/src/main.rs
-@@ -283,8 +283,13 @@
+@@ -283,8 +283,13 @@ impl SchemeSync for InputScheme<'_> {
          let handle_ty = match command {
              "producer" => Handle::Producer,
              "consumer" => {
@@ -34,5 +35,5 @@ diff --git a/drivers/inputd/src/main.rs b/drivers/inputd/src/main.rs
  
                  if self.active_vt.is_none() {
 -- 
-2.54.0
+2.53.0
 

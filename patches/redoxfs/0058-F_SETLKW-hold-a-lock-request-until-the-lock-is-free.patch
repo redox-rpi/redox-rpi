@@ -1,0 +1,81 @@
+From ace9b1ed72130baf6f987a2238b91a730468eb9f Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:07:54 +0000
+Subject: [PATCH] F_SETLKW: hold a lock request until the lock is free
+
+SchemeState::with_waiting_locks: a Lock call with the wait flag that
+meets a conflict is held (handle_sync_or_hold returns None). The loop
+writes the answers that are due (granted, EINTR after a Cancel, EBADF
+after a close) before it waits for the next request, and passes Cancel
+requests to SchemeState::cancel; before, they were ignored.
+
+Needs redox-scheme with waiting locks (patches/redox-scheme).
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/mount/redox/mod.rs | 29 +++++++++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
+index d7dd31b..3130c6f 100644
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -153,7 +153,9 @@ where
+     let scheme_name = format!("{}", mountpoint.display());
+     let mounted_path = format!("/scheme/{}", mountpoint.display());
+ 
+-    let mut state = SchemeState::new();
++    // F_SETLKW waits: a request for a lock in use is held here and
++    // answered when the lock is free (#1457).
++    let mut state = SchemeState::with_waiting_locks();
+     let mut scheme = FileScheme::new(scheme_name, mounted_path.clone(), filesystem, &socket)?;
+ 
+     redox_scheme::scheme::register_sync_scheme(
+@@ -170,6 +172,18 @@ where
+     let res = callback(Path::new(&mounted_path));
+ 
+     while IS_UMT.load(Ordering::SeqCst) == 0 {
++        // Answers to held lock requests: granted, or ended by a cancel or a
++        // close. Before the next wait for a request, so none waits for one.
++        let mut stop = false;
++        for response in state.take_responses() {
++            if !socket.write_response(response, SignalBehavior::Restart)? {
++                stop = true;
++                break;
++            }
++        }
++        if stop {
++            break;
++        }
+         // With collected data waiting, look for a request without blocking,
+         // so the data can still go out in time when none comes.
+         let pending = wakeup.is_some().then(|| scheme.pending_since()).flatten();
+@@ -219,6 +233,13 @@ where
+                         state.on_detach(id, inode, pid);
+                         continue;
+                     }
++                    RequestKind::Cancellation(cancel) => {
++                        // Only a held lock request can be cancelled; the
++                        // answer (EINTR) goes out at the top of the loop.
++                        // Any other request was answered already.
++                        state.cancel(cancel.id);
++                        continue;
++                    }
+                     _ => {
+                         // TODO: Redoxfs does not yet support asynchronous file IO. It might still make
+                         // sense to implement cancellation for huge buffers, e.g. dd bs=1G
+@@ -244,7 +265,11 @@ where
+                 if flush {
+                     scheme.flush_pending();
+                 }
+-                op.handle_sync(caller, &mut scheme, &mut state)
++                match op.handle_sync_or_hold(caller, &mut scheme, &mut state) {
++                    Some(response) => response,
++                    // A waiting lock request: answered later.
++                    None => continue,
++                }
+             }
+             Err(req) => Response::new(Err(syscall::Error::new(syscall::ENOSYS)), req),
+         };
+-- 
+2.53.0
+

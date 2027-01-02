@@ -1,0 +1,19 @@
+diff -ruwN source/netsurf/frontends/framebuffer/schedule.c source-new/netsurf/frontends/framebuffer/schedule.c
+--- source/netsurf/frontends/framebuffer/schedule.c
++++ source-new/netsurf/frontends/framebuffer/schedule.c
+@@ -182,7 +182,14 @@
+                 }
+         }
+ 
+-	/* make rettime relative to now */
++	/* make rettime relative to now: the callbacks above took time, and one
++	 * that rescheduled itself with no delay is due already. With the time
++	 * from before the callbacks the caller would sleep for as long as they
++	 * ran, rounded up to SDL's 10 ms and more.
++	 */
++	gettimeofday(&tv, NULL);
++	if (timercmp(&tv, &nexttime, >))
++		return 0;
+ 	timersub(&nexttime, &tv, &rettime);
+ 
+ 	NSLOG(schedule, DEBUG,

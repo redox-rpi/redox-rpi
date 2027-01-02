@@ -1,4 +1,4 @@
-From e8f56ae723cfab498e1d43c9ab8aafab0d39dc17 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Wed, 25 Nov 2026 07:44:28 +0000
 Subject: [PATCH] dhcpd: ipv4 = "static" in /etc/net/config.toml sets a fixed
@@ -16,7 +16,7 @@ the section.
  1 file changed, 143 insertions(+), 30 deletions(-)
 
 diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
-index fcf23e1..16c8194 100644
+index fcf23e10..16c81944 100644
 --- a/dhcpd/src/main.rs
 +++ b/dhcpd/src/main.rs
 @@ -427,8 +427,8 @@ fn link_up(iface: &str) -> bool {

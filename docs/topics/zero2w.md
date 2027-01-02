@@ -34,7 +34,7 @@
 
 ## Later
 
-Proposals, not planned for v0.3.0 or v0.4.0. They are ordered by benefit for
+Proposals without an issue yet. They are ordered by benefit for
 the Zero. Each one gets an issue when someone takes it on.
 
 1. **Network over the USB cable (gadget mode).** The Zero's only USB port

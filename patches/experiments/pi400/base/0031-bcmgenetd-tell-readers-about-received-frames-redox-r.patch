@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:19:41 +0100
+Subject: [PATCH] bcmgenetd: tell readers about received frames (redox-rpi
+ #790)
+
+Upstream's driver-network tick() no longer posts the read event for
+received frames; notify_readers() does. Without it netstack is not
+woken for new frames.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/bcmgenetd/src/main.rs | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
+index 54591c55..04b5a3b1 100644
+--- a/drivers/net/bcmgenetd/src/main.rs
++++ b/drivers/net/bcmgenetd/src/main.rs
+@@ -379,6 +379,7 @@ mod redox {
+                         let _ = irq.write(&buf);
+                         if stat & (IRQ_RXDMA_DONE | IRQ_TXDMA_DONE) != 0 {
+                             scheme.tick().unwrap();
++                            scheme.notify_readers().unwrap();
+                         }
+                     }
+                 }
+@@ -392,6 +393,7 @@ mod redox {
+                     }
+                     if scheme.adapter_mut().available_for_read() > 0 {
+                         scheme.tick().unwrap();
++                        scheme.notify_readers().unwrap();
+                     }
+                 }
+             }
+-- 
+2.54.0 (Apple Git-157)
+

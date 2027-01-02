@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 07:37:01 +0000
+Subject: [PATCH] dwc2d: log a drop's controller state once the network is back
+ (redox-rpi #1305)
+
+When the controller gets stuck, the log lines about it are lost: the log
+server is behind the same USB adapter. dwc2d now reads the registers and
+channels at the first timeout, before it touches the channel, keeps them
+with the lines of the first restarts, and prints them as one block when
+USB works again. The block also goes to /tmp/dwc2d-drop.
+
+Nothing is read or kept while transfers end in time.
+---
+ drivers/usb/dwc2d/src/dwc2.rs   | 53 ++++++++++++++++++-
+ drivers/usb/dwc2d/src/health.rs |  5 ++
+ drivers/usb/dwc2d/src/hid.rs    |  1 +
+ drivers/usb/dwc2d/src/main.rs   |  8 ++-
+ drivers/usb/dwc2d/src/record.rs | 93 +++++++++++++++++++++++++++++++++
+ 5 files changed, 156 insertions(+), 4 deletions(-)
+ create mode 100644 drivers/usb/dwc2d/src/record.rs
+
+diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
+index 4f8a1bb5..b0ce8e7a 100644
+--- a/drivers/usb/dwc2d/src/dwc2.rs
++++ b/drivers/usb/dwc2d/src/dwc2.rs
+@@ -7,6 +7,7 @@ use common::dma::Dma;
+ 
+ use crate::regs::*;
+ use crate::health;
++use crate::record;
+ 
+ /// The Pi's DMA masters see RAM through the VideoCore bus, where it is
+ /// aliased (uncached) at 0xC000_0000. QEMU's raspi machines alias it there too.
+@@ -215,7 +216,7 @@ impl Dwc2 {
+     /// Stop every channel, and whether all of them halted. If not, the core
+     /// is stuck and only its reset helps (#1300).
+     pub fn stop_channels(&self) -> bool {
+-        (0..self.channels).fold(true, |all, ch| self.stop_channel(ch) && all)
++        (0..self.channels).fold(true, |all, ch| self.stop(ch) && all)
+     }
+ 
+     /// Bring a stuck controller back (#835), after [`Dwc2::stop_channels`]:
+@@ -266,16 +267,64 @@ impl Dwc2 {
+         s
+     }
+ 
++    /// The controller's state for [`record`], one line for the core and one
++    /// per channel that was used. Frame number, transfer sizes and DMA
++    /// addresses are read twice, 1 ms apart (`before>after`): whether the
++    /// port still counts frames, and whether the channels still move data.
++    pub fn snapshot(&self) -> Vec<String> {
++        let moving = |s: &Self, ch| (s.read(hctsiz(ch)), s.read(hcdma(ch)), s.read(hcint(ch)));
++        let frame = self.read(HFNUM);
++        let before: Vec<_> = (0..self.channels).map(|ch| moving(self, ch)).collect();
++        delay(Duration::from_millis(1));
++        let mut lines = vec![format!(
++            "HFNUM {frame:#x}>{:#x} GINTSTS {:#x} GINTMSK {:#x} HAINT {:#x} HPRT0 {:#x} GRSTCTL {:#x} GNPTXSTS {:#x} HPTXSTS {:#x} GAHBCFG {:#x} GUSBCFG {:#x} PCGCCTL {:#x}",
++            self.read(HFNUM),
++            self.read(GINTSTS),
++            self.read(GINTMSK),
++            self.read(HAINT),
++            self.read(HPRT0),
++            self.read(GRSTCTL),
++            self.read(GNPTXSTS),
++            self.read(HPTXSTS),
++            self.read(GAHBCFG),
++            self.read(GUSBCFG),
++            self.read(PCGCCTL),
++        )];
++        for (ch, (size, dma, int)) in before.into_iter().enumerate() {
++            let c = self.read(hcchar(ch));
++            if c != 0 {
++                let now = moving(self, ch);
++                lines.push(format!(
++                    "ch{ch} {} address {} endpoint {} {} HCCHAR {c:#x} HCINT {int:#x}>{:#x} HCTSIZ {size:#x}>{:#x} HCDMA {dma:#x}>{:#x}",
++                    if c & HCCHAR_CHENA != 0 { "busy" } else { "idle" },
++                    (c >> HCCHAR_DEVADDR_SHIFT) & 0x7F,
++                    (c >> HCCHAR_EPNUM_SHIFT) & 0xF,
++                    if c & HCCHAR_EPDIR_IN != 0 { "in" } else { "out" },
++                    now.2,
++                    now.0,
++                    now.1,
++                ));
++            }
++        }
++        lines
++    }
++
+     /// The device address of a channel's last transfer.
+     fn channel_address(&self, ch: usize) -> u8 {
+         ((self.read(hcchar(ch)) >> HCCHAR_DEVADDR_SHIFT) & 0x7F) as u8
+     }
+ 
++    /// After a timeout: note the controller's state, then [`Dwc2::stop`].
++    fn stop_channel(&self, ch: usize) {
++        record::timeout(self, ch, self.channel_address(ch));
++        self.stop(ch);
++    }
++
+     /// Stop a channel whose transfer timed out and wait until it halts, so
+     /// the next transfer does not start on a channel that is still busy
+     /// (#835: every later request on channel 0 failed). A channel that does
+     /// not halt means the controller is stuck. Whether it halted.
+-    fn stop_channel(&self, ch: usize) -> bool {
++    fn stop(&self, ch: usize) -> bool {
+         let mut halted = true;
+         let value = self.read(hcchar(ch));
+         if value & HCCHAR_CHENA != 0 {
+diff --git a/drivers/usb/dwc2d/src/health.rs b/drivers/usb/dwc2d/src/health.rs
+index 47aa6d3d..39299926 100644
+--- a/drivers/usb/dwc2d/src/health.rs
++++ b/drivers/usb/dwc2d/src/health.rs
+@@ -105,6 +105,11 @@ pub fn halt_failed() {
+     HALT_FAILED.store(true, Relaxed);
+ }
+ 
++/// Whether the latest timeout is the first one of its row.
++pub fn first_in_row() -> bool {
++    IN_ROW.load(Relaxed) == 1
++}
++
+ /// Whether a channel did not halt since the last restart.
+ pub fn channel_stuck() -> bool {
+     HALT_FAILED.load(Relaxed)
+diff --git a/drivers/usb/dwc2d/src/hid.rs b/drivers/usb/dwc2d/src/hid.rs
+index 852a6e62..cf3a6d07 100644
+--- a/drivers/usb/dwc2d/src/hid.rs
++++ b/drivers/usb/dwc2d/src/hid.rs
+@@ -130,6 +130,7 @@ impl InterruptPoll {
+                     // a frame or two (data, NAK or error): this one is a
+                     // timeout (#835).
+                     crate::health::timeout(phase.dev_addr);
++                    crate::record::timeout(hc, ch, phase.dev_addr);
+                     hc.halt(ch);
+                     self.pending = None;
+                     self.failed(format_args!("no result after {PENDING_LIMIT:?}"));
+diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
+index c9e6a619..d2b4ec61 100644
+--- a/drivers/usb/dwc2d/src/main.rs
++++ b/drivers/usb/dwc2d/src/main.rs
+@@ -27,6 +27,7 @@ mod hidreport;
+ mod inputs;
+ mod lan78xx;
+ mod mouse;
++mod record;
+ mod regs;
+ mod rtl8152;
+ mod smsc95xx;
+@@ -885,12 +886,14 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                         None if lost => "the core reset lost the device on the root port",
+                         None => "no devices after the last restart",
+                     };
+-                    println!(
+-                        "dwc2d: controller stuck ({reason}), restart {restarts_in_row} ({}): {}; {}",
++                    let line = format!(
++                        "controller stuck ({reason}), restart {restarts_in_row} ({}): {}; {}",
+                         if reset { "core reset" } else { "channels and root port" },
+                         health::summary(),
+                         state
+                     );
++                    println!("dwc2d: {line}");
++                    record::restart(&line);
+                     health::RESTARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                     changes.removed.extend(bus.forget_all());
+                     match hc.recover(reset) {
+@@ -963,6 +966,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+                     && healthy_since.elapsed() >= HEALTHY_AFTER
+                 {
+                     println!("dwc2d: USB works again after {restarts_in_row} restart(s); {}", health::summary());
++                    record::report();
+                     restarts_in_row = 0;
+                     root_expected = false;
+                     health::set_restarting(false);
+diff --git a/drivers/usb/dwc2d/src/record.rs b/drivers/usb/dwc2d/src/record.rs
+new file mode 100644
+index 00000000..51e16402
+--- /dev/null
++++ b/drivers/usb/dwc2d/src/record.rs
+@@ -0,0 +1,93 @@
++//! The controller's state when it got stuck, for the log after the network
++//! is back (redox-rpi #1305). The log goes to a server over the same
++//! adapter, so the lines printed while USB is down never get there.
++//!
++//! Nothing here runs while transfers end in time: the state is read at the
++//! first timeout of a row, before the driver touches the channel, and kept
++//! when the controller is restarted. Once USB works again a thread of its
++//! own prints it as one block (`dwc2d: drop: ...`) and writes it to [`FILE`].
++
++use std::sync::Mutex;
++use std::thread;
++use std::time::{Duration, Instant};
++
++use crate::dwc2::Dwc2;
++use crate::health;
++
++/// The last block, until the next one or a reboot.
++const FILE: &str = "/tmp/dwc2d-drop";
++/// Restarts whose log line is kept; later ones are only counted.
++const RESTARTS_KEPT: usize = 3;
++/// How long before the restart the first timeout may have been.
++const FIRST_KEPT: Duration = Duration::from_secs(60);
++
++struct Record {
++    /// The state at the first timeout of the latest row.
++    first: Option<(Instant, Vec<String>)>,
++    /// The same, from the first restart on.
++    stuck: Option<(Instant, Vec<String>)>,
++    restarts: Vec<(Instant, String)>,
++    more: u32,
++}
++
++static RECORD: Mutex<Record> = Mutex::new(Record { first: None, stuck: None, restarts: Vec::new(), more: 0 });
++
++/// A transfer to `address` on channel `ch` timed out and is counted. Call
++/// this before the channel is stopped.
++pub fn timeout(hc: &Dwc2, ch: usize, address: u8) {
++    if health::first_in_row() {
++        let mut lines = vec![format!("first timeout: address {address} on channel {ch}")];
++        lines.extend(hc.snapshot());
++        RECORD.lock().unwrap().first = Some((Instant::now(), lines));
++    }
++}
++
++/// The controller is restarted; `line` is what the log says about it.
++pub fn restart(line: &str) {
++    let mut record = RECORD.lock().unwrap();
++    if record.restarts.is_empty() {
++        // An older one has nothing to do with this restart.
++        record.stuck = record.first.take().filter(|(at, _)| at.elapsed() < FIRST_KEPT);
++    }
++    if record.restarts.len() < RESTARTS_KEPT {
++        record.restarts.push((Instant::now(), line.to_string()));
++    } else {
++        record.more += 1;
++    }
++}
++
++/// USB works again: print what was kept, from a thread, because the firmware
++/// is asked too and the main loop waits for nobody.
++pub fn report() {
++    let mut record = RECORD.lock().unwrap();
++    let stuck = record.stuck.take();
++    let restarts = std::mem::take(&mut record.restarts);
++    let more = std::mem::take(&mut record.more);
++    drop(record);
++    let _ = thread::Builder::new().name("dwc2d-record".into()).stack_size(64 * 1024).spawn(move || {
++        let mut lines = Vec::new();
++        if let Some((at, state)) = stuck {
++            let ago = at.elapsed().as_secs_f32();
++            lines.extend(state.into_iter().map(|line| format!("{ago:.1} s ago: {line}")));
++        }
++        for (at, line) in restarts {
++            lines.push(format!("{:.1} s ago: {line}", at.elapsed().as_secs_f32()));
++        }
++        if more > 0 {
++            lines.push(format!("{more} more restarts"));
++        }
++        // Undervoltage since the boot shows in the upper half of the flags.
++        for name in ["throttled", "arm_clock"] {
++            if let Ok(value) = std::fs::read_to_string(format!("/scheme/rpi-firmware/{name}")) {
++                lines.push(format!("now: {name} {}", value.trim()));
++            }
++        }
++        let mut text = String::new();
++        for line in &lines {
++            println!("dwc2d: drop: {line}");
++            text += line;
++            text.push('\n');
++        }
++        let _ = std::fs::write(FILE, text);
++    });
++}
+-- 
+2.53.0
+

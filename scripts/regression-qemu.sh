@@ -27,10 +27,13 @@
 # After the regression-set boot, checks that need a QEMU boot of their own run one after
 # the other, each skipped while its script is not in the clone:
 #   tcp-reset   #141: scripts/test-tcp-reset-read.sh (socket netdev, PR #454)
+#   tcp-resend  #1293: scripts/test-tcp-resend.sh (socket netdev)
 #
 # One QEMU per clone (images/run.img is shared): run nothing else in QEMU in
-# this clone meanwhile. DEVSH_PORT and SSH_PORT pick the host ports
-# (default 12721, 12722) for parallel runs in different clones.
+# this clone meanwhile. DEVSH_PORT and SSH_PORT are the host ports to start
+# from (default 12721, 12722). qemu-raspi3b.sh steps up to a free one when
+# another run holds it and prints the one it took (#1693); that is the port
+# used here, so runs in different clones can start at the same time (#1734).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -65,11 +68,13 @@ report="$out/report.md"
 : > "$console"
 start=$SECONDS
 log "booting $image in QEMU (devsh on port $DEVSH_PORT)"
-DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" timeout 1800 \
+# setsid: its own process group, so stop_qemu stops this QEMU and no other
+# run's, even if a port is shared (#1734).
+DEVSH_PORT="$DEVSH_PORT" SSH_PORT="$SSH_PORT" setsid timeout 1800 \
     scripts/qemu-raspi3b.sh --usb-net --data --image "$copy" > "$console" 2>&1 &
 qemu=$!
 stop_qemu() {
-    pkill -f "hostfwd=tcp::$DEVSH_PORT-" 2> /dev/null || true
+    kill -TERM -- "-$qemu" 2> /dev/null || true
     wait "$qemu" 2> /dev/null || true
     rm -f "$copy"
 }
@@ -83,6 +88,18 @@ until tr -d '\r' < "$console" | grep -aq 'redox login:'; do
     fi
 done
 log "login prompt after $((SECONDS - start)) s"
+# The ports qemu-raspi3b.sh really took (#1693). Without the line (an older
+# qemu-raspi3b.sh) the requested ones stay.
+chosen="$(grep -aoEm1 'devsh on 127\.0\.0\.1:[0-9]+, ssh on 127\.0\.0\.1:[0-9]+' "$console" || true)"
+if [ -n "$chosen" ]; then
+    port="${chosen#devsh on 127.0.0.1:}"
+    port="${port%%,*}"
+    if [ "$port" != "$DEVSH_PORT" ]; then
+        log "devsh port $DEVSH_PORT was taken: using $port (ssh ${chosen##*:})"
+    fi
+    DEVSH_PORT="$port"
+    SSH_PORT="${chosen##*:}"
+fi
 # devshd and DHCP need a moment after the prompt.
 for _ in $(seq 60); do
     python3 scripts/devsh.py 127.0.0.1 "$DEVSH_PORT" true > /dev/null 2>&1 && break
@@ -95,7 +112,7 @@ outside="${REGRESSION_OUTSIDE_NAME-static.redox-os.org}"
 [ -n "$outside" ] && args+=(--outside-name "$outside")
 [ -n "$manifest" ] && args+=(--manifest "$manifest")
 rc=0
-python3 scripts/regression-set.py "${args[@]}" "${pass[@]}" || rc=$?
+python3 scripts/regression-set.py --image "$image" "${args[@]}" "${pass[@]}" || rc=$?
 stop_qemu
 
 # Checks that need a QEMU boot of their own, after the first one has
@@ -133,6 +150,8 @@ own_boot() { # name, guards, script, script args...
 }
 # #141: a read after a TCP reset returns the buffered data first (PR #454).
 own_boot tcp-reset "#141, #454" scripts/test-tcp-reset-read.sh --image "$image"
+# #1293: a lost TCP segment is sent again.
+own_boot tcp-resend "#1293" scripts/test-tcp-resend.sh --image "$image"
 
 log "regression set: $([ "$rc" = 0 ] && echo pass || echo FAIL) in $((SECONDS - start)) s with the boot; report $report"
 exit "$rc"

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 07:42:47 +0000
+Subject: [PATCH] scheme: a plain response does not clear the detach notice of
+ a file
+
+StdFsCall set NOTIFY_ON_NEXT_DETACH on the file description to the
+value of each response. The description is shared after fork, so a
+child's failed lock attempt (a plain response) cleared the flag the
+parent's process lock had set: the parent exited without a detach
+notice, and its lock stayed for good. Any later plain response did the
+same (F_GETLK, a partial unlock).
+
+Set the flag when a response asks for it and never clear it, as
+FileDescriptor::close already does: it notifies on every close while
+the flag is set. A scheme with no lock for that process ignores the
+notice.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
+---
+ src/scheme/user.rs | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index bc6c472..c1de8fe 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -2096,10 +2096,18 @@ impl KernelScheme for UserScheme {
+             return Err(Error::new(EINVAL));
+         }
+ 
++        // The flag belongs to the file description, which forked children
++        // share. A response that asks for a detach notice sets it; no
++        // response clears it, or a later plain answer on the same
++        // description (another process's failed lock attempt, F_GETLK)
++        // would drop the notice a held lock needs, and the lock would
++        // outlive its process. FileDescriptor::close keeps the flag too.
+         let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
+-            desc.write(token.token())
+-                .internal_flags
+-                .set(InternalFlags::NOTIFY_ON_NEXT_DETACH, notify_on_detach);
++            if notify_on_detach {
++                desc.write(token.token())
++                    .internal_flags
++                    .insert(InternalFlags::NOTIFY_ON_NEXT_DETACH);
++            }
+         };
+ 
+         self.call_with_payload(
+-- 
+2.53.0
+

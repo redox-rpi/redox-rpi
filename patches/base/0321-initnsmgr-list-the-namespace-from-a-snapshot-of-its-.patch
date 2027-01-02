@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 16:52:37 +0000
+Subject: [PATCH] initnsmgr: list the namespace from a snapshot of its names
+ (redox-rpi #79)
+
+getdents paged through the names anew on each call; they come from hash
+maps whose order changes when a scheme is registered, so a listing could
+skip or repeat names (at boot netstack then found no network.* scheme).
+Each listing now goes through a sorted snapshot taken at offset 0; it is
+dropped on close. Replaces the earlier base 0036 on top of 0123 and 0266:
+the snapshot takes names(), which also lists what a forked namespace
+inherits.
+---
+ bootstrap/src/initnsmgr.rs | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/bootstrap/src/initnsmgr.rs b/bootstrap/src/initnsmgr.rs
+index dbf3e4a3..a6a8b658 100644
+--- a/bootstrap/src/initnsmgr.rs
++++ b/bootstrap/src/initnsmgr.rs
+@@ -161,6 +161,12 @@ enum Handle {
+ pub struct NamespaceScheme<'sock> {
+     socket: &'sock Socket,
+     handles: HashMap<usize, Handle>,
++    /// The scheme names a directory listing goes through, taken when it
++    /// starts (redox-rpi #79). The names live in hash maps whose order
++    /// changes when a scheme is registered, so paging through them anew on
++    /// each call skipped or repeated names registered meanwhile: netstack
++    /// then found no network adapter.
++    listings: HashMap<usize, Vec<String>>,
+     root_namespace: Namespace,
+     next_id: usize,
+     scheme_creation_cap: Rc<FdGuardUpper>,
+@@ -177,6 +183,7 @@ impl<'sock> NamespaceScheme<'sock> {
+         Self {
+             socket,
+             handles: HashMap::new(),
++            listings: HashMap::new(),
+             root_namespace: Namespace { schemes, ..Default::default() },
+             next_id: 0,
+             scheme_creation_cap: Rc::new(scheme_creation_cap),
+@@ -301,6 +308,7 @@ impl<'sock> NamespaceScheme<'sock> {
+ 
+     fn on_close(&mut self, id: usize) {
+         let _ = self.handles.remove(&id);
++        let _ = self.listings.remove(&id);
+     }
+ }
+ 
+@@ -520,9 +528,15 @@ impl<'sock> SchemeSync for NamespaceScheme<'sock> {
+             return Err(Error::new(EACCES));
+         }
+ 
+-        let names = ns_access.namespace.borrow().names();
+-
+         let opaque_offset = opaque_offset as usize;
++        if opaque_offset == 0 || !self.listings.contains_key(&id) {
++            let mut names = ns_access.namespace.borrow().names();
++            names.sort();
++            names.dedup();
++            self.listings.insert(id, names);
++        }
++        let names = &self.listings[&id];
++
+         for (i, name) in names.iter().enumerate().skip(opaque_offset) {
+             if name.is_empty() {
+                 continue;
+-- 
+2.53.0
+

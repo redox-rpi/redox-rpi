@@ -1,0 +1,11 @@
+--- a/src/video/orbital/SDL_orbitalmouse.c
++++ b/src/video/orbital/SDL_orbitalmouse.c
+@@ -61,4 +61,8 @@
+             orb_window_set_mouse_cursor(this->hidden->window, mouse_cursor);
+         }
+     }
++
++    /* Orbital draws the pointer: without this value SDL may take the call
++       as failed and draw a software cursor into the surface. */
++    return 1;
+ }
