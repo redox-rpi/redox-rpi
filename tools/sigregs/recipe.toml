@@ -9,7 +9,9 @@
 template = "custom"
 dependencies = ["relibc"]
 script = """
-export RUSTFLAGS="${RUSTFLAGS} -L native=${COOKBOOK_SYSROOT}/lib"
+# Appended to the target flags redoxer set (with -lgcc, #1634); RUSTFLAGS
+# would replace them.
+export "${REDOXER_RUSTFLAGS_KEY}=${!REDOXER_RUSTFLAGS_KEY} -L native=${COOKBOOK_SYSROOT}/lib"
 rm -rf "${COOKBOOK_BUILD}"/target/*/release/.fingerprint/sigregs-*
 COOKBOOK_CARGO_PATH=. cookbook_cargo
 """

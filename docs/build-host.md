@@ -118,9 +118,12 @@ Notes:
   from a toolchain cache, not from static.redox-os.org: Redox replaces those
   archives in place, and a new set broke fresh clones (#1624). The archives
   and their sha256 are in `config/toolchain.lock`; the cache is
-  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
-  files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
-  needs a copy of that folder.
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with
+  each archive in `by-sha256/<sha256>` (the first set also in
+  `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`). A new build host needs a
+  copy of that folder. After a change of `config/toolchain.lock` a clone
+  stops at the old prefix: build in a fresh clone, or remove
+  `upstream/redox/prefix` and every recipe `target/`.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
 ## Package store

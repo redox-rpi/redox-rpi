@@ -4,11 +4,13 @@
 # and replaces it in place, without keeping older ones (#1624). So
 # scripts/build-image.sh puts these archives into a new prefix from the
 # toolchain cache ($REDOX_TOOLCHAIN_CACHE, default ~/rpi-project/toolchain-cache,
+# <cache>/by-sha256/<sha256>, or for the first set
 # <cache>/x86_64-unknown-linux-gnu/aarch64-unknown-redox/<file>) instead of
 # letting make download them, and stops when a prefix was made from others.
 # Change them only on purpose, as a toolchain bump with its own tests.
+# Set of 2026-12-26 (#1634); it needs -lgcc from build-image.sh.
 #
 # file                  sha256
-gcc-install.tar.gz      c6fdbc3c72e065acd6d5b9ae45228d236b8e2bfe7c7c866919e40bba7a11a1e7
-rust-install.tar.gz     d4c708980e49ebe55bf0549d7982eb4cda67d17d4bf4e5cacd6bbcb6b7d86085
-clang-install.tar.gz    53c371ed39044fefd17a296e741cc35f7a0f0a80c22e466d03b24233273acf97
+gcc-install.tar.gz      95259e2ac70450d8ae9145cab32dc30679c7487271110e5b1bcaf857ad9d59b9
+rust-install.tar.gz     ee4a5bd9ee22598581933c605e9a8536876e610ef5a156791c62d381cc377e68
+clang-install.tar.gz    a86fd091586993ac79942c05f774103998a6acc22e124eebc1d49ccc820cb5d9

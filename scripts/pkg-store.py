@@ -107,10 +107,29 @@ def hash_tree(h, root, skip_top=(), keep=lambda rel: True):
                     h.update(hashlib.sha256(f.read()).digest())
 
 
+def toolchain_id():
+    """The toolchain a package is built with: the archives pinned in
+    config/toolchain.lock and the RUSTFLAGS build-image.sh adds (-lgcc).
+    Neither is in a recipe, so without this a package built with one
+    toolchain was taken for a build with another (#1634)."""
+    lock = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "toolchain.lock")
+    h = hashlib.sha256()
+    try:
+        with open(lock) as f:
+            for line in f:
+                if line.strip() and not line.startswith("#"):
+                    h.update(" ".join(line.split()).encode() + b"\n")
+    except FileNotFoundError:
+        h.update(b"no lock\n")
+    h.update(b"rustflags " + os.environ.get("RUSTFLAGS", "").encode())
+    return h.hexdigest()
+
+
 class Keys:
     def __init__(self, names, rules):
         self.cookbook = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
                                        text=True, check=True).stdout.strip()
+        self.toolchain = toolchain_id()
         self.rules = rules
         self.paths = {}
         self.cache = {}
@@ -138,7 +157,8 @@ class Keys:
         if path is None:
             return None
         h = hashlib.sha256()
-        h.update(f"key {KEY_VERSION}\ncookbook {self.cookbook}\nrule {self.rules.get(name, 'binary')}\n".encode())
+        h.update(f"key {KEY_VERSION}\ncookbook {self.cookbook}\ntoolchain {self.toolchain}\n"
+                 f"rule {self.rules.get(name, 'binary')}\n".encode())
         src = rec.get("source", {})
         # Patch files the recipe does not list (left by another build's
         # experiments) change nothing in the package.
