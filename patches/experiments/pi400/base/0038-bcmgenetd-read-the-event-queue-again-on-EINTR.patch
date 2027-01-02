@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 11:00:16 +0000
+Subject: [PATCH] bcmgenetd: read the event queue again on EINTR
+ (redox-rpi#1728)
+
+A signal interrupts the blocking event read of bcmgenetd. The main loop
+took every error as fatal, so bcmgenetd panicked and the Ethernet port of
+the Pi 4 and 400 was gone. Read again on EINTR, as dwc2d and netstack do;
+other errors still panic.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/bcmgenetd/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
+index e0b0f30..5d67675 100644
+--- a/drivers/net/bcmgenetd/src/main.rs
++++ b/drivers/net/bcmgenetd/src/main.rs
+@@ -373,7 +373,13 @@ mod redox {
+         scheme.tick().unwrap();
+ 
+         let mut polls = 0u32;
+-        for event in event_queue.map(|e| e.expect("bcmgenetd: event queue failed")) {
++        for event in event_queue.filter_map(|e| match e {
++            Ok(e) => Some(e),
++            // A signal interrupts the blocking read: read again, as dwc2d
++            // and netstack do (redox-rpi#1728).
++            Err(err) if err.errno() == syscall::EINTR => None,
++            Err(err) => panic!("bcmgenetd: event queue failed: {err}"),
++        }) {
+             match event.user_data {
+                 Source::Irq => {
+                     let mut irq = irq_file.as_ref().unwrap();
+-- 
+2.55.0
+
