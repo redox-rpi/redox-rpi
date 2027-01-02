@@ -118,5 +118,20 @@ printf '#!/bin/sh\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
 night -- --no-pi
 check "a lost connection: the third try builds" has "v0-stub builds"
 
+# The package check: a broken repository is an issue, a check that crashes is not.
+mkdir -p "$T/tftp/pkg/pi400-min" && : > "$T/tftp/pkg/pi400-min/repo.toml"
+pkg_night() { # body of the stub check
+    printf '#!/usr/bin/env python3\n%s\n' "$1" > "$T/origin/scripts/check-pkg-repo.py"
+    chmod +x "$T/origin/scripts/check-pkg-repo.py"
+    g "$T/origin" add . && g "$T/origin" commit -q -m "stub check"
+    rm -f "$T/home/curl-calls"
+    night -- --no-pi
+}
+pkg_night 'open("/no/such/tool")'
+check "package check crashes: logged" has "pkg-repo: the check did not run"
+check "package check crashes: no issue" [ ! -e "$T/home/curl-calls" ]
+pkg_night 'import sys; print("zlib.pkgar is missing"); sys.exit(1)'
+check "package repository broken: an issue" grep -q /issues "$T/home/curl-calls"
+
 [ "$fails" = 0 ] && echo ok || { echo "$fails failed; last output:"; cat "$T/out"; }
 [ "$fails" = 0 ]

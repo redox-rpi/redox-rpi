@@ -355,6 +355,9 @@ run_pkg_repo_check() {
     local out rc=0
     out="$(mktemp)"
     timeout 900 scripts/check-pkg-repo.py "${image_args[@]}" "$PKG_MIN_REPO" > "$out" 2>&1 || rc=$?
+    # A script that crashed (a missing tool, a failed mount) also exits with 1,
+    # but found nothing out about the repository.
+    if [ "$rc" = 1 ] && grep -q '^Traceback ' "$out"; then rc=2; fi
     log "pkg-repo: $(tail -n 1 "$out")"
     if [ "$rc" != 1 ]; then
         # 0: whole. 2/124/other: the check could not run (no pkgar, mount or

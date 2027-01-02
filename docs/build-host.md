@@ -276,6 +276,9 @@ Pi: <reason>`.
   `~/.config/redox-rpi/ci-image-token`.
 - A clone of this repository for the nightly alone, in
   `~/redox/build/nightly/redox-rpi`. Nobody else works there.
+  The check of the package repository needs `build/tools/bin/pkgar` in it;
+  `scripts/publish-pkg-repo.sh` names the command and installs it at the
+  first publish. Until then the log says that the check did not run.
 - A service that runs a copy of the clone's `scripts/update-stable.sh` in a
   login shell, with `UPDATE_STABLE_ROOT` set to the clone, and appends the
   output to a file per day; and a timer for it. The script deletes the copy.
