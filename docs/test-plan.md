@@ -69,10 +69,5 @@ docs-only or script fixes.
 
 ## Worktrees
 
-- Extra worktrees go where the admins of the machine say, never next to
-  the main checkout, and the main checkout is never moved.
-- Push the branch before you leave a worktree. The session that made a
-  worktree removes it (`git worktree remove`) once its pull request is
-  merged or closed.
-- The coordinator checks about once a week and removes clean worktrees
-  whose branch is merged or pushed and that no running session uses.
+Moved to the [project management plan](process/pmp.md#all-repositories)
+(clones and scratch files on the build host).

@@ -304,7 +304,7 @@ Rules, together with the test standards of V&V:
 | requirement → issue | "Implemented by"; the issue names the ID (`Implements REQ-SD-2`) | Requirements agent, topic owners |
 | issue → PR → code | PR names the issue; code comments name the issue | Quality (coding standards) |
 | requirement → test | "Verification"; the Pi row or checklist test names the IDs it verifies | V&V |
-| requirement → release | trace table per release, release checklist, release notes for beta limits and known issues | Requirements agent, Release and CI |
+| requirement → release | trace table per release, release checklist, release notes for beta limits and known issues | Requirements agent, Release |
 
 The **trace table** per release lists every requirement with its issues,
 test and state (verified, earlier, queued, fails, gap). The Requirements
@@ -336,7 +336,7 @@ agent updates it when a candidate is tested and before the release.
 | Topic owners | review their area, link their issues, report missing requirements |
 | V&V | review testability, name REQ IDs in rows and checklist tests |
 | Quality | audit the trace, run the checks, show the KPIs |
-| Release and CI | list the baseline in the release checklist, carry beta limits into the notes |
+| Release | list the baseline in the release checklist, carry beta limits into the notes |
 
 ## Open points
 
