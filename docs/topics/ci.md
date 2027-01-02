@@ -41,7 +41,8 @@
   ([#410](https://github.com/redox-rpi/redox-rpi/issues/410)):
   `scripts/tcc-track.sh` builds the fat-boot bootcode with GCC and TCC and
   runs the resim tests; `scripts/tcc-track-pi.py` compares both on the Pi
-  over serial. Not gating.
+  over serial. Not gating. `VC4_TOOLCHAIN` names the compiler's folder
+  (default `~/redox/cache/vc4-toolchain/prefix`).
 - Regression set before a Pi row
   ([#265](https://github.com/redox-rpi/redox-rpi/issues/265), PR #396):
   `scripts/regression-set.py` and `scripts/regression-qemu.sh`, 8 checks in

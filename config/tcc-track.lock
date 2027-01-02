@@ -2,8 +2,9 @@
 # scripts/tcc-track.sh and written into each night's record. Change them by
 # pull request, like config/upstream.lock.
 
-# redox-rpi/tinycc branch vc4: vc4-tcc and the vc4 tests (not the CI files).
-TINYCC_REV=73d65d06c65377afef0d8b8ab66bc995aa71aa7e
+# redox-rpi/tinycc branch main: vc4-tcc and the vc4 tests. Its tests need
+# resim at RESIM_REV of tests/vc4/ci/pins.sh there ($VC4EMUL).
+TINYCC_REV=9b303539d82c5dfe1bd8e7b55b296b610ae835eb
 # redox-rpi/rpi-open-firmware branch fat-boot (not m3-mbox): the bootcode
 # built as G (vc4-elf-gcc) and as T (vc4-tcc, linked by vc4-tcc).
 FAT_BOOT_REV=a8bcbe7a634661fea5075027ed6edb5c3a4c635c
