@@ -133,17 +133,15 @@ which one (#1796):
 
 ```sh
 cd "$(scripts/build-clone.py take kernel --for '#123')"   # holder: one word, your area
-git fetch && git switch my-branch
+git fetch && git switch --detach origin/my-branch
 scripts/build-image.sh --sdcard
-git switch --detach origin/main      # when the work is pushed
 scripts/build-clone.py release kernel
 scripts/build-clone.py list          # holder, branch and state of every clone
 ```
 
 - Edit in a work copy of your own (a `git worktree`), push the branch, and
-  use the shared clone only to build and test it. Git does not check out a
-  branch in two worktrees of one clone, but a shared clone is a separate
-  clone, so the same branch name is fine there.
+  use the shared clone only to build and test it. The detached checkout
+  above always is the pushed state and leaves no old branch behind.
 - `take` prints the path of a free clone, one with a finished build first. It
   passes over a clone that nobody holds but where uncommitted or unpushed
   work or a running process was left, and says so. Ask whoever left it; the
