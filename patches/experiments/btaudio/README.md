@@ -11,7 +11,7 @@ program → /scheme/audio (audiod) → /scheme/audiohw   (jack or HDMI)
   - It encodes the PCM to SBC with `tools/sbc` and paces the media packets to the sample clock, so writers wait as they would for a sound card.
   - Opening it fails with ENODEV while no stream runs; a write after the stream ended fails with EPIPE.
   - `/scheme/btaudio/status` shows the stream, packets, frames, underruns and late packets.
-- **audiod** (base 0287) has a file `/scheme/audio/output`: `hw`, `bt` (headphones playing) or `bt waiting` (chosen, no stream).
+- **audiod** (base 0327) has a file `/scheme/audio/output`: `hw`, `bt` (headphones playing) or `bt waiting` (chosen, no stream).
   - While `bt` is chosen and no stream runs, the sound card plays and audiod tries to open `/scheme/btaudio` once a second, so it moves to headphones that btd connects (step 9: btd connects the last paired ones at boot and when they come back).
   - When a write to the headphones fails (stream ended, btd gone) it logs one line and plays to the sound card until a stream is there again.
 - **`audio-output bt`** chooses the headphones and keeps the choice (`bt jack` or `bt hdmi` in the kept file, the wired output behind it); `audio-output restore` sets it again at boot. `audio-output jack` and `audio-output hdmi` leave the headphones.

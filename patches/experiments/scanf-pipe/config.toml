@@ -1,6 +1,8 @@
-# Experiment scanf-pipe (#338): relibc's scanf keeps its look-ahead
-# character on a pipe (patch relibc/0001). The check needs tcc in the image
-# (experiment tcc): `ion /usr/share/scanf-pipe/check.ion`.
+# Experiment scanf-pipe (#338): checks that relibc's scanf keeps its
+# look-ahead character on a pipe. The fix was this experiment's relibc/0001;
+# it is the default relibc patch 0089 now, so only the check is left here.
+# The check needs tcc in the image (experiment tcc):
+# `ion /usr/share/scanf-pipe/check.ion`.
 
 [[files]]
 path = "/usr/share/scanf-pipe/scanf-pipe.c"

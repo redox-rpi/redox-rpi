@@ -1,4 +1,4 @@
-From b025ea74f45ae543a1d472bf91ebf8fb89633e9e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 04:24:26 +0000
 Subject: [PATCH] rpi-firmwared, gpiod, i2cd, spid, dwc2d: SAFETY comments on
@@ -28,7 +28,7 @@ write trust their callers for the offset (#1086).
  10 files changed, 108 insertions(+), 12 deletions(-)
 
 diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
-index 8128ca7..ff4f05f 100644
+index 8128ca7a..ff4f05f3 100644
 --- a/drivers/bcm2835-gpiod/src/gpio.rs
 +++ b/drivers/bcm2835-gpiod/src/gpio.rs
 @@ -99,15 +99,28 @@ pub struct Gpio {
@@ -62,7 +62,7 @@ index 8128ca7..ff4f05f 100644
      }
  
 diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
-index c2d10b1..613fc21 100644
+index c2d10b1f..613fc21f 100644
 --- a/drivers/bcm2835-gpiod/src/main.rs
 +++ b/drivers/bcm2835-gpiod/src/main.rs
 @@ -287,12 +287,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
@@ -86,7 +86,7 @@ index c2d10b1..613fc21 100644
          handles: HandleMap::new(),
      };
 diff --git a/drivers/bcm2835-i2cd/src/bsc.rs b/drivers/bcm2835-i2cd/src/bsc.rs
-index bdde046..ee3f4e6 100644
+index bdde046d..ee3f4e6b 100644
 --- a/drivers/bcm2835-i2cd/src/bsc.rs
 +++ b/drivers/bcm2835-i2cd/src/bsc.rs
 @@ -41,15 +41,26 @@ pub struct Bsc {
@@ -118,7 +118,7 @@ index bdde046..ee3f4e6 100644
      }
  
 diff --git a/drivers/bcm2835-i2cd/src/main.rs b/drivers/bcm2835-i2cd/src/main.rs
-index 039fe39..e5c5463 100644
+index 039fe395..e5c54636 100644
 --- a/drivers/bcm2835-i2cd/src/main.rs
 +++ b/drivers/bcm2835-i2cd/src/main.rs
 @@ -265,12 +265,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
@@ -142,7 +142,7 @@ index 039fe39..e5c5463 100644
      let scl = bsc.set_speed(core, SCL_HZ);
      println!("bcm2835-i2cd: bus {BUS} at 0x{phys:08x}, {} kHz (core {} MHz)", scl / 1000, core / 1_000_000);
 diff --git a/drivers/bcm2835-spid/src/main.rs b/drivers/bcm2835-spid/src/main.rs
-index f9698bc..92adda7 100644
+index f9698bc2..92adda7a 100644
 --- a/drivers/bcm2835-spid/src/main.rs
 +++ b/drivers/bcm2835-spid/src/main.rs
 @@ -289,13 +289,19 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
@@ -167,7 +167,7 @@ index f9698bc..92adda7 100644
      println!("bcm2835-spid: bus {BUS} at 0x{phys:08x}, {} kHz (core {} MHz)", hz / 1000, core_hz / 1_000_000);
  
 diff --git a/drivers/bcm2835-spid/src/spi.rs b/drivers/bcm2835-spid/src/spi.rs
-index a26e918..518bd9e 100644
+index a26e9189..518bd9e3 100644
 --- a/drivers/bcm2835-spid/src/spi.rs
 +++ b/drivers/bcm2835-spid/src/spi.rs
 @@ -32,7 +32,12 @@ pub struct Spi {
@@ -202,7 +202,7 @@ index a26e918..518bd9e 100644
      }
  
 diff --git a/drivers/rpi-firmwared/src/main.rs b/drivers/rpi-firmwared/src/main.rs
-index e4ca845..42502de 100644
+index e4ca845f..42502deb 100644
 --- a/drivers/rpi-firmwared/src/main.rs
 +++ b/drivers/rpi-firmwared/src/main.rs
 @@ -514,12 +514,18 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
@@ -226,7 +226,7 @@ index e4ca845..42502de 100644
      let governor = Arc::new(Mutex::new(Governor::new(&mut mbox.lock().unwrap())));
      let mut scheme = FirmwareScheme {
 diff --git a/drivers/rpi-firmwared/src/mbox.rs b/drivers/rpi-firmwared/src/mbox.rs
-index 4c912fa..85b06e9 100644
+index 4c912fa5..85b06e98 100644
 --- a/drivers/rpi-firmwared/src/mbox.rs
 +++ b/drivers/rpi-firmwared/src/mbox.rs
 @@ -69,13 +69,19 @@ pub struct Mailbox {
@@ -272,7 +272,7 @@ index 4c912fa..85b06e9 100644
      }
  
 diff --git a/drivers/usb/dwc2d/src/dwc2.rs b/drivers/usb/dwc2d/src/dwc2.rs
-index fd2ae05..cfe2033 100644
+index fd2ae059..cfe20336 100644
 --- a/drivers/usb/dwc2d/src/dwc2.rs
 +++ b/drivers/usb/dwc2d/src/dwc2.rs
 @@ -63,15 +63,32 @@ pub struct Phase {
@@ -310,7 +310,7 @@ index fd2ae05..cfe2033 100644
      }
  
 diff --git a/drivers/usb/dwc2d/src/main.rs b/drivers/usb/dwc2d/src/main.rs
-index 6c7ce34..48311c6 100644
+index 6c7ce34c..48311c6c 100644
 --- a/drivers/usb/dwc2d/src/main.rs
 +++ b/drivers/usb/dwc2d/src/main.rs
 @@ -563,13 +563,19 @@ fn daemon(daemon: daemon::Daemon) -> ! {

@@ -8,9 +8,17 @@ is unsigned, so printf("%hhd", 737) printed 225 instead of -31 (os-test
 stdio/printf-d-hh). The value is now converted to signed char first, as
 C requires. New test stdio/printf_hhd.
 ---
+ src/header/stdio/printf.rs |  4 +++-
+ tests/Makefile.tests.mk    |  1 +
+ tests/stdio/printf_hhd.c   | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 35 insertions(+), 1 deletion(-)
+ create mode 100644 tests/stdio/printf_hhd.c
+
+diff --git a/src/header/stdio/printf.rs b/src/header/stdio/printf.rs
+index bb509245..c60a3f94 100644
 --- a/src/header/stdio/printf.rs
 +++ b/src/header/stdio/printf.rs
-@@ -887,7 +887,9 @@
+@@ -887,7 +887,9 @@ pub(crate) unsafe fn inner_printf<T: c_str::Kind>(
                  let string = match unsafe {
                      varargs.get(index, &mut ap, Some((arg.fmtkind, arg.intkind)))
                  } {
@@ -21,9 +29,11 @@ C requires. New test stdio/printf_hhd.
                      VaArg::c_double(_) => panic!("this should not be possible"),
                      VaArg::c_longdouble(_) => panic!("this should not be possible"),
                      VaArg::c_int(i) => i.to_string(),
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index b090f2a2..f07c7080 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -240,6 +240,7 @@
+@@ -242,6 +242,7 @@ VARIED_NAMES=\
  	limits_cpp \
  	locale/setlocale-env \
  	poll/poll \
@@ -31,6 +41,9 @@ C requires. New test stdio/printf_hhd.
  	pthread/timedwait \
  	pty/forkpty \
  	psignal \
+diff --git a/tests/stdio/printf_hhd.c b/tests/stdio/printf_hhd.c
+new file mode 100644
+index 00000000..b503543b
 --- /dev/null
 +++ b/tests/stdio/printf_hhd.c
 @@ -0,0 +1,31 @@
@@ -65,3 +78,6 @@ C requires. New test stdio/printf_hhd.
 +
 +    return failed;
 +}
+-- 
+2.53.0
+

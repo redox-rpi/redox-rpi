@@ -10,7 +10,6 @@ now go out at once while there is credit and otherwise wait in a queue
 of 64 (dropped beyond that), sent as credit comes back; the minute log
 line counts frames that waited and frames dropped without credit.
 Control commands keep their short wait.
-
 ---
  drivers/net/bcm2835-sdiod/src/netif.rs | 13 ++++++-
  drivers/net/bcm2835-sdiod/src/wifi.rs  | 53 +++++++++++++++++++++++++-
@@ -138,5 +137,5 @@ index d783084b..6ce9f18d 100644
  
      /// Waits up to `timeout` for an event `f` accepts (returns `Some`);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

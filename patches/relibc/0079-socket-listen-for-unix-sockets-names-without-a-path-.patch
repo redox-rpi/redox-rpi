@@ -1,183 +1,104 @@
-From 52e1eb9f45360a7221d05f3f6b87478f2b1a2000 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 14:33:27 +0000
 Subject: [PATCH] socket: listen() for unix sockets, names without a path,
  EADDRINUSE
 
-listen() did nothing: udsd started listening at bind(), so a socket that
-was only bound took connections, and listen() errors never came. A unix
-socket without a path got the name "/", and binding a path that is
-taken failed with EEXIST.
+Upstream (9876e2a9) sends listen() to the scheme as SocketCall::Listen
+with the backlog, and udsd (base c269d0ce) no longer listens at bind().
+What is left for unix sockets:
 
-- listen() on a unix stream socket is its own socket call,
-  SocketCall::Listen (10, the next value after Shutdown in libredox),
-  with the backlog. Until libredox has it, relibc and udsd name the
-  value locally; it is part of the upstream proposal.
-- Right after socket(), relibc sends Listen with a reserved value
-  (LISTEN_ANNOUNCE) to say that listen() will come, so bind() alone does
-  not listen. Programs built with an older relibc never send it, and
-  udsd keeps listening at bind() for them.
-- An older udsd does not know the call and answers EINVAL. relibc's
-  listen() tells this from a real EINVAL by asking SO_ACCEPTCONN, which
-  an older udsd does not know either, and then succeeds: such a udsd
-  listens since bind().
-- Datagram sockets give EOPNOTSUPP, files ENOTSOCK. TCP is unchanged:
-  the network stack listens at bind().
+- listen() on a datagram socket gives EOPNOTSUPP, on a file ENOTSOCK,
+  before the call reaches a scheme. The backlog is kept at most 4096, a
+  negative one means 4096, as in Linux.
 - getsockname()/getpeername() of a unix socket without a path give the
-  address family alone. Names with a path end with their NUL, as the
-  returned length says.
-- bind() to a path that exists gives EADDRINUSE.
+  address family alone, not the name "/".
+- bind() to a path that exists gives EADDRINUSE, not EEXIST.
 
-Needs the udsd side (redox-rpi base 0283) for listen() errors and the
-backlog.
-
-Test: tests/sys_socket/unix_listen.c, with the socket sequence of an
-older relibc (bind, then connect, without the announcement).
+Test: tests/sys_socket/unix_listen.c (listen and its backlog, connect
+before accept, names, a taken path, pread/pwrite). The udsd side is
+redox-rpi base 0283.
 
 Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
 ---
- src/platform/redox/socket.rs   |  83 +++++++++++--
+ src/platform/redox/socket.rs   |  29 +++++-
  tests/Makefile.tests.mk        |   1 +
- tests/sys_socket/unix_listen.c | 214 +++++++++++++++++++++++++++++++++
- 3 files changed, 291 insertions(+), 7 deletions(-)
+ tests/sys_socket/unix_listen.c | 175 +++++++++++++++++++++++++++++++++
+ 3 files changed, 201 insertions(+), 4 deletions(-)
  create mode 100644 tests/sys_socket/unix_listen.c
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 3107b0cb..1b52b16c 100644
+index 0b91e821..03adae00 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -18,8 +18,8 @@ use crate::{
+@@ -19,8 +19,8 @@ use crate::{
          bits_safamily_t::sa_family_t,
          bits_ucred::ucred,
          errno::{
--            EAFNOSUPPORT, EDOM, EFAULT, EINVAL, EMSGSIZE, ENOMEM, ENOSYS, ENOTSOCK, EOPNOTSUPP,
--            EPIPE, EPROTONOSUPPORT,
-+            EADDRINUSE, EAFNOSUPPORT, EDOM, EEXIST, EFAULT, EINVAL, EMSGSIZE, ENOMEM,
-+            ENOPROTOOPT, ENOSYS, ENOTSOCK, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
+-            EAFNOSUPPORT, EDOM, EFAULT, EINVAL, EIO, EMSGSIZE, ENOMEM, ENOSYS, ENOTCONN, ENOTSOCK,
+-            EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
++            EADDRINUSE, EAFNOSUPPORT, EDOM, EEXIST, EFAULT, EINVAL, EIO, EMSGSIZE, ENOMEM,
++            ENOSYS, ENOTCONN, ENOTSOCK, EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
          netinet_in::{
-@@ -140,7 +140,12 @@ fn inner_af_unix(buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
+@@ -239,10 +239,19 @@ fn inner_af_inet(local: bool, buf: &[u8], mut address_dst: Out<[u8]>) -> Result<
+     Ok(address_dst.copy_common_length_from_slice(address_src))
+ }
  
-     let true_len = mem::offset_of!(sockaddr_un, sun_path) as socklen_t + src_to_copy as socklen_t;
- 
--    let dst_to_copy = address_dst.len().min(true_len as usize);
-+    // Copy the NUL after the path too, when there is room: the returned
-+    // length counts it.
-+    let dst_to_copy = address_dst
-+        .len()
-+        .min(src_bytes.len())
-+        .min(true_len as usize + 1);
-     address_dst[..dst_to_copy].copy_from_slice(&src_bytes[..dst_to_copy]);
- 
-     // On Linux the length includes the NUL terminator. While latest libstd
-@@ -230,8 +235,30 @@ fn inner_af_inet(local: bool, buf: &[u8], address_dst: &mut [u8]) -> socklen_t {
- 
- /// Takes a destination buffer which it copies possibly truncated to, always returns the true
- /// length.
-+/// `SocketCall::Listen`: the next value after `SocketCall::Shutdown` (9) in
-+/// libredox. The metadata word after it is the backlog. Proposed upstream
-+/// with the udsd side; until libredox has it, relibc and udsd (base patch
-+/// 0283) name it here.
-+const SOCKET_CALL_LISTEN: u64 = 10;
-+
-+/// `Listen` with this value instead of a backlog, sent once after socket():
-+/// this relibc calls listen(), so bind() alone must not listen. Without it,
-+/// udsd listens at bind(), as programs built with an older relibc expect.
-+/// Specific to redox-rpi; a backlog never comes near it.
-+const LISTEN_ANNOUNCE: u64 = u64::MAX;
-+
 +/// The name of a unix socket without a path: the address family alone.
-+fn inner_af_unix_unnamed(address_dst: &mut [u8]) -> socklen_t {
++fn inner_af_unix_unnamed(mut address_dst: Out<[u8]>) -> usize {
 +    let family = (AF_UNIX as sa_family_t).to_ne_bytes();
-+    let n = address_dst.len().min(family.len());
-+    address_dst[..n].copy_from_slice(&family[..n]);
-+    mem::offset_of!(sockaddr_un, sun_path) as socklen_t
++    address_dst.copy_common_length_from_slice(&family);
++    mem::offset_of!(sockaddr_un, sun_path)
 +}
 +
- fn inner_get_name_inner(local: bool, address_dst: &mut [u8], buf: &[u8]) -> Result<socklen_t> {
--    Ok(if buf.starts_with(b"tcp:") || buf.starts_with(b"udp:") {
-+    Ok(if buf == b"/scheme/uds_stream/" || buf == b"/scheme/uds_dgram/" {
+ /// Takes a destination buffer which it copies possibly truncated to, always returns the true
+ /// length.
+ fn inner_get_name_inner(local: bool, address_dst: Out<[u8]>, buf: &[u8]) -> Result<socklen_t> {
+-    let len = if buf.starts_with(b"tcp:") || buf.starts_with(b"udp:") {
++    let len = if buf == b"/scheme/uds_stream/" || buf == b"/scheme/uds_dgram/" {
 +        inner_af_unix_unnamed(address_dst)
 +    } else if buf.starts_with(b"tcp:") || buf.starts_with(b"udp:") {
-         inner_af_inet(local, &buf[4..], address_dst)
+         inner_af_inet(local, &buf[4..], address_dst)?
      } else if buf.starts_with(b"/scheme/tcp/") || buf.starts_with(b"/scheme/udp/") {
-         inner_af_inet(local, &buf[12..], address_dst)
-@@ -700,6 +727,10 @@ impl PalSocket for Sys {
-                         );
-                     }
- 
-+                    // The path exists already.
-+                    if original_error == Errno(EEXIST) {
-+                        return Err(Errno(EADDRINUSE));
-+                    }
-                     return Err(original_error);
+         inner_af_inet(local, &buf[12..], address_dst)?
+@@ -709,6 +718,10 @@ impl PalSocket for Sys {
+                     );
                  }
-             }
-@@ -829,9 +860,39 @@ impl PalSocket for Sys {
-         Err(Errno(ENOSYS))
-     }
  
--    #[expect(unused_variables, reason = "Redox has no need to listen")]
-     fn listen(socket: c_int, backlog: c_int) -> Result<()> {
--        Ok(())
-+        match socket_domain_type(socket)? {
-+            (AF_UNIX, SOCK_STREAM) => {
-+                let backlog = backlog.max(0) as u64;
-+                match redox_rt::sys::sys_call_wo(
-+                    socket as usize,
-+                    &[],
-+                    CallFlags::empty(),
-+                    &[SOCKET_CALL_LISTEN, backlog],
-+                ) {
-+                    Ok(_) => Ok(()),
-+                    // An older udsd does not know the call (EINVAL) and has
-+                    // listened since bind(). It does not know SO_ACCEPTCONN
-+                    // either, which tells it from a real EINVAL.
-+                    Err(syscall::Error { errno: EINVAL }) => {
-+                        let mut value = [0; size_of::<c_int>()];
-+                        match redox_rt::sys::sys_call_ro(
-+                            socket as usize,
-+                            &mut value,
-+                            CallFlags::empty(),
-+                            &[SocketCall::GetSockOpt as u64, SO_ACCEPTCONN as u64],
-+                        ) {
-+                            Err(syscall::Error { errno: ENOPROTOOPT }) => Ok(()),
-+                            _ => Err(Errno(EINVAL)),
-+                        }
-+                    }
-+                    Err(err) => Err(err.into()),
++                // The path exists already.
++                if original_error == Errno(EEXIST) {
++                    return Err(Errno(EADDRINUSE));
 +                }
-+            }
-+            (AF_UNIX, _) => Err(Errno(EOPNOTSUPP)),
-+            // The network stack listens at bind().
-+            _ => Ok(()),
-+        }
+                 return Err(original_error);
+             }
+ 
+@@ -848,10 +861,18 @@ impl PalSocket for Sys {
      }
  
-     fn recvfrom(
-@@ -1194,7 +1255,15 @@ impl PalSocket for Sys {
-             }
-             (AF_INET | AF_INET6, SOCK_DGRAM) => redox_rt::sys::open("/scheme/udp", flags)? as c_int,
-             (AF_UNIX, SOCK_STREAM) => {
--                redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)? as c_int
-+                let fd = redox_rt::sys::open("/scheme/uds_stream", flags | O_CREAT)?;
-+                // listen() will come; an older udsd ignores this.
-+                let _ = redox_rt::sys::sys_call_wo(
-+                    fd,
-+                    &[],
-+                    CallFlags::empty(),
-+                    &[SOCKET_CALL_LISTEN, LISTEN_ANNOUNCE],
-+                );
-+                fd as c_int
-             }
-             (AF_UNIX, SOCK_DGRAM) => {
-                 redox_rt::sys::open("/scheme/uds_dgram", flags | O_CREAT)? as c_int
+     fn listen(socket: c_int, backlog: c_int) -> Result<()> {
++        // A file is not a socket (ENOTSOCK), and a datagram socket does not
++        // listen.
++        if socket_domain_type(socket)? == (AF_UNIX, SOCK_DGRAM) {
++            return Err(Errno(EOPNOTSUPP));
++        }
++        // As Linux with its default somaxconn: at most 4096, and a negative
++        // backlog means the most. udsd keeps u32::MAX for socketpair().
++        let backlog: u64 = if backlog < 0 { 4096 } else { backlog.min(4096) as u64 };
+         redox_rt::sys::sys_call(
+             socket as usize,
+             CallFlags::empty(),
+-            &[SocketCall::Listen as u64, backlog as u64],
++            &[SocketCall::Listen as u64, backlog],
+         )?;
+         Ok(())
+     }
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..b6cf67a1 100644
+index ff1e151b..eec86a1a 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -149,6 +149,7 @@ EXPECT_NAMES=\
+@@ -154,6 +154,7 @@ EXPECT_NAMES=\
  	sys_socket/getsockname_unbound \
  	sys_socket/recv \
  	sys_socket/recvfrom \
@@ -187,10 +108,10 @@ index 278d2303..b6cf67a1 100644
  	sys_socket/unixrecvfrom \
 diff --git a/tests/sys_socket/unix_listen.c b/tests/sys_socket/unix_listen.c
 new file mode 100644
-index 00000000..a2e691ee
+index 00000000..ee0d86be
 --- /dev/null
 +++ b/tests/sys_socket/unix_listen.c
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,175 @@
 +/* Unix stream sockets: listen() and its backlog, connect() before accept(),
 + * names of sockets without a path, a taken path, and pread/pwrite
 + * (redox-rpi #1478). Prints each wrong answer; exits 1 if any. */
@@ -341,45 +262,6 @@ index 00000000..a2e691ee
 +    /* SO_ACCEPTCONN is read-only. */
 +    on = 1;
 +    EXPECT_ERR(setsockopt(c3, SOL_SOCKET, SO_ACCEPTCONN, &on, sizeof(on)), ENOPROTOOPT);
-+
-+#ifdef __redox__
-+    /* A program built with an older relibc: its sockets come without the
-+     * "listen() will come" announcement, so bind() listens, and a bound
-+     * socket can still connect. Opening the scheme directly gives such a
-+     * socket. */
-+    {
-+        struct sockaddr_un old_addr = addr;
-+        snprintf(old_addr.sun_path, sizeof(old_addr.sun_path), "%s/old", dir);
-+        int old_server = open("/scheme/uds_stream", O_RDWR | O_CREAT);
-+        EXPECT_OK(old_server);
-+        EXPECT_OK(bind(old_server, (struct sockaddr *)&old_addr, sizeof(old_addr)));
-+        /* Listening since bind(), without listen(). */
-+        int c4 = stream(0);
-+        EXPECT_OK(connect(c4, (struct sockaddr *)&old_addr, sizeof(old_addr)));
-+        int conn4 = accept(old_server, NULL, NULL);
-+        EXPECT_OK(conn4);
-+        /* An old client that binds and then connects. */
-+        struct sockaddr_un old_client_addr = addr;
-+        snprintf(old_client_addr.sun_path, sizeof(old_client_addr.sun_path), "%s/oldc", dir);
-+        int old_client = open("/scheme/uds_stream", O_RDWR | O_CREAT);
-+        EXPECT_OK(old_client);
-+        EXPECT_OK(bind(old_client, (struct sockaddr *)&old_client_addr, sizeof(old_client_addr)));
-+        EXPECT_OK(connect(old_client, (struct sockaddr *)&old_addr, sizeof(old_addr)));
-+        int conn5 = accept(old_server, NULL, NULL);
-+        EXPECT_OK(conn5);
-+        if (conn5 >= 0) {
-+            close(conn5);
-+        }
-+        if (conn4 >= 0) {
-+            close(conn4);
-+        }
-+        close(old_client);
-+        close(c4);
-+        close(old_server);
-+        unlink(old_client_addr.sun_path);
-+        unlink(old_addr.sun_path);
-+    }
-+#endif
 +
 +    /* A datagram socket does not listen. */
 +    int dgram = socket(AF_UNIX, SOCK_DGRAM, 0);

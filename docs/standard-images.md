@@ -1,8 +1,40 @@
-# Standard images and packages: where each experiment belongs
+# Standard images and packages
+
+## Our images
+
+These are the images we keep building. Each has one purpose, one owner and
+one list of build options. Before you build or ask for an image, take its
+name from this table.
+
+| Image | Boards | Purpose | Name on the build server | Build options |
+|---|---|---|---|---|
+| **Release** | 3B+, Zero 2 W | The card for users, on the [releases page](https://github.com/redox-rpi/redox-rpi/releases). Small; desktop, games and tools come with `pkg install`. Also the card to use on the Zero 2 W when you want a minimal system and install the rest | `redox-rpi` | [release-process.md](release-process.md) |
+| **Dev** | 3B+ | Built from main every night, booted over the network, checked on the lab Pi. Has sound and test programs, no display driver and no desktop | `stable` (network boot) | [stable-image.conf](../config/stable-image.conf) |
+| **Dev Pi 400** | Pi 400 | The same for the lab Pi 400, with its board support and the framebuffer console | `stable-pi400` (network boot) | [stable-image-pi400.conf](../config/stable-image-pi400.conf) |
+| **Open firmware** | 3B+, Zero 2 W | Our own firmware with a minimal Redox, for a fast boot; released in [rpi-open-firmware](https://github.com/redox-rpi/rpi-open-firmware) | `redox-rpi-rof` | that repository |
+| **Pi 400 Desktop** | Pi 400 | For daily use: boots with the Redox logo and goes to the desktop without a login. German keyboard | `redox-rpi-pi400-desktop` (until 2026-12-24 `redox-rpi-pi400-daily`) | manifest of the last image |
+| **Pi 400 minimal** | Pi 400 | Small card with a login; the rest comes with `pkg install`. Only until the release card runs on the Pi 400 ([#1382](https://github.com/redox-rpi/redox-rpi/issues/1382)) | `redox-rpi-pi400-min-direct` | manifest of the last image |
+| **Zero 2 W with SSH** | Zero 2 W | A development system without a desktop, reached over SSH, with TinyCC | lab only | manifest of the last image |
+
+**Which card fits which board:** the 3B+ and the Zero 2 W use the same card.
+The Pi 400 needs its own: it starts from other firmware files and has
+another SD controller, USB and Ethernet. The kernel is the same, and most
+drivers choose by the devicetree, so one card for all of them is possible.
+The design is in [#1382](https://github.com/redox-rpi/redox-rpi/issues/1382).
+
+**Test images** are not in the table. They are built for one test, named
+after it, and go when the test is done. Most tests should not need one: see
+below.
+
+**Keeping this up to date:** a new kind of image gets a row here before it is
+built a second time; a kind that is no longer built loses its row. The build
+options belong into a file under `config/`, as the two Dev images have it.
+
+## Where each experiment belongs
 
 Goal ([#1344](https://github.com/redox-rpi/redox-rpi/issues/1344)): one
-standard image per board, everything else installed with `pkg`. This page
-sorts every directory under `patches/experiments/` for that. What each one
+standard image per board, everything else installed with `pkg`. This section
+and the next ones sort every directory under `patches/experiments/` for that. What each one
 does, its type and its needs are in [experiments.md](experiments.md); this
 page only says how it gets onto a Pi and what is in the way.
 
@@ -33,7 +65,7 @@ and `vc4d`. The file has to move into the package's recipe, as `wifi` and
 | Desktop and programs | `orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `netsurf`, `tuxtype`, `iced-demo` | need a display driver in the image: `rpi-fb` or `vc4d` |
 | Desktop variants | `orbital-planes`, `orbital-gl`, `sdl2-gles` | same package names as the normal ones: only one of them can be installed |
 | Tools | `assistant`, `assistant-model`, `bugreport`, `bugreport-upload`, `cproc-qbe`, `ddc`, `homesync`, `mkcard`, `redox-fatfs2`, `serverfs`, `tcc`, `timerd` | `homesync` needs `ssh` |
-| Network | `mdns`, `sshd`, `wifi` | `wifi`: the driver's source is in base already, the package builds it (#915) |
+| Network | `bluetooth`, `mdns`, `sshd`, `wifi` | `wifi` and `bluetooth`: the driver's source is in base already, the package builds it (#915, #1594) |
 | Sound | `sound` | in the standard image today, because the nightly test checks it |
 | Test programs | `chaos`, `ffmpeg-bench`, `gamepad-test`, `icachetest`, `ipv6`, `kerncheck`, `mmap-stop`, `multicast`, `oom-test`, `pointer-bench`, `sbc-bench`, `service-sleep`, `sigregs-test`, `wgpu-probe` | `ipv6` and `multicast` add only their test tools `net6` and `mcast` |
 | V3D daemons | `v3dd`, `v3d-vc4`, `v3d21d` | `v3dd` needs `v3d-power` in the image |
@@ -42,7 +74,6 @@ and `vc4d`. The file has to move into the package's recipe, as `wifi` and
 
 | Experiment | What is in the way | Way |
 |---|---|---|
-| `bluetooth` | two base patches: `bt_power` and `core_clock` in `rpi-firmwared`, and the source of the driver | both to the default patches; base neither builds nor starts the driver. Then packages only (#1339) |
 | `vc4d` | one kernel and one base patch; it takes the display over at boot | patches to the default patches; the driver itself lives in its own repository |
 | `netdiag` | three base patches (the drivers' `stats` files) | patches to the default patches, then a tool package |
 | `cputop` | one kernel patch; the tool works without it, with coarser times | package now, decide about the patch |
@@ -87,28 +118,20 @@ takes on the Zero 2 W and the 3B+.
 
 ## Candidates for removal
 
-Nothing is removed yet. The owner of each topic decides. "Last test" is the
+The owner of each topic decides (#693). "Last test" is the
 highest test number whose report or queue row names the experiment; it can
 miss a use that was not written down.
 
 | Experiment | Why | Last test |
 |---|---|---|
-| `kernel-borrow-populate` | result: no effect | none found |
-| `ldso-diagnostics` | result: nothing found | 216 |
-| `t1-memmap` | diagnosis for #1, closed | none found |
-| `kernel-tlb-debug` | parked; diagnosis for #207, closed | 241 |
-| `scheme-dead-reply` | diagnosis for #401, closed | 398 |
 | `usb-hub-drop` | diagnosis for #151, closed | 343 |
 | `sdhost-stats` | only sets one switch of the driver | 230 |
-| `sigentry-x1x2-revert` | puts a fixed bug back, to check a test | none found |
-| `pty-sigint-debug` | QEMU only; goes with `pty-sigint` once #55 is closed | none found |
 | `late-dhcp` | a delay for one old test (27) | none found |
-| `governor-test` | one setting; `echo performance > /scheme/rpi-firmware/governor` does the same on a running Pi | none found |
 | `eth-speed-test` | one setting for `eth-speed` | none found |
 | `prebuilt-programs` | `pkg install` does this now; its open question is #40 | none found |
 | `boot-no-errors` | only a text; belongs into docs | 582 |
 
-**Already default patches:** 41 directories hold no patch any more, only
+**Already default patches:** 42 directories hold no patch any more, only
 their README and sometimes a check script. The names are listed in
 [experiments.md](experiments.md#now-default-patches). `build-image.sh`
 accepts them so that old commands keep working. Proposal: move the check
