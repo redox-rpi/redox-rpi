@@ -1,12 +1,15 @@
 [package]
 name = "net-setup"
-description = "Shows and edits the network setup file /etc/net/config.toml"
+description = "Shows and edits the network setup file /etc/net/config.toml; takes Wi-Fi settings from wifi.txt"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
 libc = "0.2"
+# MIT. The boot partition for `wifi from-card` (#1337); the same crate and
+# features as fatfsd (tools/redox-fatfs2) and mkcard.
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 
 [[bin]]
 name = "net-setup"
