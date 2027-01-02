@@ -1,11 +1,12 @@
 //! sh-hint (#1231): the image's `/usr/bin/sh`.
 //!
 //! bash and sed are packages, not part of the image. When bash is installed,
-//! this runs `bash --posix` with the same arguments, so `#!/bin/sh` scripts
-//! such as wcurl run. Not with argv[0] `sh` (which also selects bash's POSIX
-//! mode): Redox's dynamic loader then loads the program argv[0] names,
-//! /usr/bin/sh, which is this static program, not bash. Without bash it says how to install it and exits 127, as a
-//! shell does for a command it cannot find.
+//! this runs bash with argv[0] `sh` and the same arguments, so bash starts in
+//! its sh (POSIX) mode, as when it is installed as /bin/sh, and `#!/bin/sh`
+//! scripts such as wcurl run. (Until redox-rpi #1595, fixed by #1601, the
+//! dynamic loader loaded the program argv[0] names, so this used
+//! `bash --posix`.) Without bash it says how to install it and exits 127, as
+//! a shell does for a command it cannot find.
 //!
 //! Called as `sh-hint <name>` (from ion's COMMAND_NOT_FOUND handler in
 //! /etc/xdg/ion/initrc) it only prints the hint for that name.
@@ -31,7 +32,7 @@ fn main() {
     }
 
     if Path::new(BASH).exists() {
-        let err = Command::new(BASH).arg("--posix").args(&rest).exec();
+        let err = Command::new(BASH).arg0("sh").args(&rest).exec();
         eprintln!("sh: cannot run {BASH}: {err}");
         exit(126);
     }

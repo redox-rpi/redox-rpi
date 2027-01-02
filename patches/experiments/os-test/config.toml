@@ -1,0 +1,12 @@
+# Experiment os-test (#1393, #1395): the os-test suite (POSIX conformance,
+# https://gitlab.com/sortix/os-test), built on the build host, in the image
+# under /home/user/os-test. For test images only.
+
+[packages]
+# From source with this experiment's recipes/tests/os-test-bins: upstream's
+# recipe, with -lintl -liconv kept on the link line (#1395). Its package
+# brings libiconv and gettext (libiconv.so.2, libintl.so.8).
+# The tests are in the optional package .bins (its dependency .a-sources
+# brings the C sources); the main package has only the runner script.
+os-test-bins = "source"
+"os-test-bins.bins" = "source"

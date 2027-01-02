@@ -1,0 +1,21 @@
+# Experiment vc4-orbital (#1113 step 4, test only): Orbital composites on
+# the Pi 3 family's GPU (V3D 2.1, Mesa's vc4 driver, v3d21d) through EGL
+# into vc4d's display buffers, as orbital-gl does on the Pi 400. List it
+# after desktop: its orbital recipe has the desktop's patches as well.
+# gles-demo is a GL client in an Orbital window.
+
+[packages]
+orbital = "source"
+gles-demo = "source"
+
+# Test 1000 (#1113): with flip on, vc4d puts screen-sized dumb buffers in
+# normal memory (it copies from them), which V3D 2.1 cannot render into.
+# GPU-direct: flip off, so every dumb buffer is contiguous and scanned out
+# directly, and no shadow buffers, so Orbital with GL (vc4-orbital) draws
+# into the shown buffer. Only with GL compositing: Orbital on the CPU would
+# draw into the shown buffer too, and half-drawn frames show (Test 1325:
+# grey rows of background across a window, the windows behind showing
+# through). Without the file vc4d double-buffers Orbital's frames.
+[[files]]
+path = "/etc/vc4d-gpu-direct"
+data = ""

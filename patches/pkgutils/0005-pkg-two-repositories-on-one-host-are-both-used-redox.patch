@@ -1,4 +1,4 @@
-From 74f9df7e53b7fd7af4b9f7d0ba918387663a184f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 18:20:19 +0000
 Subject: [PATCH] pkg: two repositories on one host are both used
@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 68 insertions(+), 15 deletions(-)
 
 diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
-index 1a91abe..061a1e5 100644
+index f670e18..fb636f6 100644
 --- a/pkg-lib/src/repo_manager.rs
 +++ b/pkg-lib/src/repo_manager.rs
-@@ -185,28 +185,48 @@ impl RepoManager {
+@@ -188,28 +188,48 @@ impl RepoManager {
              .ok_or_else(|| Error::RepoPathInvalid(url.into()))?
              .to_string();
  
@@ -83,10 +83,10 @@ index 1a91abe..061a1e5 100644
          );
 -        self.remotes.push(host);
 +        self.remotes.push(name);
- 
-         Ok(())
-     }
-@@ -515,17 +535,50 @@ mod flat_remote_tests {
+         if self.machine_target.is_none() {
+             self.machine_target = Some(target.to_string());
+         }
+@@ -525,17 +545,50 @@ mod flat_remote_tests {
      }
  
      #[test]

@@ -8,10 +8,12 @@
 #    the rest of a line after a command it cannot find, so the handler is
 #    called directly; ion itself calls it for a typed command);
 # 2. wcurl, a `#!/bin/sh` script, prints the hint from /usr/bin/sh, exit 127;
-# 3. installs bash and sed: /usr/bin/sh stays sh-hint's and runs bash, a
+# 3. installs bash and sed: /usr/bin/sh stays sh-hint's and runs bash as
+#    sh (argv[0], POSIX mode), a
 #    `#!/bin/sh` script with sed runs, and wcurl downloads from the host;
-# 4. clear, reset (ncursesw has them too) and usr/lib/charset.alias (sed has
-#    it too) are still the card's files, from coreutils and diffutils;
+# 4. clear, reset and usr/lib/charset.alias are still the card's files, from
+#    coreutils and diffutils, and pkg lists no file with two owners (#1618:
+#    bash-sed's ncursesw and sed leave them out);
 # 5. removes bash, readline, ncursesw, terminfo and sed: the hint is back;
 #    installs bash and sed again and checks 3 and 4 once more (the
 #    reinstall item of Test 1157);
@@ -70,6 +72,9 @@ use() {
     step "echo $1-BASH \$(bash --version | head -n 1)"
     step "echo $1-SED \$(sed --version | head -n 1)"
     step "curl -s -o /tmp/t.sh $web/t.sh; chmod +x /tmp/t.sh; echo $1-SCRIPT \$(/tmp/t.sh)"
+    # bash started as argv[0] sh (#1595 fixed by #1601): its name and POSIX mode.
+    step "echo $1-ARGV0 \$(sh -c 'echo \$0')"
+    step "echo $1-POSIX \$(sh -c 'set -o' | grep -w posix)"
     wcurl_run "$1"
 }
 step "echo \"flat $repo_url\" > /etc/pkg.d/40_redox-rpi"
@@ -145,11 +150,21 @@ for u in U1 U2; do
     check "bash answers ($u)" "^$u-BASH GNU bash"
     check "sed answers ($u)" "^$u-SED .*sed"
     check "a #!/bin/sh script with sed runs ($u)" "^$u-SCRIPT bar999$"
+    check "bash runs as sh ($u)" "^$u-ARGV0 sh$"
+    check "bash is in POSIX mode as sh ($u)" "^$u-POSIX posix[[:space:]]+on$"
     check "wcurl downloads ($u)" "^$u-WCURL fetched-by-wcurl$"
 done
 for r in INSTALL AGAIN; do
     block "$r" | grep -aq "usr/bin/sh" && { echo "FAIL pkg names /usr/bin/sh as a conflict ($r)"; fail=1; }
 done
+# Each file has one owner (#1618): pkgutils since #1596 lists a file two
+# packages own as "Some transactions are ignored ... (modified locally)", on
+# install and on remove.
+if grep -aqE "transactions are ignored|modified locally" <<< "$out"; then
+    echo "FAIL pkg ignores files two packages own"; grep -aE -- "-> .*modified locally" <<< "$out" | sort -u; fail=1
+else
+    echo "PASS no file with two owners (every pkg step)"
+fi
 # clear, reset and charset.alias: the same size and time as before.
 f0="$(block F0-FILES | grep -a "^-" | awk '{print $5, $6, $7, $8, $NF}')"
 for f in F1 F2; do

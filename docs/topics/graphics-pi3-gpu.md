@@ -19,7 +19,7 @@ the V3D 4.2 (`v3dd`, Mesa `v3d`), described in [graphics.md](graphics.md).
 | relibc PRIME | relibc patch `0028` (experiment `drm-prime`) | `PRIME_FD_TO_HANDLE` of another driver's buffer: the kernel refuses one call on fds of two schemes (`EXDEV`), so relibc sends a clone of the fd to `v3d21d`, which imports it; a second call without a payload returns the handle. Shared with the Pi 400's stack. |
 | Mesa `vc4` | the `mesa` recipe with the `vc4` Gallium driver next to `swrast` (experiment `mesa-vc4`) | OpenGL ES 2.0 and EGL. It finds the render node, reads the driver name `vc4` from `v3d21d`, compiles shaders to QPU code and sends the vc4 ioctls. EGL offers `EGL_EXT_image_dma_buf_import` because Mesa's `PIPE_CAP_DMABUF` check also covers Redox (a `sed` in the recipe). |
 | Orbital with GL | Orbital with patch `orbital-gl.patch` and `0003` (experiment `vc4-orbital`) | Orbital composites its screen with OpenGL ES into its display buffer, imported through EGL as a linear render target. On any failure it draws with the CPU, as before. `0003` falls back to an OpenGL ES 2 context: Mesa's `vc4` has no ES 3. |
-| Kernel | patch `0049` (blocks of up to 16 MiB) and `0079` (runs of top-order blocks, [#1091](https://github.com/redox-rpi/redox-rpi/issues/1091)) | Physically contiguous memory for 1920x1080 buffers (8 MiB each). |
+| Kernel | patch `0049` (blocks of up to 16 MiB, experiment `vc4-prime`) and `0079` (runs of top-order blocks, [#1091](https://github.com/redox-rpi/redox-rpi/issues/1091); a default kernel patch) | Physically contiguous memory for 1920x1080 buffers (8 MiB each). |
 
 Test programs: `vc4tri` (a triangle through relibc's vc4 ioctls and `v3d21d`), `gles-probe`
 (a triangle through Mesa), `gles-tex` (texture, depth test, colour and
@@ -155,9 +155,9 @@ The experiments, in this order (`scripts/build-image.sh --experiment …`):
 | `vc4-ioctl` | `v3d21d` | relibc's vc4 ioctls and `vc4tri` (conflicts with the Pi 400's `v3d-ioctl`) |
 | `mesa-vc4` | `vc4-ioctl` | Mesa with `vc4`, `gles-probe`, `gles-tex` |
 | `drm-prime` | – | relibc's PRIME import of another driver's buffer |
-| `vc4-prime` | `mesa-vc4`, `drm-prime` | vc4d as the display driver from the same commit as `v3d21d`, `/etc/vc4d-gpu-direct`, kernel `0049` and `0079`, `prime-probe` |
+| `vc4-prime` | `mesa-vc4`, `drm-prime` | vc4d as the display driver from the same commit as `v3d21d`, kernel `0049`, `prime-probe` |
 | `orbital`, `desktop` | – | Orbital and the `desktop` command |
-| `vc4-orbital` | `vc4-prime`, `desktop` | Orbital with GL compositing, `gles-demo` |
+| `vc4-orbital` | `vc4-prime`, `desktop` | Orbital with GL compositing, `/etc/vc4d-gpu-direct`, `gles-demo` |
 
 ```bash
 scripts/build-image.sh --experiment v3d-vc4 --experiment v3d21d \
@@ -193,7 +193,10 @@ in the list wins.
 - Mesa asks for a buffer's tiling with an ioctl relibc does not pass on;
   it then takes the buffer as linear, which is what vc4d's buffers are,
   and logs a `TODO: unimplemented DRM ioctl` line.
-- With `/etc/vc4d-gpu-direct` Orbital draws into the buffer the HVS
-  shows, so a frame can be seen half drawn.
+- With `/etc/vc4d-gpu-direct` (experiment `vc4-orbital`) Orbital draws
+  into the buffer the HVS shows, so a frame can be seen half drawn. With
+  GL compositing the GPU draws a frame quickly; Orbital on the CPU was
+  slow enough that pictures caught grey background rows (Test 1325), so
+  only `vc4-orbital` sets the file.
 - `vc4shot`'s register line can describe an older display list than the
   picture it saved (Tests 1002, 1007).

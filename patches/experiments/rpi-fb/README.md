@@ -33,7 +33,7 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   `rpi-fbd`, with a log line. No switch at run time: fbcond, Orbital and
   the boot log hold the display.
 - DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):
-  package `ddc` ([`recipes/other/ddc/`](recipes/other/ddc/recipe.toml), a
+  package `ddc` ([`tools/ddc/`](../../../tools/ddc/recipe.toml), in every image since #693; a
   pinned commit of [redox-rpi/vc4d](https://github.com/redox-rpi/vc4d),
   GPL-2.0-only) brings `ddcd`, the `ddc` tool and `ddcd`'s init service.
   `ddcd` serves `/scheme/ddc` as vc4d does (RFC 0008: address 0x37 only,
@@ -137,6 +137,18 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   script in `config.toml` that ran `/scheme/initfs/bin/rpi-fbd shot`, but
   since base 0150 the initfs gives its file data back once the root
   filesystem runs, so that path is gone after boot.
+- [`0081`](base/0081-rpi-fbd-read-only-status-file-in-its-scheme-redox-rpi-1711.patch)
+  (#1711, part of #1689): `/scheme/display.rpi/status`, read-only, one
+  `name: value` per line under `## framebuffer`, `## display`,
+  `## settings` and `## counters`: size, pitch, depth, buffers and address
+  from the firmware; display size, requested size, EDID length, monitor
+  name, blanking; DMA or CPU blits, vsync; frames, blit bytes and time,
+  vsync waits, flips, mode switches, blanking and EDID changes, DMA
+  failures, the last error. It uses only values `rpi-fbd` keeps, with no
+  firmware call, so reading it never waits for the VPU.
+  `driver-graphics` gets an optional `status()` in `GraphicsAdapter`
+  (default none, so `vesad`, `ihdgd` and `virtio-gpud` have no status
+  file), served as `status` in the scheme root.
 
 ## What `rpi-fbd` does
 
