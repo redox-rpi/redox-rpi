@@ -208,6 +208,10 @@ agreed with V&V on 2026-11-08).
   "CI: main is red"; that issue still follows the last push run.
 - **REQ-REL-5, fits a 2 GB card:** the uncompressed image
   (`xz -dc <image>.img.xz | wc -c`) is at most 1 800 000 000 bytes.
+- **No build paths ([#1029](https://github.com/redox-rpi/redox-rpi/issues/1029)).**
+  The card does not name the build user's home directory. `build-image.sh
+  --release` already stops when its `harddrive.img` does; this checks the
+  whole card, boot partition included.
 
 ```bash
 # on the build server, in ~/redox-rpi-rel after the candidate build (direct card)
@@ -227,6 +231,7 @@ dd if=$d/card.img bs=512 skip=$rs count=$rn status=none | grep -c -a devshd  # -
 $tool $hd get /usr/bin/devshd $d/x                      # REQ-REL-1: must fail
 $tool $hd get /usr/bin/ion $d/ion                       # control: must work
 grep -c -a devshd $d/p1                                 # must print 0
+grep -c -a -F "$HOME/" $d/card.img                     # #1029: must print 0
 rm -rf $d
 ```
 

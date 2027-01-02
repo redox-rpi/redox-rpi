@@ -1385,6 +1385,36 @@ prime_toolchain
 # links anyway. Until upstream restores it (#1634).
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-lgcc"
 
+# rustc and gcc write the paths of the sources they compile into the binaries
+# (panic messages, file!(), assert, debug info): the clone, the prefix's Rust
+# library sources (-Zbuild-std) and the cargo registry and git checkouts, all
+# under the build user's home directory. Map them to neutral names, so an
+# image does not name the build user or the build host's layout, and the same
+# package is byte for byte the same from every clone (#1029). The last
+# matching map wins (rustc and gcc), so the most specific comes last.
+# Rust: through RUSTC_WRAPPER, not RUSTFLAGS. redoxer moves RUSTFLAGS to the
+# aarch64-unknown-redox target only, so the kernel (aarch64-unknown-none) and
+# the bootloader (UEFI) never see it, and relibc's Makefile sets RUSTFLAGS
+# itself; the wrapper reaches every rustc that cargo runs.
+# C: CPPFLAGS, not CFLAGS: the cookbook adds CPPFLAGS to every C and C++ build
+# (configure, cmake, meson, the cc crate), and a CFLAGS from the environment
+# would replace the -O2 that configure scripts default to.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+remap_rust=""
+remap_c=""
+for map in "$HOME=/build" "$ROOT=/redox-rpi" "$cargo_home=/cargo"; do
+    case "$map" in *[[:space:]]*) continue ;; esac  # flags split on spaces
+    remap_rust+=" --remap-path-prefix=$map"
+    remap_c+=" -ffile-prefix-map=$map"
+done
+export REDOX_RPI_REMAP_RUSTFLAGS="${remap_rust# }"
+if [ "${RUSTC_WRAPPER:-}" != "$ROOT/scripts/rustc-remap.sh" ]; then
+    export REDOX_RPI_NEXT_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"  # sccache and the like
+fi
+export RUSTC_WRAPPER="$ROOT/scripts/rustc-remap.sh"
+export CPPFLAGS="${CPPFLAGS:+$CPPFLAGS}$remap_c"
+unset cargo_home remap_rust remap_c map
+
 # The prefix's sysroot gets a copy of relibc (libc.a, crt*.o, headers) when
 # it is first built, and make never builds it again. Statically linked
 # programs (base with the initfs drivers, redoxfs, extrautils, ...) link
@@ -1861,6 +1891,19 @@ if grep -qx pkgutils <<< "$packages" && ! grep -qaF "comes earlier in /etc/pkg.d
     echo "$image: its pkg is not built from patches/pkgutils/ (Redox's prebuilt pkg, #1500)" >&2
     echo "(config/raspi3bp-sdcard.toml must have pkgutils = \"source\")" >&2
     exit 1
+fi
+
+# The path maps above keep the build user's home directory out of what we
+# compile (#1029). A release must not name it at all: stop when it is in the
+# image (the root filesystem and the boot partition); other images warn.
+home_hits="$(grep -caF "$HOME/" "$image" || true)"
+if [ "$home_hits" -gt 0 ]; then
+    if [ -n "$release" ]; then
+        echo "error: $image names the build user's home directory ($home_hits places, #1029);" \
+            "strings -a on the image shows where" >&2
+        exit 1
+    fi
+    echo "warning: the image names the build user's home directory ($home_hits places, #1029)" >&2
 fi
 
 mkdir -p "$MANIFESTS"
