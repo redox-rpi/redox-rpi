@@ -1,7 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e91085abfa610bcca2b5b3818812dcf52392bc4f Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 16:50:00 +0000
-Subject: [PATCH] xhcid: keep a transfer event that comes before its waiter
+Subject: [PATCH 19/33] xhcid: keep a transfer event that comes before its
+ waiter
 
 execute_transfer writes the transfer TRB to the ring (cycle bit set)
 and only then, on the future's first poll, registers its state with the
@@ -20,14 +21,14 @@ logged for the first 10, then every 1000th.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../xhcid/src/xhci/transfer/irq_reactor.rs    | 79 ++++++++++++++++---
- 1 file changed, 68 insertions(+), 11 deletions(-)
+ .../xhcid/src/xhci/transfer/irq_reactor.rs    | 102 ++++++++++++++----
+ 1 file changed, 83 insertions(+), 19 deletions(-)
 
 diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
-index da5f70b1..7f5d49e2 100644
+index a14776f9..b8d1fde0 100644
 --- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
 +++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
-@@ -96,6 +96,13 @@ pub struct IrqReactor<const N: usize> {
+@@ -100,6 +100,13 @@ pub struct IrqReactor<const N: usize> {
      irq_receiver: Receiver<NewPendingTrb>,
      device_enumerator_sender: Sender<DeviceEnumerationRequest>,
      states: Vec<State>,
@@ -41,7 +42,7 @@ index da5f70b1..7f5d49e2 100644
      // TODO: Since the IRQ reactor is the only part of this driver that gets event TRBs, perhaps
      // the event ring should be owned here?
  }
-@@ -119,6 +126,8 @@ impl<const N: usize> IrqReactor<N> {
+@@ -123,6 +130,8 @@ impl<const N: usize> IrqReactor<N> {
              irq_receiver,
              device_enumerator_sender,
              states: Vec::new(),
@@ -50,7 +51,7 @@ index da5f70b1..7f5d49e2 100644
          }
      }
      // TODO: Configure the amount of time wait when no more work can be done (for IRQ-less polling).
-@@ -377,11 +386,42 @@ impl<const N: usize> IrqReactor<N> {
+@@ -381,11 +390,46 @@ impl<const N: usize> IrqReactor<N> {
              .write((dequeue_pointer >> 32) as u32);
      }
      fn handle_requests(&mut self) {
@@ -69,12 +70,16 @@ index da5f70b1..7f5d49e2 100644
 +            if let StateKind::Transfer {
 +                first_phys_ptr,
 +                last_phys_ptr,
++                ring_start,
++                ring_end,
 +                ring_id,
 +            } = state.kind
 +            {
 +                let found = self.early_events.iter().position(|(trb, _)| {
 +                    trb.transfer_event_trb_pointer()
-+                        .is_some_and(|ptr| ptr_in_range(ptr, first_phys_ptr, last_phys_ptr))
++                        .is_some_and(|ptr| {
++                            ptr_in_range(ptr, first_phys_ptr, last_phys_ptr, ring_start, ring_end)
++                        })
 +                });
 +                if let Some(index) = found {
 +                    let (trb, _) = self.early_events.remove(index);
@@ -98,22 +103,35 @@ index da5f70b1..7f5d49e2 100644
      }
      fn acknowledge(&mut self, trb: Trb) {
          //TODO: handle TRBs without an attached state
-@@ -441,12 +481,8 @@ impl<const N: usize> IrqReactor<N> {
+@@ -447,20 +491,13 @@ impl<const N: usize> IrqReactor<N> {
                      if trb.trb_type() == TrbType::Transfer as u8 {
                          match trb.transfer_event_trb_pointer() {
                              Some(phys_ptr) => {
 -                                let matches = if first_phys_ptr <= last_phys_ptr {
 -                                    phys_ptr >= first_phys_ptr && phys_ptr <= last_phys_ptr
 -                                } else {
--                                    // Handle ring buffer wrap
--                                    phys_ptr >= first_phys_ptr || phys_ptr <= last_phys_ptr
+-                                    // Handle ring buffer wrap. Only within
+-                                    // this ring: `>= first || <= last` was
+-                                    // true for almost every address, so a
+-                                    // wrapped hub control transfer took the
+-                                    // event of another device's transfer,
+-                                    // which then waited forever, and itself
+-                                    // failed with EIO (redox-rpi#1403,
+-                                    // pi-tests Tests 1255 and 1257).
+-                                    (phys_ptr >= first_phys_ptr && phys_ptr <= ring_end)
+-                                        || (phys_ptr >= ring_start && phys_ptr <= last_phys_ptr)
 -                                };
-+                                let matches =
-+                                    ptr_in_range(phys_ptr, first_phys_ptr, last_phys_ptr);
++                                let matches = ptr_in_range(
++                                    phys_ptr,
++                                    first_phys_ptr,
++                                    last_phys_ptr,
++                                    ring_start,
++                                    ring_end,
++                                );
                                  if matches {
                                      let src_trb = self.hci.get_transfer_trb(phys_ptr, ring_id);
                                      // Give the source transfer TRB together with the event TRB, to the future.
-@@ -500,6 +536,17 @@ impl<const N: usize> IrqReactor<N> {
+@@ -514,6 +551,17 @@ impl<const N: usize> IrqReactor<N> {
  
              index += 1;
          }
@@ -131,20 +149,26 @@ index da5f70b1..7f5d49e2 100644
          warn!(
              "Lost event TRB type {}, completion code: {}: {:X?}",
              trb.trb_type(),
-@@ -747,3 +794,13 @@ impl<const N: usize> Xhci<N> {
+@@ -765,3 +813,19 @@ impl<const N: usize> Xhci<N> {
          }
      }
  }
 +
 +/// Whether a TRB pointer lies in a transfer's TRBs, which may wrap around
 +/// the end of the ring.
-+fn ptr_in_range(ptr: u64, first: u64, last: u64) -> bool {
++/// Whether `ptr` is one of the TRBs `first..=last` of a ring whose entries
++/// are `ring_start..=ring_end`. A transfer that wraps around (first after
++/// last) matches only within its ring: `>= first || <= last` was true for
++/// almost every address, so a wrapped hub control transfer took the event
++/// of another device's transfer, which then waited forever, and itself
++/// failed with EIO (redox-rpi#1403, pi-tests Tests 1255 and 1257).
++fn ptr_in_range(ptr: u64, first: u64, last: u64, ring_start: u64, ring_end: u64) -> bool {
 +    if first <= last {
 +        ptr >= first && ptr <= last
 +    } else {
-+        ptr >= first || ptr <= last
++        (ptr >= first && ptr <= ring_end) || (ptr >= ring_start && ptr <= last)
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

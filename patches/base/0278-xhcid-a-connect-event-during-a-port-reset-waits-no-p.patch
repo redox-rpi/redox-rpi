@@ -1,0 +1,126 @@
+From a91cfb94ca235641943fa18083584775a5b897c9 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:12:16 +0000
+Subject: [PATCH 275/275] xhcid: a connect event during a port reset waits, no
+ panic (redox-rpi#1403)
+
+When a device was pulled and plugged in again, the connect event could
+find the port still in reset (PR set, link in Polling). The enumerator
+panicked ("isn't in the disabled state"), xhcid aborted and all USB was
+gone, the keyboard too (Test 1197). Wait up to 100 ms for the reset; if
+it enabled the port, enumerate; if the port is still in another state,
+log it and skip the event instead of panicking.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../usb/xhcid/src/xhci/device/enumerator.rs   | 86 +++++++++++--------
+ 1 file changed, 52 insertions(+), 34 deletions(-)
+
+diff --git a/drivers/usb/xhcid/src/xhci/device/enumerator.rs b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
+index 36fa0085..a060f6ce 100644
+--- a/drivers/usb/xhcid/src/xhci/device/enumerator.rs
++++ b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
+@@ -64,48 +64,66 @@ impl<const N: usize> DeviceEnumerator<N> {
+                 //A USB3 port won't generate a Connect Status Change until it's already enabled, so this check
+                 //will always be skipped for USB3 ports
+                 if !flags.contains(PortFlags::PED) {
+-                    let disabled_state = flags.contains(PortFlags::PP)
+-                        && flags.contains(PortFlags::CCS)
+-                        && !flags.contains(PortFlags::PED)
+-                        && !flags.contains(PortFlags::PR);
+-
+-                    if !disabled_state {
+-                        panic!(
+-                            "Port {} isn't in the disabled state! Current flags: {:?}",
+-                            port_id, flags
+-                        );
+-                    } else {
+-                        debug!("Port {} has entered the disabled state.", port_id);
++                    // A reset of this port can still be running (PR set),
++                    // for example when the device was pulled and plugged in
++                    // again while the last event was being handled. Wait for
++                    // it (USB 2.0: at most 50 ms) instead of panicking, which
++                    // took all of USB down (redox-rpi#1403, Test 1197).
++                    let mut flags = flags;
++                    for _ in 0..20 {
++                        if !flags.contains(PortFlags::PR) {
++                            break;
++                        }
++                        std::thread::sleep(Duration::from_millis(5));
++                        flags = self.hci.ports.lock().unwrap()[port_array_index].flags();
+                     }
++                    if flags.contains(PortFlags::PED) {
++                        debug!("Port {} was enabled by the reset that was running", port_id);
++                    } else {
++                        let disabled_state = flags.contains(PortFlags::PP)
++                            && flags.contains(PortFlags::CCS)
++                            && !flags.contains(PortFlags::PED)
++                            && !flags.contains(PortFlags::PR);
++
++                        if !disabled_state {
++                            warn!(
++                                "Port {} isn't in the disabled state, skipping this connect event. Current flags: {:?}",
++                                port_id, flags
++                            );
++                            continue;
++                        } else {
++                            debug!("Port {} has entered the disabled state.", port_id);
++                        }
+ 
+-                    //THIS LOCKS THE PORTS. DO NOT LOCK PORTS BEFORE THIS POINT
+-                    debug!("Received a device connect on port {}, but it's not enabled. Resetting the port.", port_id);
+-                    let _ = self.hci.reset_port(port_id);
++                        //THIS LOCKS THE PORTS. DO NOT LOCK PORTS BEFORE THIS POINT
++                        debug!("Received a device connect on port {}, but it's not enabled. Resetting the port.", port_id);
++                        let _ = self.hci.reset_port(port_id);
+ 
+-                    let mut ports = self.hci.ports.lock().unwrap();
+-                    let port = &mut ports[port_array_index];
++                        let mut ports = self.hci.ports.lock().unwrap();
++                        let port = &mut ports[port_array_index];
+ 
+-                    port.clear_prc();
++                        port.clear_prc();
+ 
+-                    std::thread::sleep(Duration::from_millis(16)); //Some controllers need some extra time to make the transition.
++                        std::thread::sleep(Duration::from_millis(16)); //Some controllers need some extra time to make the transition.
+ 
+-                    let flags = port.flags();
++                        let flags = port.flags();
+ 
+-                    let enabled_state = flags.contains(PortFlags::PP)
+-                        && flags.contains(PortFlags::CCS)
+-                        && flags.contains(PortFlags::PED)
+-                        && !flags.contains(PortFlags::PR);
++                        let enabled_state = flags.contains(PortFlags::PP)
++                            && flags.contains(PortFlags::CCS)
++                            && flags.contains(PortFlags::PED)
++                            && !flags.contains(PortFlags::PR);
+ 
+-                    if !enabled_state {
+-                        warn!(
+-                            "Port {} isn't in the enabled state! Current flags: {:?}",
+-                            port_id, flags
+-                        );
+-                    } else {
+-                        debug!(
+-                            "Port {} is in the enabled state. Proceeding with enumeration",
+-                            port_id
+-                        );
++                        if !enabled_state {
++                            warn!(
++                                "Port {} isn't in the enabled state! Current flags: {:?}",
++                                port_id, flags
++                            );
++                        } else {
++                            debug!(
++                                "Port {} is in the enabled state. Proceeding with enumeration",
++                                port_id
++                            );
++                        }
+                     }
+                 }
+ 
+-- 
+2.53.0
+

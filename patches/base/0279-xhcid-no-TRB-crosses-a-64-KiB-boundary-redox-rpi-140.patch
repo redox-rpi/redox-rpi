@@ -1,0 +1,88 @@
+From 9c4a9f8cfbe69bbc4e1c163d93143025c5f81ea5 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:36:51 +0000
+Subject: [PATCH] xhcid: no TRB crosses a 64 KiB boundary (redox-rpi#1403)
+
+A Transfer TRB's data buffer must not span a 64 KiB boundary (xHCI 1.2,
+6.4.1). xhcid put a whole transfer of up to 64 KiB into one TRB, and its
+DMA buffers are only page aligned, so a 64 KiB bulk transfer (usbscsid's
+largest) almost always crossed one. QEMU's xHCI accepts that; on the
+Pi 400 a 100 MB copy to a USB stick stopped after about 35 s, and from
+then on every transfer of the VL805 failed, the hubs' status reads too
+(Test 1251).
+
+Each TRB now ends at the next 64 KiB boundary, so such a transfer takes
+two chained TRBs, and each TRB points at its own part of the buffer
+(before, a second TRB would have pointed at the buffer's start again).
+Only the last TRB has ISP: the waiter matches the event of the last TRB,
+and a short packet in an earlier TRB is then reported there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/xhci/transfer.rs | 28 ++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/usb/xhcid/src/xhci/transfer.rs b/drivers/usb/xhcid/src/xhci/transfer.rs
+index c93f46e4..bd231e52 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -403,6 +403,14 @@ impl<const N: usize> Xhci<N> {
+         let stream_id = 1u16;
+ 
+         let mut bytes_left = dma_buf.as_ref().map(|buf| buf.len()).unwrap_or(0);
++        // Where the next TRB's data starts. A TRB's data buffer must not
++        // cross a 64 KiB boundary (xHCI 1.2, 6.4.1), and our DMA buffers are
++        // only page aligned: a 64 KiB transfer in one TRB crossed one, and
++        // the Pi 400's VL805 stopped serving all of USB during a large write
++        // to a stick (redox-rpi#1403, Test 1251). So a TRB ends at the next
++        // 64 KiB boundary, and each TRB points at its own part of the buffer
++        // (before, every TRB pointed at the buffer's start).
++        let mut next_buffer = buffer;
+ 
+         drop(port_state);
+ 
+@@ -413,18 +421,27 @@ impl<const N: usize> Xhci<N> {
+                 stream_id,
+                 "CUSTOM_TRANSFER",
+                 |trb, cycle| {
+-                    let len = cmp::min(bytes_left, max_transfer_size as usize) as u32;
++                    let to_boundary = if idt {
++                        max_transfer_size as usize
++                    } else {
++                        max_transfer_size as usize - (next_buffer as usize & (max_transfer_size as usize - 1))
++                    };
++                    let len = cmp::min(bytes_left, to_boundary) as u32;
+ 
+                     // set the interrupt on completion (IOC) flag for the last trb.
+-                    let ioc = bytes_left <= max_transfer_size as usize;
++                    let ioc = bytes_left <= len as usize;
+                     let chain = !ioc;
+ 
+                     let interrupter = 0;
+                     let ent = false;
+-                    let isp = true;
++                    // The waiter matches the event of the last TRB only: a short
++                    // packet in an earlier TRB of the chain must not raise an
++                    // event of its own. The xHC then goes on to the last TRB
++                    // and reports the short packet there (xHCI 1.2, 4.10.1.1).
++                    let isp = ioc;
+                     let bei = false;
+                     trb.normal(
+-                        buffer,
++                        next_buffer,
+                         len,
+                         cycle,
+                         estimated_td_size,
+@@ -438,6 +455,9 @@ impl<const N: usize> Xhci<N> {
+                     );
+ 
+                     bytes_left -= len as usize;
++                    if !idt {
++                        next_buffer += u64::from(len);
++                    }
+ 
+                     if bytes_left != 0 {
+                         ControlFlow::Continue
+-- 
+2.53.0
+

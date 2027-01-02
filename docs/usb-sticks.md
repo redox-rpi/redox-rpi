@@ -1,7 +1,6 @@
 # USB sticks
 
-How to use a USB stick on the Pi 3B+ and the Zero 2 W. The Pi 400 has no
-driver for sticks yet.
+How to use a USB stick on the Pi 3B+, the Zero 2 W and the Pi 400.
 
 ## Use
 
@@ -38,8 +37,8 @@ but your computer may offer to check it.
 | NTFS, ext4, APFS | no |
 
 If nothing shows up, look at the log on the screen or the serial console:
-lines that start with `dwc2d: mass storage` and `usbmountd` say what was
-found.
+lines that start with `dwc2d: mass storage` (Pi 3B+, Zero 2 W) or `usbscsid`
+(Pi 400) and `usbmountd` say what was found.
 
 ## Who may do what
 
@@ -55,8 +54,9 @@ found.
 
 ## How it works
 
-`dwc2d`, the USB driver, serves a stick as the disk scheme
-`disk.usb-dwc2+<ports>-scsi`. `usbmountd`
+`dwc2d`, the USB driver of the Pi 3B+ and the Zero 2 W, serves a stick as the
+disk scheme `disk.usb-dwc2+<ports>-scsi`; on the Pi 400, `usbscsid` serves it
+behind `xhcid` as `disk.usb-<controller>+<port>-scsi`. `usbmountd`
 ([`tools/usbmountd`](../tools/usbmountd)) looks at `/scheme` once a second
 and starts one `fatfsd` ([`tools/redox-fatfs2`](../tools/redox-fatfs2)) for
 each FAT partition; without a stick no `fatfsd` runs. The EFI partition that
