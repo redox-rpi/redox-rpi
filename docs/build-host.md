@@ -157,6 +157,20 @@ scripts/build-clone.py list          # holder, branch and state of every clone
 - Images in the clone's `images/` and `upstream/redox/build/` are
   overwritten by the next holder's build. Copy what you need before release.
 
+What a switch costs (SD card image, 6 cores, one run each, other light work
+on the host):
+
+| Build in a shared clone | No store | With the package store |
+|---|---|---|
+| First build in a fresh clone | 1099 s (filling the store) | 430 s |
+| Nothing changed | 107 s | not measured |
+| To a branch with one changed kernel patch / back to main | 158 s / 166 s | 170 s / 272 s |
+| To a branch with one changed base patch / back to main | 246 s / 256 s | 314 s / 113 s |
+
+So the store pays off for a fresh clone, and hardly in one that is already
+built: even a build without changes cooks 29 recipes again, because their
+files get new time stamps (#1802).
+
 ## Package store
 
 On the build host, `scripts/build-image.sh` takes packages that main
