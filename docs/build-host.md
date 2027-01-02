@@ -239,3 +239,42 @@ git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
 slow" and the step names the URL (#1079). Set them in the environment to
 change the limit.
 
+## Nightly clean-up
+
+`scripts/clean-build-host.py` keeps the build host tidy so sessions no
+longer write delete lists by hand (#1791). It looks only under two folders
+of the root (default `~/redox`, change with `--root`) and touches nothing
+else:
+
+- **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
+  7 days.
+- **`work/<topic>/…`** — a git checkout or worktree is removed when the pull
+  request of its branch is merged or closed **and** it holds no uncommitted
+  change, no untracked file that git does not ignore, no stash, and no commit
+  that is missing on GitHub. No pull request, or any doubt: it is kept and
+  listed.
+
+A path always stays, whatever its age, when an open row of the pi-tests
+queue names it (or names a parent or a child of it), when a running process
+holds it open, is in it, or names it on its command line, or when it is
+reached through a symlink (the script never follows a symlink out of the
+root). If the queue or GitHub cannot be read, the script removes nothing and
+says so.
+
+It is a **dry run by default**: it lists what it would do and changes
+nothing. Removing needs `--remove`. Paths are printed relative to the root,
+so the output carries no host name or home path and can be pasted into an
+issue.
+
+**Trash and how to get something back.** "Remove" moves the path to
+`<root>/.trash/<date>/` with its original location kept underneath, so
+`cp -a <root>/.trash/<date>/<original path> <original path>` restores it.
+Trash dated more than 3 days ago is deleted on the next run. Every move and
+every delete is one line — time, path, size, reason — in
+`<root>/.trash/clean-build-host.log`.
+
+The nightly timer is set up by the host's admin, not by this repository, and
+only after the maintainer has seen a week of dry-run lists.
+`scripts/test-clean-build-host.py` (run in CI) drives the script over a
+throwaway root and checks every rule.
+
