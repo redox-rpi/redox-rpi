@@ -1,0 +1,18 @@
+From: redox-rpi
+Subject: [PATCH] Close the config file after writing it
+
+config_save() never closed the file. glibc flushes it at exit();
+relibc flushes only stdout and stderr, so the settings were lost
+(redox-rpi #1391).
+---
+--- a/src/config.c
++++ b/src/config.c
+@@ -288,5 +288,8 @@
+         fprintf( file, "invert_mouse=%i\n", config.invert );
+         fprintf( file, "quick_help=%i\n", config.quick_help );
+         fprintf( file, "hyper_das=%i\n", config.hyper_das );
++        /* Without fclose() the settings stay in the stream's buffer: relibc's
++           exit() flushes only stdout and stderr (redox-rpi #1391). */
++        fclose( file );
+     }
+ }

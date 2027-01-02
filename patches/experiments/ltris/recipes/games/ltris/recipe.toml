@@ -1,0 +1,55 @@
+# LTris 1.3.2 from LGames (GPL-2.0): a game of falling blocks, SDL 1.2 with
+# SDL_mixer. Ported for the redox-rpi desktop (#1265). High scores go to
+# ~/.lgames/ltris.hscr when the shared file is not writable, as here.
+[source]
+tar = "https://downloads.sourceforge.net/project/lgames/ltris/ltris-1.3.2.tar.gz"
+blake3 = "e11acb73a9c97c8cef9a5bb7e4d6935b6e6970655975ce13c0047eaa7ad15319"
+patches = ["0001-Close-the-config-file-after-writing-it.patch"]
+script = """
+DYNAMIC_INIT
+autotools_recursive_regenerate
+"""
+
+[build]
+template = "custom"
+dependencies = [
+    "sdl1",
+    "sdl1-mixer",
+    "libmodplug1",
+    "libogg",
+    "libvorbis",
+    "liborbital",
+    "libiconv",
+]
+script = """
+DYNAMIC_INIT
+rsync -av --delete "${COOKBOOK_SOURCE}/" ./
+COOKBOOK_CONFIGURE="./configure"
+# configure.ac calls $SDL_CONFIG --cflags without the prefix, and the
+# sysroot's sdl-config then says /usr, the host's headers: give it the
+# sysroot.
+cat > sdl-config-sysroot <<SDLCONFIG
+#!/bin/sh
+exec "${COOKBOOK_SYSROOT}/bin/sdl-config" --prefix="${COOKBOOK_SYSROOT}" "\\$@"
+SDLCONFIG
+chmod 755 sdl-config-sysroot
+export SDL_CONFIG="$PWD/sdl-config-sysroot"
+export LIBS="-lSDL_mixer -lmodplug -lstdc++ -lvorbisfile -lvorbis -logg -lSDL -lorbital -liconv -lpthread -lm"
+COOKBOOK_CONFIGURE_FLAGS+=(
+    --with-sdl-prefix="${COOKBOOK_SYSROOT}"
+    --disable-nls
+    --localstatedir=/var/games
+)
+cookbook_configure
+# The package brings its launcher entry (#1265), so it installs alone.
+mkdir -p "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cat > "${COOKBOOK_STAGE}/usr/share/ui/apps/72_ltris" <<'APP'
+name=LTris
+binary=/usr/bin/ltris
+icon=/usr/share/icons/hicolor/48x48/apps/ltris.png
+description=Falling blocks: arrows move, up turns, space drops
+APP
+"""
+
+[package]
+description = "LTris from LGames: a game of falling blocks, with its launcher entry"

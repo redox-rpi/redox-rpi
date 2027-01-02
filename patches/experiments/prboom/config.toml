@@ -1,0 +1,7 @@
+# Experiment prboom (#1265): PrBoom with the free game data Freedoom, as
+# packages. Usually with --pkg-only; a card gets both with
+# `pkg install freedoom`. PrBoom is upstream's recipe.
+[packages]
+prboom = "source"
+freedoom = "source"
+freepats = "source"
