@@ -16,13 +16,14 @@ switch to it through the hotplug event; otherwise the size stays, so the
 picture is not scaled down. RPI_FB=WxH still wins. At start rpi-fbd logs
 the HDMI timing the firmware reports.
 ---
- drivers/graphics/rpi-fbd/src/firmware.rs |  26 +++
+ drivers/graphics/rpi-fbd/src/firmware.rs |  26 ++++
  drivers/graphics/rpi-fbd/src/main.rs     |  10 +-
- drivers/graphics/rpi-fbd/src/scheme.rs   |  44 ++++-
- drivers/graphics/rpi-fbd/src/timing.rs   | 230 +++++++++++++++++++++++
+ drivers/graphics/rpi-fbd/src/scheme.rs   |  44 +++++-
+ drivers/graphics/rpi-fbd/src/timing.rs   | 230 +++++++++++++++++++++++++++++++
  4 files changed, 308 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd/src/firmware.rs
+index 8e31d1d..23b06bc 100644
 --- a/drivers/graphics/rpi-fbd/src/firmware.rs
 +++ b/drivers/graphics/rpi-fbd/src/firmware.rs
 @@ -6,6 +6,8 @@
@@ -43,9 +44,9 @@ diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd
 +const TAG_GET_DISPLAY_TIMING: u32 = 0x0004_0017;
 +const TAG_SET_TIMING: u32 = 0x0004_8017;
  
- /// "RGB" in the firmware's words: bytes B, G, R, x in memory, a
- /// little-endian 0x00RRGGBB as Redox draws (the same as U-Boot asks for).
-@@ -204,6 +210,26 @@ impl Firmware {
+ /// "BGR" in the firmware words: blue in the lowest byte, a little-endian
+ /// 0x00RRGGBB as Redox draws.
+@@ -221,6 +227,26 @@ impl Firmware {
          Some(String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned())
      }
  
@@ -73,6 +74,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/firmware.rs b/drivers/graphics/rpi-fbd
      pub fn blank(&self, off: bool) -> bool {
          let mut msg = Message::new();
 diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+index af0ec5f..4ca432a 100644
 --- a/drivers/graphics/rpi-fbd/src/main.rs
 +++ b/drivers/graphics/rpi-fbd/src/main.rs
 @@ -13,7 +13,10 @@
@@ -95,7 +97,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src
  
  /// When the firmware reports no display size.
  const DEFAULT_SIZE: (u32, u32) = (1024, 768);
-@@ -205,6 +209,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -229,6 +233,10 @@ fn daemon(daemon: daemon::Daemon) -> ! {
          ),
          None => println!("rpi-fbd: no EDID (no monitor, or the firmware does not read it)"),
      }
@@ -107,6 +109,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src
      // Two screens if they fit well; else keep the boot framebuffer while the
      // firmware still shows it at that size; else (direct boot without one)
 diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/src/scheme.rs
+index 4999032..7fcaa2c 100644
 --- a/drivers/graphics/rpi-fbd/src/scheme.rs
 +++ b/drivers/graphics/rpi-fbd/src/scheme.rs
 @@ -39,7 +39,9 @@ const EXTRA_SIZES: &[(u32, u32)] = &[
@@ -120,10 +123,10 @@ diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/s
      pub display_size: (u32, u32),
      /// `RPI_FB=WIDTHxHEIGHT`: offered first, so `fbcond` takes it.
      pub requested: Option<(u32, u32)>,
-@@ -230,9 +232,49 @@ impl RpiAdapter {
-             None => println!("rpi-fbd: monitor gone (no EDID)"),
+@@ -298,9 +300,49 @@ impl RpiAdapter {
          }
          self.edid = edid;
+         self.totals.edid_changes += 1;
 +        if self.edid.is_some() {
 +            self.follow_monitor();
 +        }
@@ -172,6 +175,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/s
          let stats = std::mem::take(&mut self.stats);
 diff --git a/drivers/graphics/rpi-fbd/src/timing.rs b/drivers/graphics/rpi-fbd/src/timing.rs
 new file mode 100644
+index 0000000..5aff514
 --- /dev/null
 +++ b/drivers/graphics/rpi-fbd/src/timing.rs
 @@ -0,0 +1,230 @@

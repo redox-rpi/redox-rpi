@@ -3,7 +3,7 @@ From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 11 Dec 2026 18:00:00 +0000
 Subject: [PATCH] rpi-fbd: unplug and re-plug a monitor, also a different one
 
-redox-rpi#824 step 3, on top of 0077. The EDID poll now tells apart a
+redox-rpi#824 step 3, on top of 0082. The EDID poll now tells apart a
 monitor that came, one that was replaced (another EDID) and one that
 went (no EDID), in hotplug.rs, which needs no firmware and has host
 tests. A monitor that comes back, or a different one, gets its
@@ -12,14 +12,15 @@ mode already. When the monitor goes, the mode, the framebuffer and the
 connected connector stay, so fbcond and Orbital keep their display, and
 the log says the mode stays.
 ---
-  drivers/graphics/rpi-fbd/src/hotplug.rs | 122 ++++++++++++++++++++++++
-  drivers/graphics/rpi-fbd/src/main.rs    |   6 +-
-  drivers/graphics/rpi-fbd/src/scheme.rs  |  89 +++++++++--------
-  drivers/graphics/rpi-fbd/src/timing.rs  |  39 +++++---
-  4 files changed, 206 insertions(+), 50 deletions(-)
+ drivers/graphics/rpi-fbd/src/hotplug.rs | 122 ++++++++++++++++++++++++++++++++
+ drivers/graphics/rpi-fbd/src/main.rs    |   6 +-
+ drivers/graphics/rpi-fbd/src/scheme.rs  |  89 +++++++++++++----------
+ drivers/graphics/rpi-fbd/src/timing.rs  |  39 +++++++---
+ 4 files changed, 206 insertions(+), 50 deletions(-)
 
 diff --git a/drivers/graphics/rpi-fbd/src/hotplug.rs b/drivers/graphics/rpi-fbd/src/hotplug.rs
 new file mode 100644
+index 0000000..bde8135
 --- /dev/null
 +++ b/drivers/graphics/rpi-fbd/src/hotplug.rs
 @@ -0,0 +1,122 @@
@@ -146,6 +147,7 @@ new file mode 100644
 +    }
 +}
 diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+index 4ca432a..1f88da4 100644
 --- a/drivers/graphics/rpi-fbd/src/main.rs
 +++ b/drivers/graphics/rpi-fbd/src/main.rs
 @@ -16,7 +16,10 @@
@@ -169,6 +171,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src
  mod shot;
  mod timing;
 diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/src/scheme.rs
+index 7fcaa2c..a89269e 100644
 --- a/drivers/graphics/rpi-fbd/src/scheme.rs
 +++ b/drivers/graphics/rpi-fbd/src/scheme.rs
 @@ -16,6 +16,7 @@ use syscall::PAGE_SIZE;
@@ -179,7 +182,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/s
  
  /// How long the DMA test at start may take before `rpi-fbd` gives up on
  /// DMA. QEMU, the slowest so far, needs well under a second at 1920x1200.
-@@ -217,61 +218,73 @@ impl RpiAdapter {
+@@ -284,62 +285,74 @@ impl RpiAdapter {
      }
  
      /// Asks the firmware for the EDID again. True when it changed: a monitor
@@ -218,6 +221,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/s
 +            _ => {}
          }
          self.edid = edid;
+         self.totals.edid_changes += 1;
 -        if self.edid.is_some() {
 +        if matches!(change, Change::Came | Change::Replaced) {
              self.follow_monitor();
@@ -292,6 +296,7 @@ diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/s
      }
  
 diff --git a/drivers/graphics/rpi-fbd/src/timing.rs b/drivers/graphics/rpi-fbd/src/timing.rs
+index 5aff514..63e6bcb 100644
 --- a/drivers/graphics/rpi-fbd/src/timing.rs
 +++ b/drivers/graphics/rpi-fbd/src/timing.rs
 @@ -158,17 +158,21 @@ impl std::fmt::Display for Timing {
