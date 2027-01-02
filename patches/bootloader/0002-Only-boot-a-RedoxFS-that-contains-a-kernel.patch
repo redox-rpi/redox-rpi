@@ -25,8 +25,8 @@ index 160c13b..217903d 100644
 +/// Where the kernel lives in a bootable RedoxFS.
 +pub(crate) const KERNEL_PATH: &str = "usr/lib/boot/kernel";
 +
- /// How long the mode selection waits for a key before it continues.
- const AUTO_SELECT_SECONDS: u64 = 5;
+ /// How long the mode selection waits for a key (0: a key pressed during boot).
+ const AUTO_SELECT_SECONDS: u64 = 0;
  
 @@ -550,7 +553,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
      };

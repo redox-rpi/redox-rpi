@@ -23,8 +23,8 @@ index 489a7fe..160c13b 100644
      bootstrap_size: u64,
  }
  
-+/// How long the mode selection waits for a key before it continues.
-+const AUTO_SELECT_SECONDS: u64 = 5;
++/// How long the mode selection waits for a key (0: a key pressed during boot).
++const AUTO_SELECT_SECONDS: u64 = 0;
 +
  fn select_mode(
      os: &impl Os,
