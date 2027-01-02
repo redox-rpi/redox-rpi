@@ -1,0 +1,39 @@
+# rpi-boot-stub as a package (#1514, system update #1512): the boot files of
+# a direct card's boot slot, so that pkg can bring a new kernel to the card.
+# Installs /usr/lib/boot/rpi/kernel8.img: this stub with the kernel of the
+# kernel package built in, as scripts/fw-direct-boot.sh makes it. The slot's
+# initramfs is /usr/lib/boot/initfs of base, not a copy here.
+[build]
+template = "custom"
+dependencies = [
+    "kernel",
+]
+script = """
+kernel="${COOKBOOK_SYSROOT}/usr/lib/boot/kernel"
+[ -f "$kernel" ] || kernel="${COOKBOOK_SYSROOT}/lib/boot/kernel"
+[ -f "$kernel" ] || { echo "rpi-boot-stub: no kernel in ${COOKBOOK_SYSROOT}" >&2; exit 1; }
+# Cargo reads .cargo/config.toml (target aarch64-unknown-none, link.ld)
+# only in this directory. The cookbook's cross settings are for
+# aarch64-unknown-redox, so they go. The toolchain has no prebuilt core for
+# aarch64-unknown-none: build it from its rust-src.
+cd "${COOKBOOK_SOURCE}"
+env -u RUSTFLAGS -u CARGO_BUILD_TARGET -u CARGO_TARGET_DIR -u CC -u CXX -u AR -u LD \\
+    -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \\
+    REDOX_KERNEL="$kernel" RUSTC_BOOTSTRAP=1 \\
+    cargo build --release --target-dir "${COOKBOOK_BUILD}/target" \\
+    -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+mkdir -pv "${COOKBOOK_STAGE}/usr/lib/boot/rpi"
+# A raw image, not an ELF: the cookbook's strip must leave it alone.
+COOKBOOK_NOSTRIP=1
+objcopy="$(command -v llvm-objcopy || command -v aarch64-unknown-redox-objcopy)"
+"$objcopy" -O binary \\
+    "${COOKBOOK_BUILD}/target/aarch64-unknown-none/release/rpi-boot-stub" \\
+    "${COOKBOOK_STAGE}/usr/lib/boot/rpi/kernel8.img"
+"""
+
+[package]
+description = "Raspberry Pi boot files for a direct card's boot slot: kernel8.img, the kernel in rpi-boot-stub"
+dependencies = [
+    "kernel",
+    "base",
+]

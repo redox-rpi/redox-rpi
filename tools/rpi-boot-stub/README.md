@@ -108,3 +108,21 @@ and `-dtb`.
   (`vesad: No boot framebuffer`).
 - Not done yet: the Ethernet MAC address without U-Boot (see #15), a
   `make-sdcard.sh` mode.
+
+## As a package
+
+`recipe.toml` builds the same `kernel8.img` as a package, `rpi-boot-stub`,
+for the system update ([#1512](https://github.com/redox-rpi/redox-rpi/issues/1512),
+[#1514](https://github.com/redox-rpi/redox-rpi/issues/1514),
+`docs/topics/system-update.md`). It installs
+`/usr/lib/boot/rpi/kernel8.img`, the stub with the kernel of the `kernel`
+package built in. The update copies it, with `/usr/lib/boot/initfs` of
+`base`, into the free boot slot on the card, so a new kernel reaches the card
+through `pkg`.
+
+The recipe builds in the cookbook, with its own toolchain: `core` for
+`aarch64-unknown-none` comes from the toolchain's `rust-src`
+(`-Z build-std`), and the cookbook's cross settings for
+`aarch64-unknown-redox` are unset for the build. `scripts/fw-direct-boot.sh`
+still builds the stub on the host for cards made from an image without the
+package.
