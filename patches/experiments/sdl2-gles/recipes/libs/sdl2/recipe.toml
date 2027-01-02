@@ -629,6 +629,31 @@ patch -p1 <<'PATCH'
  	desktop_mode.h = orb_display_height();
 PATCH
 fi
+# The D-pad in SDL's standard order: left 13, right 14 (#1440).
+if ! grep -q "SDL's standard order (#1440)" src/video/orbital/SDL_orbitalevents.c; then
+patch -p1 <<'PATCH'
+--- a/src/video/orbital/SDL_orbitalevents.c
++++ b/src/video/orbital/SDL_orbitalevents.c
+@@ -156,8 +156,15 @@
+                     if (orb_button >= ORB_CONTROLLER_A && orb_button <= ORB_CONTROLLER_GUIDE) {
+                         sdl_button = (Uint8)(orb_button - ORB_CONTROLLER_A);
+                     }
+-                    if (orb_button >= ORB_CONTROLLER_DPAD_UP && orb_button <= ORB_CONTROLLER_DPAD_LEFT) {
+-                        sdl_button = (Uint8)(orb_button - ORB_CONTROLLER_DPAD_UP) + 11;
++                    /* The D-pad in SDL's standard order (#1440): up 11, down 12,
++                       left 13, right 14, as the gamepad mapping expects.
++                       Orbital's order is up, down, right, left. */
++                    switch (orb_button) {
++                    case ORB_CONTROLLER_DPAD_UP:    sdl_button = 11; break;
++                    case ORB_CONTROLLER_DPAD_DOWN:  sdl_button = 12; break;
++                    case ORB_CONTROLLER_DPAD_LEFT:  sdl_button = 13; break;
++                    case ORB_CONTROLLER_DPAD_RIGHT: sdl_button = 14; break;
++                    default: break;
+                     }
+ 
+                     //printf("controller %d=%p button %d=>%d pressed %d\n", oeo.controller_button.id, joystick, orb_button, sdl_button, oeo.controller_button.pressed);
+PATCH
+fi
 '''
 
 [build]
