@@ -155,3 +155,88 @@ pub fn read_wav(path: &str) -> std::io::Result<(u32, usize, Vec<i16>)> {
     }
     Ok((rate, channels, pcm))
 }
+
+/// What [`tone_report`] finds in a decoded stream that holds one test tone
+/// between silence (btaudio's QEMU check, #1497 step 8).
+#[derive(Debug)]
+pub struct ToneReport {
+    /// Stretches of 10 ms windows louder than a tenth of the loudest: one
+    /// for a tone without a gap.
+    pub runs: usize,
+    /// Length of the longest stretch in seconds.
+    pub seconds: f64,
+    /// Frequency from the zero crossings of its steady part, in Hz.
+    pub hz: f64,
+    /// Its steady part against the best-fitting sine at `hz` (both
+    /// channels), in dB.
+    pub snr: f64,
+}
+
+pub fn tone_report(pcm: &[i16], channels: usize, rate: u32, hz: f64) -> ToneReport {
+    let frames = pcm.len() / channels;
+    let win = (rate / 100) as usize;
+    let rms: Vec<f64> = (0..frames / win)
+        .map(|w| {
+            let s: f64 = (w * win..(w + 1) * win).map(|i| f64::from(pcm[i * channels]).powi(2)).sum();
+            (s / win as f64).sqrt()
+        })
+        .collect();
+    let loudest = rms.iter().cloned().fold(0.0, f64::max);
+    let (mut runs, mut best, mut start) = (0, (0usize, 0usize), None);
+    for (w, &r) in rms.iter().chain(std::iter::once(&0.0)).enumerate() {
+        match (r > loudest / 10.0 && loudest > 0.0, start) {
+            (true, None) => start = Some(w),
+            (false, Some(s)) => {
+                runs += 1;
+                if w - s > best.1 - best.0 {
+                    best = (s, w);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    // The steady part: 50 ms in from either end.
+    let (a, b) = (best.0 * win + rate as usize / 20, (best.1 * win).saturating_sub(rate as usize / 20));
+    if b <= a + win {
+        return ToneReport { runs, seconds: (best.1 - best.0) as f64 / 100.0, hz: 0.0, snr: 0.0 };
+    }
+    let x = |i: usize, ch: usize| f64::from(pcm[i * channels + ch]);
+    let crossings = (a + 1..b).filter(|&i| (x(i - 1, 0) < 0.0) != (x(i, 0) < 0.0)).count();
+    let found = crossings as f64 / 2.0 / ((b - a) as f64 / f64::from(rate));
+    let (mut sig, mut noise) = (0.0, 0.0);
+    for ch in 0..channels {
+        // Least squares for c·cos + s·sin + d.
+        let w = std::f64::consts::TAU * hz / f64::from(rate);
+        let (mut cc, mut ss, mut cs, mut c1, mut s1, mut n, mut yc, mut ys, mut y1) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for i in a..b {
+            let (c, s, y) = ((w * i as f64).cos(), (w * i as f64).sin(), x(i, ch));
+            cc += c * c; ss += s * s; cs += c * s; c1 += c; s1 += s; n += 1.0;
+            yc += y * c; ys += y * s; y1 += y;
+        }
+        let m = [[cc, cs, c1], [cs, ss, s1], [c1, s1, n]];
+        let [p, q, d] = solve3(m, [yc, ys, y1]);
+        for i in a..b {
+            let fit = p * (w * i as f64).cos() + q * (w * i as f64).sin() + d;
+            sig += fit * fit;
+            noise += (x(i, ch) - fit).powi(2);
+        }
+    }
+    ToneReport { runs, seconds: (best.1 - best.0) as f64 / 100.0, hz: found, snr: 10.0 * (sig / noise.max(1e-9)).log10() }
+}
+
+fn solve3(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(m);
+    let col = |k: usize| {
+        let mut t = m;
+        for r in 0..3 {
+            t[r][k] = v[r];
+        }
+        det(t) / d
+    };
+    [col(0), col(1), col(2)]
+}

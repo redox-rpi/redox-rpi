@@ -12,6 +12,7 @@
 
 #[cfg(target_os = "redox")]
 pub mod adapter;
+pub mod btaudio;
 pub mod chip;
 pub mod classic;
 pub mod hci;
