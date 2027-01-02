@@ -11,17 +11,16 @@ frames and sends IPv4 multicast to 01:00:5e plus the group's low 23 bits
 without ARP; the router sends multicast on the route's device, not through
 its gateway. Memberships are counted per scheme and not left when a socket
 closes.
-
 ---
  netstack/Cargo.toml               |  2 +-
  netstack/src/link/ethernet.rs     | 20 +++++++++--
  netstack/src/router/mod.rs        |  5 +--
  netstack/src/scheme/netcfg/mod.rs | 10 +++++-
- netstack/src/scheme/socket.rs     | 57 ++++++++++++++++++++++++++++++-
- 5 files changed, 87 insertions(+), 7 deletions(-)
+ netstack/src/scheme/socket.rs     | 56 ++++++++++++++++++++++++++++++-
+ 5 files changed, 86 insertions(+), 7 deletions(-)
 
 diff --git a/netstack/Cargo.toml b/netstack/Cargo.toml
-index 9a381996..05597b76 100644
+index 4634ff80..a8852533 100644
 --- a/netstack/Cargo.toml
 +++ b/netstack/Cargo.toml
 @@ -27,7 +27,7 @@ default-features = false
@@ -124,20 +123,12 @@ index 9c6822ac..94b122d4 100644
                                  notifier.borrow_mut().schedule_notify(&format!("ifaces/{name}/addr/list"));
                                  notifier.borrow_mut().schedule_notify("route/list");
 diff --git a/netstack/src/scheme/socket.rs b/netstack/src/scheme/socket.rs
-index 4880c6fe..aa5aa695 100644
+index 158ab808..5282449b 100644
 --- a/netstack/src/scheme/socket.rs
 +++ b/netstack/src/scheme/socket.rs
-@@ -13,6 +13,7 @@ use redox_scheme::scheme::{register_scheme_inner, Op, SchemeSync};
- use redox_scheme::{CallerCtx, OpenResult, Socket};
- use scheme_utils::HandleMap;
- use smoltcp::socket::AnySocket;
-+use smoltcp::wire::Ipv4Address;
- use syscall::data::TimeSpec;
- use syscall::flag::{EVENT_READ, EVENT_WRITE};
- use syscall::schemev2::NewFdFlags;
-@@ -30,9 +31,15 @@ use crate::Smolnetd;
- const SO_RCVBUF: usize = 8;
- const SO_SNDBUF: usize = 7;
+@@ -96,9 +96,15 @@ impl TryFrom<InAddr> for smoltcp::wire::IpEndpoint {
+     }
+ }
  
 +const IPPROTO_IP: u64 = 0;
 +const IP_ADD_MEMBERSHIP: usize = 35;
@@ -151,7 +142,7 @@ index 4880c6fe..aa5aa695 100644
  }
  
  pub struct NullFile {
-@@ -306,7 +313,11 @@ where
+@@ -383,7 +389,11 @@ where
              scheme_data: SocketT::new_scheme_data(),
              scheme_file,
              _phantom_socket: PhantomData,
@@ -164,7 +155,7 @@ index 4880c6fe..aa5aa695 100644
          };
          let cap_id = scheme.scheme_root()?;
          register_scheme_inner(&scheme.scheme_file, name, cap_id)?;
-@@ -444,6 +455,47 @@ where
+@@ -521,6 +531,47 @@ where
          }
      }
  
@@ -212,10 +203,10 @@ index 4880c6fe..aa5aa695 100644
      fn call_inner(
          &mut self,
          fd: usize,
-@@ -460,6 +512,9 @@ where
-             // TODO
-             // SocketCall::Bind => self.handle_bind(id, &payload),
-             // SocketCall::Connect => self.handle_connect(id, &payload),
+@@ -537,6 +588,9 @@ where
+         };
+         let handle = self.handles.get_mut(fd)?;
+         match verb {
 +            SocketCall::SetSockOpt if metadata.get(2) == Some(&IPPROTO_IP) => {
 +                self.set_ip_option(metadata[1] as usize, payload)
 +            }
@@ -223,5 +214,5 @@ index 4880c6fe..aa5aa695 100644
                  // currently not used
                  // self.handle_setsockopt(id, metadata[1] as i32, &payload)
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

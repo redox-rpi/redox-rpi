@@ -1,4 +1,4 @@
-From 081d7b2b570dcb96cb7c90768b58b5340e2e4278 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Wed, 23 Dec 2026 23:21:42 +0000
 Subject: [PATCH] stripcore.sh: strip fma from compiler_builtins too
@@ -29,10 +29,10 @@ index e711ea64..4269101a 100755
      "$OBJCOPY" --globalize-symbol=$sym --strip-symbol=$sym "$target"; \
  done
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 87bb3aa1..c4f9a7d4 100644
+index 68d8624e..6a053e37 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -238,6 +238,7 @@ VARIED_NAMES=\
+@@ -241,6 +241,7 @@ VARIED_NAMES=\
  	limits \
  	limits_cpp \
  	locale/setlocale-env \

@@ -11,7 +11,7 @@ bcm2711-rpi-400 devicetree). Board type 0x13 gets bt_power.
  1 file changed, 4 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/rpi-firmwared/src/bluetooth.rs b/drivers/rpi-firmwared/src/bluetooth.rs
-index 1a13479..5f1b6b5 100644
+index 1a13479d..5f1b6b5c 100644
 --- a/drivers/rpi-firmwared/src/bluetooth.rs
 +++ b/drivers/rpi-firmwared/src/bluetooth.rs
 @@ -53,11 +53,12 @@ fn core_clock(mbox: &mut Mailbox) -> Result<String> {
@@ -30,3 +30,6 @@ index 1a13479..5f1b6b5 100644
          _ => Err(Error::new(ENOENT)),
      }
  }
+-- 
+2.53.0
+

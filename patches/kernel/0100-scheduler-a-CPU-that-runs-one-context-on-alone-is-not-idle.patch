@@ -12,9 +12,14 @@ rpi-firmwared left the ARM clock at its minimum (redox-rpi #1332).
 
 Set the CPU idle only when its current context is the idle context.
 ---
+ src/context/switch.rs | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/context/switch.rs b/src/context/switch.rs
+index 0b9324c0..96d85a33 100644
 --- a/src/context/switch.rs
 +++ b/src/context/switch.rs
-@@ -242,7 +242,19 @@
+@@ -242,7 +242,19 @@ fn switch_inner(
                  if sleeper_due && try_direct_switch_back(percpu, schedule_time, token) {
                      return SwitchResult::Switched;
                  }
@@ -36,4 +41,5 @@ Set the CPU idle only when its current context is the idle context.
                  return SwitchResult::AllContextsIdle;
              }
 -- 
-2.43.0
+2.53.0
+

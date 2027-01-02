@@ -8,7 +8,6 @@ devicetree, starts the generator if the firmware has not (warm-up and
 interrupt mask as in Linux bcm2835-rng), and reads the 32-byte seed from
 it. One line on success; the old NOT SECURE line only without a usable
 generator (redox-rpi #618).
-
 ---
  randd/Cargo.toml  |  5 +++
  randd/src/main.rs | 99 +++++++++++++++++++++++++++++++++++++++++++++++
@@ -147,5 +146,5 @@ index 986307fd..2e23317e 100644
  struct OpenFileInfo {
      o_flags: usize,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
