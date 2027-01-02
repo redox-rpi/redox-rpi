@@ -94,6 +94,20 @@ What the server has to do:
 
 Discussion of the server: [#436](https://github.com/redox-rpi/redox-rpi/issues/436).
 
+### Test repositories
+
+A package repository for one test goes to `/pkg/test/<name>`, a short word
+plus the issue or test number (#1810):
+
+```sh
+scripts/publish-pkg-repo.sh --flat --out /srv/tftp/pkg/test/ns1230 <package>...
+scripts/build-image.sh --experiment pkg-hold --experiment pkg-repo --pkg-repo test/ns1230
+```
+
+Name the repository, or the test card's family, in the test row or in the
+pull request. What nobody names is listed by the [clean-up](#nightly-clean-up)
+after 7 days and goes once removing is switched on.
+
 ## x86_64 Linux (Debian, Ubuntu, Fedora, Arch, …)
 
 Follow the official script; it installs the packages and Rust toolchains:
@@ -242,9 +256,9 @@ change the limit.
 ## Nightly clean-up
 
 `scripts/clean-build-host.py` keeps the build host tidy so sessions no
-longer write delete lists by hand (#1791). It looks only under two folders
-of the root (default `~/redox`, change with `--root`) and touches nothing
-else:
+longer write delete lists by hand (#1791). It looks under two folders
+of the root (default `~/redox`, change with `--root`) and at the test files of
+the [web root](#clean-up-of-the-web-root), and touches nothing else:
 
 - **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
   7 days. Change is the newer of a file's mtime and ctime, so a tree copied in
@@ -287,4 +301,34 @@ The nightly timer is set up by the host's admin, not by this repository, and
 only after the maintainer has seen a week of dry-run lists.
 `scripts/test-clean-build-host.py` (run in CI) drives the script over a
 throwaway root and checks every rule.
+
+### Clean-up of the web root
+
+The third area is the web server's folder, `$REDOX_WEB_ROOT` or `/srv/tftp`
+(`--web-root`), since #1810. The script judges three kinds of entries there
+and never touches anything else:
+
+| Entry | Always kept |
+|---|---|
+| Test repositories: everything in `pkg/test/`, and a folder in `pkg/` with a `repo.toml` whose `repo.meta.json` has no `purpose`. A folder in `pkg/` without a `repo.toml` is only listed | none |
+| Cards in `sdcard/`, each with its `.sha256`, `.manifest.toml` and `.meta.json` | release card: the last 2 versions; other families in the table of [standard-images.md](standard-images.md#our-images): the last 2 builds; a test family that an open row or pull request names: the newest build |
+| `backup-…` folders of the stable images | the last 2 per board |
+
+Everything else of these goes when all of this is true:
+
+- No open row of the pi-tests queue names it. For a card that is the file or
+  its build ID.
+- No open pull request of the organisation names it, in its text, its
+  comments or its reviews.
+- Nothing in it changed for 7 days (`--web-days`), no link points to it and
+  no process uses it.
+
+If the queue or the pull requests cannot be read, nothing in the web root is
+judged. If the trash would be inside the web root, nothing there is touched.
+
+**Removing is a switch of its own:** `--remove` alone still only lists the web
+root; `--remove --remove-web` moves the entries to the trash too, and then
+writes `sdcard/index.json` and the start page again. Switching it on is the
+maintainer's decision, after a week of lists. To bring something back, copy it
+from the trash as above; for a card run `scripts/sdcard-index.py` afterwards.
 

@@ -34,7 +34,8 @@ candidate's `-rcN` dropped), and the hold list names `github.com`: a
 release image never names the build server (#1020). With
 `--pkg-repo <name>` the line is `flat http://<build-server>:8080/pkg/<name>`,
 a card family's own repository on the build host (the Pi 400 min cards
-take `pi400-min`, Pi test 1353). `pkg` reads the files in
+take `pi400-min`, Pi test 1353); `--pkg-repo test/<name>` names a
+[test repository](../../../docs/build-host.md#test-repositories). `pkg` reads the files in
 `/etc/pkg.d` in name order, so it asks our repository before
 `50_redox`:
 
