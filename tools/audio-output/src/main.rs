@@ -41,6 +41,9 @@ fn switch(name: &str) -> Result<(), String> {
     fs::write(SCHEME, name).map_err(|err| match err.kind() {
         ErrorKind::PermissionDenied => format!("switching needs root: sudo audio-output {name}"),
         _ if err.raw_os_error() == Some(19) => format!("{name}: not on this board, or the driver was stopped"),
+        _ if err.raw_os_error() == Some(16) => {
+            format!("{name}: a program uses PWM on the pin header, which needs the same hardware (/scheme/gpio/status)")
+        }
         _ => format!("{SCHEME}: {err}"),
     })
 }

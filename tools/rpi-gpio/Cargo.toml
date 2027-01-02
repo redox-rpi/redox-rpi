@@ -1,0 +1,26 @@
+[package]
+name = "rpi-gpio"
+description = "GPIO pins and PWM of the Raspberry Pi on Redox: a small library and the gpio command"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "rpi_gpio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gpio"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "redox")'.dependencies]
+# The scheme call; the base drivers use the same version.
+libredox = "0.2.3"
+redox_syscall = "0.10.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
