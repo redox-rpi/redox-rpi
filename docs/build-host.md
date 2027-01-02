@@ -74,10 +74,17 @@ relies on these services and paths. Setup steps for your own server are in
 | Path | Content | Read by |
 |---|---|---|
 | `/` | `harddrive.img.gz`, `bootloader-live.efi`, `netboot.scr` | U-Boot's `wget` (falls back to TFTP) |
+| `/index.html` | start page: package repositories and the newest cards | people |
 | `/stable/` | the promoted stable network-boot image | the nightly |
 | `/sdcard/` | SD card images, `.sha256`, manifests, `index.json` | SwiftFlash, browsers, Raspberry Pi Imager |
 | `/visit/` | images for person tests, `index.html` | people |
 | `/pkg/` | our package repository | `pkg` on the Pi |
+
+`scripts/web-index.py` writes the start page; `publish-pkg-repo.sh` and
+`publish-sdcard.sh` run it after each publish, and `scripts/web-index.py page`
+does it by hand. Describe a new standing repository once when you publish it,
+with `--title`, `--purpose`, `--purpose-de` and `--boards`; without a purpose
+it is listed as a test repository.
 
 Port 8080 and the paths must stay as they are: U-Boot on cards already in
 use has them built in.

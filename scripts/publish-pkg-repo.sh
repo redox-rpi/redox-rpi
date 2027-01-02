@@ -49,6 +49,11 @@
 #   static.redox-os.org as the image's installer takes them, checked with
 #   upstream's key and signed again with ours. Run it right after the build.
 #
+#   --title, --purpose, --purpose-de (German), --boards (rpi3,zero2w,pi400)
+#   describe the repository on the web server's start page
+#   (scripts/web-index.py, #1807). Give them once: later runs keep them. A
+#   repository without a purpose is listed there as a test repository.
+#
 #   default packages: our patched upstream packages and our own tools that
 #   exist in the local repository; devshd is never published (unencrypted,
 #   for development images only), and nothing from a build with a test-only
@@ -68,6 +73,7 @@ closures=()
 image=
 upstream_pkg=https://static.redox-os.org/pkg
 flat=0
+about=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out="$2"; shift 2 ;;
@@ -75,6 +81,7 @@ while [ $# -gt 0 ]; do
         --key-dir) key_dir="$2"; shift 2 ;;
         --closure) closures+=("$2"); shift 2 ;;
         --image) image="$2"; shift 2 ;;
+        --title|--purpose|--purpose-de|--boards) about+=("$1=$2"); shift 2 ;;
         -*) echo "unknown argument: $1" >&2; exit 1 ;;
         *) packages+=("$1"); shift ;;
     esac
@@ -210,6 +217,10 @@ cp "$key_dir/id_ed25519.pub.toml" "$out/id_ed25519.pub.toml"
     done
 } > "$work/repo.toml"
 mv "$work/repo.toml" "$pkgdir/repo.toml"
+# The web server's start page; does nothing for a folder outside the web root.
+python3 "$ROOT/scripts/web-index.py" repo "$pkgdir" ${about[@]+"${about[@]}"} \
+    --recipes "$REDOX/recipes" --packages "${!done_names[@]}" ||
+    echo "the packages are published, but the start page was not written" >&2
 echo "repository: $out ($(sed '1,/^\[packages\]/d' "$pkgdir/repo.toml" | grep -c .) packages)"
 
 # --image: every installed package of the image must have the image's hash
