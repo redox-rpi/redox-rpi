@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 15:53:30 +0000
+Subject: [PATCH] Cargo.lock after the v0.11.0 upstream bump (redox-rpi #1367)
+
+Patches that changed Cargo.lock were rebased onto upstream's lock; cargo
+writes the entries of our crates for the new workspace versions here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock | 46 ++++++++++++++++++++++++----------------------
+ 1 file changed, 24 insertions(+), 22 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 8044b786..3a6f2ecc 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -277,10 +277,10 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -291,9 +291,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -304,9 +304,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -317,9 +317,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -330,7 +330,7 @@ dependencies = [
+  "common",
+  "daemon",
+  "driver-block",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libredox 0.2.3",
+  "redox_event",
+  "redox_syscall 0.10.0",
+@@ -344,9 +344,9 @@ dependencies = [
+  "daemon",
+  "driver-block",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+ ]
+ 
+ [[package]]
+@@ -359,7 +359,7 @@ dependencies = [
+  "fdt 0.2.0-alpha1",
+  "redox-scheme",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+  "toml",
+ ]
+@@ -371,9 +371,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -771,7 +771,7 @@ dependencies = [
+  "fdt 0.2.0-alpha1",
+  "redox-scheme",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+  "serde",
+  "toml",
+@@ -917,10 +917,10 @@ dependencies = [
+  "driver-network",
+  "fdt 0.2.0-alpha1",
+  "inputd",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "orbclient",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+ ]
+ 
+ [[package]]
+@@ -1337,7 +1337,7 @@ dependencies = [
+  "amlserde",
+  "common",
+  "daemon",
+- "fdt",
++ "fdt 0.2.0-alpha3",
+  "libredox 0.2.3",
+  "log",
+  "redox_syscall 0.10.0",
+@@ -1483,6 +1483,7 @@ dependencies = [
+  "anyhow",
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox 0.2.3",
+  "log",
+  "orbclient",
+@@ -2182,6 +2183,7 @@ version = "0.1.0"
+ dependencies = [
+  "common",
+  "daemon",
++ "fdt 0.2.0-alpha1",
+  "libredox 0.2.3",
+  "rand_chacha",
+  "rand_core 0.5.1",
+@@ -2395,9 +2397,9 @@ dependencies = [
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox-scheme",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+  "scheme-utils",
+ ]
+ 
+@@ -2772,9 +2774,9 @@ version = "0.1.0"
+ dependencies = [
+  "daemon",
+  "driver-network",
+- "libredox 0.2.0",
++ "libredox 0.2.3",
+  "redox_event",
+- "redox_syscall 0.9.5",
++ "redox_syscall 0.10.0",
+ ]
+ 
+ [[package]]
+-- 
+2.53.0
+

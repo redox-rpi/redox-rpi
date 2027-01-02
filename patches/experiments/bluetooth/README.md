@@ -12,6 +12,7 @@ is no input over Bluetooth. Bluetooth Classic is not covered.
 scripts/build-image.sh --experiment bluetooth
 scripts/build-image.sh --experiment wifi --experiment bluetooth   # both
 scripts/build-image.sh --experiment pi400 --experiment pi400-mem --experiment wifi --experiment bluetooth   # Pi 400
+scripts/build-image.sh --zero2w --experiment bluetooth   # Pi Zero 2 W
 ```
 
 **Pi 400** ([#1330](https://github.com/redox-rpi/redox-rpi/issues/1330)):
@@ -21,6 +22,24 @@ expander). Its chip is a CYW43456 (Bluetooth part BCM4345C5) with the file
 (Read Local Version: `6119` BCM4345C0, `6606` BCM4345C5). GPIO 43 is the
 SPI flash's chip select there, not a sleep clock; the driver only reads the
 clock manager, so it is never touched. Not yet tested on a Pi 400.
+
+**Pi Zero 2 W** ([#1329](https://github.com/redox-rpi/redox-rpi/issues/1329)):
+the same pins and mini UART (its `config.txt` has `dtoverlay=disable-bt`
+too), and GPCLK2 on GPIO 43 as the sleep clock, which the firmware starts
+(Pi test 713: 32768 Hz from the oscillator). The power lines are SoC pins,
+not the firmware expander: BT_ON is GPIO 42 (`shutdown-gpios` of the
+bluetooth node in `bcm2710-rpi-zero-2-w.dtb`) and WL_ON GPIO 41. `bt` and
+btd switch them through `bcm2835-gpiod` (`/scheme/gpio/42/value`); WL_ON is
+only raised, never cycled, so Wi-Fi keeps its chip. The file follows the
+chip's subversion as in Linux, then the board, as Raspberry Pi OS links it
+for the Zero 2 W: subversion `410c` (BCM43430B0) takes `BCM43430B0.hcd`,
+subversion `2209` (BCM43430A1) takes Synaptics' `SYN43430A1.hcd`, and
+`2310` (BCM4343A2) takes `BCM4343A2.hcd`. The lab Zero (Wi-Fi chip
+`0xa9a6`, `43436s` files) answers `2209` (Pi test 1293). Its devicetree
+node has no `brcm,requires-autobaud-mode`, so the chip answers at 115200
+baud as on the 3B+; an unknown subversion takes the board's file (type
+`0x12`). `zero-qemu-check.sh` plays the `410c` chip in QEMU (the file pick
+only; QEMU's board is a 3B and has no Zero power lines).
 
 ## Hardware
 
@@ -238,10 +257,13 @@ has them too and Bluetooth can come as packages
   Run it after `bt up` while `btd` holds no device; it resets the chip
   at the end.
 - **Package `bt-firmware`** (`tools/bt-firmware`): `BCM4345C0.hcd`,
-  `BCM4345C5.hcd` (Pi 400) and their licence, downloaded at build time from
+  `BCM4345C5.hcd` (Pi 400), `BCM43430B0.hcd`, `BCM4343A2.hcd` and
+  `SYN43430A1.hcd` (Zero 2 W) and the Cypress licence, downloaded at build
+  time from
   [RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
   (pinned commit, checked by SHA-256) and never kept in this repository
-  (Cypress licence).
+  (Cypress licence; `SYN43430A1.hcd` under Synaptics' end-user licence,
+  text in that package's `debian/copyright`).
 
 `bt scan` and `bt info` print names and addresses of real devices. Keep
 them out of reports; `bt scan 10 | grep ^scan:` prints only the count.

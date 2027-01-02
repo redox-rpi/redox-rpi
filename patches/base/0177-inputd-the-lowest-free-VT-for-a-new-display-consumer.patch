@@ -10,7 +10,6 @@ reached it, and from VT 10 the F keys clash with Orbital's own (F10,
 F12) or do not exist (F13+). The VT of an ended consumer was already
 released; now a new consumer takes the lowest free VT from 2 on, so the
 desktop is on VT 3 again.
-
 ---
  drivers/inputd/src/main.rs | 9 +++++++--
  1 file changed, 7 insertions(+), 2 deletions(-)
@@ -36,5 +35,5 @@ index 65f06514..90a8a63a 100644
  
                  if self.active_vt.is_none() {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

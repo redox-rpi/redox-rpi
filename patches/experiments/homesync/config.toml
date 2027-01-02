@@ -1,8 +1,11 @@
 # homesync (#712): back up the home directory to a home server with rsync
 # over SSH. The ssh client and ssh-keygen come from the sshd experiment's
-# OpenSSH build (needs file).
+# OpenSSH build (needs file). homesync depends on rsync and openssh-client
+# (tools/homesync/recipe.toml), so `pkg install homesync` brings both;
+# openssh-client is this experiment's recipe (recipes/net/openssh-client).
 [packages]
 rsync = "source"
+openssh-client = "source"
 homesync = "source"
 
 # The optional daily push (#1038): off by default. homesync daily on|off

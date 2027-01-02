@@ -41,5 +41,5 @@ index 75c10726..931f1c7f 100644
          //let was_permission_fault = fsc >= 0b001101 && fsc <= 0b001111;
          let write_not_read_if_data = iss & (1 << 6) != 0;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

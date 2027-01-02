@@ -16,7 +16,6 @@ it against the mapped length (as #1086 for gpiod). sdhostd's
 route_sd_pins had no precondition and becomes a safe fn.
 
 No change in behaviour for any valid offset.
-
 ---
  drivers/net/bcm2835-sdiod/src/host.rs       | 14 +++++++-
  drivers/net/bcm2835-sdiod/src/main.rs       | 39 ++++++++++++++++++---
@@ -271,5 +270,5 @@ index 7725b894..1e0ad7e9 100644
      // GPFSELn holds the function of GPIO 10n..10n+9, three bits each.
      let function = |pin: usize| read(pin / 10 * 4) >> (pin % 10 * 3) & 7;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

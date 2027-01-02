@@ -1,0 +1,430 @@
+From d38843a0df659392ce60a9b346a93857183c9c57 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 28 Dec 2026 18:32:32 +0000
+Subject: [PATCH] pkg: remove the temporary files of an interrupted install
+ (redox-rpi#1310)
+
+pkgar unpacks each file to `.pkgar.<name>.<hash>` next to its target
+and renames it when the whole transaction commits. When pkg is stopped
+before that (Ctrl-C, power cut), the unpacked files stay. A later run
+removed one only when it unpacked the same file with the same hash
+again, so the left-overs took space during the next install, and stayed
+for good after an update or when that package was not installed again.
+
+Before a package is unpacked, pkg now removes such files from the
+directories that package writes to. It reads each directory once per
+run, before this run unpacks into it, and keeps this run's own pending
+temporary files. Only names that temp_path makes are removed:
+`.pkgar.`, a file name, a dot and 64 lowercase hex digits; never a
+directory.
+
+pkg takes no lock, so two runs can unpack into one directory at once.
+The files of a parallel run must stay. Each run marks itself with
+`<state>/pkg-runs/<pid>` while it is alive (removed on drop). A run
+cleans up only when no other marked pkg process is alive (kill(pid, 0));
+a marker of a dead run, left by Ctrl-C or a crash, is removed. It also
+removes only files written before it started, which covers a run that
+starts while another one is already cleaning up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Cargo.lock                               |   1 +
+ pkg-lib/Cargo.toml                       |   1 +
+ pkg-lib/src/backend/pkgar_backend/mod.rs | 131 ++++++++++++++++++++
+ pkgar/src/transaction.rs                 | 147 ++++++++++++++++++++++-
+ 4 files changed, 279 insertions(+), 1 deletion(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 133638b..f4920c4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -782,6 +782,7 @@ dependencies = [
+  "glob",
+  "hex",
+  "indicatif",
++ "libc",
+  "pkgar",
+  "pkgar-core",
+  "rustls",
+diff --git a/pkg-lib/Cargo.toml b/pkg-lib/Cargo.toml
+index c205256..45a78eb 100644
+--- a/pkg-lib/Cargo.toml
++++ b/pkg-lib/Cargo.toml
+@@ -17,6 +17,7 @@ path = "tests/integration_test.rs"
+ required-features = ["library"]
+ 
+ [dependencies]
++libc = "0.2"
+ dirs = { version = "7.0.0", optional = true }
+ hex = { version = "0.4", features = ["serde"] }
+ indicatif = { version = "0.18", optional = true, default-features = false }
+diff --git a/pkg-lib/src/backend/pkgar_backend/mod.rs b/pkg-lib/src/backend/pkgar_backend/mod.rs
+index cc85cfb..7e90048 100644
+--- a/pkg-lib/src/backend/pkgar_backend/mod.rs
++++ b/pkg-lib/src/backend/pkgar_backend/mod.rs
+@@ -1,9 +1,11 @@
+ use std::{
+     cell::RefCell,
++    collections::HashSet,
+     fs,
+     path::{Path, PathBuf},
+     process::{Command, Stdio},
+     rc::Rc,
++    time::SystemTime,
+ };
+ 
+ use glob::{MatchOptions, Pattern};
+@@ -38,6 +40,92 @@ pub struct PkgarBackend {
+     pool: WorkerPool,
+     skip_triggers: bool,
+     callback: Rc<RefCell<dyn Callback>>,
++    /// directories already cleaned of an earlier run's temporary files
++    swept_dirs: HashSet<PathBuf>,
++    /// marks this run as running, for other pkg runs (removed on drop)
++    run_marker: RunMarker,
++}
++
++/// A file `<state>/pkg-runs/<pid>` that exists while a pkg run is alive.
++///
++/// pkg has no lock (see the TODO in `PkgarBackend::new`), so two runs can
++/// unpack into the same directory at once. A run removes an earlier run's
++/// `.pkgar.*` files only when no other pkg run is alive, so it never removes
++/// the pending files of a run in parallel. A marker left by a run that was
++/// stopped (Ctrl-C, crash) names a dead process and is removed.
++struct RunMarker {
++    dir: PathBuf,
++    path: Option<PathBuf>,
++    started: SystemTime,
++}
++
++impl RunMarker {
++    fn create(dir: PathBuf) -> Self {
++        // whole seconds: file times may have no finer resolution
++        let started = SystemTime::now()
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map(|d| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(d.as_secs()))
++            .unwrap_or(SystemTime::UNIX_EPOCH);
++        let path = dir.join(std::process::id().to_string());
++        let path =
++            (fs::create_dir_all(&dir).is_ok() && fs::write(&path, b"").is_ok()).then_some(path);
++        RunMarker { dir, path, started }
++    }
++
++    /// True if another pkg run may be alive (or this run could not mark itself).
++    fn others_running(&self) -> bool {
++        if self.path.is_none() {
++            return true;
++        }
++        let own = std::process::id();
++        let Ok(read_dir) = fs::read_dir(&self.dir) else {
++            return true;
++        };
++        let mut others = false;
++        for entry in read_dir.flatten() {
++            let Some(pid) = entry
++                .file_name()
++                .to_str()
++                .and_then(|n| n.parse::<u32>().ok())
++            else {
++                continue;
++            };
++            if pid == own {
++                continue;
++            }
++            if process_alive(pid) {
++                others = true;
++            } else {
++                let _ = fs::remove_file(entry.path());
++            }
++        }
++        others
++    }
++}
++
++impl Drop for RunMarker {
++    fn drop(&mut self) {
++        if let Some(path) = &self.path {
++            let _ = fs::remove_file(path);
++        }
++    }
++}
++
++#[cfg(unix)]
++fn process_alive(pid: u32) -> bool {
++    let Ok(pid) = libc::pid_t::try_from(pid) else {
++        return true;
++    };
++    // signal 0 only checks that the process exists
++    if unsafe { libc::kill(pid, 0) } == 0 {
++        return true;
++    }
++    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
++}
++
++#[cfg(not(unix))]
++fn process_alive(_pid: u32) -> bool {
++    true
+ }
+ 
+ impl PkgarBackend {
+@@ -53,6 +141,7 @@ impl PkgarBackend {
+ 
+         // TODO: Use File::lock. This only checks permission
+         packages.to_sysroot(&install_path)?;
++        let run_marker = RunMarker::create(install_path.var_heads.with_file_name("pkg-runs"));
+ 
+         fs::create_dir_all(&install_path.var_heads)
+             .map_err(wrap_io_err!(&install_path.var_heads, "Creating dir"))?;
+@@ -78,6 +167,8 @@ impl PkgarBackend {
+             skip_local_check: false,
+             skip_triggers: !run_triggers,
+             callback,
++            swept_dirs: HashSet::new(),
++            run_marker,
+         })
+     }
+ 
+@@ -162,6 +253,7 @@ impl PkgarBackend {
+             .into_iter()
+             .filter_map(|e| self.install_path.map_entry(e))
+             .collect();
++        self.remove_stale_temp_files(mapped.iter());
+ 
+         self.extract_parallel(package, pkg, mapped, |tx, pkg, entry, base, skip| {
+             tx.install_one(pkg, entry, base, skip)
+@@ -169,6 +261,44 @@ impl PkgarBackend {
+         })
+     }
+ 
++    /// Before a package is unpacked: remove the temporary files
++    /// (`.pkgar.<name>.<hash>`) that an earlier, interrupted run left in the
++    /// directories this package writes to (redox-rpi#1310). Each was removed
++    /// only when the same file with the same hash was unpacked again, so a
++    /// left-over took space during the next install and stayed for good
++    /// after an update or when that package was not installed again. Each
++    /// directory is read once per run, before this run unpacks into it; this
++    /// run's pending temporary files are kept in any case.
++    fn remove_stale_temp_files<'a>(
++        &mut self,
++        entries: impl Iterator<Item = &'a pkgar_core::Entry>,
++    ) {
++        let mut dirs = Vec::new();
++        for entry in entries {
++            let Ok(relative) = entry.check_path() else {
++                continue;
++            };
++            let target = self.install_path.base_dir.join(relative);
++            if let Some(dir) = target.parent()
++                && self.swept_dirs.insert(dir.to_path_buf())
++            {
++                dirs.push(dir.to_path_buf());
++            }
++        }
++        if dirs.is_empty() || self.run_marker.others_running() {
++            return;
++        }
++        let keep = self.commits.pending_temp_files();
++        let started = self.run_marker.started;
++        let removed: usize = dirs
++            .iter()
++            .map(|dir| pkgar::remove_stale_temp_files(dir, &keep, started))
++            .sum();
++        if removed > 0 {
++            eprintln!("Removed {removed} temporary files left by an interrupted earlier run.");
++        }
++    }
++
+     fn extract_parallel<T, Work>(
+         &mut self,
+         package: &RemotePackage,
+@@ -242,6 +372,7 @@ impl PkgarBackend {
+                 ))
+             })
+             .collect();
++        self.remove_stale_temp_files(mapped.iter().map(|(_, new_e)| new_e));
+ 
+         self.extract_parallel(
+             package,
+diff --git a/pkgar/src/transaction.rs b/pkgar/src/transaction.rs
+index c162ab5..7645882 100644
+--- a/pkgar/src/transaction.rs
++++ b/pkgar/src/transaction.rs
+@@ -1,4 +1,4 @@
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashSet};
+ use std::ffi::OsStr;
+ use std::fs::{self, File};
+ use std::io;
+@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
+ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
++use std::time::SystemTime;
+ 
+ use blake3::Hash;
+ use pkgar_core::{Entry, Mode, PackageSrc};
+@@ -42,6 +43,59 @@ fn temp_path(target_path: impl AsRef<Path>, entry_hash: Hash) -> Result<PathBuf,
+     Ok(tmp_path)
+ }
+ 
++/// Whether `name` is a temporary file name made by `temp_path`:
++/// `.pkgar.<file name>.<blake3 hash as 64 lowercase hex digits>`.
++pub fn is_temp_file_name(name: &OsStr) -> bool {
++    const PREFIX: &[u8] = b".pkgar.";
++    let name = name.as_bytes();
++    let Some(rest) = name.strip_prefix(PREFIX) else {
++        return false;
++    };
++    if rest.len() < 2 + 64 {
++        return false;
++    }
++    let (base, hex) = rest.split_at(rest.len() - 64);
++    base.len() >= 2
++        && base.ends_with(b".")
++        && hex.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
++}
++
++/// Remove the temporary files that an earlier, interrupted run left in `dir`
++/// (redox-rpi#1310). Removes only files and symlinks whose name `temp_path`
++/// makes, never a path in `keep`. Errors are skipped: this is a cleanup.
++/// Returns how many files were removed.
++///
++/// Only files last written before `older_than` are removed, so the files of a
++/// pkg run that started after the caller are never touched.
++pub fn remove_stale_temp_files(
++    dir: &Path,
++    keep: &HashSet<PathBuf>,
++    older_than: SystemTime,
++) -> usize {
++    let Ok(read_dir) = fs::read_dir(dir) else {
++        return 0;
++    };
++    let mut removed = 0;
++    for entry in read_dir.flatten() {
++        if !is_temp_file_name(&entry.file_name()) {
++            continue;
++        }
++        let path = entry.path();
++        if keep.contains(&path) {
++            continue;
++        }
++        match fs::symlink_metadata(&path) {
++            Ok(meta)
++                if !meta.is_dir() && meta.modified().is_ok_and(|written| written < older_than) => {}
++            _ => continue,
++        }
++        if fs::remove_file(&path).is_ok() {
++            removed += 1;
++        }
++    }
++    removed
++}
++
+ /// Individual atomic file operation
+ #[derive(Clone, Debug)]
+ pub enum Action {
+@@ -732,6 +786,17 @@ impl Transaction {
+         self.indexed = 0;
+     }
+ 
++    /// The temporary files of the pending actions.
++    pub fn pending_temp_files(&self) -> HashSet<PathBuf> {
++        self.actions
++            .iter()
++            .filter_map(|action| match action {
++                Action::Rename(tmp, _) => Some(tmp.clone()),
++                _ => None,
++            })
++            .collect()
++    }
++
+     /// Peek pending actions.
+     /// Actions are executed from last item.
+     pub fn get_actions(&self) -> &[Action] {
+@@ -786,3 +851,83 @@ pub enum TransactionIgnoredReason {
+     /// The file is already exist
+     Exists,
+ }
++
++#[cfg(test)]
++mod stale_temp_tests {
++    use super::*;
++
++    #[test]
++    fn temp_file_names() {
++        let hash = blake3::hash(b"x");
++        let made = temp_path(std::env::temp_dir().join("libfoo.so"), hash).unwrap();
++        assert!(is_temp_file_name(made.file_name().unwrap()));
++        let hex = hash.to_hex();
++        assert!(is_temp_file_name(OsStr::new(&format!(".pkgar.a.{hex}"))));
++        for name in [
++            ".pkgar".to_string(),
++            ".pkgar.".to_string(),
++            format!(".pkgar.{hex}"),
++            format!(".pkgar..{hex}"),
++            format!(".pkgar.a.{}", hex.to_uppercase()),
++            format!(".pkgar.a.{}", &hex[1..]),
++            format!("pkgar.a.{hex}"),
++            ".pkgar.a.b".to_string(),
++            ".pkgarrc".to_string(),
++        ] {
++            assert!(!is_temp_file_name(OsStr::new(&name)), "{name}");
++        }
++    }
++
++    fn later() -> SystemTime {
++        SystemTime::now() + std::time::Duration::from_secs(60)
++    }
++
++    #[test]
++    fn keeps_temp_files_newer_than_the_run() {
++        let dir = tempfile::tempdir().unwrap();
++        let name = format!(".pkgar.bin.{}", "c".repeat(64));
++        fs::write(dir.path().join(&name), b"x").unwrap();
++        let before = SystemTime::now() - std::time::Duration::from_secs(60);
++        assert_eq!(
++            remove_stale_temp_files(dir.path(), &HashSet::new(), before),
++            0
++        );
++        assert!(dir.path().join(&name).exists());
++        assert_eq!(
++            remove_stale_temp_files(dir.path(), &HashSet::new(), later()),
++            1
++        );
++    }
++
++    #[test]
++    fn removes_only_stale_temp_files() {
++        let dir = tempfile::tempdir().unwrap();
++        let hex = blake3::hash(b"x").to_hex();
++        let stale = dir.path().join(format!(".pkgar.bin.{hex}"));
++        let pending = dir.path().join(format!(".pkgar.lib.{hex}"));
++        let link = dir.path().join(format!(".pkgar.link.{hex}"));
++        let subdir = dir.path().join(format!(".pkgar.dir.{hex}"));
++        let others = [
++            dir.path().join("bin"),
++            dir.path().join(".pkgar.notes"),
++            dir.path()
++                .join(format!(".pkgar.bin.{}", hex.to_uppercase())),
++        ];
++        for f in [&stale, &pending].into_iter().chain(&others) {
++            fs::write(f, b"data").unwrap();
++        }
++        symlink("bin", &link).unwrap();
++        fs::create_dir(&subdir).unwrap();
++        let keep = HashSet::from([pending.clone()]);
++        assert_eq!(remove_stale_temp_files(dir.path(), &keep, later()), 2);
++        assert!(!stale.exists() && fs::symlink_metadata(&link).is_err());
++        assert!(pending.exists() && subdir.is_dir());
++        for f in &others {
++            assert!(f.exists(), "{}", f.display());
++        }
++        assert_eq!(
++            remove_stale_temp_files(&dir.path().join("missing"), &keep, later()),
++            0
++        );
++    }
++}
+-- 
+2.53.0
+

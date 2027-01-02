@@ -24,6 +24,7 @@ change ([CONTRIBUTING.md](../../CONTRIBUTING.md#topics-and-issues)).
 | GPIO, I2C and other Pi peripherals | [gpio.md](gpio.md) | [topic:gpio](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Agpio) |
 | Graphics (effort analysis) | [graphics.md](graphics.md) | [topic:graphics](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Agraphics) |
 | GPU stack of the Pi 3 family (part of graphics) | [graphics-pi3-gpu.md](graphics-pi3-gpu.md) | [#664](https://github.com/redox-rpi/redox-rpi/issues/664), [#1113](https://github.com/redox-rpi/redox-rpi/issues/1113) |
+| Vulkan on the Pi 400 (part of graphics) | [graphics-vulkan.md](graphics-vulkan.md) | [#1548](https://github.com/redox-rpi/redox-rpi/issues/1548) |
 | Assistant, local language model (effort analysis) | [assistant.md](assistant.md) | [topic:assistant](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aassistant) |
 | Native C compilers (TinyCC, QBE) | [tcc.md](tcc.md) | [topic:tcc](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Atcc) |
 | Audio (plan) | [audio.md](audio.md) | [#250](https://github.com/redox-rpi/redox-rpi/issues/250), [topic:audio](https://github.com/redox-rpi/redox-rpi/issues?q=is%3Aopen+label%3Atopic%3Aaudio) |

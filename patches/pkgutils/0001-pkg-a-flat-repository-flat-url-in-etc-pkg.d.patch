@@ -1,4 +1,4 @@
-From f7f923df7a2bd6b461bcea9c3fbe78794d051095 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 11:34:02 +0000
 Subject: [PATCH] pkg: a flat repository (flat <url> in /etc/pkg.d)
@@ -15,14 +15,14 @@ kept its place in the order.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- pkg-lib/src/repo_manager.rs | 98 +++++++++++++++++++++++++++++++------
- 1 file changed, 84 insertions(+), 14 deletions(-)
+ pkg-lib/src/repo_manager.rs | 104 ++++++++++++++++++++++++++++++------
+ 1 file changed, 87 insertions(+), 17 deletions(-)
 
 diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
-index 524d31c..1a91abe 100644
+index 96afab6..f670e18 100644
 --- a/pkg-lib/src/repo_manager.rs
 +++ b/pkg-lib/src/repo_manager.rs
-@@ -171,26 +171,42 @@ impl RepoManager {
+@@ -174,29 +174,45 @@ impl RepoManager {
      }
  
      /// Add a remote target. The domain url will be used as a host (unique identifier).
@@ -69,6 +69,9 @@ index 524d31c..1a91abe 100644
 -            .is_none()
 -        {
 -            self.remotes.push(host);
+-            if self.machine_target.is_none() {
+-                self.machine_target = Some(target.to_string());
+-            }
 -        };
 +                pubpath: format!("{}/{}", url, PUB_TOML),
 +                name: host.clone(),
@@ -76,10 +79,13 @@ index 524d31c..1a91abe 100644
 +            },
 +        );
 +        self.remotes.push(host);
++        if self.machine_target.is_none() {
++            self.machine_target = Some(target.to_string());
++        }
  
          Ok(())
      }
-@@ -468,3 +484,57 @@ impl RepoManager {
+@@ -478,3 +494,57 @@ impl RepoManager {
          self.remote_map.get(remote)
      }
  }

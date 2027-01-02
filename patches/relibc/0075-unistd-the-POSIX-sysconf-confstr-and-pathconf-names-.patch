@@ -1,4 +1,4 @@
-From 25ff5e1a9d5383fd41bb9347cc9f06a1e2d9c948 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 11:18:41 +0000
 Subject: [PATCH] unistd: the POSIX sysconf, confstr and pathconf names and
@@ -99,7 +99,7 @@ index a998d91c..b08b7a79 100644
  language = "C"
  style = "Tag"
 diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
-index 3c40c8e8..50fb605b 100644
+index d076e1d0..c8d98a4e 100644
 --- a/src/header/unistd/mod.rs
 +++ b/src/header/unistd/mod.rs
 @@ -128,6 +128,27 @@ pub const _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS: c_int = 1144;
@@ -390,7 +390,7 @@ index e7ac72ae..344ebcc5 100644
  // Defined in unistd.h but we defined it in C
  const _POSIX_VERSION: c_long = 200809;
 diff --git a/src/header/unistd/sysconf/redox.rs b/src/header/unistd/sysconf/redox.rs
-index 0b56be09..2e5c6d5b 100644
+index 65439ef5..5aa1e988 100644
 --- a/src/header/unistd/sysconf/redox.rs
 +++ b/src/header/unistd/sysconf/redox.rs
 @@ -3,7 +3,7 @@ use core::convert::TryInto;
@@ -491,10 +491,10 @@ index 0b56be09..2e5c6d5b 100644
          // (83 and 84). Rust's libc crate kept them up to 0.2.191, so Rust's
          // std::thread::available_parallelism() and programs built with an
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 4a62684e..267aac5e 100644
+index 6061f874..c50bb182 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -329,6 +329,7 @@ VARIED_NAMES=\
+@@ -346,6 +346,7 @@ VARIED_NAMES=\
  	stdio/printf-wide \
  	unistd/sysconf \
  	unistd/sysconf_legacy \

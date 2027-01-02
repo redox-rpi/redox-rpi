@@ -1,0 +1,9 @@
+# vc4d is GPL-2.0-only and lives in its own repository; this recipe only
+# builds a pinned commit of it. No vc4d source in redox-rpi. This pin has
+# YUV 4:2:0 overlay planes with scaling (#1261, vc4d#59) and vc4mode (#824).
+[source]
+git = "https://github.com/redox-rpi/vc4d.git"
+rev = "0a2fc73d87d7b5b8f3d1cba35310d9e6c9e0e53a"
+
+[build]
+template = "cargo"
