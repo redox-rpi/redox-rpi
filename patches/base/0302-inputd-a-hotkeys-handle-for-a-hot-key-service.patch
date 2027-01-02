@@ -14,7 +14,9 @@ repeats and release are taken out of the producer's events before
 anything else sees them, and the handle gets the line
 "<modifiers> <scancode>". The rest of the write goes on as before, and
 the producer is told the whole write was taken. The modifier keys always
-pass; Super+F1..F12 (VT switching) and modifier keys cannot be listed.
+pass; Super+F1..F12 (VT switching) and modifier keys cannot be listed,
+nor a combination without Super, Ctrl or Alt: a service must not be able
+to read what someone types.
 Without a hotkeys handle no key is taken; the modifier state is still
 kept, so it is right when a service registers or registers again.
 
@@ -24,17 +26,17 @@ keyboard-de and quiet-boot experiments still apply. redox-rpi RFC 0009
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/inputd/src/hotkeys.rs | 133 ++++++++++++++++++++++++++++++++++
+ drivers/inputd/src/hotkeys.rs | 136 ++++++++++++++++++++++++++++++++++
  drivers/inputd/src/main.rs    |  59 ++++++++++++++-
- 2 files changed, 190 insertions(+), 2 deletions(-)
+ 2 files changed, 193 insertions(+), 2 deletions(-)
  create mode 100644 drivers/inputd/src/hotkeys.rs
 
 diff --git a/drivers/inputd/src/hotkeys.rs b/drivers/inputd/src/hotkeys.rs
 new file mode 100644
-index 00000000..9de5c7ce
+index 00000000..919a0f53
 --- /dev/null
 +++ b/drivers/inputd/src/hotkeys.rs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,136 @@
 +//! Hot keys for a hot key service ("hotkeys" handle, redox-rpi #936).
 +//!
 +//! The service writes the key combinations it wants, one per line: `<modifiers> <scancode>`,
@@ -51,7 +53,9 @@ index 00000000..9de5c7ce
 +pub const ALT: u8 = 4;
 +pub const SUPER: u8 = 8;
 +
-+/// Whether a key may be a hot key: not a modifier key, and not Super+F1..F12 (VT switching).
++/// Whether a key may be a hot key: with Super, Ctrl or Alt, so that a service cannot read
++/// what someone types (RFC 0009, section 4), not a modifier key, and not Super+F1..F12 (VT
++/// switching).
 +pub fn allowed(mods: u8, code: u8) -> bool {
 +    let modifier = matches!(
 +        code,
@@ -65,11 +69,12 @@ index 00000000..9de5c7ce
 +    );
 +    let vt_switch = mods & SUPER != 0
 +        && matches!(code, orbclient::K_F1..=orbclient::K_F10 | orbclient::K_F11 | orbclient::K_F12);
-+    code != 0 && mods <= 15 && !modifier && !vt_switch
++    let held = mods & (SUPER | CTRL | ALT) != 0;
++    code != 0 && mods <= 15 && held && !modifier && !vt_switch
 +}
 +
 +/// Parses a "hotkeys" handle's list. Lines that are not `<modifiers> <scancode>` or name a
-+/// key that may not be a hot key are left out.
++/// combination that may not be a hot key are left out.
 +pub fn parse(text: &str) -> Vec<(u8, u8)> {
 +    let mut list = Vec::new();
 +    for line in text.lines() {

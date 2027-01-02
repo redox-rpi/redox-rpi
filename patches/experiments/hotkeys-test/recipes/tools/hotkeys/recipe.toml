@@ -2,7 +2,7 @@
 # the hotkeys-test experiment (#936). The rev pins a commit of apps.
 [source]
 git = "https://github.com/redox-rpi/apps.git"
-rev = "ad9c735f5ce2cdf6d3215860fe5742b641686a2c"
+rev = "e46e37628c5a736a3b774afeb6cb837030f37a46"
 
 [build]
 template = "custom"

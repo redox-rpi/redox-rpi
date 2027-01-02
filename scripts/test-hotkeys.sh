@@ -12,14 +12,17 @@
 #      /home/root/ab: the bound key did not type a 9.
 #   4. Console: the same with the unbound Super+5 makes /home/root/c5d: other
 #      keys pass.
-#   5. Desktop (only if the image has `desktop`): `desktop` on the console,
+#   5. inputd refuses a combination without Super, Ctrl or Alt (RFC 0009):
+#      a second handle asks for 5, Shift+H and Super+Shift+6. inputd takes
+#      only the last one; 5 and Shift+H still type, Super+Shift+6 does not.
+#   6. Desktop (only if the image has `desktop`): `desktop` on the console,
 #      then Super+9 with Orbital in front creates hotkeys-9 again.
 #
 # Usage:
 #   scripts/test-hotkeys.sh [image]
 #
 # The image: scripts/build-image.sh --experiment hotkeys-test (network boot),
-# with the desktop experiments for step 5. Exit status 0 pass, 1 fail.
+# with the desktop experiments for step 6. Exit status 0 pass, 1 fail.
 # DEVSH_PORT and SSH_PORT pick other host ports (qemu-raspi3b.sh --usb-net)
 # when another QEMU uses 12323 and 12222.
 
@@ -156,7 +159,34 @@ else
     fail "console: no /home/root/c5d after c, Super+5, d"
 fi
 
-# 5. The desktop.
+# 5. No hot key without Super, Ctrl or Alt. The list is written at once (each
+# write replaces it) and the handle stays open while the keys are typed.
+devsh "echo '0 6' > /tmp/hotkeys-list" "echo '1 35' >> /tmp/hotkeys-list" \
+    "echo '9 7' >> /tmp/hotkeys-list" > /dev/null
+devsh "ion -c 'cat /tmp/hotkeys-list; sleep 40' > /scheme/input/hotkeys" > /dev/null &
+holder=$!
+for _ in $(seq 15); do
+    grep -aqE "hotkeys: [0-4] key combinations" "$log" && break
+    sleep 1
+done
+if grep -aq "hotkeys: 0 6 cannot be a hot key" "$log" &&
+    grep -aq "hotkeys: 1 35 cannot be a hot key" "$log" &&
+    grep -aq "hotkeys: 1 key combinations" "$log"; then
+    pass "inputd: refused 5 and Shift+H, took Super+Shift+6"
+else
+    fail "inputd: the list 5, Shift+H, Super+Shift+6 did not leave just the last one"
+fi
+type_text "touch /home/root/e5"
+mon "sendkey shift-h" "sendkey meta_l-shift-6"
+type_text $'f\n'
+if wait_file /home/root/e5Hf 10; then
+    pass "console: 5 and Shift+H typed, Super+Shift+6 did not (/home/root/e5Hf)"
+else
+    fail "console: no /home/root/e5Hf after e, 5, Shift+H, Super+Shift+6, f"
+fi
+wait "$holder"
+
+# 6. The desktop.
 if wait_file /usr/bin/desktop 4; then
     devsh "rm -f /home/user/hotkeys-9" > /dev/null
     type_text $'desktop\n'
