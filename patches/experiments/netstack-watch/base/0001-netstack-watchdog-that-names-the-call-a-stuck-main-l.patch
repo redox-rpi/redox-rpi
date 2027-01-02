@@ -24,10 +24,10 @@ received frames, so a watchdog that does not run shows too.
  create mode 100644 netstack/src/watch.rs
 
 diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
-index 10851fe3..36658a99 100644
+index ab5e0baa..676a8661 100644
 --- a/netstack/src/link/ethernet.rs
 +++ b/netstack/src/link/ethernet.rs
-@@ -291,7 +291,11 @@ impl EthernetLink {
+@@ -280,7 +280,11 @@ impl EthernetLink {
  
          f(frame.payload_mut());
  
@@ -40,7 +40,7 @@ index 10851fe3..36658a99 100644
              if let Some(more) = self.write_failed.note(Instant::now()) {
                  error!("Dropped outbound packet on {} (write to the driver: {err}){more}", self.name)
              }
-@@ -788,7 +792,11 @@ impl LinkDevice for EthernetLink {
+@@ -756,7 +760,11 @@ impl LinkDevice for EthernetLink {
  
          let mut input_buffer = std::mem::take(&mut self.input_buffer);
          loop {
@@ -53,7 +53,7 @@ index 10851fe3..36658a99 100644
                  // End of file: the driver closed its scheme.
                  Ok(0) => {
                      warn!("link {}: the network device ended; dropping it", self.name);
-@@ -811,6 +819,7 @@ impl LinkDevice for EthernetLink {
+@@ -779,6 +787,7 @@ impl LinkDevice for EthernetLink {
                      return None;
                  }
              };
@@ -62,7 +62,7 @@ index 10851fe3..36658a99 100644
              let Ok(repr) = EthernetRepr::parse(&packet) else {
                  debug!("Dropped incomming frame on {} (Malformed)", self.name);
 diff --git a/netstack/src/main.rs b/netstack/src/main.rs
-index 2d7b629f..a6a1fcb3 100644
+index f7ae2cea..4f4324c3 100644
 --- a/netstack/src/main.rs
 +++ b/netstack/src/main.rs
 @@ -18,6 +18,7 @@ mod logger;
@@ -86,9 +86,9 @@ index 2d7b629f..a6a1fcb3 100644
      libredox::call::setrens(0, 0).context("smolnetd: failed to enter null namespace")?;
  
      // Later adapters are looked for on a thread of their own. Listing
-@@ -177,7 +184,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
-         .into_iter()
-         .chain(event_queue.iter().map(|r| r.map(|e| e.user_data)))
+@@ -183,7 +190,20 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+             Err(err) => Some(Err(err)),
+         }))
      {
 -        let _ = match event_res.map_err(|e| anyhow!("event result is error: {:?}", e))? {
 +        use watch::Stage;
@@ -108,7 +108,7 @@ index 2d7b629f..a6a1fcb3 100644
              EventSource::Network => smolnetd.on_network_scheme_event(),
              EventSource::Time => {
                  for name in smolnetd.gone_devices() {
-@@ -224,6 +244,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
+@@ -230,6 +250,7 @@ fn run(daemon: daemon::Daemon) -> Result<()> {
              EventSource::NetcfgScheme => smolnetd.on_netcfg_scheme_event(),
          }
          .map_err(|e| error!("Received packet error: {:?}", e));

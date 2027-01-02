@@ -1,0 +1,627 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 08:31:51 +0000
+Subject: [PATCH] utmpx.h: user accounting database in /var/run/utmp
+
+relibc had no <utmpx.h>. Add struct utmpx with glibc's member names and
+sizes (ut_tv is a struct timeval, as POSIX asks), the ut_type constants,
+and setutxent, getutxent, getutxid, getutxline, pututxline, endutxent and
+utmpxname. The database is a file of records, /var/run/utmp as on glibc.
+pututxline replaces the record getutxid finds, or appends one, under an
+F_SETLKW write lock, and creates the file if it is missing. A missing
+database reads as empty and leaves errno alone. Nothing writes records
+yet; that is redox-rpi #1719.
+
+Test utmpx: logins, a logout and a new boot record in a database of its
+own, read back with getutxent, getutxid and getutxline; expected output
+from glibc.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/bits_pid-t/cbindgen.toml   |   2 +-
+ src/header/bits_timeval/cbindgen.toml |   2 +-
+ src/header/mod.rs                     |   1 +
+ src/header/utmpx/cbindgen.toml        |  28 +++
+ src/header/utmpx/mod.rs               | 331 ++++++++++++++++++++++++++
+ tests/Makefile.tests.mk               |   1 +
+ tests/expected/utmpx.stdout           |  27 +++
+ tests/utmpx.c                         | 128 ++++++++++
+ 8 files changed, 518 insertions(+), 2 deletions(-)
+ create mode 100644 src/header/utmpx/cbindgen.toml
+ create mode 100644 src/header/utmpx/mod.rs
+ create mode 100644 tests/expected/utmpx.stdout
+ create mode 100644 tests/utmpx.c
+
+diff --git a/src/header/bits_pid-t/cbindgen.toml b/src/header/bits_pid-t/cbindgen.toml
+index b3fc15ef..5af2495e 100644
+--- a/src/header/bits_pid-t/cbindgen.toml
++++ b/src/header/bits_pid-t/cbindgen.toml
+@@ -14,7 +14,7 @@
+ # - termios.h
+ # - time.h
+ # - unistd.h
+-# - utmpx.h (TODO not present in relibc)
++# - utmpx.h
+ include_guard = "_RELIBC_BITS_PID_T_H"
+ language = "C"
+ no_includes = true
+diff --git a/src/header/bits_timeval/cbindgen.toml b/src/header/bits_timeval/cbindgen.toml
+index 6e8b82b7..cbdd3a23 100644
+--- a/src/header/bits_timeval/cbindgen.toml
++++ b/src/header/bits_timeval/cbindgen.toml
+@@ -6,7 +6,7 @@
+ # - sys/resource.h
+ # - sys/select.h (where it should be defined)
+ # - sys/time.h (previous POSIX versions defined it here)
+-# - utmpx.h (TODO: not currently present in relibc)
++# - utmpx.h
+ after_includes = """
+ #include <bits/time-t.h>
+ #include <bits/suseconds-t.h>
+diff --git a/src/header/mod.rs b/src/header/mod.rs
+index 07aea921..5265c04b 100644
+--- a/src/header/mod.rs
++++ b/src/header/mod.rs
+@@ -206,6 +206,7 @@ pub mod unistd;
+ #[deprecated]
+ pub mod utime;
+ pub mod utmp;
++pub mod utmpx;
+ // TODO: utmpx.h
+ // TODO: varargs.h (deprecated)
+ pub mod wchar;
+diff --git a/src/header/utmpx/cbindgen.toml b/src/header/utmpx/cbindgen.toml
+new file mode 100644
+index 00000000..67620e16
+--- /dev/null
++++ b/src/header/utmpx/cbindgen.toml
+@@ -0,0 +1,28 @@
++# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/utmpx.h.html
++#
++# Spec quotations relating to includes:
++# - "The <utmpx.h> header shall define the timeval structure as described in <sys/time.h>."
++# - "The <utmpx.h> header shall define the pid_t type through typedef, as described in <sys/types.h>."
++# - "Inclusion of the <utmpx.h> header may also make visible all symbols from <sys/time.h>."
++sys_includes = []
++after_includes = """
++#include <bits/pid-t.h>   // for pid_t from sys/types.h
++#include <bits/timeval.h> // for struct timeval
++
++#define UTMPX_FILE "/var/run/utmp"
++#define _PATH_UTMPX UTMPX_FILE
++"""
++include_guard = "_RELIBC_UTMPX_H"
++language = "C"
++style = "Tag"
++no_includes = true
++cpp_compat = true
++
++[export]
++include = ["utmpx"]
++
++[enum]
++prefix_with_name = true
++
++[export.rename]
++"timeval" = "struct timeval"
+diff --git a/src/header/utmpx/mod.rs b/src/header/utmpx/mod.rs
+new file mode 100644
+index 00000000..dee0ab16
+--- /dev/null
++++ b/src/header/utmpx/mod.rs
+@@ -0,0 +1,331 @@
++//! `utmpx.h` implementation.
++//!
++//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/utmpx.h.html>.
++//!
++//! The user accounting database is a file of `struct utmpx` records,
++//! `/var/run/utmp` as on glibc (redox-rpi #1478). The member names and
++//! sizes are glibc's; `ut_tv` is a `struct timeval`, as POSIX asks. Writers
++//! hold an `F_SETLKW` write lock on the file. A missing database is an empty
++//! one: the readers give NULL and leave `errno` as it was.
++
++use core::{mem, ptr, slice};
++
++use crate::{
++    c_str::CStr,
++    header::{
++        bits_timeval::timeval,
++        errno::{EINTR, ENAMETOOLONG},
++        fcntl::{F_SETLKW, F_UNLCK, F_WRLCK, O_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, flock},
++        unistd::{SEEK_CUR, SEEK_END, SEEK_SET},
++    },
++    platform::{
++        self, Pal, Sys,
++        types::{c_char, c_int, c_short, off_t, pid_t},
++    },
++    sync::Mutex,
++};
++
++/// No valid user accounting information.
++pub const EMPTY: c_short = 0;
++/// Change of the run level (not in POSIX).
++pub const RUN_LVL: c_short = 1;
++/// Time of the system boot.
++pub const BOOT_TIME: c_short = 2;
++/// Time after the system clock changed.
++pub const NEW_TIME: c_short = 3;
++/// Time before the system clock changed.
++pub const OLD_TIME: c_short = 4;
++/// A process spawned by init.
++pub const INIT_PROCESS: c_short = 5;
++/// The session leader of a logged-in user before login.
++pub const LOGIN_PROCESS: c_short = 6;
++/// A user process.
++pub const USER_PROCESS: c_short = 7;
++/// A session leader that has exited.
++pub const DEAD_PROCESS: c_short = 8;
++
++/// Size of `ut_line`.
++pub const __UT_LINESIZE: usize = 32;
++/// Size of `ut_user`.
++pub const __UT_NAMESIZE: usize = 32;
++/// Size of `ut_host`.
++pub const __UT_HOSTSIZE: usize = 256;
++
++/// Exit status of a `DEAD_PROCESS` (not in POSIX).
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct __exit_status {
++    pub e_termination: c_short,
++    pub e_exit: c_short,
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/utmpx.h.html>.
++#[repr(C)]
++pub struct utmpx {
++    pub ut_type: c_short,
++    pub ut_pid: pid_t,
++    pub ut_line: [c_char; __UT_LINESIZE],
++    pub ut_id: [c_char; 4],
++    pub ut_user: [c_char; __UT_NAMESIZE],
++    pub ut_host: [c_char; __UT_HOSTSIZE],
++    pub ut_exit: __exit_status,
++    pub ut_session: c_int,
++    pub ut_tv: timeval,
++    pub ut_addr_v6: [c_int; 4],
++    pub __reserved: [c_char; 20],
++}
++
++const RECORD: usize = mem::size_of::<utmpx>();
++const DEFAULT_PATH: &[u8] = b"/var/run/utmp\0";
++const PATH_MAX: usize = 256;
++
++struct Db {
++    fd: c_int,
++    path: [u8; PATH_MAX],
++    /// The record the last call gave back.
++    entry: utmpx,
++}
++
++static DB: Mutex<Db> = Mutex::new(Db {
++    fd: -1,
++    path: [0; PATH_MAX],
++    entry: unsafe { mem::zeroed() },
++});
++
++/// Run `f` and put `errno` back as it was.
++fn keep_errno<T>(f: impl FnOnce() -> T) -> T {
++    let saved = platform::ERRNO.get();
++    let r = f();
++    platform::ERRNO.set(saved);
++    r
++}
++
++impl Db {
++    fn path(&self) -> CStr<'_> {
++        let path: &[u8] = if self.path[0] == 0 {
++            DEFAULT_PATH
++        } else {
++            &self.path
++        };
++        unsafe { CStr::from_ptr(path.as_ptr().cast()) }
++    }
++
++    /// Open the database for reading (and writing, where allowed).
++    fn open(&mut self) -> bool {
++        if self.fd < 0 {
++            let path = self.path();
++            self.fd = Sys::open(path, O_RDWR | O_CLOEXEC, 0)
++                .or_else(|_| Sys::open(path, O_RDONLY | O_CLOEXEC, 0))
++                .unwrap_or(-1);
++        }
++        self.fd >= 0
++    }
++
++    fn close(&mut self) {
++        if self.fd >= 0 {
++            let _ = Sys::close(self.fd);
++            self.fd = -1;
++        }
++    }
++
++    /// Read the next whole record.
++    fn next(&mut self) -> Option<utmpx> {
++        if !self.open() {
++            return None;
++        }
++        let mut rec: utmpx = unsafe { mem::zeroed() };
++        let buf = unsafe { slice::from_raw_parts_mut((&raw mut rec).cast::<u8>(), RECORD) };
++        let mut done = 0;
++        while done < RECORD {
++            match Sys::read(self.fd, &mut buf[done..]) {
++                Ok(0) => break,
++                Ok(n) => done += n,
++                Err(e) if e.0 == EINTR => {}
++                Err(_) => break,
++            }
++        }
++        if done == RECORD {
++            Some(rec)
++        } else {
++            // A partial record at the end: go back to its start.
++            if done > 0 {
++                let _ = Sys::lseek(self.fd, -(done as off_t), SEEK_CUR);
++            }
++            None
++        }
++    }
++}
++
++fn is_session(t: c_short) -> bool {
++    matches!(t, INIT_PROCESS | LOGIN_PROCESS | USER_PROCESS | DEAD_PROCESS)
++}
++
++fn is_time(t: c_short) -> bool {
++    matches!(t, BOOT_TIME | OLD_TIME | NEW_TIME)
++}
++
++/// Whether `rec` matches `id` as getutxid() says.
++fn matches_id(id: &utmpx, rec: &utmpx) -> bool {
++    if is_time(id.ut_type) {
++        rec.ut_type == id.ut_type
++    } else if is_session(id.ut_type) {
++        is_session(rec.ut_type) && rec.ut_id == id.ut_id
++    } else {
++        false
++    }
++}
++
++fn line_eq(a: &[c_char; __UT_LINESIZE], b: &[c_char; __UT_LINESIZE]) -> bool {
++    for i in 0..__UT_LINESIZE {
++        if a[i] != b[i] {
++            return false;
++        }
++        if a[i] == 0 {
++            break;
++        }
++    }
++    true
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn endutxent() {
++    keep_errno(|| DB.lock().close());
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn setutxent() {
++    keep_errno(|| {
++        let mut db = DB.lock();
++        if db.open() {
++            let _ = Sys::lseek(db.fd, 0, SEEK_SET);
++        }
++    });
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn getutxent() -> *mut utmpx {
++    keep_errno(|| {
++        let mut db = DB.lock();
++        match db.next() {
++            Some(rec) => {
++                db.entry = rec;
++                &raw mut db.entry
++            }
++            None => ptr::null_mut(),
++        }
++    })
++}
++
++fn search(pred: impl Fn(&utmpx) -> bool) -> *mut utmpx {
++    keep_errno(|| {
++        let mut db = DB.lock();
++        while let Some(rec) = db.next() {
++            if pred(&rec) {
++                db.entry = rec;
++                return &raw mut db.entry;
++            }
++        }
++        ptr::null_mut()
++    })
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn getutxid(id: *const utmpx) -> *mut utmpx {
++    let id = unsafe { ptr::read(id) };
++    search(|rec| matches_id(&id, rec))
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn getutxline(line: *const utmpx) -> *mut utmpx {
++    let line = unsafe { ptr::read(line) };
++    search(|rec| {
++        matches!(rec.ut_type, LOGIN_PROCESS | USER_PROCESS) && line_eq(&rec.ut_line, &line.ut_line)
++    })
++}
++
++fn lock(fd: c_int, l_type: c_int) -> bool {
++    let mut fl: flock = unsafe { mem::zeroed() };
++    fl.l_type = l_type as c_short;
++    fl.l_whence = SEEK_SET as c_short;
++    loop {
++        match Sys::fcntl(fd, F_SETLKW, (&raw mut fl) as u64) {
++            Ok(_) => return true,
++            Err(e) if e.0 == EINTR => {}
++            Err(_) => return false,
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endutxent.html>.
++///
++/// Replaces the record that getutxid() finds for `utmpx`, searching from
++/// the start, or else appends it. Creates the database if it is missing.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn pututxline(utmpx: *const utmpx) -> *mut utmpx {
++    let new = unsafe { ptr::read(utmpx) };
++    let mut db = DB.lock();
++    // Open for writing, even after a read-only open.
++    db.close();
++    let fd = match Sys::open(db.path(), O_RDWR | O_CREAT | O_CLOEXEC, 0o644) {
++        Ok(fd) => fd,
++        Err(e) => {
++            platform::ERRNO.set(e.0);
++            return ptr::null_mut();
++        }
++    };
++    db.fd = fd;
++    if !lock(fd, F_WRLCK) {
++        return ptr::null_mut();
++    }
++    let _ = Sys::lseek(fd, 0, SEEK_SET);
++    let mut at = None;
++    let mut pos: off_t = 0;
++    while let Some(rec) = db.next() {
++        if matches_id(&new, &rec) {
++            at = Some(pos);
++            break;
++        }
++        pos += RECORD as off_t;
++    }
++    let at = match at {
++        Some(at) => at,
++        None => match Sys::lseek(fd, 0, SEEK_END) {
++            // Start a new record after any partial one.
++            Ok(end) => end - end % RECORD as off_t,
++            Err(_) => {
++                lock(fd, F_UNLCK);
++                return ptr::null_mut();
++            }
++        },
++    };
++    let buf = unsafe { slice::from_raw_parts((&raw const new).cast::<u8>(), RECORD) };
++    let ok = matches!(Sys::pwrite(fd, buf, at), Ok(n) if n == RECORD);
++    let _ = Sys::lseek(fd, at + RECORD as off_t, SEEK_SET);
++    lock(fd, F_UNLCK);
++    if !ok {
++        return ptr::null_mut();
++    }
++    db.entry = new;
++    &raw mut db.entry
++}
++
++/// Use another database file (not in POSIX; as glibc). Returns 0, or -1 if
++/// the name is too long.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn utmpxname(file: *const c_char) -> c_int {
++    let name = unsafe { CStr::from_ptr(file) }.to_bytes_with_nul();
++    let mut db = DB.lock();
++    if name.len() > PATH_MAX {
++        platform::ERRNO.set(ENAMETOOLONG);
++        return -1;
++    }
++    db.close();
++    db.path = [0; PATH_MAX];
++    db.path[..name.len()].copy_from_slice(name);
++    0
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 5defbf52..b35f42b9 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -196,6 +196,7 @@ EXPECT_NAMES=\
+ 	unistd/fork \
+ 	unistd/fsync \
+ 	unistd/ftruncate \
++	utmpx \
+ 	unistd/getopt \
+ 	unistd/getopt_long \
+ 	unistd/link_exists \
+diff --git a/tests/expected/utmpx.stdout b/tests/expected/utmpx.stdout
+new file mode 100644
+index 00000000..a5e5a8a4
+--- /dev/null
++++ b/tests/expected/utmpx.stdout
+@@ -0,0 +1,27 @@
++utmpxname: 0
++empty: none, errno 0
++put BOOT_TIME [~~]: ok
++put LOGIN_PROCESS [s1]: ok
++put LOGIN_PROCESS [s2]: ok
++put USER_PROCESS [s1]: ok
++put USER_PROCESS [s2]: ok
++-- after logins
++  entry: BOOT_TIME pid 0 id [~~] line [~] user [reboot] tv 1000.000500
++  entry: USER_PROCESS pid 101 id [s1] line [tty1] user [alice] tv 1003.000500
++  entry: USER_PROCESS pid 102 id [s2] line [tty2] user [bob] tv 1004.000500
++  3 entries
++put DEAD_PROCESS [s1]: ok
++put BOOT_TIME [~~]: ok
++-- after logout and a new boot record
++  entry: BOOT_TIME pid 0 id [~~] line [~] user [reboot] tv 2000.000500
++  entry: DEAD_PROCESS pid 101 id [s1] line [tty1] user [] tv 1005.000500
++  entry: USER_PROCESS pid 102 id [s2] line [tty2] user [bob] tv 1004.000500
++  3 entries
++getutxid(USER_PROCESS s2): USER_PROCESS pid 102 id [s2] line [tty2] user [bob] tv 1004.000500
++getutxid(DEAD_PROCESS s1): DEAD_PROCESS pid 101 id [s1] line [tty1] user [] tv 1005.000500
++getutxid(BOOT_TIME): BOOT_TIME pid 0 id [~~] line [~] user [reboot] tv 2000.000500
++getutxid(NEW_TIME): none
++getutxid(USER_PROCESS s9): none
++getutxline(tty2): USER_PROCESS pid 102 id [s2] line [tty2] user [bob] tv 1004.000500
++getutxline(tty1): none
++missing: none
+diff --git a/tests/utmpx.c b/tests/utmpx.c
+new file mode 100644
+index 00000000..f76e0786
+--- /dev/null
++++ b/tests/utmpx.c
+@@ -0,0 +1,128 @@
++// utmpx.h (redox-rpi #1478): records written with pututxline to a database
++// of its own (utmpxname), read back with getutxent, getutxid and
++// getutxline. A record with the same ut_id replaces the old one. Expected
++// output from glibc.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <utmpx.h>
++
++static const char *type(int t) {
++    switch (t) {
++    case EMPTY: return "EMPTY";
++    case BOOT_TIME: return "BOOT_TIME";
++    case NEW_TIME: return "NEW_TIME";
++    case OLD_TIME: return "OLD_TIME";
++    case INIT_PROCESS: return "INIT_PROCESS";
++    case LOGIN_PROCESS: return "LOGIN_PROCESS";
++    case USER_PROCESS: return "USER_PROCESS";
++    case DEAD_PROCESS: return "DEAD_PROCESS";
++    default: return "?";
++    }
++}
++
++static void show(const char *what, const struct utmpx *u) {
++    if (!u) {
++        printf("%s: none\n", what);
++        return;
++    }
++    printf("%s: %s pid %d id [%.4s] line [%.32s] user [%.32s] tv %ld.%06ld\n", what,
++           type(u->ut_type), (int)u->ut_pid, u->ut_id, u->ut_line, u->ut_user,
++           (long)u->ut_tv.tv_sec, (long)u->ut_tv.tv_usec);
++}
++
++static void put(int t, pid_t pid, const char *id, const char *line, const char *user, long sec) {
++    struct utmpx u;
++    memset(&u, 0, sizeof(u));
++    u.ut_type = t;
++    u.ut_pid = pid;
++    strncpy(u.ut_id, id, sizeof(u.ut_id));
++    strncpy(u.ut_line, line, sizeof(u.ut_line));
++    strncpy(u.ut_user, user, sizeof(u.ut_user));
++    u.ut_tv.tv_sec = sec;
++    u.ut_tv.tv_usec = 500;
++    setutxent();
++    struct utmpx *r = pututxline(&u);
++    printf("put %s [%s]: %s\n", type(t), id, r ? "ok" : "failed");
++}
++
++static void list(const char *title) {
++    printf("-- %s\n", title);
++    setutxent();
++    struct utmpx *u;
++    int n = 0;
++    while ((u = getutxent()) != NULL) {
++        show("  entry", u);
++        n++;
++    }
++    printf("  %d entries\n", n);
++}
++
++int main(void) {
++    const char *db = "/tmp/utmpx-test.db";
++    unlink(db);
++    // glibc does not create the file; the test starts with an empty one.
++    close(open(db, O_RDWR | O_CREAT | O_TRUNC, 0644));
++    printf("utmpxname: %d\n", utmpxname(db));
++
++    errno = 0;
++    setutxent();
++    struct utmpx *u = getutxent();
++    printf("empty: %s, errno %s\n", u ? "entry" : "none", errno ? "set" : "0");
++
++    put(BOOT_TIME, 0, "~~", "~", "reboot", 1000);
++    put(LOGIN_PROCESS, 101, "s1", "tty1", "LOGIN", 1001);
++    put(LOGIN_PROCESS, 102, "s2", "tty2", "LOGIN", 1002);
++    put(USER_PROCESS, 101, "s1", "tty1", "alice", 1003);
++    put(USER_PROCESS, 102, "s2", "tty2", "bob", 1004);
++    list("after logins");
++
++    put(DEAD_PROCESS, 101, "s1", "tty1", "", 1005);
++    put(BOOT_TIME, 0, "~~", "~", "reboot", 2000);
++    list("after logout and a new boot record");
++
++    struct utmpx key;
++    memset(&key, 0, sizeof(key));
++    key.ut_type = USER_PROCESS;
++    strncpy(key.ut_id, "s2", sizeof(key.ut_id));
++    setutxent();
++    show("getutxid(USER_PROCESS s2)", getutxid(&key));
++    key.ut_type = DEAD_PROCESS;
++    strncpy(key.ut_id, "s1", sizeof(key.ut_id));
++    setutxent();
++    show("getutxid(DEAD_PROCESS s1)", getutxid(&key));
++    key.ut_type = BOOT_TIME;
++    setutxent();
++    show("getutxid(BOOT_TIME)", getutxid(&key));
++    key.ut_type = NEW_TIME;
++    setutxent();
++    show("getutxid(NEW_TIME)", getutxid(&key));
++    key.ut_type = USER_PROCESS;
++    strncpy(key.ut_id, "s9", sizeof(key.ut_id));
++    setutxent();
++    show("getutxid(USER_PROCESS s9)", getutxid(&key));
++
++    memset(&key, 0, sizeof(key));
++    strncpy(key.ut_line, "tty2", sizeof(key.ut_line));
++    setutxent();
++    show("getutxline(tty2)", getutxline(&key));
++    // tty1's record is DEAD_PROCESS now: getutxline skips it.
++    strncpy(key.ut_line, "tty1", sizeof(key.ut_line));
++    setutxent();
++    show("getutxline(tty1)", getutxline(&key));
++    endutxent();
++
++    // A database that does not exist reads as empty. (glibc sets errno
++    // here, relibc leaves it alone: os-test wants no errno.)
++    utmpxname("/tmp/utmpx-test-missing.db");
++    unlink("/tmp/utmpx-test-missing.db");
++    setutxent();
++    u = getutxent();
++    printf("missing: %s\n", u ? "entry" : "none");
++    endutxent();
++    unlink(db);
++    return 0;
++}
+-- 
+2.53.0
+

@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Tue, 15 Dec 2026 18:47:40 +0000
+Subject: [PATCH] memory: a lent page that its owner unmaps or protects during
+ a call
+
+A scheme call lends the pages of its payload to the service that handles
+it. When a thread of the caller unmaps those pages while the service still
+has the call, unmapping the borrowed pages in the service ran into pins
+that no longer matched a grant, and the kernel panicked (redox-rpi #1216).
+When the caller made a lent page read-only during the call, the service
+could still write to it (redox-rpi #1644).
+
+Keep the list of grants that were pinned for the borrower and unpin
+exactly those. When the caller's page is gone or no longer writable, the
+service gets a zeroed page of its own instead. This applies to call
+payloads only.
+---
+ src/context/memory.rs | 95 +++++++++++++++++++++++++++----------------
+ 1 file changed, 59 insertions(+), 36 deletions(-)
+
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 995e8055..d6aecd15 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -57,7 +57,9 @@ pub fn map_flags(page_flags: PageFlags<RmmA>) -> MapFlags {
+ 
+ pub struct UnmapResult {
+     pub file_desc: Option<GrantFileRef>,
+-    pub external_unpin: Option<(Arc<AddrSpaceWrapper>, PageSpan)>,
++    /// The address space pages were borrowed from, and the grants that were
++    /// pinned there for it.
++    pub external_unpin: Option<(Arc<AddrSpaceWrapper>, Vec<PageSpan>)>,
+     pub size: usize,
+     pub flags: MunmapFlags,
+ }
+@@ -69,18 +71,22 @@ impl UnmapResult {
+     }
+ 
+     pub fn unmap(mut self, token: &mut CleanLockToken) -> Result<()> {
+-        if let Some((address_space, span)) = self.external_unpin.take() {
++        if let Some((address_space, pinned)) = self.external_unpin.take()
++            && !pinned.is_empty()
++        {
+             let mut guard = address_space.acquire_write(token.downgrade());
+ 
+-            for (_, grant) in guard.grants.conflicts_mut(span) {
+-                if let Provider::FmapBorrowed {
+-                    ref mut pin_refcount,
+-                    ..
+-                } = grant.provider
+-                {
+-                    *pin_refcount = pin_refcount
+-                        .checked_sub(1)
+-                        .expect("fmap pinning code is wrong");
++            for span in pinned {
++                for (_, grant) in guard.grants.conflicts_mut(span) {
++                    if let Provider::FmapBorrowed {
++                        ref mut pin_refcount,
++                        ..
++                    } = grant.provider
++                    {
++                        *pin_refcount = pin_refcount
++                            .checked_sub(1)
++                            .expect("fmap pinning code is wrong");
++                    }
+                 }
+             }
+         }
+@@ -1383,6 +1389,10 @@ pub enum Provider {
+         /// Set if a write to this grant, which is mapped read-only, gets a
+         /// private copy of the page instead of a fault.
+         private_writes: Option<Arc<PrivateWrites>>,
++        /// The `FmapBorrowed` grants that `borrow` pinned in `address_space`.
++        /// Only these are unpinned at the end: the owner can unmap the other
++        /// pages and map something else there in the meantime.
++        pinned_fmaps: Vec<PageSpan>,
+     },
+ 
+     /// The memory is MAP_SHARED borrowed from a scheme.
+@@ -1728,6 +1738,7 @@ impl Grant {
+                     address_space: src_address_space_lock,
+                     is_pinned_userscheme_borrow: false,
+                     private_writes: None,
++                    pinned_fmaps: Vec::new(),
+                 },
+             },
+         })
+@@ -1919,6 +1930,7 @@ impl Grant {
+ 
+         let src_span = PageSpan::new(src_base, page_count);
+         let mut prev_span = None;
++        let mut pinned_fmaps = Vec::new();
+ 
+         for (src_grant_base, src_grant) in src_address_space.grants.conflicts_mut(src_span) {
+             let grant_span = PageSpan::new(src_grant_base, src_grant.page_count);
+@@ -1944,12 +1956,8 @@ impl Grant {
+                 return Err(Error::new(EPERM));
+             }
+ 
+-            if let Provider::FmapBorrowed {
+-                ref mut pin_refcount,
+-                ..
+-            } = src_grant.provider
+-            {
+-                *pin_refcount += 1;
++            if let Provider::FmapBorrowed { .. } = src_grant.provider {
++                pinned_fmaps.push(grant_span);
+             }
+         }
+ 
+@@ -2007,6 +2015,19 @@ impl Grant {
+             }
+         }
+ 
++        // Last, so that an error above leaves nothing pinned.
++        for span in pinned_fmaps.iter() {
++            for (_, src_grant) in src_address_space.grants.conflicts_mut(*span) {
++                if let Provider::FmapBorrowed {
++                    ref mut pin_refcount,
++                    ..
++                } = src_grant.provider
++                {
++                    *pin_refcount += 1;
++                }
++            }
++        }
++
+         Ok(Grant {
+             base: dst_base,
+             info: GrantInfo {
+@@ -2018,6 +2039,7 @@ impl Grant {
+                     src_base,
+                     is_pinned_userscheme_borrow,
+                     private_writes,
++                    pinned_fmaps,
+                 },
+             },
+         })
+@@ -2417,12 +2439,9 @@ impl Grant {
+             Provider::FmapBorrowed { file_ref, .. } => (Some(file_ref), None),
+             Provider::External {
+                 address_space,
+-                src_base,
++                pinned_fmaps,
+                 ..
+-            } => (
+-                None,
+-                Some((address_space, PageSpan::new(src_base, self.info.page_count))),
+-            ),
++            } => (None, Some((address_space, pinned_fmaps))),
+             _ => (None, None),
+         };
+ 
+@@ -2471,6 +2490,7 @@ impl Grant {
+                         src_base,
+                         is_pinned_userscheme_borrow: false,
+                         private_writes: None,
++                        pinned_fmaps: Vec::new(),
+                     },
+                     Provider::Allocated {
+                         ref cow_file_ref, ..
+@@ -2543,6 +2563,7 @@ impl Grant {
+                         src_base,
+                         is_pinned_userscheme_borrow: false,
+                         private_writes: None,
++                        pinned_fmaps: Vec::new(),
+                     },
+ 
+                     Provider::PhysBorrowed { base } => Provider::PhysBorrowed {
+@@ -3137,6 +3158,7 @@ impl<'a> PageFaultCtx<'a> {
+         let Provider::External {
+             address_space: ref cur_foreign,
+             src_base,
++            is_pinned_userscheme_borrow,
+             ..
+         } = grant_info.provider
+         else {
+@@ -3168,7 +3190,14 @@ impl<'a> PageFaultCtx<'a> {
+         let mut filled_as_data = false;
+ 
+         let frame = match guard.grants.contains(src_page) {
+-            Some(_) => {
++            // Only a payload is limited by what its owner may do with the page now. The proc
++            // scheme maps the memory of another process for its loader or debugger, which also
++            // fills pages that the process itself cannot write to.
++            Some((_, src))
++                if !is_pinned_userscheme_borrow
++                    || src.flags().has_write()
++                    || !grant_flags.has_write() =>
++            {
+                 let Some((phys, _)) = guard.table.utable.translate(src_page.start_address()) else {
+                     // Grant was valid (TODO check), but we need to correct the underlying page.
+                     // TODO: Access mode
+@@ -3226,19 +3255,13 @@ impl<'a> PageFaultCtx<'a> {
+                     Err(AddRefError::RcOverflow) => return Err(PfError::Oom),
+                 }
+             }
+-            None => {
+-                // Grant did not exist, but we did own a Provider::External mapping, and cannot
+-                // simply let the current context fail. TODO: But all borrowed memory shouldn't
+-                // really be lazy though? TODO: Should a grant be created?
+-
+-                // TODO: Should this be called?
+-                warn!("Mapped zero page since grant didn't exist");
+-                map_zeroed(
+-                    &mut guard.table.utable,
+-                    src_page,
+-                    grant_flags,
+-                    self.access == AccessMode::Write,
+-                )?
++            _ => {
++                // The owner unmapped the page while it was borrowed, or the page there now does
++                // not allow writes. The current context did nothing wrong and must not fail: it
++                // gets a zeroed page of its own, which is freed with this grant. Nothing is
++                // mapped for the owner, since no grant of it would free that page.
++                let must_be_zero = true;
++                init_frame(RefCount::One, must_be_zero)?
+             }
+         };
+ 
+-- 
+2.53.0
+

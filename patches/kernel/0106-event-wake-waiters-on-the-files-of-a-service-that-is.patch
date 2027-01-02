@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 17:13:12 +0000
+Subject: [PATCH] event: wake waiters on the files of a service that is gone
+ (redox-rpi#1222)
+
+A program that waited for an event on a file of a service (in poll() or
+on an event queue) was not told when the service ended: poll() without
+a timeout waited for good.
+
+When a service is gone (UserInner::scheme_gone, redox-rpi#1212), every
+queue that waits on one of its files now gets EVENT_HUP, which is always
+delivered, and those registrations are dropped. poll() shows POLLHUP for
+the file, and the next call on it gives ENODEV. A poll() that begins
+after the service ended already gets POLLHUP: the registration fails
+with ENODEV, which the call of the event scheme reports as EVENT_HUP.
+---
+ src/event.rs       | 21 ++++++++++++++++++++-
+ src/scheme/user.rs |  4 ++++
+ 2 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/src/event.rs b/src/event.rs
+index 8ec4c26d..be3902ee 100644
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -1,4 +1,4 @@
+-use alloc::sync::Arc;
++use alloc::{sync::Arc, vec::Vec};
+ use core::{
+     hash::{Hash, Hasher},
+     sync::atomic::{AtomicUsize, Ordering},
+@@ -261,6 +261,25 @@ pub fn unregister_file(scheme: SchemeId, number: usize, token: &mut CleanLockTok
+     registry.remove(&RegKey { scheme, number });
+ }
+ 
++/// The service of `scheme` ended (redox-rpi#1222): wake every queue that
++/// waits on one of its files with EVENT_HUP (always delivered), so a program
++/// in `poll()` sees POLLHUP and its next call on the file gives ENODEV, and
++/// drop those registrations, as no event will come from the service any
++/// more. A registration made after this fails with ENODEV, which `poll()`
++/// already shows as POLLHUP (scheme/event.rs).
++pub fn scheme_gone(scheme: SchemeId, token: &mut CleanLockToken) {
++    let numbers: Vec<usize> = REGISTRY
++        .read(token.token())
++        .keys()
++        .filter(|key| key.scheme == scheme)
++        .map(|key| key.number)
++        .collect();
++    for number in numbers {
++        trigger(scheme, number, EventFlags::EVENT_HUP, token);
++        unregister_file(scheme, number, token);
++    }
++}
++
+ pub fn get_event_stat(token: &mut CleanLockToken) -> (usize, usize) {
+     let mut regc = 0;
+     let mut regl = 0;
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index f62ac128..cd3037a4 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -1516,6 +1516,10 @@ impl UserInner {
+         {
+             let _ = fd.try_close(token);
+         }
++
++        // Programs that wait for an event on a file of the service, in
++        // poll() or on an event queue (redox-rpi#1222).
++        event::scheme_gone(self.scheme_id, token);
+     }
+ 
+     pub fn into_drop(self, token: &mut CleanLockToken) {
+-- 
+2.53.0
+

@@ -1,5 +1,14 @@
 # Experiment: pkg-repo, redox-rpi's own package repository
 
+Every build gets this experiment and `pkg-hold` by default
+(`config/default-experiments.conf`, [#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)).
+Then the image keeps `pkg-hold`'s plain hold list, so `pkg` never replaces
+our patched packages, and a build on the build host also gets
+`/etc/pkg.d/45_redox-rpi-release`, the GitHub release of the newest release
+tag. `--no-pkg-repo` leaves it out; a build without `REDOX_BUILD_SERVER` and
+without `--release` leaves it out by itself. Naming `--experiment pkg-repo`
+keeps the hold list described below.
+
 `pkg` normally knows only `static.redox-os.org`, which has the upstream
 builds. Our builds of `kernel`, `relibc`, `base`, `bootloader` and
 `pkgutils` (with the Pi patches) and our own tools (`redox-fatfs2`,

@@ -495,6 +495,23 @@ def parse_manifest(path):
     return values
 
 
+def parse_pin_drift(lines):
+    """The values of the manifest's [pin_drift] section (scripts/pin-drift.py,
+    #1753): each a string like 'stale: image <rev> main <rev> (<path>)'."""
+    out = []
+    in_section = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            in_section = s == "[pin_drift]"
+            continue
+        if in_section and s and not s.startswith("#"):
+            m = re.match(r'^"[^"]*"\s*=\s*"(.*)"\s*$', s)
+            if m:
+                out.append(m.group(1))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("host")
@@ -517,9 +534,15 @@ def main():
     crashes = []  # failed starts: starts (range), program, status, messages, crash, serial
     stray = []  # crash dumps that match no failed start, same fields
 
+    warnings = []  # (name, detail): shown loudly, but do not fail the row
+
     def check(name, ok, detail):
         results.append((name, ok, detail))
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}", flush=True)
+
+    def warn(name, detail):
+        warnings.append((name, detail))
+        print(f"WARN {name}: {detail}", flush=True)
 
     run_start = serial_size(args.serial_log)
     sh = Shell(args.host, args.port)
@@ -539,14 +562,27 @@ def main():
 
         libc = sh.run("sha256sum /usr/lib/libc.so")
         info["libc"] = libc[0].split()[0] if libc else "?"
+        on_pi = sh.run("cat /etc/redox-rpi-manifest")
         if args.manifest:
             m = parse_manifest(args.manifest)
             ok = m.get("build_id") == info["build_id"] and m.get("/usr/lib/libc.so") == info["libc"]
             check("manifest", ok, f"build ID and libc.so hash {'match' if ok else 'differ from'} {args.manifest.rsplit('/', 1)[-1]}")
         else:
-            on_pi = sh.run("cat /etc/redox-rpi-manifest")
             ok = any(l.startswith("build_id") for l in on_pi)
             check("manifest", ok, "present in the image" if ok else "missing in the image")
+        # Pins that differed from origin/main when the image was built
+        # (scripts/pin-drift.py, #1753). A stale pin means the branch was behind
+        # main, so the image may be built from an old revision — it has caused
+        # false bugs and wasted test runs (#1717, Test 1420 ran old Orbital).
+        # A loud warning, not a failure: a deliberately old pin equals main and
+        # is never listed, and a row may mean to test an old revision.
+        drift = parse_pin_drift(on_pi)
+        for d in drift:
+            print(f"     pin drift: {d}", flush=True)
+        stale = [d for d in drift if d.startswith("stale")]
+        if stale:
+            warn("pins", f"{len(stale)} pin(s) behind origin/main; the image may be "
+                         f"built from stale sources (#1717) — {'; '.join(stale)}")
 
         ps = sh.run("ps | wc -l")
         count = int(ps[0]) - 1 if ps and ps[0].isdigit() else 0
@@ -672,6 +708,9 @@ def main():
             for name, ok, detail in results:
                 detail = detail.replace("|", "\\|")
                 f.write(f"| {name} | {'pass' if ok else '**fail**'} | {detail} |\n")
+            for name, detail in warnings:
+                detail = detail.replace("|", "\\|")
+                f.write(f"| {name} | **warning** | {detail} |\n")
             for title, items in (("Failed starts", crashes), ("Crash dumps without a failed start", stray)):
                 if not items:
                     continue

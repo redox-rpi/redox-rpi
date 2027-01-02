@@ -22,6 +22,11 @@ patch numbers.
   it.
 - `92_sshd.service` starts `/usr/bin/sshd -D -e` (sshd needs its absolute
   path to re-execute itself for each connection).
+- The openssh package itself brings a `92_sshd.service` and a pkg trigger,
+  so that `pkg install openssh` is enough on other images (#1365). This
+  experiment's unit is written after the packages and replaces the
+  package's; the trigger (run by init's `40_pkg_trigger` at boot) then
+  only makes the ed25519 key and leaves starting sshd to this unit.
 - User `sshd` and `/var/empty` for privilege separation: in
   `config/raspi3bp-sdcard.toml` (default).
 - relibc `0053` (default): `setitimer(ITIMER_REAL)` and `getitimer` on top of the
