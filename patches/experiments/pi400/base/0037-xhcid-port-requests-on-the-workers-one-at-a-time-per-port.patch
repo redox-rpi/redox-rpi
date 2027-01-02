@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:54:24 +0000
+Subject: [PATCH] xhcid: port requests on the workers, one at a time per port
+ (redox-rpi#1626)
+
+usbhubd polls a hub port status with a control request on the port
+request handle. xhcid served those in its request loop, one after the
+other. When an external hub went away, its next status request waited
+for the 5 s control timeout, and every other request waited behind it:
+the internal hub saw the unplug only 5 s later (Pi 400, #1626). Send
+reads and writes on port request handles to the workers, as blocking
+endpoint reads are, and serve one request per port at a time: the
+requests of one port share the transfer ring of its endpoint 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/xhcid/src/main.rs        | 41 +++++++++++++++++++++++++---
+ drivers/usb/xhcid/src/xhci/scheme.rs | 11 ++++++++
+ 2 files changed, 48 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/usb/xhcid/src/main.rs b/drivers/usb/xhcid/src/main.rs
+index 84fcbcb..d61d78f 100644
+--- a/drivers/usb/xhcid/src/main.rs
++++ b/drivers/usb/xhcid/src/main.rs
+@@ -35,6 +35,7 @@ use pcid_interface::PciFunctionHandle;
+ use redox_scheme::scheme::{register_sync_scheme, Op, SchemeState, SchemeSync};
+ use redox_scheme::{CallerCtx, RequestKind, Response, SignalBehavior, Socket};
+ 
++use crate::driver_interface::PortId;
+ use crate::xhci::{InterruptMethod, Xhci};
+ 
+ // Declare as pub so that no warnings appear due to parts of the interface code not being used by
+@@ -120,7 +121,7 @@ fn daemon_with_context_size<const N: usize>(
+ /// A read request handed to a worker thread. The buffer it points to is
+ /// the caller's, mapped by the kernel until the response is written, which
+ /// the worker does.
+-struct BlockingRead(Op, CallerCtx);
++struct BlockingRead(Op, CallerCtx, Option<PortId>);
+ unsafe impl Send for BlockingRead {}
+ 
+ /// The scheme's request loop. It works like scheme_utils::Blocking, one
+@@ -150,7 +151,20 @@ fn serve_requests<const N: usize>(socket: &Arc<Socket>, hci: &Arc<Xhci<N>>) -> !
+                 let caller = call.caller();
+                 match call.op() {
+                     Ok(op) => {
+-                        let blocking = matches!(&op, Op::Read(read) if hci.is_blocking_data_handle(read.fd));
++                        // A request on a port's request handle (a hub driver's
++                        // port status poll, a device request) is a control
++                        // transfer: on a device that went away it waits until
++                        // its timeout (5 s). Handled in line, it held up every
++                        // other request meanwhile, the other hubs' polls
++                        // included (#1626). It goes to a worker too; the
++                        // worker serves one request per port at a time.
++                        let port_req = match &op {
++                            Op::Read(read) => hci.port_req_port(read.fd),
++                            Op::Write(write) => hci.port_req_port(write.fd),
++                            _ => None,
++                        };
++                        let blocking = port_req.is_some()
++                            || matches!(&op, Op::Read(read) if hci.is_blocking_data_handle(read.fd));
+                         if blocking {
+                             // Take one idle worker for this read, or start a
+                             // new one. The count goes down here, not when the
+@@ -168,7 +182,7 @@ fn serve_requests<const N: usize>(socket: &Arc<Socket>, hci: &Arc<Xhci<N>>) -> !
+                                 spawn_worker(&receiver, socket, hci, &idle_workers);
+                             }
+                             sender
+-                                .send(BlockingRead(op, caller))
++                                .send(BlockingRead(op, caller, port_req))
+                                 .expect("xhcid: worker channel closed");
+                             None
+                         } else {
+@@ -224,11 +238,18 @@ fn spawn_worker<const N: usize>(
+     std::thread::spawn(move || {
+         let mut state = SchemeState::new();
+         loop {
+-            let BlockingRead(op, caller) = match receiver.recv() {
++            let BlockingRead(op, caller, port_req) = match receiver.recv() {
+                 Ok(read) => read,
+                 Err(_) => return,
+             };
++            // Requests on one port's endpoint 0 share its transfer ring:
++            // one at a time.
++            let port_lock = port_req.map(port_req_lock);
++            let held = port_lock
++                .as_ref()
++                .map(|lock| lock.lock().unwrap_or_else(|err| err.into_inner()));
+             let response = op.handle_sync(caller, &mut &*hci, &mut state);
++            drop(held);
+             socket
+                 .write_response(response, SignalBehavior::Restart)
+                 .expect("xhcid: failed to write scheme response");
+@@ -237,6 +258,18 @@ fn spawn_worker<const N: usize>(
+     });
+ }
+ 
++/// The lock that keeps a port's control requests one at a time on the
++/// workers (#1626).
++fn port_req_lock(port: PortId) -> Arc<std::sync::Mutex<()>> {
++    use std::collections::HashMap;
++    use std::sync::{LazyLock, Mutex};
++
++    static LOCKS: LazyLock<Mutex<HashMap<PortId, Arc<Mutex<()>>>>> =
++        LazyLock::new(|| Mutex::new(HashMap::new()));
++    let mut locks = LOCKS.lock().unwrap_or_else(|err| err.into_inner());
++    Arc::clone(locks.entry(port).or_default())
++}
++
+ /// How the registers behind BAR0 are mapped: as device memory on aarch64,
+ /// as Linux maps PCI registers there (Raspberry Pi 4 family, #305).
+ const BAR_MEMORY: MemoryType = if cfg!(target_arch = "aarch64") {
+diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
+index f2f9643..07560f9 100644
+--- a/drivers/usb/xhcid/src/xhci/scheme.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme.rs
+@@ -426,6 +426,17 @@ impl<const N: usize> Xhci<N> {
+     /// Whether `fd` is a data handle of an endpoint other than the default
+     /// control pipe: a read on it waits for the device (an interrupt IN
+     /// endpoint answers only when the device has a report).
++    /// The port of a port request handle, else None (#1626).
++    pub fn port_req_port(&self, fd: usize) -> Option<PortId> {
++        match self.handles.get(&fd) {
++            Some(guard) => match *guard {
++                Handle::PortReq(port, _) => Some(port),
++                _ => None,
++            },
++            None => None,
++        }
++    }
++
+     pub fn is_blocking_data_handle(&self, fd: usize) -> bool {
+         match self.handles.get(&fd) {
+             Some(guard) => matches!(
+-- 
+2.53.0
+
