@@ -33,7 +33,6 @@ import importlib.util
 import json
 import os
 import re
-import sys
 import tempfile
 import tomllib
 from pathlib import Path
