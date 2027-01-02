@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Nightly clean-up for the build host: stale scratch and finished work copies (#1791).
+"""Nightly clean-up for the build host: stale scratch, finished work copies
+(#1791) and old test files on the web server (#1810).
 
 The build host fills up with throwaway scratch directories and with git
 checkouts of branches whose pull request is long merged. This removes them so
 sessions no longer write delete lists by hand.
 
-Only two folders under the root (default ``~/redox``) are ever touched:
+Two folders under the root (default ``~/redox``) and three places in the web
+root are looked at:
 
   scratch/<topic>/<name>   removed when nothing inside it changed for 7 days.
   work/<topic>/...         a git checkout or worktree is removed when the pull
@@ -15,7 +17,13 @@ Only two folders under the root (default ``~/redox``) are ever touched:
                            missing on GitHub. No pull request, or any doubt:
                            kept and listed.
 
-Nothing outside scratch/ and work/ is ever touched.
+  web root                 ($REDOX_WEB_ROOT, default /srv/tftp) test package
+                           repositories (pkg/test/*, and folders in pkg/ whose
+                           repo.meta.json has no purpose), card images in
+                           sdcard/ and the backup-* folders of the stable
+                           images. The rules are at "web root" below.
+
+Nothing else is ever touched.
 
 A path stays (is never removed), whatever its age, when:
   * it is named in an open row of the pi-tests queue, or the row names a parent
@@ -34,21 +42,36 @@ than 3 days ago is deleted. Every move and every delete is one line in
 ``<root>/.trash/clean-build-host.log``: time, path, size, reason.
 
 The default is a DRY RUN that only lists what it would do and changes nothing.
-Removing needs ``--remove``. Paths are printed relative to the root, so the
+Removing needs ``--remove``, and for the web root ``--remove-web`` as well, so
+that it can stay a list while scratch/ and work/ are cleaned. Paths are printed relative to the root, so the
 output carries no home or host name and can be pasted into an issue.
 
 Usage:
-  scripts/clean-build-host.py [--root ~/redox] [--remove]
+  scripts/clean-build-host.py [--root ~/redox] [--remove [--remove-web]]
+                              [--web-root /srv/tftp]
                               [--queue PATH] [--scratch-days 7] [--trash-days 3]
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
+import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# The names and dates of card images are read as in index.json.
+_spec = importlib.util.spec_from_file_location(
+    "sdcard_index", ROOT / "scripts/sdcard-index.py")
+sdcard_index = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sdcard_index)
 
 # ---------------------------------------------------------------------------
 # git / subprocess helpers
@@ -463,6 +486,345 @@ def github_reachable():
 
 
 # ---------------------------------------------------------------------------
+# web root (#1810)
+#
+# Every entry is one of:
+#   test repository  pkg/test/<name>, or pkg/<name> with a repo.toml and no
+#                    purpose in repo.meta.json
+#   card image       sdcard/<file>, with its side files; a standard card when
+#                    its family is in the table of docs/standard-images.md
+#   backup folder    backup-<build ID> or backup-pi400-<build ID>
+# An entry goes when it is not among the builds kept (KEEP_*), no open
+# pi-tests row and no open pull request names it, nothing in it changed for
+# --web-days days, no link points to it and no process uses it.
+# ---------------------------------------------------------------------------
+
+KEEP_RELEASES = 2    # versions of the release card, each with its candidates
+KEEP_STANDARD = 2    # builds of every other standard card
+KEEP_BACKUPS = 2     # backup folders per board
+RELEASE_FAMILY = "redox-rpi"
+PKG_TARGET = "aarch64-unknown-redox"    # the general repository, never a test
+SIDE_FILES = (".sha256", ".manifest.toml", ".meta.json")
+
+PR_QUERY = """
+query($endCursor: String) {
+  search(query: "org:redox-rpi is:pr is:open", type: ISSUE, first: 25,
+         after: $endCursor) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      url title body
+      comments(first: 100) { totalCount nodes { body } }
+      reviews(first: 50) { totalCount nodes {
+        body comments(first: 50) { totalCount nodes { body } } } }
+    } }
+  }
+}"""
+
+
+def gh_pages(*args):
+    """The pages of `gh api <args> --paginate`, a list, or None.
+
+    gh prints one JSON value per page, one after the other (--slurp needs a
+    newer gh than the build host has).
+    """
+    p = subprocess.run(["gh", "api", *args, "--paginate"],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    pages, text = [], p.stdout.strip()
+    try:
+        while text:
+            page, end = json.JSONDecoder().raw_decode(text)
+            pages.append(page)
+            text = text[end:].lstrip()
+    except ValueError:
+        return None
+    return pages
+
+
+def read_pull_requests():
+    """Text and comments of the organisation's open pull requests, or None
+    when they could not be read completely."""
+    pages = gh_pages("graphql", "-f", "query=" + PR_QUERY)
+    if not pages:
+        return None
+    texts = []
+    try:
+        found = [page["data"]["search"] for page in pages]
+        if sum(len(f["nodes"]) for f in found) < found[-1]["issueCount"]:
+            return None
+        for page in pages:
+            for pr in page["data"]["search"]["nodes"]:
+                texts += [pr["title"], pr["body"]]
+                lists = [pr["comments"], pr["reviews"]]
+                lists += [r["comments"] for r in pr["reviews"]["nodes"]]
+                for part in lists:
+                    texts += [n["body"] for n in part["nodes"]]
+                if all(p["totalCount"] <= len(p["nodes"]) for p in lists):
+                    continue
+                # A long discussion: all of it, page by page.
+                repo, number = re.search(
+                    r"github\.com/([^/]+/[^/]+)/pull/(\d+)", pr["url"]).groups()
+                for what in (f"issues/{number}/comments",
+                             f"pulls/{number}/comments",
+                             f"pulls/{number}/reviews"):
+                    more = gh_pages(f"repos/{repo}/{what}?per_page=100")
+                    if more is None:
+                        return None
+                    texts += [n["body"] for sub in more for n in sub]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return "\n".join(t for t in texts if t)
+
+
+def names_word(text, name):
+    """True when text holds name as a word of its own. "-" and "+" belong to
+    a word: pi400-min is not named by pi400-min-direct."""
+    return re.search(r"(?<![\w+-])" + re.escape(name) + r"(?![\w+-]|\.\d)",
+                     text) is not None
+
+
+def names_family(text, family):
+    """True when text names a card family, alone or in one of its file names."""
+    return re.search(r"(?<![\w+-])" + re.escape(family)
+                     + r"(?=-v\d|-\d{8}|-latest|[^\w-]|$)", text) is not None
+
+
+def standard_families(doc):
+    """Card families in the table "Our images"; empty when it can't be read.
+
+    An earlier name in the same cell counts too.
+    """
+    try:
+        text = Path(doc).read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    table = text.partition("\n## Our images")[2].partition("\n## ")[0]
+    found = set()
+    for line in table.splitlines():
+        cells = line.split("|")
+        if line.startswith("| **") and len(cells) > 5:
+            found.update(re.findall(r"`([^`]+)`", cells[4]))
+    return found
+
+
+def repo_purpose(folder):
+    """The purpose in repo.meta.json: text, "" for none, None when the file is
+    there but cannot be read."""
+    path = Path(folder) / "repo.meta.json"
+    if not path.exists():
+        return ""
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8")).get("purpose") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+class WebEntry:
+    """One thing in the web root that is kept or removed as a whole."""
+
+    def __init__(self, paths, names, kept="", family="", version="", date=""):
+        self.paths = paths        # the folder, or the image and its side files
+        self.names = names        # what a row or a pull request calls it
+        self.kept = kept          # the reason it stays whatever its age
+        self.family = family
+        self.version = version
+        self.date = date
+
+
+def web_repositories(web):
+    """Entries under pkg/, without the lasting repositories' files."""
+    pkg = web / "pkg"
+    entries = []
+    if pkg.is_symlink() or not pkg.is_dir():
+        return entries
+    for folder in sorted(pkg.iterdir()):
+        if folder.name == "test" or folder.name.startswith(".") or not folder.is_dir():
+            continue
+        entry = WebEntry([folder], [folder.name])
+        purpose = repo_purpose(folder)
+        if folder.name == PKG_TARGET:
+            entry.kept = "the general repository"
+        elif not (folder / "repo.toml").is_file():
+            entry.kept = "no repo.toml, only listed"
+        elif purpose is None:
+            entry.kept = "repo.meta.json cannot be read"
+        elif purpose:
+            entry.kept = "lasting repository"
+        entries.append(entry)
+    test = pkg / "test"
+    if test.is_dir() and not test.is_symlink():
+        entries += [WebEntry([p], [p.name]) for p in sorted(test.iterdir())
+                    if not p.name.startswith(".")]
+    return entries
+
+
+def built(path, manifest, meta=None):
+    """Build date as index.json has it: .meta.json, manifest, file time."""
+    return str((meta or {}).get("date") or manifest.get("built")
+               or sdcard_index.iso(path.stat().st_mtime))
+
+
+def web_cards(web):
+    """Entries for the card images under sdcard/, each with its side files."""
+    top = web / "sdcard"
+    entries = []
+    if top.is_symlink() or not top.is_dir():
+        return entries
+    for path in sorted(top.iterdir()):
+        if (path.name.startswith(".") or path.is_symlink() or not path.is_file()
+                or not sdcard_index.IMAGE.search(path.name)):
+            continue
+        try:
+            meta = json.loads(Path(f"{path}.meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        match = sdcard_index.NAME.match(path.name) or sdcard_index.HASH.match(path.name)
+        family = str(meta.get("family") or (match and match["family"]) or "")
+        version = str(meta.get("version") or (match and match["version"]) or "")
+        sides = [Path(f"{path}{ext}") for ext in SIDE_FILES]
+        entries.append(WebEntry(
+            [path] + [p for p in sides if p.is_file() and not p.is_symlink()],
+            [n for n in (path.name, sdcard_index.IMAGE.sub("", path.name), version,
+                         str(meta.get("build_id") or "")) if n],
+            family=family, version=version,
+            kept="" if family else "no family in its name",
+            date=built(path, sdcard_index.manifest_for(str(path)), meta)))
+    return entries
+
+
+def web_backups(web):
+    """Entries for the backup folders of the stable images."""
+    entries = []
+    for path in sorted(web.glob("backup-*")):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        family = "backup-pi400" if path.name.startswith("backup-pi400-") else "backup"
+        version = path.name[len(family) + 1:]
+        try:
+            manifest = tomllib.loads((path / "manifest.toml").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        entries.append(WebEntry(
+            [path], [path.name, version], family=family, version=version,
+            date=built(path, manifest)))
+    return entries
+
+
+def by_family(entries):
+    """family -> its entries, the newest first."""
+    families = {}
+    for entry in sorted(entries, key=lambda e: e.date, reverse=True):
+        families.setdefault(entry.family, []).append(entry)
+    return families
+
+
+def keep_newest(entries, count, reason):
+    for entry in entries[:count]:
+        entry.kept = entry.kept or reason
+
+
+def keep_card_builds(cards, standard, rows, pulls):
+    """Mark the builds that stay because of their family."""
+    for family, builds in by_family(cards).items():
+        if family == RELEASE_FAMILY:
+            versions = []
+            for entry in builds:
+                number = re.match(r"v\d+\.\d+(?:\.\d+)?", entry.version)
+                number = number[0] if number else entry.version
+                if number not in versions:
+                    versions.append(number)
+                if versions.index(number) < KEEP_RELEASES:
+                    entry.kept = f"release card, one of the last {KEEP_RELEASES} versions"
+        elif family in standard:
+            keep_newest(builds, KEEP_STANDARD,
+                        f"standard card, one of the last {KEEP_STANDARD} builds")
+        elif names_family(rows, family):
+            keep_newest(builds, 1, "newest build of a family in an open pi-tests row")
+        elif names_family(pulls, family):
+            keep_newest(builds, 1, "newest build of a family in an open pull request")
+
+
+def link_targets(web):
+    """Where the links in the web root's top folder, sdcard/ and pkg/ lead."""
+    targets = set()
+    for folder in (web, web / "sdcard", web / "pkg", web / "pkg/test"):
+        if folder.is_dir():
+            targets.update(os.path.realpath(p) for p in folder.iterdir()
+                           if p.is_symlink())
+    return targets
+
+
+def web_verdicts(web, rows, pulls, used, now, days, standard):
+    """(entry, reason to keep it or "") for everything in the web root.
+
+    rows and pulls are the texts of the open pi-tests rows and of the open
+    pull requests.
+    """
+    cards, backups = web_cards(web), web_backups(web)
+    if standard:
+        keep_card_builds(cards, standard, rows, pulls)
+    else:
+        for entry in cards:
+            entry.kept = "docs/standard-images.md has no table of cards"
+    for family, builds in by_family(backups).items():
+        keep_newest(builds, KEEP_BACKUPS, f"one of the last {KEEP_BACKUPS} backups")
+    targets = link_targets(web)
+    for entry in web_repositories(web) + cards + backups:
+        if entry.paths[0].is_symlink():
+            reason = "symlink (not followed)"
+        elif entry.kept:
+            reason = entry.kept
+        elif any(path_in_use(p, targets) for p in entry.paths):
+            reason = "a link points to it"
+        elif any(names_word(rows, n) for n in entry.names):
+            reason = "named in an open pi-tests row"
+        elif any(names_word(pulls, n) for n in entry.names):
+            reason = "named in an open pull request"
+        elif any(path_in_use(p, used) for p in entry.paths):
+            reason = "in use by a running process"
+        elif not all(scratch_stale(p, now, days) for p in entry.paths):
+            reason = f"changed within the last {days} days"
+        else:
+            reason = ""
+        yield entry, reason
+
+
+@contextlib.contextmanager
+def sdcard_lock(web):
+    """The lock of scripts/publish-sdcard.sh: no card is published meanwhile."""
+    if not (web / "sdcard").is_dir():
+        yield
+        return
+    with open(web / "sdcard/.publish.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def write_indexes(web, queue_text):
+    """index.json and the start page again after a removal. Returns problems."""
+    jobs = []
+    with tempfile.NamedTemporaryFile("w", suffix=".md") as plan:
+        plan.write(queue_text)
+        plan.flush()
+        if (web / "sdcard").is_dir():
+            jobs.append(["sdcard-index.py", str(web / "sdcard"), plan.name])
+        jobs.append(["web-index.py", "page"])
+        problems = []
+        for script, *args in jobs:
+            p = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / script), *args],
+                env={**os.environ, "REDOX_WEB_ROOT": str(web)},
+                capture_output=True, text=True)
+            if p.returncode != 0:
+                last = (p.stderr.strip().splitlines() or ["no message"])[-1]
+                problems.append(f"{script} failed: {last}")
+    return problems
+
+
+# ---------------------------------------------------------------------------
 # trash
 # ---------------------------------------------------------------------------
 
@@ -471,9 +833,9 @@ def trash_dir(root):
     return Path(root) / ".trash"
 
 
-def log_line(root, path, size, reason, action, do_write):
+def log_line(root, path, size, reason, action, do_write, rel=None):
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rel = relpath(root, path)
+    rel = rel or relpath(root, path)
     line = f"{stamp}\t{action}\t{rel}\t{size}\t{reason}"
     if do_write:
         tdir = trash_dir(root)
@@ -532,12 +894,22 @@ def relpath(root, path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Nightly build-host clean-up (#1791).")
+    ap = argparse.ArgumentParser(description="Nightly build-host clean-up (#1791, #1810).")
     ap.add_argument("--root", default="~/redox",
                     help="root folder to clean (default ~/redox)")
     ap.add_argument("--remove", action="store_true",
                     help="actually move finished paths to the trash "
                          "(default: dry run, list only)")
+    ap.add_argument("--web-root",
+                    default=os.environ.get("REDOX_WEB_ROOT") or "/srv/tftp",
+                    help="folder of the web server "
+                         "(default $REDOX_WEB_ROOT or /srv/tftp)")
+    ap.add_argument("--remove-web", action="store_true",
+                    help="with --remove: also move old files of the web root "
+                         "to the trash (without it they are only listed)")
+    ap.add_argument("--web-days", type=int, default=7,
+                    help="a test repository or card goes after this many days "
+                         "unchanged")
     ap.add_argument("--queue", default=None,
                     help="path to a local pi-tests queue.md "
                          "(default: fetch with gh)")
@@ -548,6 +920,8 @@ def main(argv=None):
     ap.add_argument("--now", type=float, default=None,
                     help=argparse.SUPPRESS)  # test hook: override the clock
     args = ap.parse_args(argv)
+    if args.remove_web and not args.remove:
+        ap.error("--remove-web needs --remove")
 
     root = Path(os.path.expanduser(args.root)).resolve()
     now = args.now if args.now is not None else datetime.datetime.now().timestamp()
@@ -566,13 +940,32 @@ def main(argv=None):
     if not gh_ok:
         guard.append("GitHub could not be read")
 
+    # The web root counts only when it is there, and never with the trash in
+    # it: the server would still hand out what was removed.
+    web = Path(os.path.expanduser(args.web_root)).resolve()
+    web_note = web_guard = ""
+    pulls_text = ""
+    if not web.is_dir():
+        web, web_note = None, "no such folder, nothing to do"
+    elif trash_dir(root).resolve().is_relative_to(web):
+        web, web_note = None, "the trash would be inside it, nothing to do"
+    elif gh_ok:
+        pulls_text = read_pull_requests()
+        if pulls_text is None:
+            web_guard = "the open pull requests could not be read"
+
     protected = queue_protected_paths(queue_text, root) if queue_text else set()
     used = process_paths()
 
     removing = args.remove and not guard
+    web_guard = web_guard or "; ".join(guard)
+    removing_web = removing and args.remove_web and not web_guard
     mode = "REMOVE" if removing else "DRY RUN"
     print(f"clean-build-host: root={args.root} mode={mode} "
           f"scratch-days={args.scratch_days} trash-days={args.trash_days}")
+    print(f"web root: {args.web_root} "
+          + (web_note or ("mode=" + ("REMOVE" if removing_web else "DRY RUN")
+                          + f" web-days={args.web_days}")))
     if guard:
         print("GUARD: " + "; ".join(guard) + " -> removing nothing.")
         if args.remove:
@@ -653,6 +1046,36 @@ def main(argv=None):
         print(("REMOVED " if removing else "would remove ")
               + f"[{kind}] {rel}  {human(size)}  — {reason}")
 
+    # --- web root ------------------------------------------------------------
+    web_gone = []       # (name, size), removed or to be removed
+    if web and web_guard:
+        kept.append(("web", "(all)", f"not judged, {web_guard}"))
+    elif web:
+        with sdcard_lock(web) if removing_web else contextlib.nullcontext():
+            verdicts = list(web_verdicts(
+                web, queue_open_text(queue_text), pulls_text, used, now,
+                args.web_days, standard_families(ROOT / "docs/standard-images.md")))
+            for entry, reason in verdicts:
+                rel = relpath(web, entry.paths[0])
+                if reason:
+                    kept.append(("web", rel, reason))
+                    continue
+                size = sum(du_bytes(p) for p in entry.paths)
+                reason = ("no open row or pull request names it, no change for "
+                          f">= {args.web_days} days")
+                if removing_web:
+                    log_line(root, entry.paths[0], size, reason, "remove", True,
+                             rel=f"web:{rel}")
+                    # The image first: a card without its checksum is never seen.
+                    for path in entry.paths:
+                        move_to_trash(root, path, now_date)
+                web_gone.append((rel, size))
+                print(("REMOVED " if removing_web else "would remove ")
+                      + f"[web] {rel}  {human(size)}  — {reason}")
+            if removing_web and web_gone:
+                for problem in write_indexes(web, queue_text):
+                    print(f"WARNING: {problem}")
+
     purge_report = []
     purge_trash(root, args.trash_days, now, removing, purge_report)
     for _, rel, size, reason in purge_report:
@@ -671,6 +1094,10 @@ def main(argv=None):
     verb = "Removed" if removing else "Would remove"
     print(f"SUMMARY: {verb} {len(would_remove)} path(s), {human(total)}; "
           f"kept {len(kept)}; trash purge {len(purge_report)}.")
+    if web:
+        verb = "Removed" if removing_web else "Would remove"
+        print(f"WEB ROOT: {verb} {len(web_gone)} path(s), "
+              f"{human(sum(s for _, s in web_gone))}.")
     return 0
 
 
