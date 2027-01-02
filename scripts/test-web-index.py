@@ -6,6 +6,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,12 @@ with tempfile.TemporaryDirectory() as tmp:
     make_card(sdcard, "redox-rpi-pi400-min-direct", "v0.11.0-dev-2-gabc+x1", "2026-12-21T00:00:00Z")
     (sdcard / (new + ".manifest.toml")).write_text('config = "config/raspi3bp-release-netboot.toml"\n')
     (sdcard / "redox-rpi-latest.img.xz").symlink_to(new)
+    plain = "redox-rpi-odd-v0.1.0.img.xz"    # copied in by hand: no .meta.json, nothing says the board
+    (sdcard / plain).write_bytes(b"x")
+    entries = [{"file": p.name, "family": p.name.split("-v0.")[0], "version": "v0",
+                "date": json.loads(Path(str(p) + ".meta.json").read_text())["date"]}
+               for p in sdcard.glob("*.img.xz") if Path(str(p) + ".meta.json").exists() and not p.is_symlink()]
+    (sdcard / "index.json").write_text(json.dumps({"images": entries}))
     check(run("page", sdcard) == 0, "page: after a card")
     text = page()
     release, zero, pi400 = (box(text, f) for f in ("redox-rpi", "redox-rpi-zero1", "redox-rpi-pi400-min-direct"))
@@ -126,9 +133,25 @@ with tempfile.TemporaryDirectory() as tmp:
     check("Pi 3B+" in release and "Zero 2 W" in release and "2026-12-19" in release and "(2 MB)" in release,
           "the release card names both boards, its date and size")
     check("Zero 2 W" in zero and "Pi 3B+" not in zero and "Pi 400" in pi400, "other cards name their board")
-    check("gabc%2Bx1.img.xz" in zero, "a + in a file name is encoded in the link")
+    check('-gabc+x1.img.xz"' in zero, "a + stays in the link, so curl -O keeps the file name")
     check(text.index(">redox-rpi<") < text.index("Test cards") < text.index(">redox-rpi-zero1<"),
           "the images of docs/standard-images.md come before the test cards")
+
+    source = re.sub(r"[^a-z0-9-]", "", socket.gethostname().split(".")[0].lower())
+    host = '<span class="host">http://&lt;server&gt;</span>'
+    check(text.count("swiftflash source add %s %s/sdcard/<" % (source, host)) == 1, "the source is set up once")
+    check("<code>sudo swiftflash %s:redox-rpi</code><button" % source in release, "a card has its swiftflash command")
+    check(all("Only for:" in b for b in (release, zero, pi400)), "the board stands at the command")
+    odd = box(text, "redox-rpi-odd")
+    check("<code>curl -O %s/sdcard/%s &amp;&amp; sudo swiftflash %s</code>" % (host, plain, plain) in odd and
+          ":redox-rpi-odd" not in odd, "a file without .meta.json gets the curl form")
+    check("board unknown" in odd and "Only for:" not in odd, "an unknown board is not guessed")
+    entries.append({"file": "gone.img.xz", "family": "redox-rpi-zero1", "version": "v9", "date": "2027-01-01"})
+    (sdcard / "index.json").write_text(json.dumps({"images": entries}))
+    run("page")
+    check("curl -O" in box(page(), "redox-rpi-zero1"), "the curl form when swiftflash would take another file")
+    (sdcard / "index.json").write_text("[")
+    check(run("page") == 0 and "curl -O" in box(page(), "redox-rpi"), "a damaged index.json does not stop the page")
 
     tags = Tags()
     tags.feed(text)

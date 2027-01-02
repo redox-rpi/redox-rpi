@@ -9,7 +9,9 @@
 The page lists every package repository (a folder with a repo.toml) and, for
 each family under sdcard/, the newest card (#1807). It is one static file
 without outside fonts or scripts, in German or English by the browser's
-language, and takes the server's address from the browser.
+language, and takes the server's address from the browser. Each card has the
+command that writes it with SwiftFlash; the source's name there is the name of
+the host that writes the page.
 
   page   writes the page. scripts/publish-sdcard.sh runs it after each card.
   repo   first writes repo.meta.json next to the repository's repo.toml, then
@@ -33,6 +35,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import tempfile
 import tomllib
 from pathlib import Path
@@ -44,6 +47,7 @@ META = "repo.meta.json"
 BOARDS = {"rpi3": "Pi 3B+", "zero2w": "Zero 2 W", "pi400": "Pi 400"}
 # For "pkg install": small programs, not a part of the system that comes first by name.
 EXAMPLES = ("kibi", "nano", "curl", "bash", "tcc", "rsync", "rpi-games", "rpi-desktop")
+HOST = '<span class="host">http://&lt;server&gt;</span>'    # the browser fills it in
 GITHUB = "https://github.com/redox-rpi"
 
 _spec = importlib.util.spec_from_file_location("sdcard_index", ROOT / "scripts/sdcard-index.py")
@@ -157,8 +161,13 @@ def repositories(root):
     return sorted(repos, key=lambda r: r["date"], reverse=True)
 
 
+def source_name():
+    """What `swiftflash source add` calls this server. No host name in this repository."""
+    return re.sub(r"[^a-z0-9-]", "", socket.gethostname().split(".")[0].lower()) or "redox"
+
+
 def card_boards(name, meta, manifest):
-    """One card starts on the 3B+ and the Zero 2 W when it is a direct card."""
+    """The board a card was made for; empty when nothing says so."""
     if meta.get("board") in BOARDS:
         return [meta["board"]]
     board = sdcard_index.board(name, manifest)
@@ -166,27 +175,42 @@ def card_boards(name, meta, manifest):
         return ["pi400"]
     if board == "zero2w" or "zero" in name:
         return ["zero2w"]
-    if "release-netboot" in str(manifest.get("config", "")):
-        return ["rpi3", "zero2w"]
     return ["rpi3"] if board else []
 
 
 def standard_families():
-    """The image names in the table "Our images" of docs/standard-images.md."""
+    """image name -> boards, from the table "Our images" of docs/standard-images.md."""
     try:
         text = (ROOT / "docs/standard-images.md").read_text(encoding="utf-8")
     except OSError:
-        return set()
+        return {}
     table = text.partition("\n## Our images")[2].partition("\n## ")[0]
     rows = [line.split("|") for line in table.splitlines() if line.startswith("| **")]
-    names = [re.search(r"`([^`]+)`", row[4]) for row in rows if len(row) > 5]
-    return {m[1] for m in names if m}
+    found = {}
+    for row in rows:
+        name = re.search(r"`([^`]+)`", row[4]) if len(row) > 5 else None
+        if name:
+            found[name[1]] = [b for b, label in BOARDS.items() if label.removeprefix("Pi 3") in row[2]]
+    return found
+
+
+def swiftflash_picks(directory):
+    """family -> the file SwiftFlash takes: the newest in index.json, which may
+    name a file that is gone (the rule of scripts/sdcard-check.py)."""
+    newest = {}
+    images = read_json(directory / "index.json").get("images")
+    for entry in images if isinstance(images, list) else []:
+        key = (str(entry.get("date", "")), str(entry.get("version", "")))
+        family = entry.get("family")
+        if family and (family not in newest or key > newest[family][0]):
+            newest[family] = (key, entry.get("file"))
+    return {family: file for family, (_, file) in newest.items()}
 
 
 def cards(directory):
     """The newest card of every family, the newest first."""
     newest = {}
-    standard = standard_families()
+    standard, picks = standard_families(), swiftflash_picks(directory)
     for path in directory.glob("*.img.xz") if directory.is_dir() else ():
         if path.is_symlink() or not path.is_file() or path.name.startswith("."):
             continue
@@ -199,7 +223,9 @@ def cards(directory):
                 "build_id": str(meta.get("build_id") or manifest.get("build_id")
                                 or meta.get("version") or (match and match["version"]) or ""),
                 "date": str(meta.get("date") or manifest.get("built") or sdcard_index.iso(stat.st_mtime)),
-                "boards": card_boards(path.name, meta, manifest), "standard": family in standard}
+                "boards": standard.get(family) or card_boards(path.name, meta, manifest),
+                "standard": family in standard,
+                "picked": bool(meta) and picks.get(family) == path.name}
         if family not in newest or card["date"] > newest[family]["date"]:
             newest[family] = card
     return sorted(newest.values(), key=lambda c: c["date"], reverse=True)
@@ -267,7 +293,7 @@ def copy_line(code):
 
 def repo_box(repo):
     e = html.escape
-    url = '<span class="host">http://&lt;server&gt;</span>' + e(repo["path"])
+    url = HOST + e(repo["path"])
     line = ("flat " if repo["flat"] else "") + url
     names = [p["name"] for p in repo["packages"]]
     example = next((n for n in EXAMPLES if n in names), names[0] if names else None)
@@ -295,10 +321,16 @@ def repo_box(repo):
 
 def card_box(card):
     e = html.escape
-    return ('<section class="box"><h3>%s</h3><p>%s</p><p class="soft">%s · %s</p>'
+    file = quote(card["file"], safe="+")    # curl -O names the file as the address has it
+    if card["picked"]:
+        command = "sudo swiftflash %s:%s" % (source_name(), e(card["family"]))
+    else:
+        command = "curl -O %s/sdcard/%s &amp;&amp; sudo swiftflash %s" % (HOST, file, file)
+    return ('<section class="box"><h3>%s</h3><p class="soft">%s · %s</p><p>%s %s</p>%s'
             '<p><a href="/sdcard/%s">%s</a> (%d MB)</p></section>') % (
-        e(card["family"]), board_tags(card["boards"]), e(card["date"][:10]), e(card["build_id"]),
-        quote(card["file"]), both("Herunterladen", "Download"), round(card["size"] / 1e6))
+        e(card["family"]), e(card["date"][:10]), e(card["build_id"]),
+        both("Nur für:", "Only for:") if card["boards"] else "", board_tags(card["boards"]),
+        copy_line(command), file, both("Herunterladen", "Download"), round(card["size"] / 1e6))
 
 
 def page(root):
@@ -332,7 +364,10 @@ def page(root):
                     "The first line switches a card to the repository (as root). pkg uses only one "
                     "repository of this server at a time.")),
         section("Karten", "Cards", [card_box(c) for c in images if c["standard"]],
-                '<p class="soft">%s</p>' % both("Jeweils die neueste.", "The newest of each.")),
+                '<p class="soft">%s</p>%s' % (both(
+                    "Jeweils die neueste. Einmal auf dem eigenen Rechner die Quelle für SwiftFlash einrichten:",
+                    "The newest of each. Set up the source for SwiftFlash once on your computer:"),
+                    copy_line("swiftflash source add %s %s/sdcard/" % (source_name(), HOST)))),
         section("Test-Paketquellen", "Test repositories", [repo_box(r) for r in repos if not r["purpose"]],
                 '<p class="soft">%s</p>' % both("Für einzelne Tests gebaut, nicht für den Alltag.",
                                                 "Built for single tests, not for daily use.")),
