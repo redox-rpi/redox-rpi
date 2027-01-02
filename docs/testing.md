@@ -131,7 +131,7 @@ of regressions we already had, each named after the issue it guards
 ([#265](https://github.com/redox-rpi/redox-rpi/issues/265)). A PR that
 changes `patches/`, `config/` or recipes runs it in QEMU on the build host
 before its Pi row is queued; the row names the result. On the build host, in
-your own clone, after `build-image.sh`:
+the clone of the build, after `build-image.sh`:
 
 ```bash
 scripts/regression-qemu.sh
@@ -186,7 +186,7 @@ A check whose experiment or fix is not in the image is skipped, not failed.
 `--desktop` (`scripts/regression-qemu.sh --desktop`), after all other devsh
 checks; on the Pi, reboot after it. Keys and audible sound stay a person step
 in the rc test. On the Pi the same script runs against devshd (`scripts/regression-set.py <pi>
---serial-log ~/redox-rpi/logs/serial.log --dead-dns 192.0.2.1
+--serial-log <serial log of the Pi> --dead-dns 192.0.2.1
 --lan-name <LAN host> --outside-name <outside name>`).
 QEMU does not see hardware: the audio rate, real USB and the 3B+ external
 abort stay with `pi-test.py --extended` and the Pi rows. A new regression
