@@ -20,6 +20,7 @@ use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 
+use crate::classic::{self, Classic};
 use crate::hci::error;
 use crate::host::{self, bond, Bell, Chip, Pool};
 use crate::pair::{self, Seen};
@@ -84,6 +85,8 @@ struct Failed {
 
 struct Session<'a, 'r> {
     stack: &'a Stack<'r, Chip<'r>, Pool>,
+    /// Classic Bluetooth next to TrouBLE.
+    classic: &'a RefCell<Classic>,
     seen: &'a Seen,
     owner: &'a dyn Owner,
     devices: RefCell<Vec<Device>>,
@@ -100,11 +103,12 @@ struct Session<'a, 'r> {
 pub fn run(port: File, bell: &Arc<Bell>, devices: Vec<Device>, owner: &dyn Owner) -> io::Result<()> {
     let seen = Seen::default();
     let unknown = Cell::new(None);
-    let chip = host::chip(port.try_clone()?, &unknown)?;
+    let (chip, classic) = host::chip(port.try_clone()?, &unknown)?;
     let mut resources: HostResources<Pool, { store::MAX_DEVICES }, { store::MAX_DEVICES * 3 }> = HostResources::new();
     let stack = trouble_host::new(chip, &mut resources).set_io_capabilities(IoCapabilities::DisplayOnly).build();
     let session = Session {
         stack: &stack,
+        classic: &classic,
         seen: &seen,
         owner,
         devices: RefCell::new(devices),
@@ -188,6 +192,17 @@ impl<'a, 'r> Session<'a, 'r> {
     }
 
     async fn work(&self) {
+        let setup = classic::setup(self.classic).await;
+        let (le, acl) = {
+            let router = &self.classic.borrow().router;
+            let le = match router.le_buffers {
+                Some((0, _)) => "shared with ACL".to_string(),
+                Some((len, count)) => format!("{len}x{count}"),
+                None => "?".into(),
+            };
+            (le, router.acl_buffers.map_or("?".into(), |(len, count)| format!("{len}x{count}")))
+        };
+        self.owner.log(format!("classic: {setup}; ACL buffers {acl}, LE buffers {le}"));
         loop {
             if self.asked() {
                 let request = self.next.borrow_mut().take();
@@ -349,6 +364,12 @@ impl<'a, 'r> Session<'a, 'r> {
                     self.seen.clear();
                     pair::scan(self.stack, Duration::from_secs(seconds), || false).await?;
                     self.seen.lines().into_iter().for_each(|line| self.owner.say(line));
+                    Ok(())
+                }
+                Request::Inquiry(seconds) => {
+                    let found = classic::inquiry(self.classic, seconds).await.map_err(|err| err.to_string())?;
+                    found.values().for_each(|device| self.owner.say(classic::line(device)));
+                    self.owner.say(format!("inquiry: {} devices", found.len()));
                     Ok(())
                 }
                 Request::Pair => self.pair().await,

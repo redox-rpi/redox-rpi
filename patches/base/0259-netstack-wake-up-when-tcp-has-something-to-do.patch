@@ -17,7 +17,7 @@ the kernel keeps every timer it is given.
  1 file changed, 34 insertions(+), 19 deletions(-)
 
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index c85d0656..5e9a2f52 100644
+index 12130a0a..52da8381 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -65,6 +65,8 @@ pub struct Smolnetd {
@@ -37,7 +37,7 @@ index c85d0656..5e9a2f52 100644
              ip_scheme: IpScheme::new(
                  "ip",
                  Rc::clone(&iface),
-@@ -202,37 +205,35 @@ impl Smolnetd {
+@@ -233,37 +236,35 @@ impl Smolnetd {
      }
  
      pub fn on_network_scheme_event(&mut self) -> Result<()> {
@@ -85,7 +85,7 @@ index c85d0656..5e9a2f52 100644
          //TODO: Fix network scheme to ensure events are not missed
          self.on_network_scheme_event()
      }
-@@ -242,7 +243,7 @@ impl Smolnetd {
+@@ -273,7 +274,7 @@ impl Smolnetd {
          Ok(())
      }
  
@@ -94,7 +94,7 @@ index c85d0656..5e9a2f52 100644
          let mut time = TimeSpec::default();
          if self.time_file.read(&mut time)? < size_of::<TimeSpec>() {
              return Err(Error::from_syscall_error(
-@@ -250,13 +251,24 @@ impl Smolnetd {
+@@ -281,13 +282,24 @@ impl Smolnetd {
                  "Can't read current time",
              ));
          }
@@ -123,7 +123,7 @@ index c85d0656..5e9a2f52 100644
          Ok(())
      }
  
-@@ -332,7 +344,10 @@ impl Smolnetd {
+@@ -363,7 +375,10 @@ impl Smolnetd {
          info!("eth0 IPv6: {:?}", current);
      }
  
@@ -135,7 +135,7 @@ index c85d0656..5e9a2f52 100644
          self.sync_ipv6();
          let timeout = {
              let mut iter_limit = 10usize;
-@@ -367,7 +382,7 @@ impl Smolnetd {
+@@ -409,7 +424,7 @@ impl Smolnetd {
          self.update_links();
          self.notify_sockets()?;
  

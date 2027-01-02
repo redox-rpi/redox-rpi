@@ -12,9 +12,10 @@ own PC, with your own key and repository, for a normal release card.
 
 - A clone of redox-rpi of your own on the build host. Never build in a
   clone another session uses.
-- An image with the `pkg-repo` experiment on the Pi. That image has
-  `/etc/pkg.d/40_redox-rpi`, so `pkg` asks the redox-rpi repository before
-  the upstream one.
+- An image built on the build host. Every image has the experiment
+  `pkg-repo` ([#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)),
+  so `/etc/pkg.d/40_redox-rpi` names the redox-rpi repository, and `pkg`
+  asks it before the upstream one.
 - The program's source in a git repository the build host can reach, at a
   fixed commit.
 
@@ -151,14 +152,19 @@ The package release holds every package of the release card, and the
 packages a card installs later: the desktop and the games
 ([#1134](https://github.com/redox-rpi/redox-rpi/issues/1134)). From
 v0.10.0 the release build gives the desktop experiments with `--pkg-only`
-(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`): their
+(`orbital`, `orbital-apps`, `cosmic-apps-source`, `desktop`, `tuxtype`,
+`tuxpaint`, and `bash-sed` for bash and sed,
+[#1231](https://github.com/redox-rpi/redox-rpi/issues/1231)), and from v0.11.0
+Bluetooth too (`--pkg-only bluetooth`,
+[#1594](https://github.com/redox-rpi/redox-rpi/issues/1594)): their
 packages are built, but the card has neither them nor their files. Right
 after the build, from the same build:
 
 ```
 scripts/publish-pkg-repo.sh --flat --out <dir> --image upstream/redox/build/aarch64/release-netboot/harddrive.img
-scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games \
-    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme
+scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure rpi-games --closure tuxtype --closure tuxpaint \
+    --closure cosmic-files --closure cosmic-icons --closure hicolor-icon-theme --closure bash --closure sed \
+    --closure bluetooth
 ```
 
 `--image` publishes the packages installed in the image and checks that
@@ -178,7 +184,9 @@ Each game is one package that brings its launcher entry
 | Package | Content | Size with its libraries |
 |---|---|---|
 | `sopwith` | Sopwith | 7 MB (0.2 MB, the rest is SDL2 and liborbital) |
+| `tuxtype` | Tux Typing | 68 MB (22 MB, the rest is SDL 1.2, gettext, libxml2 and smaller libraries) |
 | `ri-li` | Ri-li | 140 MB |
+| `tuxpaint` | Tux Paint | 47 MB (17 MB, the rest is SDL 1.2, gettext and smaller libraries) |
 | `rpi-games` | no files, depends on both games | 144 MB |
 
 A new game follows the same pattern: its recipe writes the launcher entry,
@@ -187,25 +195,119 @@ package to another under the same name loses it on `pkg update`: `pkg` leaves
 out a file that exists already, and the old owner's update then removes it.
 Give the file a new name in its new package.
 
+RedoxFS compresses the files, so they take less than these sizes. Free on
+the release card (242 MB root, 128.5 MB free when fresh), measured in QEMU:
+
+| Installed with `rpi-desktop` | Right after the install | After a reboot |
+|---|---|---|
+| `sopwith` | 93 MB | 110 MB |
+| `ri-li` | 15 MB | 70 MB |
+| `tuxtype` | 3 MB | 58 MB |
+
 `pkg` keeps its downloads in `/tmp/pkg_download` on the root partition. A
 reboot empties `/tmp`; `rm -rf /tmp/pkg_download` frees the space at once.
-`pkg update` also writes all new files next to the old ones. A v0.10.0 card
-with the desktop and both games has about 8 MB free right after the
-install and 66 MB without the downloads. An update that needs more stops
-with "No space left on device" and leaves the installed packages as they
-were. The root partition is to grow with the card from v0.11.0
+Do one of the two before the next game: after Tux Typing nothing else fits
+otherwise. With the desktop, Sopwith and Ri-li together about 8 MB are free
+right after the install and 66 MB without the downloads.
+
+`pkg update` also writes all new files next to the old ones. An update that
+needs more space than is free stops with "No space left on device" and
+leaves the installed packages as they were. The root partition is to grow
+with the card from v0.11.0
 ([#1252](https://github.com/redox-rpi/redox-rpi/issues/1252)).
+
+### Bluetooth
+
+`bluetooth` holds the UART driver and the init entries of the driver,
+`bcm-hcid` and `btd`; it pulls in `bt` (the tools and the daemons) and
+`bt-firmware` (the chips' firmware files). On the card:
+
+```
+pkg install bluetooth
+reboot
+```
+
+The services start at the next boot. A newer version is `pkg update
+bluetooth bt bt-firmware` and a reboot, with no new card
+([#1594](https://github.com/redox-rpi/redox-rpi/issues/1594)); until the
+reboot the running driver and daemons stay, while `bt` and the firmware
+files are new already. On a network boot the root is in RAM, and only init
+can start the driver (it hands its scheme to init), so a fresh `pkg install
+bluetooth` there waits for a way to start services without a reboot
+([#1344](https://github.com/redox-rpi/redox-rpi/issues/1344)); `pkg update`
+works on an image that has Bluetooth.
+
+### OpenSSH
+
+`pkg install openssh` brings the OpenSSH client (`ssh`, `scp`, `sftp`,
+`ssh-keygen`) and the server `sshd`, with the libraries they need (libedit,
+libldns, openssl3, terminfo, zlib, zstd). The user `sshd` and
+`/var/empty`, which the server's privilege separation needs, are on every
+image.
+
+The package starts the server itself, with no steps by hand
+([#1365](https://github.com/redox-rpi/redox-rpi/issues/1365)):
+
+- Right after `pkg install`, a package trigger makes the ed25519 host key
+  and starts `sshd`.
+- At every boot, `/usr/lib/init.d/92_sshd.service` (from the package) makes
+  the key if it is missing and runs `/usr/bin/sshd -D -e` on port 22.
+- On v0.10.0 and older cards, `pkg` runs no triggers. There `sshd` starts
+  at the next boot.
+- Only the ed25519 key is made, because RSA takes minutes on a Pi Zero.
+  `ssh-keygen -A` adds the other types, and `sshd` uses every key that
+  exists.
+- `pkg remove openssh` keeps the host keys in `/etc/ssh`.
+
+Root logs in with a key only (`PermitRootLogin prohibit-password`, the
+OpenSSH default). Put the public key of the machine you connect from into
+root's `authorized_keys`:
+
+```
+mkdir -p /home/root/.ssh
+echo 'ssh-ed25519 AAAA... you@laptop' > /home/root/.ssh/authorized_keys
+```
+
+Other users with a password can log in with it.
+
+From another machine: `ssh root@<address of the Pi>`; `scp` and `sftp`
+work the same way. The login shell is Ion, so stderr is redirected with
+`^>`, not `2>`.
+
+- The host keys and `authorized_keys` live on the root partition. A
+  network-boot image has its root in memory, so there they are gone
+  after a reset. The `sshd` experiment keeps the keys on the SD
+  card's data partition instead.
+- No `chroot` on Redox: the server's pre-authentication part runs as user
+  `sshd` in `/var/empty`, but sees the whole file system.
 
 ### An image you built yourself
 
-`pkg install rpi-desktop` on a plain build says `Package
-PackageName("rpi-desktop") not found`. A plain build only knows
-`static.redox-os.org`, which does not have our packages, and its `pkg` is
-the upstream one, which cannot read a `flat` line. So adding the line to
-`/etc/pkg.d` by hand is not enough.
+Every build gets the experiments `pkg-hold` and `pkg-repo`
+(`config/default-experiments.conf`,
+[#1746](https://github.com/redox-rpi/redox-rpi/issues/1746)): our patched
+`pkg`, which reads `flat` lines, and `/etc/pkg.d` lines for our
+repositories, ahead of upstream's `50_redox`:
 
-The experiments `pkg-hold` and `pkg-repo` bring both, and `--release`
-makes them name the GitHub release. From the tag whose packages you want:
+| Build | `/etc/pkg.d` | `/etc/pkg/hold` |
+|---|---|---|
+| `--release vX.Y.Z` | `40_redox-rpi`: the GitHub release `vX.Y.Z` | the names alone |
+| on the build host (lab, internal) | `40_redox-rpi`: the build server's repository; `45_redox-rpi-release`: the GitHub release of the newest release tag at the commit | the names alone |
+| no `REDOX_BUILD_SERVER` and no `--release` (CI, your PC) | only `50_redox`, with a note in the build log | the names alone |
+| `--no-pkg-repo` | only `50_redox` | the names alone |
+
+- "The names alone" means `base`, `base-initfs`, `bootloader`, `kernel`,
+  `relibc` and `pkgutils` without a host: `pkg install` and `pkg update`
+  never replace them. `pkg` compares checksums, not versions, so an image
+  newer than the repository would otherwise get an older kernel or relibc.
+- A build that names `--experiment pkg-repo` itself keeps the old hold list
+  (`kernel <host>`): `pkg update` takes those packages from our repository.
+- Images from before #1746 have only `50_redox`; `pkg install rpi-desktop`
+  then says `Package PackageName("rpi-desktop") not found`. If the image has
+  our `pkg`, a `flat` line by hand helps (as in
+  [docs/topics/tcc.md](topics/tcc.md)); upstream's `pkg` cannot read one.
+
+To build a card yourself, from the tag whose packages you want:
 
 ```
 git checkout v0.10.0
@@ -224,9 +326,12 @@ scripts/make-sdcard.sh --direct upstream/redox/build/aarch64/release-netboot/har
   a `pkg update` in the same session, whose downloads stay until the next
   start ([#1282](https://github.com/redox-rpi/redox-rpi/issues/1282)).
 - **`pkg update` replaces your own builds** with the release's packages when
-  their hashes differ, also the kernel and the drivers. To keep yours, write
-  the package's name alone into `/etc/pkg/hold`: `relibc` instead of
-  `relibc github.com`. `pkg` then says `relibc is held` and leaves it.
+  those are newer builds, also the kernel and the drivers. An older build in
+  a repository is left out with a note (`has an older build ... keeping it`,
+  [#1751](https://github.com/redox-rpi/redox-rpi/issues/1751)). To keep yours
+  in any case, write the package's name alone into `/etc/pkg/hold`: `relibc`
+  instead of `relibc github.com`. `pkg` then says `relibc is held` and
+  leaves it.
 - Without `--release`, `pkg-repo` names the build server of the lab
   instead and needs its address.
 - With changes of your own, commit them first, and do not pass the card on

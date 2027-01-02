@@ -72,10 +72,10 @@ index 5b2b324f..8172de8f 100644
              -1
          }
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index e959e685..ab065dc5 100644
+index aff9a7c7..a53f9d02 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -1032,6 +1032,19 @@ impl Pal for Sys {
+@@ -1053,6 +1053,19 @@ impl Pal for Sys {
      }
  
      unsafe fn madvise(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
@@ -96,11 +96,11 @@ index e959e685..ab065dc5 100644
              0,
              "madvise({:p}, 0x{:x}, 0x{:x}): not implemented",
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 2093f2cb..4cad01c6 100644
+index 9eefae68..66dcb410 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
-@@ -22,7 +22,7 @@ use crate::{
-             EPIPE, EPROTONOSUPPORT,
+@@ -23,7 +23,7 @@ use crate::{
+             EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
 -        netinet_in::{IPPROTO_IP, in_addr, in_port_t, sockaddr_in},
@@ -108,7 +108,7 @@ index 2093f2cb..4cad01c6 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -747,6 +747,23 @@ impl PalSocket for Sys {
+@@ -769,6 +769,23 @@ impl PalSocket for Sys {
              }
          }
  
@@ -131,8 +131,8 @@ index 2093f2cb..4cad01c6 100644
 +
          todo_skip!(
              0,
-             "getsockopt({}, {}, {}, {:#x?})",
-@@ -1065,11 +1082,11 @@ impl PalSocket for Sys {
+             "getsockopt({}, {}, {}, {:x?})",
+@@ -1091,11 +1108,11 @@ impl PalSocket for Sys {
          }
          // IP options such as IP_ADD_MEMBERSHIP go to the network stack, with
          // the level as third metadata word so they do not mix with SO_*.
@@ -147,5 +147,5 @@ index 2093f2cb..4cad01c6 100644
              redox_rt::sys::sys_call_wo(
                  socket as usize,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

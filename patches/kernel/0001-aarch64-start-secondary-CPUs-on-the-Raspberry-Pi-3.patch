@@ -19,12 +19,12 @@ come online, the system boots to the login prompt.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/arch/aarch64/device/cpu/boot.rs           | 109 +++++++++---
+ src/arch/aarch64/device/cpu/boot.rs           | 109 ++++++++---
  src/arch/aarch64/device/cpu/mod.rs            |   6 +-
  src/arch/aarch64/device/cpu/topology.rs       |  30 +++-
- .../aarch64/device/irqchip/irq_bcm2836.rs     | 166 +++++++++++++-----
+ .../aarch64/device/irqchip/irq_bcm2836.rs     | 169 +++++++++++++-----
  src/arch/aarch64/device/irqchip/mod.rs        |  29 ++-
- 5 files changed, 261 insertions(+), 79 deletions(-)
+ 5 files changed, 261 insertions(+), 82 deletions(-)
 
 diff --git a/src/arch/aarch64/device/cpu/boot.rs b/src/arch/aarch64/device/cpu/boot.rs
 index becbb31c..05b22f45 100644
@@ -327,7 +327,7 @@ index 92e230ed..977e163a 100644
  
  #[cfg(test)]
 diff --git a/src/arch/aarch64/device/irqchip/irq_bcm2836.rs b/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
-index 7fa8c9bf..0a10357b 100644
+index c5768ea3..0a10357b 100644
 --- a/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
 +++ b/src/arch/aarch64/device/irqchip/irq_bcm2836.rs
 @@ -11,10 +11,10 @@ use crate::{
@@ -343,7 +343,7 @@ index 7fa8c9bf..0a10357b 100644
      Result,
  };
  
-@@ -22,13 +22,109 @@ const LOCAL_CONTROL: u32 = 0x000;
+@@ -22,16 +22,109 @@ const LOCAL_CONTROL: u32 = 0x000;
  const LOCAL_PRESCALER: u32 = 0x008;
  const LOCAL_GPU_ROUTING: u32 = 0x00C;
  const LOCAL_TIMER_INT_CONTROL0: u32 = 0x040;
@@ -354,7 +354,10 @@ index 7fa8c9bf..0a10357b 100644
 +/// Distance between the mailbox registers of two cores.
 +const LOCAL_MAILBOX_CORE_STRIDE: u32 = 0x10;
  
--const LOCAL_IRQ_CNTPNSIRQ: u32 = 0x1;
+-// Local interrupt IDs 0..3 are the architected timer sources; each has
+-// a matching IRQ-enable bit in the per-CPU timer control register.
+-const LOCAL_IRQ_CNTPSIRQ: u32 = 0;
+-const LOCAL_IRQ_CNTVIRQ: u32 = 3;
 +const LOCAL_IRQ_CNTVIRQ: u32 = 0x3;
 +const LOCAL_IRQ_MAILBOX0: u32 = 0x4;
  const LOCAL_IRQ_GPU_FAST: u32 = 0x8;
@@ -454,7 +457,7 @@ index 7fa8c9bf..0a10357b 100644
  #[inline(always)]
  fn ffs(num: u32) -> u32 {
      let mut x = num;
-@@ -140,11 +236,11 @@ impl InterruptController for Bcm2836ArmInterruptController {
+@@ -143,11 +236,11 @@ impl InterruptController for Bcm2836ArmInterruptController {
          };
          unsafe {
              self.address = base + crate::PHYS_OFFSET;
@@ -469,7 +472,7 @@ index 7fa8c9bf..0a10357b 100644
              let idx = *irq_idx;
              let cnt = LOCAL_IRQ_LAST as usize;
              let mut i: usize = 0;
-@@ -171,53 +267,39 @@ impl InterruptController for Bcm2836ArmInterruptController {
+@@ -174,53 +267,39 @@ impl InterruptController for Bcm2836ArmInterruptController {
      }
  
      fn irq_ack(&mut self) -> u32 {
@@ -502,12 +505,12 @@ index 7fa8c9bf..0a10357b 100644
      fn irq_enable(&mut self, irq_num: u32) {
          debug!("bcm2836 enable {}", irq_num);
 -        match irq_num {
--            LOCAL_IRQ_CNTPNSIRQ => unsafe {
+-            LOCAL_IRQ_CNTPSIRQ..=LOCAL_IRQ_CNTVIRQ => unsafe {
 -                let cpuid: usize;
 -                asm!("mrs {}, mpidr_el1", out(reg) cpuid);
 -                let cpu = cpuid as u32 & 0x3;
 -                let mut reg_val = self.read(LOCAL_TIMER_INT_CONTROL0 + 4 * cpu);
--                reg_val |= 0x2;
+-                reg_val |= 1 << irq_num;
 -                self.write(LOCAL_TIMER_INT_CONTROL0 + 4 * cpu, reg_val);
 -            },
 -            LOCAL_IRQ_GPU_FAST => {
@@ -525,12 +528,12 @@ index 7fa8c9bf..0a10357b 100644
  
      fn irq_disable(&mut self, irq_num: u32) {
 -        match irq_num {
--            LOCAL_IRQ_CNTPNSIRQ => unsafe {
+-            LOCAL_IRQ_CNTPSIRQ..=LOCAL_IRQ_CNTVIRQ => unsafe {
 -                let cpuid: usize;
 -                asm!("mrs {}, mpidr_el1", out(reg) cpuid);
 -                let cpu = cpuid as u32 & 0x3;
 -                let mut reg_val = self.read(LOCAL_TIMER_INT_CONTROL0 + 4 * cpu);
--                reg_val &= !0x2;
+-                reg_val &= !(1 << irq_num);
 -                self.write(LOCAL_TIMER_INT_CONTROL0 + 4 * cpu, reg_val);
 -            },
 -            LOCAL_IRQ_GPU_FAST => {
@@ -546,10 +549,10 @@ index 7fa8c9bf..0a10357b 100644
      }
      fn irq_xlate(&self, irq_data: IrqCell) -> Result<usize> {
 diff --git a/src/arch/aarch64/device/irqchip/mod.rs b/src/arch/aarch64/device/irqchip/mod.rs
-index 01489060..b6282520 100644
+index 4bb85a1e..f7734501 100644
 --- a/src/arch/aarch64/device/irqchip/mod.rs
 +++ b/src/arch/aarch64/device/irqchip/mod.rs
-@@ -45,28 +45,45 @@ pub(crate) fn ic_for_chip(fdt: &Fdt, node: &FdtNode) -> Option<usize> {
+@@ -43,28 +43,45 @@ pub(crate) fn ic_for_chip<'a>(fdt: &Fdt<'a>, node: &FdtNode<'a>) -> Option<usize
  
  pub(crate) fn init_ap() -> syscall::Result<()> {
      // Secondary CPU activation currently supports the memory-mapped GICv2
@@ -598,7 +601,7 @@ index 01489060..b6282520 100644
      } else {
          Err(syscall::Error::new(syscall::error::ENODEV))
      }
-@@ -100,5 +117,9 @@ pub(crate) fn end_root(raw_iar: u32) {
+@@ -98,5 +115,9 @@ pub(crate) fn end_root(raw_iar: u32) {
  }
  
  pub(crate) fn send_sgi(sgi: u8, target_mask: Option<u8>) -> syscall::Result<()> {
@@ -610,5 +613,5 @@ index 01489060..b6282520 100644
 +    }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

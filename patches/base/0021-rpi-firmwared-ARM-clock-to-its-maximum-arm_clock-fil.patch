@@ -16,7 +16,6 @@ voltage drops.
 A thread reads the throttling flags every 5 seconds and logs each change
 (undervoltage, clock capped, throttled, soft temperature limit) with the
 temperature and the ARM clock, like Linux's raspberrypi-hwmon.
-
 ---
  drivers/rpi-firmwared/src/main.rs | 148 ++++++++++++++++++++++++++++--
  drivers/rpi-firmwared/src/mbox.rs |  19 ++++
@@ -306,5 +305,5 @@ index 327a7731..737398ef 100644
 +    }
  }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

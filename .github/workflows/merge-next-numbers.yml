@@ -1,0 +1,45 @@
+name: Merge-next patch numbers
+
+# The patch numbers that the open pull requests labeled merge-next add, checked
+# against each other and main (#1750). #1730 and #1731 each added base 0310 and
+# were fine alone; both were labeled, both merged seconds apart, and main ended
+# with the number twice. The per-pull-request check (patch-numbers.yml) runs
+# once and does not re-check when another pull request is labeled later, so this
+# checks the whole set that is about to land, whenever that set changes.
+#
+# scripts/check-patch-numbers.py --merge-next reads the pull requests through
+# the API only (no checkout, no code run). It names every clash in the job
+# summary and fails the run; read-only, so a fork's label event is safe.
+# - pull_request labeled/unlabeled: the merge-next set changed.
+# - push to main: a merge-next pull request landed; re-check the rest.
+# - schedule, by hand: a safety net.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 6,18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: merge-next-numbers
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  merge-next:
+    # On a pull_request event only when the merge-next label itself changed.
+    if: github.event_name != 'pull_request' || github.event.label.name == 'merge-next'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch numbers across the merge-next pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-patch-numbers.py --merge-next

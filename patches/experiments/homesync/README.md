@@ -7,19 +7,31 @@ experiments `sshd` and `timerd` (file `needs`); `timesync` is in every image. Th
 setitimer) are needed by the client too. `timesync` sets the clock, so the
 backup folders get real dates instead of 1970-01-01.
 
-- Package `rsync` (upstream `net/rsync` 3.4.1, with openssl3, zstd, lz4,
+- **As a package** on a card with a redox-rpi package repository:
+  `sudo pkg install homesync` also brings `rsync` and `openssh-client`
+  (the dependencies in `tools/homesync/recipe.toml`). `openssh-client` is
+  this experiment's recipe `recipes/net/openssh-client`: the sshd experiment's
+  OpenSSH build without `sshd`, its boot unit and its trigger, so a card
+  that only backs up runs no login server. The daily push is not part of
+  the package: it needs `timerd` and its boot unit, which only the
+  experiment `timerd` puts on an image.
+- Package `rsync` (upstream `net/rsync` 3.5.1, with openssl3, zstd, lz4,
   xxhash).
 - Package `homesync` (`tools/homesync`), a small command around ssh and
   rsync:
 
   ```
-  homesync setup <user>@<host>[:<port>]:<dir>   key, test login, remember the server
+  homesync setup '<user>@<host>[:<port>]:<dir>'   key, test login, remember the server
   homesync push                                copy changes to <dir>/current/
   homesync pull [<path>]                       restore into ~/restore-<date>/
   homesync status                              server, last push, what would change
   homesync daily [on [HH:MM] [<user>] | off | apply]   optional daily push (#1038)
   ```
 
+  - Put the address in single quotes, as above: the shell ion reads
+    `@name` as an array variable even inside a word, so a bare
+    `user@host` stops with `Variable "host" does not exist`
+    ([#1786](https://github.com/redox-rpi/redox-rpi/issues/1786)).
   - `setup` makes `~/.ssh/id_ed25519` if it is missing and prints the
     public key for the server account's `authorized_keys`. The server's
     host key is pinned on first use (`StrictHostKeyChecking=accept-new`).

@@ -1,0 +1,155 @@
+From 68c482eef1e9f872b1ce0f7654f8fa9e156f6501 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 14:44:29 +0000
+Subject: [PATCH] pkg: update keeps a package when the repository has an older
+ build
+
+pkg update compared only hashes, so a repository holding an older build
+than the installed one (a mirror that lags, or a second repository in
+/etc/pkg.d) replaced newer packages with older ones.
+
+Record the package's build time (time_identifier) in packages.toml as
+`time`. Before update installs a package with a different hash, it now
+compares that time with the repository's: an older build is skipped
+with a note. When either time is unknown (files written before this
+change, packages without a time) update goes ahead as before.
+pkg install still installs the build it is asked for.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1751.
+---
+ pkg-lib/src/library.rs       | 23 +++++++++++++
+ pkg-lib/src/package_state.rs | 63 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 86 insertions(+)
+
+diff --git a/pkg-lib/src/library.rs b/pkg-lib/src/library.rs
+index 279bf31..b9d7093 100644
+--- a/pkg-lib/src/library.rs
++++ b/pkg-lib/src/library.rs
+@@ -155,6 +155,29 @@ impl Library {
+             }
+         }
+ 
++        // A different hash is not always a newer build: a repository can
++        // hold an older one than the installed package. Keep those.
++        let mut newer_packages = Vec::new();
++        for package in new_packages {
++            let remote = match self.cached_info.entry(package.clone()) {
++                btree_map::Entry::Occupied(e) => e.get().clone(),
++                btree_map::Entry::Vacant(e) => {
++                    e.insert(self.backend.get_package_detail(&package)?).clone()
++                }
++            };
++            match local_list.installed.get(&package) {
++                Some(local) if local.is_newer_than(&remote.package) => eprintln!(
++                    "{}: {} has an older build ({}) than the installed one ({}), keeping it",
++                    package.as_str(),
++                    remote.remote,
++                    remote.package.time_identifier,
++                    local.time
++                ),
++                _ => newer_packages.push(package),
++            }
++        }
++        let new_packages = newer_packages;
++
+         self.install(new_packages)
+     }
+ 
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index 08995c1..bc76c79 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -54,6 +54,10 @@ pub struct InstallState {
+     /// files written before this field existed
+     #[serde(default, skip_serializing_if = "String::is_empty")]
+     pub version: String,
++    /// build time of the installed package (its `time_identifier`); empty in
++    /// files written before this field existed
++    #[serde(default, skip_serializing_if = "String::is_empty")]
++    pub time: String,
+     #[serde(default, skip_serializing_if = "<&bool>::not")]
+     pub manual: bool,
+     // only useful during install
+@@ -75,6 +79,7 @@ impl InstallState {
+             remote,
+             blake3: pkg.blake3.clone(),
+             version: pkg.display_version(),
++            time: pkg.time_identifier.clone(),
+             manual,
+             network_size: pkg.network_size,
+             storage_size: pkg.storage_size,
+@@ -84,6 +89,30 @@ impl InstallState {
+     }
+ }
+ 
++impl InstallState {
++    /// Is `pkg` an older build than the installed one? Both build times must
++    /// be known and in the `YYYY-MM-DDTHH:MM:SSZ` form the cookbook writes;
++    /// otherwise the answer is no, so an update goes ahead as before.
++    pub fn is_newer_than(&self, pkg: &Package) -> bool {
++        fn utc_stamp(s: &str) -> Option<&str> {
++            let b = s.as_bytes();
++            let ok = b.len() == 20
++                && b.iter().enumerate().all(|(i, c)| match i {
++                    4 | 7 => *c == b'-',
++                    10 => *c == b'T',
++                    13 | 16 => *c == b':',
++                    19 => *c == b'Z',
++                    _ => c.is_ascii_digit(),
++                });
++            ok.then_some(s)
++        }
++        match (utc_stamp(&self.time), utc_stamp(&pkg.time_identifier)) {
++            (Some(installed), Some(remote)) => remote < installed,
++            _ => false,
++        }
++    }
++}
++
+ #[derive(Default, Debug, Clone)]
+ pub struct PackageList {
+     pub install: Vec<PackageName>,
+@@ -1013,6 +1042,40 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn test_older_build_is_not_newer() {
++        let mut new = mock_package("bash", vec![]);
++        new.package.time_identifier = "2026-12-27T10:00:00Z".to_string();
++        let mut old = new.clone();
++        old.package.time_identifier = "2026-12-24T10:00:00Z".to_string();
++        let mut same = new.clone();
++        same.package.blake3 = "other".to_string();
++
++        let mut db = mock_empty_db();
++        db.install(&[new.clone()]);
++        let state = &db.installed[&cpkg("bash")];
++        assert_eq!(state.time, "2026-12-27T10:00:00Z");
++
++        // an older build is skipped, the same time or a newer one is not
++        assert!(state.is_newer_than(&old.package));
++        assert!(!state.is_newer_than(&same.package));
++        let mut newer = new.clone();
++        newer.package.time_identifier = "2026-12-28T00:00:00Z".to_string();
++        assert!(!state.is_newer_than(&newer.package));
++
++        // unknown or odd build times never block an update
++        let mut untimed = state.clone();
++        untimed.time = String::new();
++        assert!(!untimed.is_newer_than(&old.package));
++        let mut odd = old.clone();
++        odd.package.time_identifier = "time".to_string();
++        assert!(!state.is_newer_than(&odd.package));
++
++        // the time is kept in packages.toml, and old files without it load
++        let db2 = PackageState::from_toml(&db.to_toml()).unwrap();
++        assert_eq!(db2.installed[&cpkg("bash")].time, "2026-12-27T10:00:00Z");
++    }
++
+     fn mock_package_with_triggers(
+         name: &str,
+         depends: Vec<&str>,
+-- 
+2.53.0
+

@@ -1,0 +1,569 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 02:20:13 +0000
+Subject: [PATCH] ftw.h: nftw and ftw; sys/stat.h: the S_TYPEIS macros
+
+relibc had no <ftw.h>, so programs that walk a file tree with nftw (or
+the older ftw) did not compile. Add the header with struct FTW, the FTW_*
+types and flags, nftw and ftw. The walk reads each directory's names
+before it descends, so it keeps one directory open at a time. Errors
+follow musl: only EACCES gives FTW_NS or FTW_DNR, other errors end the
+walk with -1; a dangling symbolic link is FTW_SLN without FTW_PHYS.
+FTW_CHDIR calls the function from the directory that holds the entry.
+FTW_XDEV (new in POSIX.1-2024) reports a directory on another file
+system but does not descend into it.
+
+sys/stat.h gets S_TYPEISMQ, S_TYPEISSEM, S_TYPEISSHM and S_TYPEISTMO,
+which <ftw.h> also provides. They are 0: no stat structure on Redox
+describes such an object.
+
+Test ftw/nftw, its expected output from glibc. In the os-test suite this
+turns the 44 ftw tests and the 4 sys_stat S_TYPEIS tests from
+missing_header/undeclared to good.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/ftw/cbindgen.toml      |  20 ++
+ src/header/ftw/mod.rs             | 311 ++++++++++++++++++++++++++++++
+ src/header/mod.rs                 |   1 +
+ src/header/sys_stat/cbindgen.toml |   7 +
+ tests/Makefile.tests.mk           |   1 +
+ tests/expected/ftw/nftw.stdout    |  19 ++
+ tests/ftw/nftw.c                  | 112 +++++++++++
+ 7 files changed, 471 insertions(+)
+ create mode 100644 src/header/ftw/cbindgen.toml
+ create mode 100644 src/header/ftw/mod.rs
+ create mode 100644 tests/expected/ftw/nftw.stdout
+ create mode 100644 tests/ftw/nftw.c
+
+diff --git a/src/header/ftw/cbindgen.toml b/src/header/ftw/cbindgen.toml
+new file mode 100644
+index 00000000..5545e867
+--- /dev/null
++++ b/src/header/ftw/cbindgen.toml
+@@ -0,0 +1,20 @@
++# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ftw.h.html
++#
++# Spec quotations relating to includes:
++# - "The <ftw.h> header shall define the stat structure and the symbolic
++#   names for st_mode and the file type test macros as described in
++#   <sys/stat.h>."
++# - "Inclusion of the <ftw.h> header may also make visible all symbols from
++#   <sys/stat.h>."
++sys_includes = ["sys/stat.h", "features.h"]
++include_guard = "_RELIBC_FTW_H"
++language = "C"
++style = "Tag"
++no_includes = true
++cpp_compat = true
++
++[enum]
++prefix_with_name = true
++
++[export.rename]
++"stat" = "struct stat"
+diff --git a/src/header/ftw/mod.rs b/src/header/ftw/mod.rs
+new file mode 100644
+index 00000000..cf86ae0a
+--- /dev/null
++++ b/src/header/ftw/mod.rs
+@@ -0,0 +1,311 @@
++//! `ftw.h` implementation.
++//!
++//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ftw.h.html>.
++//!
++//! The walk reads each directory's names before it descends, so it keeps
++//! at most one directory open at a time, whatever `fd_limit` says.
++
++use alloc::vec::Vec;
++
++use crate::{
++    c_str::CStr,
++    header::{
++        dirent::{closedir, opendir, readdir},
++        errno::{EACCES, EINVAL, ENOENT},
++        fcntl::{O_CLOEXEC, O_DIRECTORY, O_RDONLY, open},
++        sys_stat::{S_IFDIR, S_IFLNK, S_IFMT, lstat, stat},
++        unistd::{chdir, close, fchdir},
++    },
++    platform::{
++        self,
++        types::{c_char, c_int, dev_t, ino_t},
++    },
++};
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/ftw.h.html>.
++#[repr(C)]
++pub struct FTW {
++    /// Offset of the last path component in the path given to the function.
++    pub base: c_int,
++    /// Depth relative to the start of the walk (0 for the start).
++    pub level: c_int,
++}
++
++// Types given to the function.
++/// Not a directory or a symbolic link.
++pub const FTW_F: c_int = 0;
++/// Directory (before its contents; see `FTW_DEPTH`).
++pub const FTW_D: c_int = 1;
++/// Directory that cannot be read.
++pub const FTW_DNR: c_int = 2;
++/// `stat` failed (no permission, for example).
++pub const FTW_NS: c_int = 3;
++/// Symbolic link (with `FTW_PHYS`).
++pub const FTW_SL: c_int = 4;
++/// Directory, after its contents (with `FTW_DEPTH`).
++pub const FTW_DP: c_int = 5;
++/// Symbolic link that names a file that does not exist.
++pub const FTW_SLN: c_int = 6;
++
++// Flags for nftw.
++/// Do not follow symbolic links.
++pub const FTW_PHYS: c_int = 1;
++/// Stay on the file system of the start.
++pub const FTW_MOUNT: c_int = 2;
++/// Change to each directory before reading it.
++pub const FTW_CHDIR: c_int = 4;
++/// Report a directory after its contents.
++pub const FTW_DEPTH: c_int = 8;
++/// Do not descend into a directory on another file system than the start
++/// (POSIX.1-2024); unlike `FTW_MOUNT`, it is still reported.
++pub const FTW_XDEV: c_int = 16;
++
++struct Walk<'a> {
++    flags: c_int,
++    /// The start's device, for `FTW_MOUNT`.
++    dev: dev_t,
++    /// The directory the walk started in, for `FTW_CHDIR`.
++    cwd: c_int,
++    /// Directories from the start down to the current one, against loops.
++    chain: Vec<(dev_t, ino_t)>,
++    call: &'a mut dyn FnMut(*const c_char, *const stat, c_int, &mut FTW) -> c_int,
++}
++
++impl Walk<'_> {
++    /// Walks `path` (NUL-terminated, without the NUL in `path.len() - 1`).
++    /// Returns the first non-zero value of the function, or -1 on error.
++    fn walk(&mut self, path: &mut Vec<u8>, level: c_int) -> c_int {
++        let len = path.len() - 1;
++        let mut st = stat::default();
++        let ptr = path.as_ptr().cast::<c_char>();
++
++        let r = if self.flags & FTW_PHYS != 0 {
++            unsafe { lstat(ptr, &mut st) }
++        } else {
++            unsafe { stat(ptr, &mut st) }
++        };
++        let mut kind = if r < 0 {
++            // As in musl: a dangling symbolic link is FTW_SLN, an entry
++            // without search permission FTW_NS; other errors end the walk.
++            let errno = platform::ERRNO.get();
++            let mut lst = stat::default();
++            if self.flags & FTW_PHYS == 0
++                && errno == ENOENT
++                && unsafe { lstat(ptr, &mut lst) } == 0
++                && lst.st_mode & S_IFMT == S_IFLNK
++            {
++                st = lst;
++                FTW_SLN
++            } else if errno == EACCES {
++                FTW_NS
++            } else {
++                return -1;
++            }
++        } else if st.st_mode & S_IFMT == S_IFDIR {
++            if self.flags & FTW_DEPTH != 0 { FTW_DP } else { FTW_D }
++        } else if st.st_mode & S_IFMT == S_IFLNK {
++            FTW_SL
++        } else {
++            FTW_F
++        };
++
++        if self.flags & FTW_MOUNT != 0 && level > 0 && kind != FTW_NS && st.st_dev != self.dev {
++            return 0;
++        }
++
++        // Offset of the last component, ignoring trailing slashes.
++        let mut end = len;
++        while end > 1 && path[end - 1] == b'/' {
++            end -= 1;
++        }
++        let base = if end <= 1 {
++            0
++        } else {
++            path[..end].iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)
++        };
++        let mut ftw = FTW {
++            base: base as c_int,
++            level,
++        };
++
++        // Names of the directory's entries, read before any callback.
++        let mut names: Option<Vec<Vec<u8>>> = None;
++        if kind == FTW_D || kind == FTW_DP {
++            if self.chain.contains(&(st.st_dev, st.st_ino))
++                || (self.flags & FTW_XDEV != 0 && level > 0 && st.st_dev != self.dev)
++            {
++                // A loop through a symbolic link, or another file system
++                // with FTW_XDEV: report it, don't descend.
++                names = Some(Vec::new());
++            } else {
++                let dir = unsafe { opendir(ptr) };
++                if dir.is_null() {
++                    if platform::ERRNO.get() != EACCES {
++                        return -1;
++                    }
++                    kind = FTW_DNR;
++                } else {
++                    let mut list = Vec::new();
++                    loop {
++                        let entry = unsafe { readdir(&mut *dir) };
++                        if entry.is_null() {
++                            break;
++                        }
++                        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
++                        let name = name.to_bytes();
++                        if name != b"." && name != b".." {
++                            list.push(name.to_vec());
++                        }
++                    }
++                    unsafe { closedir(alloc::boxed::Box::from_raw(dir)) };
++                    names = Some(list);
++                }
++            }
++        }
++
++        if kind != FTW_DP {
++            let r = self.callback(path, &st, kind, &mut ftw);
++            if r != 0 {
++                return r;
++            }
++        }
++
++        if let Some(names) = names {
++            self.chain.push((st.st_dev, st.st_ino));
++            for name in names {
++                path.truncate(len);
++                if path.last() != Some(&b'/') {
++                    path.push(b'/');
++                }
++                path.extend_from_slice(&name);
++                path.push(0);
++                let r = self.walk(path, level + 1);
++                if r != 0 {
++                    self.chain.pop();
++                    return r;
++                }
++            }
++            self.chain.pop();
++            path.truncate(len);
++            path.push(0);
++        }
++
++        if kind == FTW_DP {
++            let r = self.callback(path, &st, kind, &mut ftw);
++            if r != 0 {
++                return r;
++            }
++        }
++        0
++    }
++
++    /// Calls the function; with `FTW_CHDIR`, from the directory that holds
++    /// the entry (the entry itself for a directory's report after its
++    /// contents), and back in the start directory afterwards.
++    fn callback(&mut self, path: &[u8], st: &stat, kind: c_int, ftw: &mut FTW) -> c_int {
++        let ptr = path.as_ptr().cast::<c_char>();
++        if self.flags & FTW_CHDIR != 0 && self.cwd >= 0 {
++            let dir: Vec<u8> = if kind == FTW_DP {
++                path.to_vec()
++            } else if ftw.base > 0 {
++                let mut d = path[..ftw.base as usize].to_vec();
++                d.push(0);
++                d
++            } else {
++                b".\0".to_vec()
++            };
++            unsafe { chdir(dir.as_ptr().cast()) };
++            let r = (self.call)(ptr, st, kind, ftw);
++            fchdir(self.cwd);
++            return r;
++        }
++        (self.call)(ptr, st, kind, ftw)
++    }
++}
++
++fn run(
++    path: *const c_char,
++    flags: c_int,
++    call: &mut dyn FnMut(*const c_char, *const stat, c_int, &mut FTW) -> c_int,
++) -> c_int {
++    let start = unsafe { CStr::from_ptr(path) }.to_bytes();
++    if start.is_empty() {
++        platform::ERRNO.set(ENOENT);
++        return -1;
++    }
++    let mut buf = start.to_vec();
++    buf.push(0);
++
++    let mut st = stat::default();
++    let dev = if unsafe { stat(buf.as_ptr().cast(), &mut st) } == 0 {
++        st.st_dev
++    } else {
++        0
++    };
++    let cwd = if flags & FTW_CHDIR != 0 {
++        unsafe { open(c".".as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) }
++    } else {
++        -1
++    };
++    let errno = platform::ERRNO.get();
++    let mut walk = Walk {
++        flags,
++        dev,
++        cwd,
++        chain: Vec::new(),
++        call,
++    };
++    let r = walk.walk(&mut buf, 0);
++    if cwd >= 0 {
++        close(cwd);
++    }
++    if r == 0 {
++        platform::ERRNO.set(errno);
++    }
++    r
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/nftw.html>.
++///
++/// Walks the file tree at `path` and calls `func` for each entry. Returns
++/// 0 after the whole tree, the first non-zero value `func` returns, or -1
++/// with `errno` set when the start cannot be walked.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn nftw(
++    path: *const c_char,
++    func: Option<
++        unsafe extern "C" fn(
++            path: *const c_char,
++            sb: *const stat,
++            typeflag: c_int,
++            ftwbuf: *mut FTW,
++        ) -> c_int,
++    >,
++    fd_limit: c_int,
++    flags: c_int,
++) -> c_int {
++    // One directory is open at a time, so any limit of 1 or more is enough.
++    let _ = fd_limit;
++    let Some(func) = func else {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    };
++    run(path, flags, &mut |p, st, kind, ftw| unsafe { func(p, st, kind, ftw) })
++}
++
++/// Walks the file tree at `path` like `nftw` without flags, and calls
++/// `func` without the `FTW` structure. Removed in POSIX.1-2024; kept for
++/// older programs.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ftw(
++    path: *const c_char,
++    func: Option<unsafe extern "C" fn(path: *const c_char, sb: *const stat, typeflag: c_int) -> c_int>,
++    fd_limit: c_int,
++) -> c_int {
++    let _ = fd_limit;
++    let Some(func) = func else {
++        platform::ERRNO.set(EINVAL);
++        return -1;
++    };
++    run(path, 0, &mut |p, st, kind, _| unsafe { func(p, st, kind) })
++}
+diff --git a/src/header/mod.rs b/src/header/mod.rs
+index 640d08a0..1ba25b8e 100644
+--- a/src/header/mod.rs
++++ b/src/header/mod.rs
+@@ -98,6 +98,7 @@ pub mod fcntl;
+ pub mod float;
+ pub mod fmtmsg;
+ pub mod fnmatch;
++pub mod ftw;
+ // TODO: ftw.h
+ pub mod getopt;
+ pub mod glob;
+diff --git a/src/header/sys_stat/cbindgen.toml b/src/header/sys_stat/cbindgen.toml
+index 4deeb59d..b19ffce1 100644
+--- a/src/header/sys_stat/cbindgen.toml
++++ b/src/header/sys_stat/cbindgen.toml
+@@ -27,6 +27,13 @@ after_includes = """
+ #define S_ISLNK(mode)  (((mode) & S_IFMT) == S_IFLNK)
+ #define S_ISSOCK(mode) (((mode) & S_IFMT) == S_IFSOCK)
+ 
++// Message queues, semaphores, shared memory objects and typed memory objects
++// are not files on Redox, so no stat structure describes one.
++#define S_TYPEISMQ(buf)  ((void)(buf), 0)
++#define S_TYPEISSEM(buf) ((void)(buf), 0)
++#define S_TYPEISSHM(buf) ((void)(buf), 0)
++#define S_TYPEISTMO(buf) ((void)(buf), 0)
++
+ #define st_atime st_atim.tv_sec
+ #define st_atime_nsec st_atim.tv_nsec
+ #define st_mtime st_mtim.tv_sec
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..47d21e48 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -64,6 +64,7 @@ EXPECT_NAMES=\
+ 	fcntl/posix_fallocate \
+ 	features \
+ 	fnmatch \
++	ftw/nftw \
+ 	glob \
+ 	iso646 \
+ 	libgen \
+diff --git a/tests/expected/ftw/nftw.stdout b/tests/expected/ftw/nftw.stdout
+new file mode 100644
+index 00000000..9dabb1c6
+--- /dev/null
++++ b/tests/expected/ftw/nftw.stdout
+@@ -0,0 +1,19 @@
++FTW_PHYS|FTW_DEPTH: 0
++  DP  level 0 base nftw_tree path nftw_tree
++  DP  level 1 base sub path nftw_tree/sub
++  F   level 1 base a path nftw_tree/a
++  F   level 2 base b path nftw_tree/sub/b
++  SL  level 1 base dangling path nftw_tree/dangling
++  SL  level 1 base link path nftw_tree/link
++  b before sub: yes, sub before top: yes
++no flags: 0
++  D   level 0 base nftw_tree path nftw_tree
++  D   level 1 base sub path nftw_tree/sub
++  F   level 1 base a path nftw_tree/a
++  F   level 1 base link path nftw_tree/link
++  F   level 2 base b path nftw_tree/sub/b
++  SLN level 1 base dangling path nftw_tree/dangling
++  top before sub: yes, sub before b: yes
++stop at b: 42
++missing start: -1 ENOENT
++ftw: 0, entries 6
+diff --git a/tests/ftw/nftw.c b/tests/ftw/nftw.c
+new file mode 100644
+index 00000000..ca9be611
+--- /dev/null
++++ b/tests/ftw/nftw.c
+@@ -0,0 +1,112 @@
++// nftw and ftw walk a small tree: entry types, levels, base offsets, the
++// order with FTW_DEPTH, symbolic links with and without FTW_PHYS, and the
++// value the function returns stopping the walk (redox-rpi #1478).
++#define _XOPEN_SOURCE 700
++#include <errno.h>
++#include <fcntl.h>
++#include <ftw.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++#define MAX 32
++static char lines[MAX][128];
++static int count;
++static int pos_b, pos_sub, pos_top;
++
++static const char *type_name(int t) {
++    switch (t) {
++    case FTW_F: return "F";
++    case FTW_D: return "D";
++    case FTW_DNR: return "DNR";
++    case FTW_NS: return "NS";
++    case FTW_SL: return "SL";
++    case FTW_DP: return "DP";
++    case FTW_SLN: return "SLN";
++    default: return "?";
++    }
++}
++
++static int collect(const char *path, const struct stat *st, int type, struct FTW *f) {
++    (void)st;
++    if (count == MAX) return 1;
++    snprintf(lines[count], sizeof lines[count], "%-3s level %d base %s path %s",
++             type_name(type), f->level, path + f->base, path);
++    if (!strcmp(path, "nftw_tree/sub/b")) pos_b = count;
++    if (!strcmp(path, "nftw_tree/sub")) pos_sub = count;
++    if (!strcmp(path, "nftw_tree")) pos_top = count;
++    count++;
++    return 0;
++}
++
++static int cmp(const void *a, const void *b) { return strcmp(a, b); }
++
++static void report(const char *title, int r) {
++    printf("%s: %d\n", title, r);
++    qsort(lines, count, sizeof lines[0], cmp);
++    for (int i = 0; i < count; i++) printf("  %s\n", lines[i]);
++}
++
++static int stop_at_b(const char *path, const struct stat *st, int type, struct FTW *f) {
++    (void)st; (void)type; (void)f;
++    return strcmp(path + f->base, "b") == 0 ? 42 : 0;
++}
++
++static int ftw_count;
++static int old_ftw(const char *path, const struct stat *st, int type) {
++    (void)path; (void)st; (void)type;
++    ftw_count++;
++    return 0;
++}
++
++static void touch(const char *p) {
++    int fd = open(p, O_CREAT | O_WRONLY | O_TRUNC, 0644);
++    ERROR_IF(open, fd, == -1);
++    close(fd);
++}
++
++static void cleanup(void) {
++    unlink("nftw_tree/sub/b");
++    rmdir("nftw_tree/sub");
++    unlink("nftw_tree/link");
++    unlink("nftw_tree/dangling");
++    unlink("nftw_tree/a");
++    rmdir("nftw_tree");
++}
++
++int main(void) {
++    cleanup();
++    ERROR_IF(mkdir, mkdir("nftw_tree", 0755), == -1);
++    ERROR_IF(mkdir, mkdir("nftw_tree/sub", 0755), == -1);
++    touch("nftw_tree/a");
++    touch("nftw_tree/sub/b");
++    ERROR_IF(symlink, symlink("a", "nftw_tree/link"), == -1);
++    ERROR_IF(symlink, symlink("none", "nftw_tree/dangling"), == -1);
++
++    count = 0;
++    report("FTW_PHYS|FTW_DEPTH", nftw("nftw_tree", collect, 4, FTW_PHYS | FTW_DEPTH));
++    printf("  b before sub: %s, sub before top: %s\n",
++           pos_b < pos_sub ? "yes" : "no", pos_sub < pos_top ? "yes" : "no");
++
++    count = 0;
++    report("no flags", nftw("nftw_tree", collect, 4, 0));
++    printf("  top before sub: %s, sub before b: %s\n",
++           pos_top < pos_sub ? "yes" : "no", pos_sub < pos_b ? "yes" : "no");
++
++    printf("stop at b: %d\n", nftw("nftw_tree", stop_at_b, 4, 0));
++
++    errno = 0;
++    int r = nftw("nftw_missing", collect, 4, 0);
++    printf("missing start: %d %s\n", r, errno == ENOENT ? "ENOENT" : "other");
++
++    ftw_count = 0;
++    r = ftw("nftw_tree", old_ftw, 4);
++    printf("ftw: %d, entries %d\n", r, ftw_count);
++
++    cleanup();
++    return 0;
++}
+-- 
+2.53.0
+
