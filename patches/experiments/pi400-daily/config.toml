@@ -1,0 +1,21 @@
+# Experiment pi400-daily: what the Pi 400 daily card carries on top of the
+# desktop experiments. Build after orbital-apps and cosmic-apps-source (both
+# needed: the cosmic-edit recipe with the faster icon lookups is theirs).
+# See README.md.
+
+[packages]
+# Editors instead of games. cosmic-edit brings its own launcher entry
+# (/usr/share/ui/apps/30_cosmic-edit); nano runs in the terminal, kibi is
+# already on the card (config/minimal.toml).
+cosmic-edit = "source"
+nano = "source"
+
+# No games on the card: they stay installable from the package repository
+# (`pkg install rpi-games`, or sopwith and ri-li alone).
+rpi-games = "ignore"
+sopwith = "ignore"
+ri-li = "ignore"
+sdl1 = "ignore"
+sdl1-mixer = "ignore"
+sdl2 = "ignore"
+libmodplug1 = "ignore"
