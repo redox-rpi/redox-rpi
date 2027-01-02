@@ -304,6 +304,12 @@ pub struct Classic {
     pub pairing: Option<Pairing>,
     /// Commands whose answers nobody waits for.
     ignored: BTreeMap<u16, usize>,
+    /// L2CAP on the classic links (step 4).
+    pub l2cap: crate::l2cap::L2cap,
+    /// ACL packets the chip takes now (from Read Buffer Size), and the ones
+    /// it has not finished, by link.
+    pub credits: Option<u16>,
+    inflight: BTreeMap<u16, u16>,
 }
 
 impl Classic {
@@ -318,6 +324,24 @@ impl Classic {
             failed: BTreeMap::new(),
             pairing: None,
             ignored: BTreeMap::new(),
+            l2cap: crate::l2cap::L2cap::default(),
+            credits: None,
+            inflight: BTreeMap::new(),
+        }
+    }
+
+    /// Sends queued ACL packets while the chip has buffers for them.
+    fn pump(&mut self) {
+        while self.credits.is_some_and(|n| n > 0) {
+            let Some((handle, packet)) = self.l2cap.out.pop_front() else { break };
+            if !self.links.values().any(|link| link.handle == handle) {
+                continue;
+            }
+            if self.out.send(packet).is_err() {
+                break;
+            }
+            self.credits = self.credits.map(|n| n - 1);
+            *self.inflight.entry(handle).or_default() += 1;
         }
     }
 
@@ -408,7 +432,12 @@ pub async fn setup(classic: &RefCell<Classic>) -> String {
     }
     // TrouBLE asks only the LE buffers.
     if let Ok(ret) = command(classic, READ_BUFFER_SIZE, &[]).await {
-        classic.borrow_mut().router.note(READ_BUFFER_SIZE, &ret);
+        let mut c = classic.borrow_mut();
+        c.router.note(READ_BUFFER_SIZE, &ret);
+        // Classic's own count only if LE has buffers of its own; with shared
+        // buffers TrouBLE counts the same ones, so classic takes one.
+        let separate = c.router.le_buffers.is_some_and(|(len, _)| len != 0);
+        c.credits = c.router.acl_buffers.map(|(_, count)| if separate { count } else { 1 });
     }
     let setup = done.join(",");
     classic.borrow_mut().setup = setup.clone();
@@ -507,6 +536,7 @@ pub async fn serve(classic: &RefCell<Classic>) {
     loop {
         let p = poll_fn(|_| {
             let mut c = classic.borrow_mut();
+            c.pump();
             let at = c.packets.iter().position(|p| c.serves(p));
             match at.and_then(|at| c.packets.remove(at)) {
                 Some(p) => Poll::Ready(p),
@@ -519,9 +549,22 @@ pub async fn serve(classic: &RefCell<Classic>) {
 }
 
 fn handle(classic: &RefCell<Classic>, p: &[u8]) {
+    if p.first() == Some(&PACKET_ACL) {
+        return crate::l2cap::acl_in(&mut classic.borrow_mut(), p);
+    }
     let [PACKET_EVENT, code, _, e @ ..] = p else { return };
     let mut c = classic.borrow_mut();
     match *code {
+        NUMBER_OF_COMPLETED_PACKETS => {
+            let n = e.first().copied().unwrap_or(0) as usize;
+            for entry in e.get(1..1 + n * 4).unwrap_or(&[]).chunks_exact(4) {
+                let (handle, done) = (u16::from_le_bytes([entry[0], entry[1]]) & 0x0fff, u16::from_le_bytes([entry[2], entry[3]]));
+                let inflight = c.inflight.entry(handle).or_default();
+                let done = done.min(*inflight);
+                *inflight -= done;
+                c.credits = c.credits.map(|n| n + done);
+            }
+        }
         COMMAND_COMPLETE | COMMAND_STATUS => {
             let at = if *code == COMMAND_COMPLETE { 1 } else { 2 };
             if let Some(o) = e.get(at..at + 2) {
@@ -558,6 +601,10 @@ fn handle(classic: &RefCell<Classic>, p: &[u8]) {
         DISCONNECTION_COMPLETE => {
             if let (Some(0), Some(handle)) = (e.first(), handle_at(e, 1)) {
                 c.links.retain(|_, link| link.handle != handle);
+                // The chip drops what it had not sent of this link.
+                let lost = c.inflight.remove(&handle).unwrap_or(0);
+                c.credits = c.credits.map(|n| n + lost);
+                c.l2cap.link_lost(handle);
             }
         }
         AUTHENTICATION_COMPLETE => {

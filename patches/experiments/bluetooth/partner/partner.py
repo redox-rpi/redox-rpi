@@ -16,7 +16,9 @@ The chip listens on TCP, as H4 (the UART framing).
   gamepad    a game controller, no passkey
   both       the same, with a keyboard in its report map
   headset    classic headphones (#1497 step 3): found by an inquiry, Secure
-             Simple Pairing without a display (Just Works), named "Test headset"
+             Simple Pairing without a display (Just Works), named "Test headset";
+             L2CAP channels (step 4) on PSM 0x0019 (AVDTP's, nothing behind it
+             yet) and 0x1001 (sends back what comes), SDP on 0x0001
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -37,11 +39,12 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]
 
 from bumble import ll, lmp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
-from bumble.core import UUID, AdvertisingData  # noqa: E402
+from bumble.core import UUID, AdvertisingData, PhysicalTransport  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
 from bumble.gatt import Characteristic, Descriptor, Service  # noqa: E402
 from bumble.hci import (  # noqa: E402
     Address,
+    HCI_AclDataPacket,
     HCI_Command_Complete_Event,
     HCI_Encryption_Change_Event,
     HCI_Extended_Inquiry_Result_Event,
@@ -51,6 +54,7 @@ from bumble.hci import (  # noqa: E402
     LeFeatureMask,
 )
 from bumble.keys import JsonKeyStore  # noqa: E402
+from bumble.l2cap import ClassicChannelSpec  # noqa: E402
 from bumble.link import LocalLink  # noqa: E402
 from bumble.pairing import PairingConfig, PairingDelegate  # noqa: E402
 from bumble.transport import open_transport  # noqa: E402
@@ -132,6 +136,17 @@ class Chip(Controller):
                 status=0, connection_handle=command.connection_handle, encryption_enabled=command.encryption_enable))
             say("chip: classic link encrypted")
 
+    def on_link_acl_data(self, sender_address, receiver_address, transport, data):
+        """A chip brings data to the host in pieces of its buffer size;
+        Bumble's sends it whole."""
+        connection = self.classic_connections.get(sender_address)
+        if transport != PhysicalTransport.BR_EDR or receiver_address != self.public_address or connection is None:
+            return super().on_link_acl_data(sender_address, receiver_address, transport, data)
+        size = self.acl_data_packet_length
+        for at in range(0, len(data), size):
+            piece = data[at:at + size]
+            self.send_hci_packet(HCI_AclDataPacket(connection.handle, 2 if at == 0 else 1, 0, len(piece), piece))
+
     def on_hci_reset_command(self, command):
         """Bumble's chip goes on scanning and keeps its connections."""
         for connection in self.le_connections.values():
@@ -199,6 +214,16 @@ async def start_headset(link, index, args):
         connection.on("classic_pairing", lambda: say(f"{kind}: paired"))
         connection.on("classic_pairing_failure", lambda status: say(f"{kind}: pairing failed {status}"))
 
+    def serve(psm, echo):
+        def channel(ch):
+            ch.on("open", lambda: say(f"{kind}: channel {psm:04x} open"))
+            ch.on("close", lambda: say(f"{kind}: channel {psm:04x} closed"))
+            if echo:
+                ch.sink = ch.send_pdu
+        device.create_l2cap_server(ClassicChannelSpec(psm=psm, mtu=1021), channel)
+
+    serve(0x0019, False)
+    serve(0x1001, True)
     device.on("connection", connected)
     await device.power_on()
     await device.set_discoverable(True)
