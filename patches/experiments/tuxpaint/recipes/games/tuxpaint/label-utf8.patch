@@ -1,0 +1,207 @@
+diff --git a/src/tuxpaint.c b/src/tuxpaint.c
+index 60b1495da..a1264e30a 100644
+--- a/src/tuxpaint.c
++++ b/src/tuxpaint.c
+@@ -21260,6 +21260,55 @@ static void myblit(SDL_Surface * src_surf, SDL_Rect * src_rect, SDL_Surface * de
+ /**
+  * FIXME
+  */
++/* redox-rpi #1793: read one character of a saved label, written with
++   fprintf("%lc") as UTF-8, byte by byte. relibc before its patch 0103 read
++   fscanf("%lc") as one byte, so a label with a non-ASCII character put the
++   numbers after it out of step. Returns 0 at the end of the data or on a
++   byte that does not belong to UTF-8. */
++static int read_label_char(FILE * lfi, wchar_t * wc)
++{
++  int c, n, i;
++  unsigned long v;
++
++  c = fgetc(lfi);
++  if (c == EOF)
++    return 0;
++  if (c < 0x80)
++    {
++      *wc = (wchar_t) c;
++      return 1;
++    }
++  if ((c & 0xE0) == 0xC0)
++    {
++      n = 1;
++      v = c & 0x1F;
++    }
++  else if ((c & 0xF0) == 0xE0)
++    {
++      n = 2;
++      v = c & 0x0F;
++    }
++  else if ((c & 0xF8) == 0xF0)
++    {
++      n = 3;
++      v = c & 0x07;
++    }
++  else
++    return 0;
++  for (i = 0; i < n; i++)
++    {
++      c = fgetc(lfi);
++      if (c == EOF || (c & 0xC0) != 0x80)
++        return 0;
++      v = (v << 6) | (c & 0x3F);
++    }
++  *wc = (wchar_t) v;
++  return 1;
++}
++
++/* redox-rpi #1793: the largest label surface taken from a file. */
++#define LABEL_MAX_SIDE 16384
++
+ static void load_info_about_label_surface(FILE * lfi)
+ {
+   struct label_node *new_node;
+@@ -21301,10 +21350,17 @@ static void load_info_about_label_surface(FILE * lfi)
+ 
+   if (lfi == NULL)
+     return;
+-  tmp_fscanf_return = fscanf(lfi, "%d\n", &list_ctr);
+-  tmp_fscanf_return = fscanf(lfi, "%d\n", &tmp_scale_w);
+-  tmp_fscanf_return = fscanf(lfi, "%d\n\n", &tmp_scale_h);
+-  (void)tmp_fscanf_return;
++  /* redox-rpi #1793: data that do not parse give no label, not a loop over
++     an unset width and height. */
++  if (fscanf(lfi, "%d\n", &list_ctr) != 1 ||
++      fscanf(lfi, "%d\n", &tmp_scale_w) != 1 ||
++      fscanf(lfi, "%d\n\n", &tmp_scale_h) != 1 ||
++      list_ctr < 0 || tmp_scale_w <= 0 || tmp_scale_h <= 0)
++    {
++      fprintf(stderr, "Label data do not parse, the drawing opens without its labels\n");
++      fclose(lfi);
++      return;
++    }
+ 
+   old_width = tmp_scale_w;
+   old_height = tmp_scale_h;
+@@ -21319,9 +21375,13 @@ static void load_info_about_label_surface(FILE * lfi)
+ 
+   for (k = 0; k < list_ctr; k++)
+     {
+-      new_node = malloc(sizeof(struct label_node));
++      new_node = calloc(1, sizeof(struct label_node));
++      if (new_node == NULL)
++        break;
+ 
+-      tmp_fscanf_return = fscanf(lfi, "%u\n", &new_node->save_texttool_len);
++      if (fscanf(lfi, "%u\n", &new_node->save_texttool_len) != 1 ||
++          new_node->save_texttool_len > sizeof(new_node->save_texttool_str) / sizeof(wchar_t))
++        goto bad_label;
+ #ifdef WIN32
+       char *tmpstr;
+       wchar_t *wtmpstr;
+@@ -21338,20 +21398,28 @@ static void load_info_about_label_surface(FILE * lfi)
+ #else
+       for (l = 0; l < new_node->save_texttool_len; l++)
+         {
+-          tmp_fscanf_return = fscanf(lfi, "%lc", &tmp_char);
++          if (!read_label_char(lfi, &tmp_char))
++            goto bad_label;
+           new_node->save_texttool_str[l] = tmp_char;
+         }
+       tmp_fscanf_return = fscanf(lfi, "\n");
+ #endif
+-      tmp_fscanf_return = fscanf(lfi, "%u\n", &l);
++      if (fscanf(lfi, "%u\n", &l) != 1)
++        goto bad_label;
+       new_node->save_color.r = (Uint8) l;
+-      tmp_fscanf_return = fscanf(lfi, "%u\n", &l);
++      if (fscanf(lfi, "%u\n", &l) != 1)
++        goto bad_label;
+       new_node->save_color.g = (Uint8) l;
+-      tmp_fscanf_return = fscanf(lfi, "%u\n", &l);
++      if (fscanf(lfi, "%u\n", &l) != 1)
++        goto bad_label;
+       new_node->save_color.b = (Uint8) l;
+-      tmp_fscanf_return = fscanf(lfi, "%d\n", &new_node->save_width);
+-      tmp_fscanf_return = fscanf(lfi, "%d\n", &new_node->save_height);
+-      tmp_fscanf_return = fscanf(lfi, "%d\n", &tmp_pos);
++      if (fscanf(lfi, "%d\n", &new_node->save_width) != 1 ||
++          fscanf(lfi, "%d\n", &new_node->save_height) != 1 ||
++          new_node->save_width <= 0 || new_node->save_width > LABEL_MAX_SIDE ||
++          new_node->save_height <= 0 || new_node->save_height > LABEL_MAX_SIDE)
++        goto bad_label;
++      if (fscanf(lfi, "%d\n", &tmp_pos) != 1)
++        goto bad_label;
+       old_pos = (int)tmp_pos;
+ 
+       if (new_ratio < old_ratio)
+@@ -21359,7 +21427,8 @@ static void load_info_about_label_surface(FILE * lfi)
+           new_pos = (old_pos * new_to_old_ratio);
+           tmp_pos = new_pos;
+           new_node->save_x = tmp_pos;
+-          tmp_fscanf_return = fscanf(lfi, "%d\n", &tmp_pos);
++          if (fscanf(lfi, "%d\n", &tmp_pos) != 1)
++            goto bad_label;
+           old_pos = (int)tmp_pos;
+           new_pos = old_pos * new_to_old_ratio + (new_height - old_height * new_to_old_ratio) / 2;
+           tmp_pos = new_pos;
+@@ -21370,7 +21439,8 @@ static void load_info_about_label_surface(FILE * lfi)
+           new_pos = (old_pos * new_to_old_ratio) + (new_width - old_width * new_to_old_ratio) / 2;
+           tmp_pos = new_pos;
+           new_node->save_x = tmp_pos;
+-          tmp_fscanf_return = fscanf(lfi, "%d\n", &tmp_pos);
++          if (fscanf(lfi, "%d\n", &tmp_pos) != 1)
++            goto bad_label;
+           old_pos = (int)tmp_pos;
+           new_pos = (old_pos * new_to_old_ratio);
+           tmp_pos = new_pos;
+@@ -21381,15 +21451,20 @@ static void load_info_about_label_surface(FILE * lfi)
+       printf("Original label size %dx%d\n", new_node->save_width, new_node->save_height);
+ #endif
+ 
+-      tmp_fscanf_return = fscanf(lfi, "%d\n", &new_node->save_cur_font);
++      if (fscanf(lfi, "%d\n", &new_node->save_cur_font) != 1)
++        goto bad_label;
+       new_node->save_cur_font = 0;
+ 
+       new_node->save_font_type = malloc(64);
++      if (new_node->save_font_type == NULL)
++        goto bad_label;
+       tmp_fgets_return = fgets(new_node->save_font_type, 64, lfi);
+-      (void)tmp_fgets_return;
++      if (tmp_fgets_return == NULL)
++        goto bad_label;
+ 
+-      tmp_fscanf_return = fscanf(lfi, "%d\n", &new_node->save_text_state);
+-      tmp_fscanf_return = fscanf(lfi, "%u\n", &new_node->save_text_size);
++      if (fscanf(lfi, "%d\n", &new_node->save_text_state) != 1 ||
++          fscanf(lfi, "%u\n", &new_node->save_text_size) != 1)
++        goto bad_label;
+ 
+       label_node_surface = SDL_CreateRGBSurface(screen->flags,
+                                                 new_node->save_width,
+@@ -21397,6 +21472,8 @@ static void load_info_about_label_surface(FILE * lfi)
+                                                 screen->format->BitsPerPixel,
+                                                 screen->format->Rmask,
+                                                 screen->format->Gmask, screen->format->Bmask, TPAINT_AMASK);
++      if (label_node_surface == NULL)
++        goto bad_label;
+ 
+       SDL_LockSurface(label_node_surface);
+       for (x = 0; x < new_node->save_width; x++)
+@@ -21448,8 +21525,17 @@ static void load_info_about_label_surface(FILE * lfi)
+ 
+       highlighted_label_node = current_label_node;
+       simply_render_node(current_label_node);
+-
++      continue;
++
++    bad_label:
++      /* redox-rpi #1793: the labels read so far stay; this one and the
++         rest are dropped. */
++      fprintf(stderr, "Label data do not parse, the drawing opens without label %d and later ones\n", k + 1);
++      free(new_node->save_font_type);
++      free(new_node);
++      break;
+     }
++  (void)tmp_fscanf_return;
+   first_label_node_in_redo_stack = NULL;
+   fclose(lfi);
+ 

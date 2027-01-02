@@ -8,6 +8,13 @@
 [source]
 git = "https://git.code.sf.net/p/tuxpaint/tuxpaint"
 rev = "90871308ef9dfe9ae89190b2af1c1f252653923a"
+# Reads saved text labels as UTF-8 itself instead of fscanf("%lc"), and
+# opens a drawing whose label data do not parse without its labels (#1793).
+# The saved format stays the same. The reader part can go once every image
+# has relibc patch 0103 (scanf %lc on a byte stream, #1795).
+# The New dialog tried to create folders below ~/.tuxpaint for the system
+# templates and starters too and printed an error for each picture (#1803).
+patches = ["label-utf8.patch", "new-dialog-dirs.patch"]
 
 [build]
 template = "custom"

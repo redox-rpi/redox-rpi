@@ -1,0 +1,33 @@
+diff --git a/src/tuxpaint.c b/src/tuxpaint.c
+index a1264e30a..3041d6544 100644
+--- a/src/tuxpaint.c
++++ b/src/tuxpaint.c
+@@ -18938,12 +18938,23 @@ static int do_new_dialog(void)
+                         {
+                           /* No thumbnail - load original: */
+ 
+-                          /* Make sure we have a ~/.tuxpaint/[starters|templates] directory: */
+-                          if (make_directory(dirname[d_places[num_files]], "Can't create user data directory"))
++                          /* Make sure we have a ~/.tuxpaint/[starters|templates] directory:
++                             only for the personal places (redox-rpi #1803). make_directory()
++                             takes a name below ~/.tuxpaint, and dirname[] holds full paths,
++                             so the system folders (and the personal ones) gave an error
++                             line for every picture without a thumbnail. */
++                          if (d_places[num_files] == PLACE_PERSONAL_STARTERS_DIR ||
++                              d_places[num_files] == PLACE_PERSONAL_TEMPLATES_DIR)
+                             {
+-                              /* (Make sure we have a .../[starters|templates]/.thumbs/ directory:) */
+-                              snprintf(fname, sizeof(fname), "%s/.thumbs", dirname[d_places[num_files]]);
+-                              make_directory(fname, "Can't create user data thumbnail directory");
++                              const char *sub = (d_places[num_files] == PLACE_PERSONAL_STARTERS_DIR) ?
++                                "starters" : "templates";
++
++                              if (make_directory(sub, "Can't create user data directory"))
++                                {
++                                  /* (Make sure we have a .../[starters|templates]/.thumbs/ directory:) */
++                                  snprintf(fname, sizeof(fname), "%s/.thumbs", sub);
++                                  make_directory(fname, "Can't create user data thumbnail directory");
++                                }
+                             }
+ 
+                           img = NULL;
