@@ -1,0 +1,7 @@
+[package]
+name = "mozjs-test"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mozjs = { git = "https://github.com/willnode/mozjs", branch = "redox-0.26.4", default-features = false, features = ["intl", "libz-sys"] }

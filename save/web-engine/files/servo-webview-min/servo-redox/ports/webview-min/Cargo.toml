@@ -1,0 +1,15 @@
+[package]
+name = "webview-min"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+servo = { path = "../../components/servo", default-features = false }
+euclid = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+webrender_api = { workspace = true }
+winit = { workspace = true }
+embedder_traits = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs"] }

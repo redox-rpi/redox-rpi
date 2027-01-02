@@ -1,0 +1,37 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 79b130407..c3fd754c6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -11948,6 +11948,20 @@ dependencies = [
+  "lazy_static",
+ ]
+ 
++[[package]]
++name = "webview-min"
++version = "0.7.0"
++dependencies = [
++ "euclid",
++ "rustls",
++ "servo",
++ "servo-embedder-traits",
++ "tracing",
++ "url",
++ "webrender_api",
++ "winit",
++]
++
+ [[package]]
+ name = "weezl"
+ version = "0.1.12"
+diff --git a/Cargo.toml b/Cargo.toml
+index 625b9f3da..1502852c6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5,6 +5,7 @@ members = [
+     "components/xpath",
+     "ffi/capi",
+     "ports/servoshell",
++    "ports/webview-min",
+     "tests/capi",
+     "tests/unit/*",
+ ]
