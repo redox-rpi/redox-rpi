@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:01:38 +0000
+Subject: [PATCH 315/316] bcm2835-i2cd: read-only status file (redox-rpi #1705)
+
+/scheme/i2c/status: core clock and SCL speed, the C, S, DLEN, A and
+DIV registers raw, transfers, bytes, NACKs, clock-stretch timeouts and
+timeouts by address, scans and the last error. Reading it makes no bus
+transfer; the FIFO is not read.
+---
+ drivers/bcm2835-i2cd/src/bsc.rs  |  13 +++
+ drivers/bcm2835-i2cd/src/main.rs | 152 ++++++++++++++++++++++++++++---
+ 2 files changed, 152 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/bcm2835-i2cd/src/bsc.rs b/drivers/bcm2835-i2cd/src/bsc.rs
+index ee3f4e6b..6ab01979 100644
+--- a/drivers/bcm2835-i2cd/src/bsc.rs
++++ b/drivers/bcm2835-i2cd/src/bsc.rs
+@@ -157,6 +157,19 @@ impl Bsc {
+         self.write_bytes(address, &message)
+     }
+ 
++    /// The registers the status file shows, raw: C, S, DLEN, A and DIV.
++    /// Reading them changes nothing; the FIFO, whose read takes a byte, is
++    /// left out.
++    pub fn registers(&self) -> [(&'static str, u32); 5] {
++        [
++            ("C", self.read(C)),
++            ("S", self.read(S)),
++            ("DLEN", self.read(DLEN)),
++            ("A", self.read(A)),
++            ("DIV", self.read(DIV)),
++        ]
++    }
++
+     /// Whether a device answers at `address`: a one-byte read, like
+     /// `i2cdetect -r`.
+     pub fn probe(&self, address: u8) -> bool {
+diff --git a/drivers/bcm2835-i2cd/src/main.rs b/drivers/bcm2835-i2cd/src/main.rs
+index e5c54636..0423d0d0 100644
+--- a/drivers/bcm2835-i2cd/src/main.rs
++++ b/drivers/bcm2835-i2cd/src/main.rs
+@@ -9,11 +9,19 @@
+ //!   `cat` dumps all 256 registers. No transfers without a register number
+ //!   yet.
+ //!
++//! - `/scheme/i2c/status`: read-only; the clock, the registers raw, and
++//!   the counters since start: transfers, bytes and errors by address, the
++//!   scans and the last error (redox-rpi #1705). Reading it makes no bus
++//!   transfer.
++//!
+ //! At start the driver sets GPIO 2 and 3 to ALT0 through `bcm2835-gpiod`
+ //! and the clock to 100 kHz from the core clock that `rpi-firmwared`
+ //! reports.
+ 
++use std::collections::BTreeMap;
++use std::fmt::Write as _;
+ use std::process;
++use std::time::Instant;
+ 
+ use fdt::Fdt;
+ use redox_scheme::scheme::SchemeSync;
+@@ -51,6 +59,57 @@ enum Handle {
+ struct I2cScheme {
+     bsc: Bsc,
+     handles: HandleMap<Handle>,
++    core_hz: u32,
++    scl_hz: u32,
++    counters: Counters,
++}
++
++/// Transfers to one address since start. A register read (address write,
++/// then the read) counts as one.
++#[derive(Default)]
++struct AddressCounters {
++    reads: u64,
++    writes: u64,
++    bytes_read: u64,
++    bytes_written: u64,
++    nacks: u64,
++    clock_stretch_timeouts: u64,
++    timeouts: u64,
++}
++
++/// Counters since start, for `/scheme/i2c/status`.
++struct Counters {
++    since: Instant,
++    by_address: BTreeMap<u8, AddressCounters>,
++    /// Runs of `scan`; its probes are not counted by address.
++    scans: u64,
++    last_scan_found: Option<usize>,
++    last_error: Option<(String, Instant)>,
++}
++
++impl Counters {
++    fn record(&mut self, address: u8, write: bool, len: usize, result: &std::result::Result<(), bsc::Error>) {
++        let c = self.by_address.entry(address).or_default();
++        match result {
++            Ok(()) if write => {
++                c.writes += 1;
++                c.bytes_written += len as u64;
++            }
++            Ok(()) => {
++                c.reads += 1;
++                c.bytes_read += len as u64;
++            }
++            Err(err) => {
++                match err {
++                    bsc::Error::Nack => c.nacks += 1,
++                    bsc::Error::ClockStretch => c.clock_stretch_timeouts += 1,
++                    bsc::Error::Timeout => c.timeouts += 1,
++                }
++                let what = if write { "write" } else { "read" };
++                self.last_error = Some((format!("{err:?} on {what} of {len} bytes at 0x{address:02x}"), Instant::now()));
++            }
++        }
++    }
+ }
+ 
+ fn error(err: bsc::Error) -> Error {
+@@ -69,11 +128,62 @@ fn parse_address(text: &str) -> Option<u8> {
+ }
+ 
+ impl I2cScheme {
+-    fn scan(&self) -> String {
+-        (0x03..=0x77u8)
+-            .filter(|&address| self.bsc.probe(address))
+-            .map(|address| format!("{address:02x}\n"))
+-            .collect()
++    fn scan(&mut self) -> String {
++        let found: Vec<u8> = (0x03..=0x77u8).filter(|&address| self.bsc.probe(address)).collect();
++        self.counters.scans += 1;
++        self.counters.last_scan_found = Some(found.len());
++        found.iter().map(|address| format!("{address:02x}\n")).collect()
++    }
++
++    /// The text of `/scheme/i2c/status`. Only register reads of the
++    /// controller: no bus transfer, nothing waits.
++    fn status(&self) -> String {
++        let c = &self.counters;
++        let mut s = String::new();
++        let _ = writeln!(s, "## bus");
++        let _ = writeln!(s, "bus: {BUS}");
++        let _ = writeln!(s, "core_clock_hz: {}", self.core_hz);
++        let _ = writeln!(s, "scl_hz: {}", self.scl_hz);
++        let _ = writeln!(s, "## registers");
++        for (name, value) in self.bsc.registers() {
++            let _ = writeln!(s, "{name}: 0x{value:08x}");
++        }
++        let _ = writeln!(s, "## counters");
++        let _ = writeln!(s, "uptime_s: {}", c.since.elapsed().as_secs());
++        let sum = |f: fn(&AddressCounters) -> u64| c.by_address.values().map(f).sum::<u64>();
++        let _ = writeln!(s, "reads: {}", sum(|a| a.reads));
++        let _ = writeln!(s, "writes: {}", sum(|a| a.writes));
++        let _ = writeln!(s, "bytes_read: {}", sum(|a| a.bytes_read));
++        let _ = writeln!(s, "bytes_written: {}", sum(|a| a.bytes_written));
++        let _ = writeln!(s, "nacks: {}", sum(|a| a.nacks));
++        let _ = writeln!(s, "clock_stretch_timeouts: {}", sum(|a| a.clock_stretch_timeouts));
++        let _ = writeln!(s, "timeouts: {}", sum(|a| a.timeouts));
++        let _ = writeln!(s, "scans: {}", c.scans);
++        match c.last_scan_found {
++            Some(n) => {
++                let _ = writeln!(s, "last_scan_found: {n}");
++            }
++            None => {
++                let _ = writeln!(s, "last_scan_found: none");
++            }
++        }
++        match &c.last_error {
++            Some((err, at)) => {
++                let _ = writeln!(s, "last_error: {err} ({} s ago)", at.elapsed().as_secs());
++            }
++            None => {
++                let _ = writeln!(s, "last_error: none");
++            }
++        }
++        let _ = writeln!(s, "## by address");
++        for (address, a) in &c.by_address {
++            let _ = writeln!(
++                s,
++                "0x{address:02x}: reads {} writes {} bytes_read {} bytes_written {} nacks {} clock_stretch_timeouts {} timeouts {}",
++                a.reads, a.writes, a.bytes_read, a.bytes_written, a.nacks, a.clock_stretch_timeouts, a.timeouts
++            );
++        }
++        s
+     }
+ }
+ 
+@@ -97,6 +207,8 @@ impl SchemeSync for I2cScheme {
+         let write = flags & O_WRONLY != 0;
+         let handle = match path.trim_matches('/').split('/').collect::<Vec<_>>()[..] {
+             [""] => Handle::Top,
++            ["status"] if write => return Err(Error::new(EROFS)),
++            ["status"] => Handle::File(self.status().into_bytes()),
+             [BUS] => Handle::Bus,
+             [BUS, "scan"] if write => return Err(Error::new(EROFS)),
+             [BUS, "scan"] => Handle::File(self.scan().into_bytes()),
+@@ -129,7 +241,9 @@ impl SchemeSync for I2cScheme {
+                     return Ok(0);
+                 }
+                 let len = buf.len().min((REGISTERS - offset) as usize);
+-                self.bsc.read_registers(address, offset as u8, &mut buf[..len]).map_err(error)?;
++                let result = self.bsc.read_registers(address, offset as u8, &mut buf[..len]);
++                self.counters.record(address, false, len, &result);
++                result.map_err(error)?;
+                 Ok(len)
+             }
+             _ => Err(Error::new(EISDIR)),
+@@ -153,7 +267,9 @@ impl SchemeSync for I2cScheme {
+         if offset + buf.len() as u64 > REGISTERS {
+             return Err(Error::new(EINVAL));
+         }
+-        self.bsc.write_registers(address, offset as u8, buf).map_err(error)?;
++        let result = self.bsc.write_registers(address, offset as u8, buf);
++        self.counters.record(address, true, buf.len(), &result);
++        result.map_err(error)?;
+         Ok(buf.len())
+     }
+ 
+@@ -171,17 +287,18 @@ impl SchemeSync for I2cScheme {
+         mut buf: DirentBuf<&'buf mut [u8]>,
+         opaque_offset: u64,
+     ) -> Result<DirentBuf<&'buf mut [u8]>> {
+-        let (name, kind) = match self.handles.get(id)? {
+-            Handle::Top => (BUS, DirentKind::Directory),
+-            Handle::Bus => ("scan", DirentKind::Regular),
++        let names: &[(&str, DirentKind)] = match self.handles.get(id)? {
++            Handle::Top => &[(BUS, DirentKind::Directory), ("status", DirentKind::Regular)],
++            Handle::Bus => &[("scan", DirentKind::Regular)],
+             _ => return Err(Error::new(ENOTDIR)),
+         };
+-        if opaque_offset == 0 {
++        let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
++        for (i, &(name, kind)) in names.iter().enumerate().skip(skip) {
+             buf.entry(DirEntry {
+-                inode: 0,
++                inode: i as u64,
+                 name,
+                 kind,
+-                next_opaque_id: 1,
++                next_opaque_id: i as u64 + 1,
+             })?;
+         }
+         Ok(buf)
+@@ -284,6 +401,15 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     let mut scheme = I2cScheme {
+         bsc,
+         handles: HandleMap::new(),
++        core_hz: core,
++        scl_hz: scl,
++        counters: Counters {
++            since: Instant::now(),
++            by_address: BTreeMap::new(),
++            scans: 0,
++            last_scan_found: None,
++            last_error: None,
++        },
+     };
+     let socket = Socket::create().expect("bcm2835-i2cd: failed to create the i2c scheme");
+     let handler = Blocking::new(Box::new(socket), 16);
+-- 
+2.53.0
+

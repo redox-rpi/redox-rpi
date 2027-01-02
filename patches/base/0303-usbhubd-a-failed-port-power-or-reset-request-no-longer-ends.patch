@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:44:46 +0000
+Subject: [PATCH] usbhubd: a failed port power or reset request no longer ends
+ the driver
+
+usbhubd called expect() on the SetFeature requests for port power and
+port reset. On the Pi 400 (Test 1375) a port reset failed right after a
+failed Address Device, and usbhubd panicked; the devices behind that hub
+never attached (redox-rpi#1654).
+
+Now a failed request logs one line and the next pass tries again. After
+3 failed requests in a row the port is left alone: its device is
+detached, one error line says so, and the other ports and the hub go on.
+A port whose reset kept failing is used again once its device is
+unplugged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/usbhubd/src/main.rs | 89 +++++++++++++++++++++++++--------
+ 1 file changed, 69 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/usb/usbhubd/src/main.rs b/drivers/usb/usbhubd/src/main.rs
+index 8e198a3b..3aba0b50 100644
+--- a/drivers/usb/usbhubd/src/main.rs
++++ b/drivers/usb/usbhubd/src/main.rs
+@@ -120,6 +120,37 @@ fn main() {
+         port_sts: usb::HubPortStatus,
+         handle: XhciClientHandle,
+         attached: bool,
++        /// Port power or reset requests that failed in a row.
++        request_failures: u32,
++        /// Set to the request ("reset" or "power on") that failed
++        /// MAX_REQUEST_FAILURES times in a row; the port is left alone then.
++        given_up: Option<&'static str>,
++    }
++
++    /// Failed port power or reset requests in a row before the port is left
++    /// alone. The other ports and the hub go on (redox-rpi#1654).
++    const MAX_REQUEST_FAILURES: u32 = 3;
++
++    /// Count a failed port power or reset request; give the port up after
++    /// MAX_REQUEST_FAILURES in a row. One failed request must not end the
++    /// hub driver (Test 1375: a reset right after a failed Address Device).
++    fn request_failed(
++        state: &mut PortState,
++        port: u8,
++        what: &'static str,
++        err: impl std::fmt::Display,
++    ) {
++        state.request_failures += 1;
++        if state.request_failures >= MAX_REQUEST_FAILURES {
++            log::error!(
++                "port {port}: {what} failed {} times ({err}), leaving the port alone{}",
++                state.request_failures,
++                if what == "reset" { " until its device is unplugged" } else { "" }
++            );
++            state.given_up = Some(what);
++        } else {
++            log::warn!("port {port}: {what} failed ({err}), trying again");
++        }
+     }
+ 
+     impl PortState {
+@@ -151,6 +182,8 @@ fn main() {
+             handle: XhciClientHandle::new(scheme.clone(), child_port_id)
+                 .expect("Failed to open XhciClientHandle"),
+             attached: false,
++            request_failures: 0,
++            given_up: None,
+         });
+     }
+ 
+@@ -192,19 +225,34 @@ fn main() {
+                 log::info!("port {} status {:X?}", port, port_sts);
+             }
+ 
++            if let Some(what) = state.given_up {
++                // A port whose reset kept failing gets a new chance when its
++                // device is unplugged (or the port loses power). A port that
++                // could not be powered stays off.
++                if what == "reset" && !port_sts.is_connected() {
++                    log::info!("port {port}: device unplugged, using the port again");
++                    state.given_up = None;
++                    state.request_failures = 0;
++                } else {
++                    state.ensure_attached(false);
++                    continue;
++                }
++            }
++
+             // Ensure port is powered on
+             if !port_sts.is_powered() {
+                 log::info!("power on port {port}");
+-                handle
+-                    .device_request(
+-                        PortReqTy::Class,
+-                        PortReqRecipient::Other,
+-                        usb::SetupReq::SetFeature as u8,
+-                        usb::HubPortFeature::PortPower as u16,
+-                        u16::from(port),
+-                        DeviceReqData::NoData,
+-                    )
+-                    .expect("Failed to set port power");
++                match handle.device_request(
++                    PortReqTy::Class,
++                    PortReqRecipient::Other,
++                    usb::SetupReq::SetFeature as u8,
++                    usb::HubPortFeature::PortPower as u16,
++                    u16::from(port),
++                    DeviceReqData::NoData,
++                ) {
++                    Ok(_) => state.request_failures = 0,
++                    Err(err) => request_failed(state, port, "power on", err),
++                }
+                 state.ensure_attached(false);
+                 continue;
+             }
+@@ -224,16 +272,17 @@ fn main() {
+             // Ensure port is enabled
+             if !port_sts.is_enabled() {
+                 log::info!("reset port {port}");
+-                handle
+-                    .device_request(
+-                        PortReqTy::Class,
+-                        PortReqRecipient::Other,
+-                        usb::SetupReq::SetFeature as u8,
+-                        usb::HubPortFeature::PortReset as u16,
+-                        u16::from(port),
+-                        DeviceReqData::NoData,
+-                    )
+-                    .expect("Failed to set port enable");
++                match handle.device_request(
++                    PortReqTy::Class,
++                    PortReqRecipient::Other,
++                    usb::SetupReq::SetFeature as u8,
++                    usb::HubPortFeature::PortReset as u16,
++                    u16::from(port),
++                    DeviceReqData::NoData,
++                ) {
++                    Ok(_) => state.request_failures = 0,
++                    Err(err) => request_failed(state, port, "reset", err),
++                }
+                 state.ensure_attached(false);
+                 continue;
+             }
+-- 
+2.53.0
+
