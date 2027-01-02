@@ -15,26 +15,31 @@ sound goes back to the wired output (HDMI on the Pi 400).
 
 audiod's namespace gets the pattern `btaudio*`, so it can open the
 scheme btd registers after audiod started (redox-rpi #1497 step 8).
+
+The mixing thread sleeps while nothing plays. With headphones chosen but
+away it wakes once a second to try them; while their stream runs it
+writes silence to them, which keeps the stream's clock and shows when
+they go.
 ---
- audiod/src/main.rs   | 115 +++++++++++++++++++++++++++++++++++++++++--
- audiod/src/scheme.rs |  58 ++++++++++++++++++++--
- 2 files changed, 165 insertions(+), 8 deletions(-)
+ audiod/src/main.rs   | 149 +++++++++++++++++++++++++++++++++++++++----
+ audiod/src/scheme.rs |  71 +++++++++++++++++++--
+ 2 files changed, 203 insertions(+), 17 deletions(-)
 
 diff --git a/audiod/src/main.rs b/audiod/src/main.rs
-index cd5dfdd..8e187ba 100644
+index 85e7b7ac..40cf1439 100644
 --- a/audiod/src/main.rs
 +++ b/audiod/src/main.rs
-@@ -1,7 +1,8 @@
- //! The audio daemon for RedoxOS.
+@@ -2,7 +2,8 @@
  use std::mem::MaybeUninit;
  use std::ptr::addr_of_mut;
+ use std::sync::atomic::Ordering;
 -use std::sync::{Arc, Mutex};
 +use std::sync::{mpsc, Arc, Mutex};
 +use std::time::{Duration, Instant};
  use std::{process, thread};
  
  use anyhow::Context;
-@@ -66,20 +67,124 @@ fn uring_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, shm_fd: F
+@@ -64,24 +65,122 @@ fn uring_thread(scheme: AudioScheme, pid: usize, shm_fd: Fd) -> Result<()> {
      }
  }
  
@@ -110,45 +115,87 @@ index cd5dfdd..8e187ba 100644
 +    }
 +}
 +
- fn scheme_thread(inner_mutex: Arc<Mutex<AudioSchemeInner>>, pid: usize, hw_file: Fd) -> Result<()> {
+ fn scheme_thread(scheme: AudioScheme, pid: usize, hw_file: Fd) -> Result<()> {
      block_sigusr1_in_this_thread();
+     // samples left before silence
+     let mut trailing_silence: usize = 0;
++    // The headphones' stream, while it plays.
 +    let mut bt: Option<BtLink> = None;
+ 
      loop {
--        let buffer = {
-+        let (buffer, want_bt, try_bt) = {
-             let mut inner = inner_mutex.lock().unwrap();
--            inner.buffer()
-+            let now = Instant::now();
-+            inner.bt_playing = inner.want_bt && bt.is_some();
-+            let try_bt = inner.want_bt && bt.is_none() && now >= inner.bt_next_try;
-+            if try_bt {
-+                inner.bt_next_try = now + BT_RETRY;
-+            }
-+            (inner.buffer(), inner.want_bt, try_bt)
+-        let (buffer, drained) = {
++        // No chunk: nothing plays, only the headphones are to be tried.
++        let (chunk, drained, try_bt) = {
+             let mut inner = scheme.inner.lock().unwrap();
+-            while !inner.has_samples() && trailing_silence == 0 {
+-                inner = scheme.cvar.wait(inner).unwrap();
+-            }
++            loop {
++                if !inner.want_bt {
++                    bt = None;
++                }
++                inner.bt_playing = bt.is_some();
++                let now = Instant::now();
++                let try_bt = inner.want_bt && bt.is_none() && now >= inner.bt_next_try;
++                if try_bt {
++                    inner.bt_next_try = now + BT_RETRY;
++                }
+ 
+-            if inner.has_samples() {
+-                trailing_silence = NUM_SUB_BUFFS;
+-                (inner.buffer(), true)
+-            } else {
+-                trailing_silence -= 1;
+-                ([(0i16, 0i16); HW_BUFFER_SIZE], false)
++                if inner.has_samples() {
++                    trailing_silence = NUM_SUB_BUFFS;
++                    break (Some(inner.buffer()), true, try_bt);
++                }
++                // The headphones get silence as long as their stream runs:
++                // it keeps the stream's clock, and a write is how audiod
++                // notices that they went.
++                if bt.is_some() || trailing_silence > 0 {
++                    trailing_silence = trailing_silence.saturating_sub(1);
++                    break (Some([(0i16, 0i16); HW_BUFFER_SIZE]), false, try_bt);
++                }
++                if try_bt {
++                    break (None, false, true);
++                }
++                // Sleep until a writer or a new choice of the output; with
++                // headphones chosen but away, until the next try.
++                inner = if inner.want_bt {
++                    let wait = inner.bt_next_try.saturating_duration_since(now);
++                    scheme.cvar.wait_timeout(inner, wait).unwrap().0
++                } else {
++                    scheme.cvar.wait(inner).unwrap()
++                };
+             }
          };
-         // Wake up the scheme thread
-         libredox::call::kill(pid, libredox::flag::SIGUSR1 as u32)?;
+ 
+@@ -89,6 +188,32 @@ fn scheme_thread(scheme: AudioScheme, pid: usize, hw_file: Fd) -> Result<()> {
+             libredox::call::kill(pid, libredox::flag::SIGUSR1 as u32)?;
+         }
  
 +        // Bluetooth headphones when chosen (`audio-output bt`) and their
 +        // stream runs; btd starts it when they connect. Until then, and
 +        // after it ends (EPIPE) or btd goes, the wired output plays and the
 +        // open is tried again once a second.
-+        if !want_bt {
-+            bt = None;
-+        } else if try_bt {
++        if try_bt {
 +            if let Ok(link) = BtLink::open() {
 +                eprintln!("audiod: btaudio: playing to the Bluetooth headphones");
-+                inner_mutex.lock().unwrap().bt_playing = true;
++                scheme.inner.lock().unwrap().bt_playing = true;
 +                bt = Some(link);
 +            }
 +        }
++        let Some(buffer) = chunk else { continue };
 +        if let Some(link) = &bt {
 +            match link.write(buffer) {
 +                Ok(()) => continue,
 +                Err(err) => {
 +                    eprintln!("audiod: btaudio: {err}, the wired output until the headphones are back");
 +                    bt = None;
-+                    let mut inner = inner_mutex.lock().unwrap();
++                    trailing_silence = NUM_SUB_BUFFS;
++                    let mut inner = scheme.inner.lock().unwrap();
 +                    inner.bt_playing = false;
 +                    inner.bt_next_try = Instant::now() + BT_RETRY;
 +                }
@@ -158,11 +205,7 @@ index cd5dfdd..8e187ba 100644
          let buffer_u8 = unsafe {
              core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size_of_val(&buffer))
          };
--
-         hw_file.write(buffer_u8)?;
-     }
- }
-@@ -111,6 +216,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
+@@ -124,6 +249,8 @@ fn daemon(daemon: SchemeDaemon) -> anyhow::Result<()> {
      let ns = libredox::call::mkns(&[
          IoSlice::new(b"memory"),
          IoSlice::new(b"rand"), // for HashMap
@@ -172,25 +215,26 @@ index cd5dfdd..8e187ba 100644
      .context("failed to make namespace")?;
      libredox::call::setns(ns).context("failed to set namespace")?;
 diff --git a/audiod/src/scheme.rs b/audiod/src/scheme.rs
-index a358032..7950b3f 100644
+index 5ae2ec43..3d36787d 100644
 --- a/audiod/src/scheme.rs
 +++ b/audiod/src/scheme.rs
-@@ -1,12 +1,13 @@
- use std::collections::VecDeque;
+@@ -2,13 +2,14 @@ use std::collections::VecDeque;
  use std::str;
- use std::sync::{Arc, Mutex};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
 +use std::time::Instant;
  
  use audiod::{AudioChunk, HANDLE_BUFFER_SIZE, HW_BUFFER_SIZE};
  use redox_scheme::scheme::SchemeSync;
  use redox_scheme::{CallerCtx, OpenResult};
  use scheme_utils::HandleMap;
+ use syscall::dirent;
 -use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, ENOENT, EWOULDBLOCK};
 +use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, ENOENT, EPERM, EWOULDBLOCK};
  use syscall::schemev2::NewFdFlags;
  
  enum Handle {
-@@ -14,12 +15,23 @@ enum Handle {
+@@ -16,12 +17,23 @@ enum Handle {
      // TODO: move volume to audiohw:?
      // TODO: Use SYS_CALL to handle this better?
      Volume,
@@ -214,7 +258,7 @@ index a358032..7950b3f 100644
  }
  
  impl AudioSchemeInner {
-@@ -27,6 +39,9 @@ impl AudioSchemeInner {
+@@ -29,6 +41,9 @@ impl AudioSchemeInner {
          Self {
              handles: HandleMap::new(),
              volume: 50,
@@ -224,7 +268,7 @@ index a358032..7950b3f 100644
          }
      }
  
-@@ -96,6 +111,7 @@ impl SchemeSync for AudioScheme {
+@@ -112,6 +127,7 @@ impl SchemeSync for AudioScheme {
                  NewFdFlags::empty(),
              ),
              "volume" => (Handle::Volume, NewFdFlags::POSITIONED),
@@ -232,7 +276,7 @@ index a358032..7950b3f 100644
              _ => return Err(Error::new(ENOENT)),
          };
  
-@@ -113,6 +129,17 @@ impl SchemeSync for AudioScheme {
+@@ -129,6 +145,17 @@ impl SchemeSync for AudioScheme {
          _ctx: &CallerCtx,
      ) -> Result<usize> {
          let mut inner = self.inner.lock().unwrap();
@@ -250,7 +294,7 @@ index a358032..7950b3f 100644
  
          //TODO: check flags for readable
          match inner.handles.get_mut(id)? {
-@@ -132,7 +159,7 @@ impl SchemeSync for AudioScheme {
+@@ -148,7 +175,7 @@ impl SchemeSync for AudioScheme {
  
                  Ok(len)
              }
@@ -259,7 +303,7 @@ index a358032..7950b3f 100644
          }
      }
  
-@@ -142,9 +169,32 @@ impl SchemeSync for AudioScheme {
+@@ -158,9 +185,34 @@ impl SchemeSync for AudioScheme {
          buf: &[u8],
          offset: u64,
          _flags: u32,
@@ -288,12 +332,14 @@ index a358032..7950b3f 100644
 +                }
 +                _ => return Err(Error::new(EINVAL)),
 +            }
++            // The mixing thread sleeps while nothing plays.
++            self.cvar.notify_one();
 +            return Ok(buf.len());
 +        }
  
          //TODO: check flags for writable
          match inner.handles.get_mut(id)? {
-@@ -184,7 +234,7 @@ impl SchemeSync for AudioScheme {
+@@ -205,7 +257,7 @@ impl SchemeSync for AudioScheme {
                      Ok(0)
                  }
              }
@@ -301,7 +347,36 @@ index a358032..7950b3f 100644
 +            Handle::Output | Handle::SchemeRoot => Err(Error::new(EBADF)),
          }
      }
- }
--- 
-2.53.0
-
+ 
+@@ -216,6 +268,10 @@ impl SchemeSync for AudioScheme {
+                 stat.st_mode = syscall::MODE_DIR | 0o666;
+                 stat.st_size = 0;
+             }
++            Handle::Output => {
++                stat.st_mode = syscall::MODE_FILE | 0o644;
++                stat.st_size = 0;
++            }
+             Handle::Volume => {
+                 stat.st_mode = syscall::MODE_FILE | 0o666;
+                 stat.st_size = format!("{}", inner.volume).len() as u64;
+@@ -227,7 +283,7 @@ impl SchemeSync for AudioScheme {
+     fn ftruncate(&mut self, id: usize, _len: u64, _ctx: &CallerCtx) -> Result<()> {
+         let inner = self.inner.lock().unwrap();
+         match inner.handles.get(id)? {
+-            Handle::Volume => Ok(()),
++            Handle::Output | Handle::Volume => Ok(()),
+             _ => Err(Error::new(EBADF)),
+         }
+     }
+@@ -246,7 +302,10 @@ impl SchemeSync for AudioScheme {
+             return Err(Error::new(syscall::ENOTDIR));
+         }
+ 
+-        const ENTRIES: &[(&str, dirent::DirentKind)] = &[("volume", dirent::DirentKind::Regular)];
++        const ENTRIES: &[(&str, dirent::DirentKind)] = &[
++            ("volume", dirent::DirentKind::Regular),
++            ("output", dirent::DirentKind::Regular),
++        ];
+ 
+         let Ok(offset) = usize::try_from(opaque_offset) else {
+             return Ok(buf);
