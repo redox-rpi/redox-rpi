@@ -17,6 +17,8 @@
 //! | `pair` | `device <number> <kind> <name>` per device, `choose`; after `choose <number>`: `passkey <six digits>` if it asks for one |
 //! | `list` | `<number> <kind> <name> (passkey)` or `(no passkey)` per paired device, with `, connected` in the brackets if it is |
 //! | `forget <number>` | none |
+//! | `hubs <seconds>` | `hub <number> <kind> rssi <dBm>` per LEGO train hub, `hubs: <count>` |
+//! | `train` | `hub <kind>`, what is plugged in, `battery <percent> %`, `ready`; then `speed <-100..100>` (`speed <n>`), `stop` (`stopped`) and `battery` until `control` is closed: the motors brake and the hub is let go |
 //!
 //! Then `done`, or `error <text>`. A device is paired only while a `pair`
 //! session is open: btd never advertises, so nothing can connect to it.
@@ -102,6 +104,9 @@ struct Shared {
     /// with the count each has seen and whether it wants read events.
     changes: u64,
     watchers: BTreeMap<usize, (u64, bool)>,
+    /// A train is driven, and what was asked for it.
+    driving: bool,
+    commands: VecDeque<Request>,
 }
 
 impl Shared {
@@ -329,7 +334,8 @@ impl Chip {
     fn say(&self, lines: Vec<String>, last: bool) {
         let mut shared = self.shared.lock().unwrap();
         if last {
-            (shared.busy, shared.choosing) = (false, false);
+            (shared.busy, shared.choosing, shared.driving) = (false, false, false);
+            shared.commands.clear();
         }
         if self.cancel.load(Ordering::Relaxed) {
             return;
@@ -421,6 +427,9 @@ impl Owner for Chip {
         if line == "choose" {
             self.shared.lock().unwrap().choosing = true;
         }
+        if line == "ready" {
+            self.shared.lock().unwrap().driving = true;
+        }
         self.say(vec![line], false);
     }
     fn choice(&self) -> Option<usize> {
@@ -467,6 +476,9 @@ impl Owner for Chip {
     fn hold(&self, address: [u8; 6], held: bool) {
         let mut set = self.held.borrow_mut();
         if held { set.insert(address) } else { set.remove(&address) };
+    }
+    fn command(&self) -> Option<Request> {
+        self.shared.lock().unwrap().commands.pop_front()
     }
 }
 
@@ -547,6 +559,7 @@ impl SchemeSync for BtScheme {
                 shared.listening = false;
                 shared.answer.clear();
                 (shared.choosing, shared.choice) = (false, None);
+                (shared.driving, shared.commands) = (false, VecDeque::new());
                 self.cancel.store(false, Ordering::Relaxed);
                 id
             }
@@ -606,6 +619,15 @@ impl SchemeSync for BtScheme {
                 return Err(Error::new(EINVAL));
             }
             (shared.choosing, shared.choice) = (false, Some(number));
+            self.bell.ring();
+            return Ok(buf.len());
+        }
+        if request.for_train() {
+            // A few are enough: the hub takes them faster than one types.
+            if !shared.driving || shared.commands.len() >= 8 {
+                return Err(Error::new(if shared.driving { EBUSY } else { EINVAL }));
+            }
+            shared.commands.push_back(request);
             self.bell.ring();
             return Ok(buf.len());
         }
@@ -713,6 +735,8 @@ fn serve(audio: Arc<BtAudio>) -> io::Result<()> {
         audio: None,
         changes: 0,
         watchers: BTreeMap::new(),
+        driving: false,
+        commands: VecDeque::new(),
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (requests, queue) = mpsc::channel();
