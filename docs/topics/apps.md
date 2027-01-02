@@ -7,10 +7,7 @@ published as packages. This repository is the OS. Maintainer decision
 2026-11-24; the split and the rule of thumb are in the apps
 [README](https://github.com/redox-rpi/apps#the-split).
 
-Owner: Release & CI owns the apps repository, its build and the package
-publishing. Each application's recipe belongs to its topic (Graphics for
-the games and COSMIC, TCC for TinyCC, Assistant for the assistant, Network
-for mdnsd).
+Owner: see the [PMP](../process/pmp.md#all-repositories).
 
 ## State
 

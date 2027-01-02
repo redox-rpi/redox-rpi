@@ -142,7 +142,7 @@ swiftflash source add redox http://<server>:8080/sdcard/
 sudo swiftflash redox:redox-rpi-openfw-3bp
 ```
 
-**Who owns it:** Release & CI owns what is in the directory and the one
+**Who owns it:** Build and CI owns what is in the directory and the one
 script that writes it ([#625](https://github.com/redox-rpi/redox-rpi/issues/625)).
 The HTTP server itself (its setup, the `redox-sdcard-index.path` unit) stays
 with the admin session for the build host; its config is not in this

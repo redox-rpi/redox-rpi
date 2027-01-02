@@ -1,8 +1,10 @@
 # Release process
 
-One build agent session builds all release candidates and releases, and
-only those. Feature sessions keep doing their own development builds. This
-page says how to ask for a candidate and what happens until the release.
+One session, Config (the role Release in the
+[PMP](process/pmp.md#roles); "the build agent" on this page), builds all
+release candidates and releases. Feature sessions keep doing their own
+development builds. This page says how to ask for a candidate and what
+happens until the release.
 
 ## Requesting a candidate
 
@@ -61,7 +63,7 @@ The release itself has no suffix (see
 
 ## Weekly schedule
 
-| When | Release and CI does |
+| When | Release does |
 |---|---|
 | Monday, after the release | Opens the checklist `docs/releases/v<version>-checklist.md` from the previous one and the release issue |
 | Monday to Friday | Builds early candidates when asked, keeps the checklist's "in the image" table current with what is merged |
@@ -75,8 +77,8 @@ fallback, the week has no release.
 
 ## Building
 
-- The build agent builds in its own clone `~/redox-rpi-rel` on the build server,
-  never in the shared clone `~/redox-rpi` (rule for clones:
+- The build agent builds on the build server in one of the shared build
+  clones, which it keeps until the candidate is checked (rule for clones:
   [PMP](process/pmp.md#all-repositories)).
 - It checks out the requested commit on a branch `release-v<version>` and
   runs `scripts/build-image.sh --release v<version>-rc<N>` with the
@@ -210,7 +212,7 @@ agreed with V&V on 2026-11-08).
   (`xz -dc <image>.img.xz | wc -c`) is at most 1 800 000 000 bytes.
 
 ```bash
-# on the build server, in ~/redox-rpi-rel after the candidate build (direct card)
+# on the build server, in the clone of the candidate build (direct card)
 img=/srv/tftp/sdcard/redox-rpi-v<version>-rc<N>.img.xz
 hd=build/fw-direct/harddrive.img       # make-sdcard.sh --direct leaves it there
 tool=tools/redoxfs-file/target/release/redoxfs-file
