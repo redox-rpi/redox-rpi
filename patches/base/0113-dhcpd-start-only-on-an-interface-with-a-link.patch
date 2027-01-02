@@ -7,7 +7,6 @@ No adapter or no cable: no DHCP and no console lines. After link-up
 dhcpd asks without pause; with no lease after 60 s it prints one line
 and then asks quietly every 30 s. A link that goes down and up again
 (cable plugged in again, adapter added) starts over (redox-rpi #560).
-
 ---
  dhcpd/src/main.rs | 100 ++++++++++++++++++++++++++++++++++++----------
  1 file changed, 79 insertions(+), 21 deletions(-)
@@ -152,5 +151,5 @@ index 57299401..25b20585 100644
              }
              let want = preferred(&leases).map(|(n, l)| (n.clone(), l.clone()));
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -13,10 +13,10 @@ the session as root carries it out.
  1 file changed, 48 insertions(+), 15 deletions(-)
 
 diff --git a/launcher/src/main.rs b/launcher/src/main.rs
-index 49384a4..5026675 100644
+index d3d091e..c97afe5 100644
 --- a/launcher/src/main.rs
 +++ b/launcher/src/main.rs
-@@ -325,21 +325,43 @@ impl Bar {
+@@ -347,21 +347,43 @@ impl Bar {
              });
          }
  
@@ -73,9 +73,9 @@ index 49384a4..5026675 100644
 +            });
 +        }
  
-         Bar {
-             children: Vec::new(),
-@@ -793,6 +815,17 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
+         (root_packages, start_packages, category_packages)
+     }
+@@ -849,6 +871,17 @@ fn bar_main(width: u32, height: u32) -> io::Result<()> {
                                      if exec.starts_with("category=") {
                                          let category = &exec[9..];
                                          category_opt = Some(category.to_string());

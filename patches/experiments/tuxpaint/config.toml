@@ -1,0 +1,7 @@
+# Experiment tuxpaint (#1228): builds the Tux Paint package for the package
+# repository (scripts/publish-pkg-repo.sh), as experiment tuxtype does for
+# Tux Typing. Needs experiment tuxtype for its SDL 1.2 libraries (SDL 1.2
+# itself is experiment sdl1-orbital, which tuxtype needs).
+[packages]
+tuxpaint = "source"
+fribidi = "source"

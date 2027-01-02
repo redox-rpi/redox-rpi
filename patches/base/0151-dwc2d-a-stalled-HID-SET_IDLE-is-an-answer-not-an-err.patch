@@ -8,7 +8,6 @@ Keyboards and mice that do not support idle rates stall SET_IDLE, which
 the HID spec allows; the callers already ignore the result. dwc2d still
 retried it twice and printed "failed: Stall" on every boot with such a
 device. Return the stall at once and print nothing.
-
 ---
  drivers/usb/dwc2d/src/enumerate.rs | 6 ++++++
  1 file changed, 6 insertions(+)
@@ -31,5 +30,5 @@ index c5da4b73..acf86c0a 100644
                      attempt += 1;
                      delay(Duration::from_millis(10));
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

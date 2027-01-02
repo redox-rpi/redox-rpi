@@ -36,6 +36,12 @@ def load(path):
     try:
         with open(path) as f:
             return json.load(f)
+    except FileNotFoundError:
+        # Expected when the host (or Pi) part failed in its setup and wrote no
+        # JSON; the caller passes --host-error so the record still says why.
+        # Not an error to report here (it printed a bare "No such file" line
+        # on every failed night, #1335).
+        return None
     except (OSError, ValueError) as e:
         print(f"{path}: {e}", file=sys.stderr)
         return None

@@ -1,4 +1,4 @@
-From 6d65906f09909c0ec7d21e5b7b689c1814142608 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 04:33:59 +0000
 Subject: [PATCH] sync: write out every file system
@@ -17,10 +17,10 @@ is kept.
  create mode 100644 tests/unistd/sync.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index dec3bbd0..970c1904 100644
+index 3461fa52..38eed230 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -1688,6 +1688,38 @@ impl Pal for Sys {
+@@ -1718,6 +1718,38 @@ impl Pal for Sys {
      }
  
      fn sync() -> Result<()> {
@@ -59,7 +59,7 @@ index dec3bbd0..970c1904 100644
          Ok(())
      }
  
-@@ -2092,3 +2124,21 @@ fn sigpipe_on_epipe(result: Result<usize>) -> Result<usize> {
+@@ -2139,3 +2171,21 @@ fn sigpipe_on_epipe(result: Result<usize>) -> Result<usize> {
      }
      result
  }
@@ -82,10 +82,10 @@ index dec3bbd0..970c1904 100644
 +    }
 +}
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 278d2303..8ce7d10e 100644
+index 56a05619..a89ce0a2 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -323,6 +323,7 @@ VARIED_NAMES=\
+@@ -336,6 +336,7 @@ VARIED_NAMES=\
  	unistd/gethostname \
  	unistd/getid \
  	unistd/getpagesize \

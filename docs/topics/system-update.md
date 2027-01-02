@@ -40,13 +40,24 @@ itself if the new one does not boot. Issue
   firmware reads `tryboot.txt` instead of `config.txt`. Any later reset or
   power cycle reads `config.txt` again. Linux sets the flag with
   `reboot "0 tryboot"` (mailbox `SET_REBOOT_FLAGS`). On the Pi 4/5 this is
-  documented. On the Pi 3 family it is **unverified**: step 1 tests it.
+  documented. On the Pi 3B+ it works (Test 1285): `reboot --try` boots
+  `tryboot.txt` once, and a plain reboot or a power cycle boots
+  `config.txt` again. The firmware's `reboot_flags` property reads `none`
+  on the try boot, so the system cannot ask the firmware whether it is a
+  try boot; sysupdate's own `trying` marker says so.
 - **`os_prefix`** makes the firmware take the kernel, initramfs and
   devicetree from a folder, so two slots can share one FAT partition.
   `cmdline=` picks the command line file.
 - **Boot watchdog:** `kernel_watchdog_timeout` makes the firmware start
   the BCM2835 watchdog before it hands over. If nobody feeds it, the Pi
-  resets, and that reset carries no tryboot flag.
+  resets, and that reset carries no tryboot flag. The watchdog's counter
+  holds at most about 16.8 s (20 bits of 16 µs ticks): on the Pi 3B+ a
+  value of 60 printed `timeout 60s` but reset about 17 s later (Test
+  1285). So `tryboot.txt` asks for 15 s, and the first feed must come
+  within that time of the firmware's hand-over: from `bootwatch` early
+  in the initfs (#1513). The network boot path (U-Boot and the
+  bootloader's prompt) is too slow for that; a direct card goes from the
+  firmware to the stub and the kernel.
 
 ## Options compared
 

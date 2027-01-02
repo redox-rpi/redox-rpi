@@ -114,6 +114,13 @@ make qemu ARCH=aarch64 BOARD=raspi3bp CONFIG_NAME=minimal
 Notes:
 
 - Plan for 50+ GB of free disk space and a few hours for the first build.
+- `scripts/build-image.sh` takes Redox's prebuilt toolchain (gcc, rust, clang)
+  from a toolchain cache, not from static.redox-os.org: Redox replaces those
+  archives in place, and a new set broke fresh clones (#1624). The archives
+  and their sha256 are in `config/toolchain.lock`; the cache is
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
+  files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
+  needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
 ## Package store
@@ -231,4 +238,53 @@ set `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=120`, so a
 git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
 slow" and the step names the URL (#1079). Set them in the environment to
 change the limit.
+
+## Nightly clean-up
+
+`scripts/clean-build-host.py` keeps the build host tidy so sessions no
+longer write delete lists by hand (#1791). It looks only under two folders
+of the root (default `~/redox`, change with `--root`) and touches nothing
+else:
+
+- **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
+  7 days. Change is the newer of a file's mtime and ctime, so a tree copied in
+  with `cp -p` or `rsync -a` (old mtime, fresh ctime) is not taken for old.
+- **`work/<topic>/…`** — a git checkout or worktree is removed when the pull
+  request of its branch is merged or closed **and** it holds no uncommitted
+  change, no untracked file that git does not ignore, no stash, and no commit
+  that is missing on GitHub. The branch's push state is judged against the
+  pull request's head commit, so a squash merge (which deletes the branch and
+  its remote ref) still counts as pushed. A full clone is also kept while any
+  of its other local branches has an unpushed commit, or while it still has
+  linked worktrees. No pull request, or any doubt: it is kept and listed.
+
+A path always stays, whatever its age, when an open row of the pi-tests
+queue names it (or names a parent or a child of it), when a running process
+is at it or inside it (a process only in a parent folder, such as a login
+shell in the home folder, does not count), or when it is reached through a
+symlink (the script never follows a symlink out of the root). If the queue or
+GitHub cannot be read, the script removes nothing and says so.
+
+It is a **dry run by default**: it lists what it would do and changes
+nothing. Removing needs `--remove`. Paths are printed relative to the root,
+so the output carries no host name or home path and can be pasted into an
+issue.
+
+**Trash and how to get something back.** "Remove" moves the path to
+`<root>/.trash/<date>/` with its original location kept underneath, so
+`cp -a <root>/.trash/<date>/<original path> <original path>` restores it.
+Trash is kept at least 3 full days (the age counts from the end of the
+folder's date) and deleted on a later run. Every move and every delete is one
+line — time, path, size, reason — in `<root>/.trash/clean-build-host.log`.
+
+A clone that still has linked worktrees is never removed, so a worktree is
+always trashed before its clone. After a linked worktree has been trashed, the
+clone still lists it; `clean-build-host.py` runs `git worktree prune` in the
+clone to drop the stale entry. To bring the worktree back, restore it from the
+trash as above and run `git worktree repair <path>` in the clone.
+
+The nightly timer is set up by the host's admin, not by this repository, and
+only after the maintainer has seen a week of dry-run lists.
+`scripts/test-clean-build-host.py` (run in CI) drives the script over a
+throwaway root and checks every rule.
 

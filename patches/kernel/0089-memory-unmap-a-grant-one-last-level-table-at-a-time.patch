@@ -1,4 +1,4 @@
-From a1f4f19e1b6757ab5450b76f50fc7b3c0b956959 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 14:42:35 +0000
 Subject: [PATCH] memory: unmap a grant one last-level table at a time, not one
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 146 insertions(+), 27 deletions(-)
 
 diff --git a/rmm/src/page/mapper.rs b/rmm/src/page/mapper.rs
-index 99eb592..8ac6879 100644
+index a7ad686c..14316728 100644
 --- a/rmm/src/page/mapper.rs
 +++ b/rmm/src/page/mapper.rs
 @@ -264,6 +264,124 @@ impl<A: Arch, F: FrameAllocator> PageMapper<A, F> {
@@ -148,7 +148,7 @@ index 99eb592..8ac6879 100644
  
  unsafe fn unmap_phys_inner<A: Arch>(
 diff --git a/src/context/memory.rs b/src/context/memory.rs
-index 9403b5e..5ae5a2c 100644
+index 9403b5e0..5ae5a2c4 100644
 --- a/src/context/memory.rs
 +++ b/src/context/memory.rs
 @@ -2281,18 +2281,23 @@ impl Grant {
@@ -221,3 +221,6 @@ index 9403b5e..5ae5a2c 100644
              }
          }
  
+-- 
+2.53.0
+

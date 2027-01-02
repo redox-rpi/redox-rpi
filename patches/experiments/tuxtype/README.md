@@ -23,6 +23,17 @@ experiment [`keyboard-de`](../keyboard-de/README.md) (PR #581): the full
 de map, AltGr and dead keys. `pkg` needs the network and experiment
 `pkg-repo`.
 
+**On a release card** (#1265) it installs alone, like the other games:
+`pkg install rpi-desktop tuxtype`. The release build adds
+`--pkg-only sdl1-orbital --pkg-only tuxtype` after `orbital-apps` and
+`--closure tuxtype`
+([docs/packages.md](../../../docs/packages.md), "The release's package
+set"). Both experiments have the same recipe for `sdl1-mixer`
+(#903), so the order does not matter; it plays Ri-li's music as well. `rpi-games` does not
+contain Tux Typing.
+[`qemu-pkg-games-check.sh`](../desktop-via-pkg/qemu-pkg-games-check.sh)
+`alone` and `size` check the package on such a card.
+
 **Building the packages:** this experiment adds the recipes and installs
 Tux Typing into the build's image, so that the cookbook builds it and its
 libraries. Then publish them:
@@ -30,7 +41,7 @@ libraries. Then publish them:
 ```bash
 scripts/build-image.sh --experiment timesync --experiment rpi-fb --experiment orbital \
     --experiment desktop --experiment sound --experiment keyboard-de \
-    --experiment tuxtype
+    --experiment sdl1-orbital --experiment tuxtype
 scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype2 \
     gettext libiconv libjpeg libogg libpng libvorbis libxml2 xz zlib
 ```
@@ -41,6 +52,20 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
   starts in German. Tux Typing saves its settings, the language too, in
   that file. By hand: `tuxtype --theme deutsch`, or with `--window` for a
   window instead of full screen.
+- SDL 1.2 comes from experiment
+  [`sdl1-orbital`](../sdl1-orbital/README.md), which this experiment
+  needs. Its patches to the Orbital video driver open Tux Typing's full
+  screen at the screen size
+  ([#920](https://github.com/redox-rpi/redox-rpi/issues/920)) and pass on
+  the typed character, which Orbital sends as a separate TextInput event.
+  Without them every key in a lesson counted as a mistake.
+- `free-bkgd-once.patch`: leaving the lesson menu freed the background
+  image twice when it already had the screen size
+  ([#921](https://github.com/redox-rpi/redox-rpi/issues/921)).
+- A menu entry without a description (the levels of Fish Cascade) shows
+  none (`t4k-empty-desc.patch`). In German it crashed Tux Typing: the
+  translation of an empty text is the header of `de.po`, longer than the
+  menu's buffer.
 - t4kcommon is built without speech (there is no espeak on Redox, so
   `t4k_tts.c` is a stub) and without SDL_Pango, librsvg and SDL_net. It is
   static and linked into `tuxtype`. The other libraries are shared and
@@ -64,12 +89,3 @@ scripts/publish-pkg-repo.sh tuxtype sdl1 sdl1-image sdl1-mixer sdl1-ttf freetype
 test at the console. Then it starts the desktop and Tux Typing (from an
 image built with this experiment) and walks to
 lesson 1 with the keyboard, taking screenshots.
-
-Limits:
-
-- The menu help lines stay English. relibc's `setlocale(LC_ALL,
-  "de_DE.UTF-8")` returns NULL, so gettext does not use the German
-  translation (`/usr/share/locale/de/LC_MESSAGES/tuxtype.mo`). The theme's
-  own words (menu entries, lessons) are German.
-- No music: SDL_mixer here has no Ogg support for `Mix_Init`
-  (`Failed to init required ogg and mod support`).

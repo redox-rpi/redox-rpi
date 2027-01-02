@@ -10,7 +10,6 @@ written with FreeBSD's if_ure (BSD-2-Clause) as reference for the
 register map and initialization order. Exposed as network.usb_rtl8152.
 A plugged-in RTL815x wins over the onboard LAN7800, so it can be tested
 on a Pi 3B+.
-
 ---
  drivers/usb/dwc2d/src/main.rs    |   25 +-
  drivers/usb/dwc2d/src/rtl8152.rs | 1030 ++++++++++++++++++++++++++++++
@@ -1162,5 +1161,5 @@ index 00000000..1f3e2a88
 +    }
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

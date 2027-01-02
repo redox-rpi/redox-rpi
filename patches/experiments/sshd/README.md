@@ -22,6 +22,11 @@ patch numbers.
   it.
 - `92_sshd.service` starts `/usr/bin/sshd -D -e` (sshd needs its absolute
   path to re-execute itself for each connection).
+- The openssh package itself brings a `92_sshd.service` and a pkg trigger,
+  so that `pkg install openssh` is enough on other images (#1365). This
+  experiment's unit is written after the packages and replaces the
+  package's; the trigger (run by init's `40_pkg_trigger` at boot) then
+  only makes the ed25519 key and leaves starting sshd to this unit.
 - User `sshd` and `/var/empty` for privilege separation: in
   `config/raspi3bp-sdcard.toml` (default).
 - relibc `0053` (default): `setitimer(ITIMER_REAL)` and `getitimer` on top of the
@@ -46,6 +51,10 @@ patch numbers.
   root parent failed with "Operation not permitted" and `sshd-session`
   waited forever) was base `0040` here; it is default base `0135` since
   redox-rpi#791.
+- `recipes/net/openssh/redox-headers.patch`: upstream's `redox.patch` of
+  our `redox` pin (e079d707), header fixes only. Upstream's newer one
+  removes `setitimer`, `setgroups` and the PTY owner instead of fixing
+  Redox, so the recipe keeps its own copy (#1365).
 - `recipes/net/openssh/0001`: no `chroot` on Redox (relibc's `chroot`
   always fails with EPERM); the pre-authentication child changes into
   `/var/empty` and drops its privileges to user `sshd`, but keeps the

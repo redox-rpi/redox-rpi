@@ -1,5 +1,8 @@
 # Signals reach a process in waitpid() (#387, experiment `waitpid-signal`)
 
+Test only (`test-only`, #693): kept as a check until it runs in the relibc
+suite or the regression set ([#1694](https://github.com/redox-rpi/redox-rpi/issues/1694)).
+
 The fix is a default patch since #690:
 [`patches/relibc/0022`](../../relibc/0022-redox-rt-deliver-a-pending-signal-before-and-after-a.patch).
 This experiment now only adds the check, which needs experiment tcc.

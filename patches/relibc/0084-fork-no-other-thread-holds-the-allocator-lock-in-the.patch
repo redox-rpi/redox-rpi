@@ -1,0 +1,238 @@
+From c7e15dcab54b2539d6bdfb5ba408e517b5a0d41e Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 06:00:47 +0000
+Subject: [PATCH] fork: no other thread holds the allocator lock in the child
+
+fork() in a program with several threads copied the address space while
+another thread could be inside malloc. The child, which has only the
+forking thread, then inherited the allocator lock as held and blocked on
+its first allocation, before it reached _exit(). A waitpid for it hung
+too (redox-rpi/redox-rpi#1578, upstream test pthread/thread_fork).
+
+fork() now takes the allocator lock right after CLONE_LOCK and releases
+it in the parent and in the child. The order matters: rlct_clone
+allocates while it holds CLONE_LOCK for reading. The forking thread allocates
+during the fork (redox-rt names grants and sets up the child file table),
+so that thread uses the allocator without taking the lock again.
+
+The test pthread/thread_fork runs now (status only, its output order
+varies).
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1578.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/unistd/mod.rs      | 10 ++++++
+ src/platform/allocator/mod.rs | 63 ++++++++++++++++++++++++++++-------
+ src/platform/mod.rs           |  2 +-
+ src/platform/redox/mod.rs     |  4 +++
+ tests/Makefile.tests.mk       |  1 +
+ 5 files changed, 67 insertions(+), 13 deletions(-)
+
+diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
+index 5047ec15..8c7d46a3 100644
+--- a/src/header/unistd/mod.rs
++++ b/src/header/unistd/mod.rs
+@@ -502,7 +502,17 @@ pub unsafe extern "C" fn fork() -> pid_t {
+     for prepare in unsafe { &fork_hooks[0] } {
+         prepare();
+     }
++    // No other thread may be inside malloc while the address space is copied.
++    // On Redox, Sys::fork takes the allocator lock itself, after CLONE_LOCK.
++    #[cfg(not(target_os = "redox"))]
++    unsafe {
++        crate::platform::allocator::lock_for_fork()
++    };
+     let pid = unsafe { Sys::fork() }.or_minus_one_errno();
++    #[cfg(not(target_os = "redox"))]
++    unsafe {
++        crate::platform::allocator::unlock_after_fork()
++    };
+     if pid == 0 {
+         for child in unsafe { &fork_hooks[2] } {
+             child();
+diff --git a/src/platform/allocator/mod.rs b/src/platform/allocator/mod.rs
+index fc3f7d65..c35835a2 100644
+--- a/src/platform/allocator/mod.rs
++++ b/src/platform/allocator/mod.rs
+@@ -9,6 +9,7 @@ use core::{
+ mod sys;
+ use super::types::{c_void, max_align_t, size_t};
+ use crate::{ALLOCATOR, sync::Mutex};
++use core::sync::atomic::{AtomicUsize, Ordering};
+ use dlmalloc::DlmallocCApi;
+ 
+ pub type Dlmalloc = DlmallocCApi<sys::System>;
+@@ -18,6 +19,44 @@ pub const NEWALLOCATOR: Allocator = Allocator::new();
+ 
+ pub struct Allocator(SyncUnsafeCell<Mutex<Dlmalloc>>);
+ 
++/// The thread that holds the allocator lock for fork() (its TCB address), or 0.
++///
++/// fork() takes the lock so that no other thread is inside malloc while the
++/// address space is copied: the child has only the forking thread, and a lock
++/// that another thread held would stay locked there forever. The forking
++/// thread itself allocates while it forks (the fork code and the child's
++/// setup), so it uses the allocator without taking the lock again
++/// (redox-rpi/redox-rpi#1578).
++static FORK_HOLDER: AtomicUsize = AtomicUsize::new(0);
++
++fn this_thread() -> usize {
++    unsafe { crate::ld_so::tcb::Tcb::current() }.map_or(0, |tcb| core::ptr::from_mut(tcb) as usize)
++}
++
++/// Runs `f` with the allocator: locked, unless this thread holds the lock for fork().
++#[inline]
++unsafe fn with_alloc<R>(f: impl FnOnce(&mut Dlmalloc) -> R) -> R {
++    let mutex = unsafe { &*ALLOCATOR.get() };
++    let holder = FORK_HOLDER.load(Ordering::Acquire);
++    if holder != 0 && holder == this_thread() {
++        return f(unsafe { &mut *mutex.as_ptr() });
++    }
++    let mut guard = mutex.lock();
++    f(&mut guard)
++}
++
++/// Called by fork() before the address space is copied.
++pub(crate) unsafe fn lock_for_fork() {
++    unsafe { (*ALLOCATOR.get()).manual_lock() };
++    FORK_HOLDER.store(this_thread(), Ordering::Release);
++}
++
++/// Called by fork() in the parent and in the child.
++pub(crate) unsafe fn unlock_after_fork() {
++    FORK_HOLDER.store(0, Ordering::Release);
++    unsafe { (*ALLOCATOR.get()).manual_unlock() };
++}
++
+ impl Allocator {
+     #[expect(clippy::new_without_default)]
+     pub const fn new() -> Self {
+@@ -35,9 +74,9 @@ unsafe impl GlobalAlloc for Allocator {
+     #[inline]
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         if layout.align() <= align_of::<max_align_t>() {
+-            unsafe { (*self.get()).lock().malloc(layout.size()) }
++            unsafe { with_alloc(|a| a.malloc(layout.size())) }
+         } else {
+-            unsafe { (*self.get()).lock().memalign(layout.align(), layout.size()) }
++            unsafe { with_alloc(|a| a.memalign(layout.align(), layout.size())) }
+         }
+     }
+ 
+@@ -47,13 +86,13 @@ unsafe impl GlobalAlloc for Allocator {
+         reason = "Layout part of GlobalAlloc trait but Dlmalloc free() doesn't require it"
+     )]
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+-        unsafe { (*self.get()).lock().free(ptr) }
++        unsafe { with_alloc(|a| a.free(ptr)) }
+     }
+ 
+     #[inline]
+     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+         let ptr = unsafe { self.alloc(layout) };
+-        if !ptr.is_null() && unsafe { (*self.get()).lock().calloc_must_clear(ptr) } {
++        if !ptr.is_null() && unsafe { with_alloc(|a| a.calloc_must_clear(ptr)) } {
+             unsafe { write_bytes(ptr, 0, layout.size()) };
+         }
+         ptr
+@@ -62,7 +101,7 @@ unsafe impl GlobalAlloc for Allocator {
+     #[inline]
+     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+         if layout.align() <= align_of::<max_align_t>() {
+-            unsafe { (*self.get()).lock().realloc(ptr, new_size) }
++            unsafe { with_alloc(|a| a.realloc(ptr, new_size)) }
+         } else {
+             let new =
+                 unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
+@@ -73,7 +112,7 @@ unsafe impl GlobalAlloc for Allocator {
+                 unsafe { copy_nonoverlapping(ptr, new, size) };
+             }
+ 
+-            unsafe { (*self.get()).lock().free(ptr) };
++            unsafe { with_alloc(|a| a.free(ptr)) };
+ 
+             new
+         }
+@@ -81,18 +120,18 @@ unsafe impl GlobalAlloc for Allocator {
+ }
+ 
+ pub unsafe fn alloc(size: size_t) -> *mut c_void {
+-    unsafe { (*ALLOCATOR.get()).lock().malloc(size) }.cast()
++    unsafe { with_alloc(|a| a.malloc(size)) }.cast()
+ }
+ 
+ pub unsafe fn alloc_align(size: size_t, alignment: size_t) -> *mut c_void {
+-    unsafe { (*ALLOCATOR.get()).lock().memalign(alignment, size) }.cast()
++    unsafe { with_alloc(|a| a.memalign(alignment, size)) }.cast()
+ }
+ 
+ pub unsafe fn realloc(ptr: *mut c_void, size: size_t) -> *mut c_void {
+     if ptr.is_null() {
+-        unsafe { (*ALLOCATOR.get()).lock().malloc(size) }.cast()
++        unsafe { with_alloc(|a| a.malloc(size)) }.cast()
+     } else {
+-        unsafe { (*ALLOCATOR.get()).lock().realloc(ptr.cast(), size) }.cast()
++        unsafe { with_alloc(|a| a.realloc(ptr.cast(), size)) }.cast()
+     }
+ }
+ 
+@@ -100,12 +139,12 @@ pub unsafe fn free(ptr: *mut c_void) {
+     if ptr.is_null() {
+         return;
+     }
+-    unsafe { (*ALLOCATOR.get()).lock().free(ptr.cast()) }
++    unsafe { with_alloc(|a| a.free(ptr.cast())) }
+ }
+ 
+ pub unsafe fn alloc_usable_size(ptr: *mut c_void) -> size_t {
+     if ptr.is_null() {
+         return 0;
+     }
+-    unsafe { (*ALLOCATOR.get()).lock().usable_size(ptr.cast()) }
++    unsafe { with_alloc(|a| a.usable_size(ptr.cast())) }
+ }
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 386b971a..2a3fb385 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -10,7 +10,7 @@ use core::{cell::Cell, fmt, ptr};
+ 
+ pub use self::allocator::*;
+ 
+-mod allocator;
++pub(crate) mod allocator;
+ 
+ pub mod logger;
+ 
+diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
+index 14b5ac02..c25126a3 100644
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -530,7 +530,11 @@ impl Pal for Sys {
+         // TODO: Find way to avoid lock.
+         let _guard = CLONE_LOCK.write();
+ 
++        // The allocator lock comes after CLONE_LOCK: rlct_clone allocates
++        // while it holds CLONE_LOCK for reading.
++        unsafe { crate::platform::allocator::lock_for_fork() };
+         let r = redox_rt::proc::fork_impl(&redox_rt::proc::ForkArgs::Managed);
++        unsafe { crate::platform::allocator::unlock_after_fork() };
+ 
+         #[cfg(not(feature = "no_trace"))]
+         if !matches!(r, Ok(0)) {
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 49407204..b8f621d2 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -250,6 +250,7 @@ VARIED_NAMES=\
+ 	math_fenv_ldbl \
+ 	poll/poll \
+ 	stdio/printf_hhd \
++	pthread/thread_fork \
+ 	pthread/timedwait \
+ 	pty/forkpty \
+ 	psignal \
+-- 
+2.53.0
+
