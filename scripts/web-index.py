@@ -359,10 +359,10 @@ def page(root):
         '<span id="hits" class="soft" role="status"></span></p>' % both("Paket suchen", "Search for a package"),
         section("Paketquellen", "Package repositories", [repo_box(r) for r in repos if r["purpose"]],
                 '<p class="soft">%s</p>' % both(
-                    "Die erste Zeile stellt eine Karte auf die Quelle um (als root). Von diesem Server "
-                    "benutzt pkg immer nur eine Quelle.",
-                    "The first line switches a card to the repository (as root). pkg uses only one "
-                    "repository of this server at a time.")),
+                    "Die erste Zeile (als root) trägt die Quelle auf der Karte ein. Sie ersetzt die, "
+                    "die dort für diesen Server steht.",
+                    "The first line (as root) sets the repository on the card. It replaces the one "
+                    "the card has for this server.")),
         section("Karten", "Cards", [card_box(c) for c in images if c["standard"]],
                 '<p class="soft">%s</p>%s' % (both(
                     "Jeweils die neueste. Einmal auf dem eigenen Rechner die Quelle für SwiftFlash einrichten:",
