@@ -46,6 +46,12 @@ scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure t
   data do not parse without its labels. The saved format stays the same. The
   reader part goes once the images carry relibc patch 0103
   ([#1795](https://github.com/redox-rpi/redox-rpi/pull/1795)); the checks stay.
+- `new-dialog-dirs.patch` ([#1803](https://github.com/redox-rpi/redox-rpi/issues/1803)):
+  for a picture without a thumbnail, the New dialog made sure its folder
+  and `.thumbs` exist, but passed the full path to `make_directory()`, which
+  puts `~/.tuxpaint/` in front. Every system template and starter gave an
+  error line. The folders are now made only for the personal places, with
+  their names below `~/.tuxpaint`.
 - The SDL 1.2 recipe of experiment `sdl1-orbital` keeps SDL's `loadso`
   (upstream builds with `--disable-loadso`): Tux Paint loads its Magic
   tools (`/usr/lib/tuxpaint/plugins`, 46 of them) with `SDL_LoadObject`.
