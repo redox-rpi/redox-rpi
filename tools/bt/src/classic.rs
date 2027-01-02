@@ -265,6 +265,30 @@ impl Out {
     }
 }
 
+/// A classic link, by the device's address.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Link {
+    pub handle: u16,
+    /// The status of Authentication Complete, once it came.
+    pub authenticated: Option<u8>,
+    /// The status of Encryption Change, once it came, and whether it is on.
+    pub encryption: Option<(u8, bool)>,
+}
+
+/// A pairing that runs now (#1497 step 3), as the events tell it.
+#[derive(Debug, Default)]
+pub struct Pairing {
+    pub address: [u8; 6],
+    /// The other side's IO capability.
+    pub their_io: Option<u8>,
+    /// The number to compare, until the user has answered.
+    pub compare: Option<u32>,
+    /// Status of Simple Pairing Complete.
+    pub done: Option<u8>,
+    /// The new link key and its type.
+    pub key: Option<([u8; 16], u8)>,
+}
+
 /// The classic side: its packets and its way out.
 pub struct Classic {
     pub router: Router,
@@ -272,11 +296,34 @@ pub struct Classic {
     out: std::rc::Rc<Out>,
     /// What the setup did, for btd's status.
     pub setup: String,
+    /// Link keys of the paired classic devices, by address. Never printed.
+    pub keys: BTreeMap<[u8; 6], [u8; 16]>,
+    pub links: BTreeMap<[u8; 6], Link>,
+    /// Connections that failed, with the status, until someone looks.
+    pub failed: BTreeMap<[u8; 6], u8>,
+    pub pairing: Option<Pairing>,
+    /// Commands whose answers nobody waits for.
+    ignored: BTreeMap<u16, usize>,
 }
 
 impl Classic {
     pub fn new(out: std::rc::Rc<Out>) -> Self {
-        Self { router: Router::default(), packets: VecDeque::new(), out, setup: "not yet".into() }
+        Self {
+            router: Router::default(),
+            packets: VecDeque::new(),
+            out,
+            setup: "not yet".into(),
+            keys: BTreeMap::new(),
+            links: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            pairing: None,
+            ignored: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the link to this device is up and encrypted.
+    pub fn encrypted(&self, address: &[u8; 6]) -> bool {
+        self.links.get(address).is_some_and(|link| link.encryption == Some((0, true)))
     }
 
     /// Takes a packet from the adapter; returns TrouBLE's part, and whether
@@ -368,6 +415,362 @@ pub async fn setup(classic: &RefCell<Classic>) -> String {
     setup
 }
 
+const CREATE_CONNECTION: u16 = 0x0405;
+const DISCONNECT: u16 = 0x0406;
+const ACCEPT_CONNECTION_REQUEST: u16 = 0x0409;
+const REJECT_CONNECTION_REQUEST: u16 = 0x040a;
+const LINK_KEY_REQUEST_REPLY: u16 = 0x040b;
+const LINK_KEY_REQUEST_NEGATIVE_REPLY: u16 = 0x040c;
+const AUTHENTICATION_REQUESTED: u16 = 0x0411;
+const SET_CONNECTION_ENCRYPTION: u16 = 0x0413;
+const REJECT_SYNCHRONOUS_CONNECTION_REQUEST: u16 = 0x042a;
+const IO_CAPABILITY_REQUEST_REPLY: u16 = 0x042b;
+const USER_CONFIRMATION_REQUEST_REPLY: u16 = 0x042c;
+const USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY: u16 = 0x042d;
+const IO_CAPABILITY_REQUEST_NEGATIVE_REPLY: u16 = 0x0434;
+
+const CONNECTION_REQUEST: u8 = 0x04;
+const AUTHENTICATION_COMPLETE: u8 = 0x06;
+const REMOTE_NAME_REQUEST_COMPLETE: u8 = 0x07;
+const LINK_KEY_REQUEST: u8 = 0x17;
+const LINK_KEY_NOTIFICATION: u8 = 0x18;
+const IO_CAPABILITY_REQUEST: u8 = 0x31;
+const IO_CAPABILITY_RESPONSE: u8 = 0x32;
+const USER_CONFIRMATION_REQUEST: u8 = 0x33;
+const SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
+
+/// Our IO capability: a display and a yes/no answer (`bt pair` asks).
+const DISPLAY_YES_NO: u8 = 0x01;
+const NO_INPUT_NO_OUTPUT: u8 = 0x03;
+/// MITM protection, dedicated bonding.
+const AUTH_DEDICATED_MITM: u8 = 0x03;
+/// Pairing Not Allowed; Unacceptable BD_ADDR; Remote User Terminated.
+const PAIRING_NOT_ALLOWED: u8 = 0x18;
+const UNACCEPTABLE_ADDRESS: u8 = 0x0f;
+const USER_ENDED: u8 = 0x13;
+/// How long paging a device may take (the chip's own page timeout is 5.12 s).
+const PAGE: Duration = Duration::from_secs(8);
+/// How long the other side may take for each step of a pairing; the user
+/// may have to compare numbers.
+const PAIR_STEP: Duration = Duration::from_secs(60);
+const SECURE: Duration = Duration::from_secs(10);
+
+/// Sends a command whose answer nobody waits for.
+fn tell(classic: &RefCell<Classic>, opcode: u16, params: &[u8]) {
+    let out = {
+        let mut c = classic.borrow_mut();
+        c.router.expect(opcode);
+        *c.ignored.entry(opcode).or_default() += 1;
+        c.out.clone()
+    };
+    let mut packet = vec![PACKET_COMMAND];
+    packet.extend_from_slice(&opcode.to_le_bytes());
+    packet.push(params.len() as u8);
+    packet.extend_from_slice(params);
+    // A lost reply ends the step it belongs to with a timeout.
+    let _ = out.send(packet);
+}
+
+fn address_at(p: &[u8], at: usize) -> Option<[u8; 6]> {
+    p.get(at..at + 6).map(|a| a.try_into().unwrap())
+}
+
+impl Classic {
+    /// Whether `serve` takes this packet: everything but the answers that
+    /// `command` and the inquiry wait for.
+    fn serves(&self, p: &[u8]) -> bool {
+        match p {
+            [PACKET_EVENT, COMMAND_COMPLETE, _, _, o0, o1, ..] | [PACKET_EVENT, COMMAND_STATUS, _, _, _, o0, o1, ..] => {
+                self.ignored.contains_key(&u16::from_le_bytes([*o0, *o1]))
+            }
+            [PACKET_EVENT, code, ..] => {
+                !matches!(*code, INQUIRY_COMPLETE | INQUIRY_RESULT | INQUIRY_RESULT_WITH_RSSI | EXTENDED_INQUIRY_RESULT | REMOTE_NAME_REQUEST_COMPLETE)
+            }
+            // Data of classic links: nobody reads it before step 4.
+            _ => true,
+        }
+    }
+
+    fn pairing_with(&mut self, address: &[u8; 6]) -> Option<&mut Pairing> {
+        self.pairing.as_mut().filter(|pairing| pairing.address == *address)
+    }
+
+    fn link_by_handle(&mut self, handle: u16) -> Option<&mut Link> {
+        self.links.values_mut().find(|link| link.handle == handle)
+    }
+}
+
+/// Answers the chip for the classic links, for as long as the session
+/// runs: connection requests from paired devices, their link keys, and the
+/// steps of a pairing that runs. Never ends.
+pub async fn serve(classic: &RefCell<Classic>) {
+    loop {
+        let p = poll_fn(|_| {
+            let mut c = classic.borrow_mut();
+            let at = c.packets.iter().position(|p| c.serves(p));
+            match at.and_then(|at| c.packets.remove(at)) {
+                Some(p) => Poll::Ready(p),
+                None => Poll::Pending,
+            }
+        })
+        .await;
+        handle(classic, &p);
+    }
+}
+
+fn handle(classic: &RefCell<Classic>, p: &[u8]) {
+    let [PACKET_EVENT, code, _, e @ ..] = p else { return };
+    let mut c = classic.borrow_mut();
+    match *code {
+        COMMAND_COMPLETE | COMMAND_STATUS => {
+            let at = if *code == COMMAND_COMPLETE { 1 } else { 2 };
+            if let Some(o) = e.get(at..at + 2) {
+                let opcode = u16::from_le_bytes([o[0], o[1]]);
+                if let Some(due) = c.ignored.get_mut(&opcode) {
+                    *due -= 1;
+                    if *due == 0 {
+                        c.ignored.remove(&opcode);
+                    }
+                }
+            }
+        }
+        CONNECTION_COMPLETE => {
+            // Status, handle, address, link type 1 (ACL), encryption.
+            let (Some(&status), Some(handle), Some(address), Some(1)) = (e.first(), handle_at(e, 1), address_at(e, 3), e.get(9)) else { return };
+            if status == 0 {
+                c.links.insert(address, Link { handle, ..Link::default() });
+                c.failed.remove(&address);
+            } else {
+                c.failed.insert(address, status);
+            }
+        }
+        CONNECTION_REQUEST => {
+            let (Some(address), Some(&kind)) = (address_at(e, 0), e.get(9)) else { return };
+            let known = c.keys.contains_key(&address) || c.pairing_with(&address).is_some();
+            drop(c);
+            match (kind, known) {
+                // Stay peripheral: headphones that come back expect it.
+                (1, true) => tell(classic, ACCEPT_CONNECTION_REQUEST, &[&address[..], &[0x01]].concat()),
+                (1, false) => tell(classic, REJECT_CONNECTION_REQUEST, &[&address[..], &[UNACCEPTABLE_ADDRESS]].concat()),
+                _ => tell(classic, REJECT_SYNCHRONOUS_CONNECTION_REQUEST, &[&address[..], &[UNACCEPTABLE_ADDRESS]].concat()),
+            }
+        }
+        DISCONNECTION_COMPLETE => {
+            if let (Some(0), Some(handle)) = (e.first(), handle_at(e, 1)) {
+                c.links.retain(|_, link| link.handle != handle);
+            }
+        }
+        AUTHENTICATION_COMPLETE => {
+            if let (Some(&status), Some(handle)) = (e.first(), handle_at(e, 1)) {
+                if let Some(link) = c.link_by_handle(handle) {
+                    link.authenticated = Some(status);
+                }
+            }
+        }
+        ENCRYPTION_CHANGE => {
+            if let (Some(&status), Some(handle), Some(&on)) = (e.first(), handle_at(e, 1), e.get(3)) {
+                if let Some(link) = c.link_by_handle(handle) {
+                    link.encryption = Some((status, on != 0));
+                }
+            }
+        }
+        LINK_KEY_REQUEST => {
+            let Some(address) = address_at(e, 0) else { return };
+            // A pairing makes a new key; a paired device gets its own.
+            let key = if c.pairing_with(&address).is_some() { None } else { c.keys.get(&address).copied() };
+            drop(c);
+            match key {
+                Some(key) => tell(classic, LINK_KEY_REQUEST_REPLY, &[&address[..], &key[..]].concat()),
+                None => tell(classic, LINK_KEY_REQUEST_NEGATIVE_REPLY, &address),
+            }
+        }
+        IO_CAPABILITY_REQUEST => {
+            let Some(address) = address_at(e, 0) else { return };
+            // Only the pairing that the user started; a paired device that
+            // lost its key does not get a new one this way.
+            let pairing = c.pairing_with(&address).is_some();
+            drop(c);
+            if pairing {
+                tell(classic, IO_CAPABILITY_REQUEST_REPLY, &[&address[..], &[DISPLAY_YES_NO, 0, AUTH_DEDICATED_MITM]].concat());
+            } else {
+                tell(classic, IO_CAPABILITY_REQUEST_NEGATIVE_REPLY, &[&address[..], &[PAIRING_NOT_ALLOWED]].concat());
+            }
+        }
+        IO_CAPABILITY_RESPONSE => {
+            if let (Some(address), Some(&io)) = (address_at(e, 0), e.get(6)) {
+                if let Some(pairing) = c.pairing_with(&address) {
+                    pairing.their_io = Some(io);
+                }
+            }
+        }
+        USER_CONFIRMATION_REQUEST => {
+            let (Some(address), Some(v)) = (address_at(e, 0), e.get(6..10)) else { return };
+            let value = u32::from_le_bytes(v.try_into().unwrap());
+            let just_works = match c.pairing_with(&address) {
+                // Nothing to compare on a device without a display: Just Works.
+                Some(pairing) if pairing.their_io == Some(NO_INPUT_NO_OUTPUT) => true,
+                Some(pairing) => {
+                    pairing.compare = Some(value);
+                    return;
+                }
+                None => false,
+            };
+            drop(c);
+            let opcode = if just_works { USER_CONFIRMATION_REQUEST_REPLY } else { USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY };
+            tell(classic, opcode, &address);
+        }
+        SIMPLE_PAIRING_COMPLETE => {
+            if let (Some(&status), Some(address)) = (e.first(), address_at(e, 1)) {
+                if let Some(pairing) = c.pairing_with(&address) {
+                    pairing.done = Some(status);
+                }
+            }
+        }
+        LINK_KEY_NOTIFICATION => {
+            if let (Some(address), Some(key), Some(&kind)) = (address_at(e, 0), e.get(6..22), e.get(22)) {
+                if let Some(pairing) = c.pairing_with(&address) {
+                    pairing.key = Some((key.try_into().unwrap(), kind));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Waits until `what` gives something, at most `time`.
+async fn until<T>(classic: &RefCell<Classic>, time: Duration, what: impl Fn(&mut Classic) -> Option<T>) -> Option<T> {
+    let wait = poll_fn(|_| match what(&mut classic.borrow_mut()) {
+        Some(value) => Poll::Ready(value),
+        None => Poll::Pending,
+    });
+    with_timeout(embassy_time::Duration::from_millis(time.as_millis() as u64), wait).await.ok()
+}
+
+fn status_text(what: &str, status: u8) -> String {
+    match status {
+        0x04 | 0x08 => format!("{what}: the device does not answer"),
+        0x05 => format!("{what}: the device refused the key"),
+        0x06 => format!("{what}: the device has no key"),
+        0x13 | 0x16 => format!("{what}: the connection was ended"),
+        0x18 => format!("{what}: the device does not allow pairing"),
+        _ => format!("{what} failed (status {status:02x})"),
+    }
+}
+
+/// A link to the device: the one that is up, or a new one (the device
+/// must be connectable).
+pub async fn connect(classic: &RefCell<Classic>, address: [u8; 6], scan_mode: u8) -> Result<u16, String> {
+    if let Some(link) = classic.borrow().links.get(&address) {
+        return Ok(link.handle);
+    }
+    classic.borrow_mut().failed.remove(&address);
+    // DM1, DH1, DM3, DH3, DM5, DH5; clock offset unknown; role switch allowed.
+    let params = [&address[..], &[0x18, 0xcc, scan_mode, 0, 0, 0, 1]].concat();
+    let status = command(classic, CREATE_CONNECTION, &params).await.map_err(|err| err.to_string())?;
+    if status.first() != Some(&0) {
+        return Err(status_text("connecting", status.first().copied().unwrap_or(0xff)));
+    }
+    let done = until(classic, PAGE, |c| match (c.links.get(&address), c.failed.remove(&address)) {
+        (Some(link), _) => Some(Ok(link.handle)),
+        (None, Some(status)) => Some(Err(status)),
+        (None, None) => None,
+    });
+    match done.await {
+        Some(Ok(handle)) => Ok(handle),
+        Some(Err(status)) => Err(status_text("connecting", status)),
+        None => Err("connecting: the device does not answer".into()),
+    }
+}
+
+/// Authentication with the stored key (or a pairing, while one runs), then
+/// encryption.
+pub async fn secure(classic: &RefCell<Classic>, address: [u8; 6], time: Duration) -> Result<(), String> {
+    let handle = classic.borrow().links.get(&address).map(|link| link.handle).ok_or("the device ended the connection")?;
+    let gone = |c: &Classic| !c.links.get(&address).is_some_and(|link| link.handle == handle);
+    if classic.borrow().links[&address].authenticated != Some(0) {
+        if let Some(link) = classic.borrow_mut().links.get_mut(&address) {
+            link.authenticated = None;
+        }
+        let status = command(classic, AUTHENTICATION_REQUESTED, &handle.to_le_bytes()).await.map_err(|err| err.to_string())?;
+        if status.first() != Some(&0) {
+            return Err(status_text("authentication", status.first().copied().unwrap_or(0xff)));
+        }
+        let done = until(classic, time, |c| if gone(c) { Some(Err(USER_ENDED)) } else { c.links[&address].authenticated.map(|s| if s == 0 { Ok(()) } else { Err(s) }) });
+        match done.await {
+            Some(Ok(())) => {}
+            Some(Err(status)) => return Err(status_text("authentication", status)),
+            None => return Err("authentication: the device gave no answer in time".into()),
+        }
+    }
+    if classic.borrow().encrypted(&address) {
+        return Ok(());
+    }
+    let status = command(classic, SET_CONNECTION_ENCRYPTION, &[&handle.to_le_bytes()[..], &[1]].concat()).await.map_err(|err| err.to_string())?;
+    if status.first() != Some(&0) {
+        return Err(status_text("encryption", status.first().copied().unwrap_or(0xff)));
+    }
+    let done = until(classic, SECURE, |c| if gone(c) { Some(Err(USER_ENDED)) } else { c.links[&address].encryption.map(|(s, on)| if s == 0 && on { Ok(()) } else { Err(s) }) });
+    match done.await {
+        Some(Ok(())) => Ok(()),
+        Some(Err(status)) => Err(status_text("encryption", status)),
+        None => Err("encryption: the device gave no answer in time".into()),
+    }
+}
+
+/// Ends the link to the device, if there is one.
+pub fn disconnect(classic: &RefCell<Classic>, address: &[u8; 6]) {
+    let handle = classic.borrow().links.get(address).map(|link| link.handle);
+    if let Some(handle) = handle {
+        tell(classic, DISCONNECT, &[&handle.to_le_bytes()[..], &[USER_ENDED]].concat());
+    }
+}
+
+/// What a classic pairing gives: the link key, and whether the user
+/// compared numbers (an authenticated key, types 5 and 8).
+pub struct Paired {
+    pub key: [u8; 16],
+    pub compared: bool,
+}
+
+/// Pairs with the device: connects, authenticates with Secure Simple
+/// Pairing and encrypts. `compare` shows the number and returns the user's
+/// answer; it runs only if the device has a display.
+pub async fn pair<F: std::future::Future<Output = bool>>(
+    classic: &RefCell<Classic>,
+    address: [u8; 6],
+    scan_mode: u8,
+    compare: impl Fn(u32) -> F,
+) -> Result<Paired, String> {
+    classic.borrow_mut().pairing = Some(Pairing { address, ..Pairing::default() });
+    let result = async {
+        connect(classic, address, scan_mode).await?;
+        let asked = async {
+            let value = until(classic, PAIR_STEP, |c| c.pairing.as_mut().and_then(|p| p.compare.take())).await.ok_or("no number to compare")?;
+            let yes = compare(value).await;
+            let opcode = if yes { USER_CONFIRMATION_REQUEST_REPLY } else { USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY };
+            tell(classic, opcode, &address);
+            std::future::pending::<Result<(), String>>().await
+        };
+        match embassy_futures::select::select(secure(classic, address, PAIR_STEP), asked).await {
+            embassy_futures::select::Either::First(result) => result?,
+            embassy_futures::select::Either::Second(result) => result?,
+        }
+        let c = classic.borrow();
+        let pairing = c.pairing.as_ref().ok_or("no pairing")?;
+        if let Some(status) = pairing.done.filter(|s| *s != 0) {
+            return Err(status_text("pairing", status));
+        }
+        let (key, kind) = pairing.key.ok_or("the device gave no key")?;
+        Ok(Paired { key, compared: matches!(kind, 0x05 | 0x08) })
+    }
+    .await;
+    classic.borrow_mut().pairing = None;
+    if result.is_err() {
+        disconnect(classic, &address);
+    }
+    result
+}
+
 /// A device that answered an inquiry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
@@ -376,6 +779,8 @@ pub struct Found {
     pub class: u32,
     pub rssi: Option<i8>,
     pub name: Option<String>,
+    /// Page scan repetition mode, for connecting.
+    pub scan_mode: u8,
 }
 
 /// The devices in an inquiry result event's parameters.
@@ -387,13 +792,17 @@ pub fn found(code: u8, p: &[u8]) -> Vec<Found> {
         // n addresses, n page scan repetition modes, 2n reserved, n
         // classes, n clock offsets.
         INQUIRY_RESULT => (0..n)
-            .filter_map(|i| Some(Found { address: address_at(1 + i * 6)?, class: class_at(1 + n * 9 + i * 3)?, ..Found::default() }))
+            .filter_map(|i| {
+                let scan_mode = *p.get(1 + n * 6 + i)?;
+                Some(Found { address: address_at(1 + i * 6)?, class: class_at(1 + n * 9 + i * 3)?, scan_mode, ..Found::default() })
+            })
             .collect(),
         // n addresses, n modes, n reserved, n classes, n clock offsets, n RSSI.
         INQUIRY_RESULT_WITH_RSSI => (0..n)
             .filter_map(|i| {
                 let rssi = *p.get(1 + n * 13 + i)? as i8;
-                Some(Found { address: address_at(1 + i * 6)?, class: class_at(1 + n * 8 + i * 3)?, rssi: Some(rssi), name: None })
+                let scan_mode = *p.get(1 + n * 6 + i)?;
+                Some(Found { address: address_at(1 + i * 6)?, class: class_at(1 + n * 8 + i * 3)?, rssi: Some(rssi), name: None, scan_mode })
             })
             .collect(),
         // One device: address, mode, reserved, class, clock offset, RSSI, 240 bytes EIR.
@@ -401,7 +810,8 @@ pub fn found(code: u8, p: &[u8]) -> Vec<Found> {
             let Some(address) = address_at(1) else { return Vec::new() };
             let Some(class) = class_at(9) else { return Vec::new() };
             let rssi = p.get(14).map(|&r| r as i8);
-            vec![Found { address, class, rssi, name: eir_name(p.get(15..).unwrap_or(&[])) }]
+            let scan_mode = p.get(7).copied().unwrap_or(1);
+            vec![Found { address, class, rssi, name: eir_name(p.get(15..).unwrap_or(&[])), scan_mode }]
         }
         _ => Vec::new(),
     }
@@ -450,6 +860,7 @@ pub async fn inquiry(classic: &RefCell<Classic>, seconds: u64) -> io::Result<BTr
                 let entry: &mut Found = seen.entry(device.address).or_default();
                 entry.address = device.address;
                 entry.class = device.class;
+                entry.scan_mode = device.scan_mode;
                 entry.rssi = device.rssi.or(entry.rssi);
                 entry.name = device.name.or(entry.name.take());
             }
@@ -475,6 +886,7 @@ pub fn inquiry_direct(hci: &mut crate::hci::Hci, seconds: u64) -> io::Result<BTr
             let entry = seen.entry(device.address).or_default();
             entry.address = device.address;
             entry.class = device.class;
+            entry.scan_mode = device.scan_mode;
             entry.rssi = device.rssi.or(entry.rssi);
             entry.name = device.name.or(entry.name.take());
         }
@@ -575,5 +987,84 @@ mod tests {
         assert_eq!(d.name.as_deref(), Some("abcd"));
         assert_eq!(line(d), "bredr 06:05:04:03:02:01 class 000104 rssi -60 abcd");
         assert_eq!(eir_name(&[3, 0x08, b'x', b'y', 0]), Some("xy".into()));
+    }
+
+    /// A Classic whose commands go into a file, and what it wrote.
+    fn written() -> (RefCell<Classic>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("bt-classic-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let file = File::create(&path).unwrap();
+        (RefCell::new(Classic::new(std::rc::Rc::new(Out::new(file)))), path)
+    }
+
+    fn ev(code: u8, params: &[u8]) -> Vec<u8> {
+        [&[PACKET_EVENT, code, params.len() as u8][..], params].concat()
+    }
+
+    fn commands(path: &std::path::Path) -> Vec<(u16, Vec<u8>)> {
+        let bytes = std::fs::read(path).unwrap();
+        let mut out = Vec::new();
+        let mut rest = &bytes[..];
+        while let [PACKET_COMMAND, o0, o1, len, tail @ ..] = rest {
+            out.push((u16::from_le_bytes([*o0, *o1]), tail[..*len as usize].to_vec()));
+            rest = &tail[*len as usize..];
+        }
+        out
+    }
+
+    #[test]
+    fn answers_for_paired_devices_only() {
+        let (classic, path) = written();
+        let (known, other) = ([1, 2, 3, 4, 5, 6], [9, 9, 9, 9, 9, 9]);
+        classic.borrow_mut().keys.insert(known, [0x5a; 16]);
+        for address in [known, other] {
+            handle(&classic, &ev(LINK_KEY_REQUEST, &address));
+            handle(&classic, &ev(IO_CAPABILITY_REQUEST, &address));
+            handle(&classic, &ev(CONNECTION_REQUEST, &[&address[..], &[0x18, 0x04, 0x24, 1]].concat()));
+            handle(&classic, &ev(USER_CONFIRMATION_REQUEST, &[&address[..], &[1, 2, 3, 0]].concat()));
+        }
+        let sent = commands(&path);
+        assert_eq!(sent[0], (LINK_KEY_REQUEST_REPLY, [&known[..], &[0x5a; 16]].concat()));
+        // A paired device that lost its key gets no new one by itself.
+        assert_eq!(sent[1], (IO_CAPABILITY_REQUEST_NEGATIVE_REPLY, [&known[..], &[PAIRING_NOT_ALLOWED]].concat()));
+        assert_eq!(sent[2], (ACCEPT_CONNECTION_REQUEST, [&known[..], &[1]].concat()));
+        assert_eq!(sent[3], (USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY, known.to_vec()));
+        assert_eq!(sent[4], (LINK_KEY_REQUEST_NEGATIVE_REPLY, other.to_vec()));
+        assert_eq!(sent[6], (REJECT_CONNECTION_REQUEST, [&other[..], &[UNACCEPTABLE_ADDRESS]].concat()));
+        // Their answers are taken by serve, not by TrouBLE.
+        let answer = ev(COMMAND_COMPLETE, &[1, 0x0b, 0x04, 0]);
+        assert_eq!(classic.borrow_mut().take(answer.clone()), (None, true));
+        assert!(classic.borrow().serves(&answer));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_pairing_step_by_step() {
+        let (classic, path) = written();
+        let headphones = [6, 5, 4, 3, 2, 1];
+        classic.borrow_mut().pairing = Some(Pairing { address: headphones, ..Pairing::default() });
+        handle(&classic, &ev(CONNECTION_COMPLETE, &[&[0, 0x0b, 0][..], &headphones, &[1, 0]].concat()));
+        assert_eq!(classic.borrow().links[&headphones].handle, 0x0b);
+        handle(&classic, &ev(LINK_KEY_REQUEST, &headphones));
+        handle(&classic, &ev(IO_CAPABILITY_REQUEST, &headphones));
+        handle(&classic, &ev(IO_CAPABILITY_RESPONSE, &[&headphones[..], &[NO_INPUT_NO_OUTPUT, 0, 2]].concat()));
+        handle(&classic, &ev(USER_CONFIRMATION_REQUEST, &[&headphones[..], &[1, 2, 3, 0]].concat()));
+        handle(&classic, &ev(SIMPLE_PAIRING_COMPLETE, &[&[0][..], &headphones].concat()));
+        handle(&classic, &ev(LINK_KEY_NOTIFICATION, &[&headphones[..], &[0x77; 16], &[7]].concat()));
+        handle(&classic, &ev(AUTHENTICATION_COMPLETE, &[0, 0x0b, 0]));
+        handle(&classic, &ev(ENCRYPTION_CHANGE, &[0, 0x0b, 0, 1]));
+        let sent: Vec<u16> = commands(&path).into_iter().map(|(op, _)| op).collect();
+        assert_eq!(sent, [LINK_KEY_REQUEST_NEGATIVE_REPLY, IO_CAPABILITY_REQUEST_REPLY, USER_CONFIRMATION_REQUEST_REPLY]);
+        let c = classic.borrow();
+        let pairing = c.pairing.as_ref().unwrap();
+        assert_eq!((pairing.their_io, pairing.compare, pairing.done, pairing.key), (Some(NO_INPUT_NO_OUTPUT), None, Some(0), Some(([0x77; 16], 7))));
+        assert!(c.encrypted(&headphones) && c.links[&headphones].authenticated == Some(0));
+        drop(c);
+        // A device with a display: the user compares the number.
+        classic.borrow_mut().pairing.as_mut().unwrap().their_io = Some(DISPLAY_YES_NO);
+        handle(&classic, &ev(USER_CONFIRMATION_REQUEST, &[&headphones[..], &[0x40, 0xe2, 0x01, 0]].concat()));
+        assert_eq!(classic.borrow().pairing.as_ref().unwrap().compare, Some(123_456));
+        handle(&classic, &ev(DISCONNECTION_COMPLETE, &[0, 0x0b, 0, 0x13]));
+        assert!(classic.borrow().links.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -1,18 +1,26 @@
 //! The paired devices and their keys, in a file only root can read.
 //!
 //! One line per device after the version line:
-//! `<address kind> <address> <key> <identity key or -> <passkey 0|1> <appearance> <name>`,
+//! `<address kind> <address> <key> <identity key or -> <passkey 0|1> <appearance> <class> <name>`,
 //! numbers and names in hex. Nothing here implements `Debug` or prints a
 //! line: the keys must not get into a log.
+//!
+//! Address kind 0 and 1 are LE (public, random) with the long term key;
+//! [`BREDR`] is a classic device with its link key, its class of device,
+//! and "passkey" 1 if the user compared the numbers (#1497 step 3). Version
+//! 1 files (no class) are read, and written back as version 2.
 
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::rules::kind_name;
+use crate::rules::{class_name, kind_name};
 
-const VERSION: &str = "redox-rpi bluetooth 1";
+const VERSION: &str = "redox-rpi bluetooth 2";
+const VERSION_1: &str = "redox-rpi bluetooth 1";
+/// The address kind of a classic (BR/EDR) device.
+pub const BREDR: u8 = 2;
 
 #[derive(Clone, PartialEq)]
 pub struct Device {
@@ -23,7 +31,15 @@ pub struct Device {
     /// Paired with a passkey; without one it may not type.
     pub passkey: bool,
     pub appearance: u16,
+    /// Class of device, for a classic one.
+    pub class: u32,
     pub name: String,
+}
+
+impl Device {
+    pub fn classic(&self) -> bool {
+        self.kind == BREDR
+    }
 }
 
 /// `/scheme/data` if the image has a data partition, else `/etc`.
@@ -50,12 +66,24 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 fn line(device: &Device) -> String {
     let irk = device.irk.map_or("-".into(), |irk| hex(&irk));
     let name = if device.name.is_empty() { "-".into() } else { hex(device.name.as_bytes()) };
-    format!("{} {} {} {irk} {} {:04x} {name}\n", device.kind, hex(&device.address), hex(&device.ltk), u8::from(device.passkey), device.appearance)
+    format!(
+        "{} {} {} {irk} {} {:04x} {:06x} {name}\n",
+        device.kind,
+        hex(&device.address),
+        hex(&device.ltk),
+        u8::from(device.passkey),
+        device.appearance,
+        device.class
+    )
 }
 
-fn parse(line: &str) -> Option<Device> {
+fn parse(line: &str, version: u8) -> Option<Device> {
     let words: Vec<&str> = line.split(' ').collect();
-    let [kind, address, ltk, irk, passkey, appearance, name] = words[..] else { return None };
+    let (kind, address, ltk, irk, passkey, appearance, class, name) = match (version, &words[..]) {
+        (1, [kind, address, ltk, irk, passkey, appearance, name]) => (*kind, *address, *ltk, *irk, *passkey, *appearance, "0", *name),
+        (2, [kind, address, ltk, irk, passkey, appearance, class, name]) => (*kind, *address, *ltk, *irk, *passkey, *appearance, *class, *name),
+        _ => return None,
+    };
     Some(Device {
         kind: kind.parse().ok()?,
         address: unhex(address)?.try_into().ok()?,
@@ -63,6 +91,7 @@ fn parse(line: &str) -> Option<Device> {
         irk: if irk == "-" { None } else { Some(unhex(irk)?.try_into().ok()?) },
         passkey: match passkey { "1" => true, "0" => false, _ => return None },
         appearance: u16::from_str_radix(appearance, 16).ok()?,
+        class: u32::from_str_radix(class, 16).ok().filter(|class| *class <= 0xff_ffff)?,
         name: if name == "-" { String::new() } else { String::from_utf8(unhex(name)?).ok()? },
     })
 }
@@ -81,10 +110,12 @@ pub fn load(path: &Path) -> io::Result<Vec<Device>> {
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let mut lines = text.lines();
-    if lines.next() != Some(VERSION) {
-        return Err(bad("the key file has another version"));
-    }
-    lines.map(|line| parse(line).ok_or_else(|| bad("the key file is damaged"))).collect()
+    let version = match lines.next() {
+        Some(VERSION) => 2,
+        Some(VERSION_1) => 1,
+        _ => return Err(bad("the key file has another version")),
+    };
+    lines.map(|line| parse(line, version).ok_or_else(|| bad("the key file is damaged"))).collect()
 }
 
 /// Replaces the file: a new one, synced, then renamed over the old one.
@@ -111,9 +142,14 @@ pub const MAX_DEVICES: usize = 8;
 /// A line per device, without its address and keys.
 pub fn lines(devices: &[Device], connected: impl Fn(&Device) -> bool) -> Vec<String> {
     let line = |(i, d): (usize, &Device)| {
-        let how = if d.passkey { "passkey" } else { "no passkey" };
+        let (kind, how) = match (d.classic(), d.passkey) {
+            (true, true) => (class_name(d.class), "classic, numbers compared"),
+            (true, false) => (class_name(d.class), "classic"),
+            (false, true) => (kind_name(d.appearance), "passkey"),
+            (false, false) => (kind_name(d.appearance), "no passkey"),
+        };
         let now = if connected(d) { ", connected" } else { "" };
-        format!("{} {} {} ({how}{now})", i + 1, kind_name(d.appearance), d.name)
+        format!("{} {kind} {} ({how}{now})", i + 1, d.name)
     };
     devices.iter().enumerate().map(line).collect()
 }
@@ -139,7 +175,7 @@ mod tests {
     use super::*;
 
     fn device(last: u8, name: &str) -> Device {
-        Device { kind: 1, address: [1, 2, 3, 4, 5, last], ltk: [0xab; 16], irk: (last > 1).then_some([7; 16]), passkey: last == 1, appearance: 0x3c1, name: name.into() }
+        Device { kind: 1, address: [1, 2, 3, 4, 5, last], ltk: [0xab; 16], irk: (last > 1).then_some([7; 16]), passkey: last == 1, appearance: 0x3c1, class: 0, name: name.into() }
     }
 
     fn folder(name: &str) -> PathBuf {
@@ -171,7 +207,7 @@ mod tests {
         let path = dir.join("devices");
         save(&path, &[device(1, "a")]).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        for wrong in [text.replace(" 1 03c1", " 2 03c1"), text[..text.len() - 6].into(), text.replace("bluetooth 1", "bluetooth 2"), String::new(), text.clone() + "\n"] {
+        for wrong in [text.replace(" 1 03c1", " 2 03c1"), text[..text.len() - 6].into(), text.replace("bluetooth 2", "bluetooth 3"), text.replace(" 000000 ", " 1000000 "), String::new(), text.clone() + "\n"] {
             fs::write(&path, wrong).unwrap();
             assert!(load(&path).is_err());
         }
@@ -179,6 +215,22 @@ mod tests {
         assert!(load(&path).is_ok());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_version_1_and_classic_devices() {
+        let dir = folder("v1");
+        let path = dir.join("devices");
+        save(&path, &[device(1, "a")]).unwrap();
+        let text = fs::read_to_string(&path).unwrap().replace("bluetooth 2", "bluetooth 1").replace(" 000000 ", " ");
+        fs::write(&path, text).unwrap();
+        assert!(load(&path).unwrap() == [device(1, "a")]);
+        let headphones = Device { kind: BREDR, class: 0x240418, appearance: 0, irk: None, passkey: false, ..device(9, "Kopfhörer") };
+        save(&path, &[device(1, "a"), headphones.clone()]).unwrap();
+        let back = load(&path).unwrap();
+        assert!(back[1] == headphones && back[1].classic() && !back[0].classic());
+        assert_eq!(lines(&back, |d| d.classic())[1], "2 headphones Kopfhörer (classic, connected)");
         fs::remove_dir_all(dir).unwrap();
     }
 

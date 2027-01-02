@@ -192,19 +192,26 @@ fn need_btd() -> io::Result<File> {
 
 fn pair() -> io::Result<()> {
     println!("Put the device in pairing mode. Looking for devices ...");
+    let comparing = std::cell::Cell::new(false);
     ask_btd(need_btd()?, "pair\n", |line| {
         if let Some(device) = line.strip_prefix("device ") {
             println!("  {device}");
         } else if let Some(key) = line.strip_prefix("passkey ") {
             println!("Type {key} on the keyboard, then Enter.");
+        } else if let Some(number) = line.strip_prefix("confirm ") {
+            println!("Does the device show {number}? 1 = yes, 0 = no.");
+            comparing.set(true);
         } else if line == "choose" {
-            print!("Number: ");
+            let question = if comparing.replace(false) { "Answer: " } else { "Number: " };
+            print!("{question}");
             io::stdout().flush()?;
             let mut text = String::new();
             io::stdin().read_line(&mut text)?;
             // An empty line or the end of the input cancels.
             let number: usize = text.trim().parse().map_err(|_| error("no device chosen".into()))?;
-            println!("Connecting ...");
+            if question == "Number: " {
+                println!("Connecting ...");
+            }
             return Ok(Some(format!("choose {number}\n")));
         }
         Ok(None)
