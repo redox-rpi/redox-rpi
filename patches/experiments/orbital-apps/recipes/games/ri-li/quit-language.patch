@@ -1,0 +1,18 @@
+The language choice at the first start: Escape picked a language without loading
+its texts, and closing the window went on to the main menu without any. Both
+crashed there, drawing a text that does not exist (redox-rpi#1290).
+
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -172,3 +172,3 @@
+   // Si pas de langues demande la langue
+-  if(Pref.Langue==-1) MenuPrincipale.SDLMain_Langue();
++  if(Pref.Langue==-1) RetMenu=MenuPrincipale.SDLMain_Langue();
+   
+--- a/src/menu.cc
++++ b/src/menu.cc
+@@ -295,3 +295,3 @@
+ 	  case SDLK_ESCAPE:
+-	    if(Pref.Langue==-1) Pref.Langue=PyE;
++	    if(Pref.Langue==-1) { Pref.Langue=PyE; LoadLangue(); }
+ 	    return mMenu;

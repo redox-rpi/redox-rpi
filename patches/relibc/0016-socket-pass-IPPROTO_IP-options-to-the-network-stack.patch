@@ -11,11 +11,11 @@ level as third metadata word so the option numbers do not mix.
  1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
-index 78ead85b..b3d0834b 100644
+index 6ff05208..e4038489 100644
 --- a/src/platform/redox/socket.rs
 +++ b/src/platform/redox/socket.rs
 @@ -23,7 +23,7 @@ use crate::{
-             EPIPE, EPROTONOSUPPORT,
+             EOPNOTSUPP, EPIPE, EPROTONOSUPPORT,
          },
          fcntl,
 -        netinet_in::{in_addr, in_port_t, sockaddr_in},
@@ -23,7 +23,7 @@ index 78ead85b..b3d0834b 100644
          signal::SIGPIPE,
          sys_select::timeval,
          sys_socket::{
-@@ -1009,6 +1009,22 @@ impl PalSocket for Sys {
+@@ -1081,6 +1081,22 @@ impl PalSocket for Sys {
                  }
              }
          }
@@ -47,5 +47,5 @@ index 78ead85b..b3d0834b 100644
          todo_skip!(
              0,
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

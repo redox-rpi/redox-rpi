@@ -1,0 +1,4 @@
+# Experiment wgpu-probe (#1215): prints wgpu's OpenGL ES adapter.
+
+[packages]
+wgpu-probe = "source"

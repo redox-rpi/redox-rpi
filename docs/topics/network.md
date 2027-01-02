@@ -60,8 +60,8 @@
   WPA2-PSK network through the firmware supplicant on the Pi 3B+ (Test 834)
   and the Zero 2 W (Test 713); `bcm2835-sdiod` stays as `network.wlan0`,
   netstack takes it as `wlan0` and dhcpd leases it. The boot driver waits
-  for `/etc/net/wifi`, written by `wifi-set` on the Pi or by
-  `wifi-config.py` (devsh or serial) from `~/.config/redox-rpi/wifi` on the
+  for `/etc/net/wifi`, or `/etc/net/config.toml`, written by
+  `net-setup wifi` on the Pi or by `wifi-config.py` (devsh or serial) from `~/.config/redox-rpi/wifi` on the
   build server (made by the user, never committed). Next: the installable
   package `wifi`
   ([#915](https://github.com/redox-rpi/redox-rpi/issues/915)) and timesync

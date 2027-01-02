@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:04:18 +0000
+Subject: [PATCH] bcm2835-audiohwd: read the event queue again on EINTR
+ (redox-rpi #1728)
+
+A signal interrupts the blocking event read. The driver took that as
+fatal and panicked, and the sound was gone until a reboot. It now reads
+again, as vesad (0293) and dwc2d do; other errors still panic.
+---
+ drivers/audio/bcm2835-audiohwd/src/main.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/audio/bcm2835-audiohwd/src/main.rs b/drivers/audio/bcm2835-audiohwd/src/main.rs
+index 0e427aae..d71dea49 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/main.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/main.rs
+@@ -509,7 +509,13 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+ 
+     for source in [Source::Scheme]
+         .into_iter()
+-        .chain(events.map(|e| e.expect("bcm2835-audiohwd: failed to get an event").user_data))
++        .chain(events.filter_map(|e| match e {
++            Ok(e) => Some(e.user_data),
++            // A signal (SIGCONT, for one) interrupts the blocking read: it
++            // is not an error, read again (redox-rpi #1728, as vesad).
++            Err(err) if err.errno() == syscall::EINTR => None,
++            Err(err) => panic!("bcm2835-audiohwd: failed to get an event: {err}"),
++        }))
+     {
+         match source {
+             Source::Scheme => {
+-- 
+2.53.0
+

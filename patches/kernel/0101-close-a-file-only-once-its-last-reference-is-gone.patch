@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 14:17:34 +0100
+Subject: [PATCH] Close a file only once its last reference is gone, also when
+ two go at once
+
+redox-rpi#1355. Arc::try_unwrap fails for every caller while another
+reference exists. When the last two threads of a process exit at the
+same time on two CPUs (a SIGKILL wakes them all), both can fail; the
+file table is then dropped without closing its files, and a scheme such
+as orbital never learns that its client is gone: the window stays.
+
+Arc::into_inner gives the value to exactly one of the callers that drop
+the last references, so the files are closed. The same for a file
+description closed through two descriptors at once, an unmapped file
+and file descriptors returned with a scheme's answer.
+---
+ src/context/file.rs    | 2 +-
+ src/context/memory.rs  | 2 +-
+ src/scheme/user.rs     | 2 +-
+ src/syscall/process.rs | 9 ++++++---
+ 4 files changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/src/context/file.rs b/src/context/file.rs
+index 16c44f79..6e6dfe3f 100644
+--- a/src/context/file.rs
++++ b/src/context/file.rs
+@@ -136,7 +136,7 @@ impl FileDescriptor {
+             }
+         }
+ 
+-        if let Ok(file) = Arc::try_unwrap(self.description).map(RwLock::into_inner) {
++        if let Some(file) = Arc::into_inner(self.description).map(RwLock::into_inner) {
+             file.try_close(token)?;
+         }
+ 
+diff --git a/src/context/memory.rs b/src/context/memory.rs
+index 3e5b4d73..995e8055 100644
+--- a/src/context/memory.rs
++++ b/src/context/memory.rs
+@@ -104,7 +104,7 @@ impl UnmapResult {
+         let funmap_result = scheme_res
+             .and_then(|scheme| scheme.kfunmap(number, base_offset, self.size, self.flags, token));
+ 
+-        if let Ok(fd) = Arc::try_unwrap(description) {
++        if let Some(fd) = Arc::into_inner(description) {
+             fd.into_inner().try_close(token)?;
+         }
+         funmap_result?;
+diff --git a/src/scheme/user.rs b/src/scheme/user.rs
+index bc6c472f..bebd5415 100644
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -1036,7 +1036,7 @@ impl UserInner {
+                         } else {
+                             to_close = fds
+                                 .into_iter()
+-                                .filter_map(|f| Arc::try_unwrap(f).ok())
++                                .filter_map(Arc::into_inner)
+                                 .map(RwLock::into_inner)
+                                 .collect();
+                         }
+diff --git a/src/syscall/process.rs b/src/syscall/process.rs
+index 380448b1..72f4287d 100644
+--- a/src/syscall/process.rs
++++ b/src/syscall/process.rs
+@@ -48,11 +48,14 @@ pub fn exit_context(
+     let (addrspace_opt, mut close_files) = {
+         let mut context = context_lock.write(token.token());
+         let (context, token) = context.token_split();
+-        let close_files = Arc::try_unwrap(mem::take(&mut context.files))
+-            .map_or_else(|_| FdTbl::new(), RwLock::into_inner);
++        // Arc::into_inner, not try_unwrap: when the last threads of a process
++        // exit at the same time on two CPUs, try_unwrap can fail in both and
++        // the table is then dropped without closing its files (#1355).
++        let close_files = Arc::into_inner(mem::take(&mut context.files))
++            .map_or_else(FdTbl::new, RwLock::into_inner);
+         let addrspace_opt = context
+             .set_addr_space(None, token)
+-            .and_then(|a| Arc::try_unwrap(a).ok());
++            .and_then(Arc::into_inner);
+         drop(mem::replace(&mut context.syscall_head, SyscallFrame::Dummy));
+         drop(mem::replace(&mut context.syscall_tail, SyscallFrame::Dummy));
+         (addrspace_opt, close_files)
+-- 
+2.54.0 (Apple Git-157)
+

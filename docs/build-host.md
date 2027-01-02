@@ -6,12 +6,54 @@
 |---|---|---|
 | Build the kernel (`aarch64`) | yes, see below | yes |
 | Replace files in an image (`tools/redoxfs-file`) | yes | yes |
+| Mount a card image (`scripts/mount-image.sh`, FUSE) | with macFUSE, untested | yes |
 | Run QEMU `raspi3b` / `virt` | yes | yes |
 | Full image build (`make all`) | only via Podman (Linux VM), slow | **recommended** |
 | Flash SD cards, serial console | yes | yes |
 
 Redox is developed and tested on x86_64 Linux, and its prebuilt cross
 toolchains target that host. Use it for full image builds.
+
+## Look into or add files to a card image
+
+To look into a card image, or to add or change files without building it
+again, mount its RedoxFS, as `make mount` does in the upstream Redox build:
+
+```sh
+scripts/mount-image.sh build/sdcard-direct.img           # read-only, on build/mount
+scripts/mount-image.sh --unmount
+
+scripts/mount-image.sh build/sdcard-direct.img --write   # changes go into the image
+cp my-program build/mount/usr/bin/
+scripts/mount-image.sh --unmount                         # before writing the card
+```
+
+Without `--write` the script mounts a temporary copy of the partition, so
+the image stays byte for byte the same; changes in such a mount are
+dropped at `--unmount` (#1239). `redoxfs` writes to whatever it mounts,
+even when nothing is changed, so a read-write mount of a release image
+breaks its `SHA256SUMS`.
+
+`make mount` and `make unmount` in the top folder do the same
+(`IMAGE=`, `PART=`, `MOUNT_DIR=`, `WRITE=1` for `--write`). With no image the script takes the
+most recent one from `scripts/make-sdcard.sh` or `scripts/build-image.sh`.
+It mounts the first RedoxFS partition: the root filesystem of a
+`--card-root` or `--local` card and of `harddrive.img`, the data partition
+of a network-boot or `--direct` card. `--part 3` mounts the data partition
+of a `--card-root` card that has one.
+
+- After `--write`, unmount before the image is written to a card or used
+  again: `--unmount` waits until `redoxfs` has written everything.
+- New files belong to root (uid 0). For the Redox user, `chown 1000:1000`.
+- It needs the `redoxfs` of the fstools, built by an image build in the
+  same clone (else set `REDOXFS`), and FUSE.
+- For a single file without FUSE, `tools/redoxfs-file` reads or replaces
+  files in a GPT image.
+- `scripts/test-mount-image.sh` is the round trip that CI runs.
+- `scripts/test-redoxfs-overwrite.py` writes, shortens and overwrites files
+  on a RedoxFS through FUSE and compares them with what they must hold
+  (#1275, #197). CI runs it with our patches; run it after a change in
+  `patches/redoxfs/`.
 
 ## What the project needs from a build server
 
@@ -72,7 +114,61 @@ make qemu ARCH=aarch64 BOARD=raspi3bp CONFIG_NAME=minimal
 Notes:
 
 - Plan for 50+ GB of free disk space and a few hours for the first build.
+- `scripts/build-image.sh` takes Redox's prebuilt toolchain (gcc, rust, clang)
+  from a toolchain cache, not from static.redox-os.org: Redox replaces those
+  archives in place, and a new set broke fresh clones (#1624). The archives
+  and their sha256 are in `config/toolchain.lock`; the cache is
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
+  files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
+  needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
+
+## Package store
+
+On the build host, `scripts/build-image.sh` takes packages that main
+already built from a package store instead of cooking them again (#985).
+An image that differs from main only in its experiments' recipes and
+config then builds in under a minute plus its own recipes.
+
+- **On** when `REDOX_PKG_STORE` in lab.env names a folder (the admins set
+  it, `scripts/lab-env.sh`). Without it (CI, other machines) nothing
+  changes. `--no-store` turns it off for one build.
+- **Filled** by the nightly build of main (`scripts/update-stable.sh`
+  passes `--store-add`). Any other build can add its packages with
+  `--store-add`, for example a lab clone that builds the same experiment
+  recipe again and again.
+- **Key:** a package is taken only when everything it is made from is the
+  same: the cookbook commit, its recipe as `build-image.sh` writes it (the
+  pinned `recipe.toml` and the patches it lists), a `path` source's files,
+  its rule (source or binary) and the keys of its build dependencies and
+  relibc. So an experiment that patches the kernel, base or relibc gets
+  exactly those packages cooked again (all static programs, for relibc).
+- **Log:** `pkg-store:` lines say which recipes came from the store, from
+  which build, and which were left to the cookbook. The manifest's
+  `[package_origins]` adds "from the package store (built in <build ID>)"
+  or "built here" to every package.
+- **Build key:** the packages are signed with the cookbook's local key
+  (`build/id_ed25519*.toml`, not the package repository's key). The store
+  keeps the key of the build that filled it, and a clone with another key
+  takes it over once (its old packages are then cooked again or restored).
+- **Size and cleanup:** about 650 MB for main's SD card packages. Entries
+  not used for 30 days are removed at the next `--store-add`.
+
+Measured on the build host (12 cores), SD card image with the experiment
+`tcc` (one recipe of its own) on top of main:
+
+| Build | Time |
+|---|---|
+| Fresh clone (no `target/`), no store | 258 s |
+| Clone that built main before, no store | 72 s |
+| Fresh clone, with the store | 36 s |
+| With a kernel patch experiment, with the store (only the kernel cooked) | 45 s |
+
+Earlier switches between bigger experiment sets took 7 to 11 minutes
+without the store and 45 s with it (the v0.8.0 release set). Five
+packages (relibc, bootloader, ion, userutils, oomtest) differ in their
+hash between two builds from the same sources without the store as well:
+they are not built bit for bit the same, which the store does not change.
 
 ## Kernel only, on macOS
 
@@ -122,7 +218,7 @@ self-hosted runner with the label `homenode` (only that label, so not
 every job runs on GitHub's runners; set it to `off` to go back, for example
 while the runner is down. Pull requests from forks run on GitHub's runners
 only, after a maintainer approves them, and get the label `external`
-(`label-external.yml`, which never checks out their code). Who may merge
+(`label-external.yml`, twice a day; it never checks out their code). Who may merge
 what is in the [PMP, Merge rights](process/pmp.md#merge-rights).
 
 What the project requires from such a runner (the admins implement it):
@@ -136,4 +232,59 @@ What the project requires from such a runner (the admins implement it):
   the local network or the host's own services, internet only. Limited CPU
   and RAM, so builds and Pi tests keep running.
 - **Registered for this repository only**, one job at a time.
+
+A stalled upstream server must not block the one runner: the build scripts
+set `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=120`, so a
+git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
+slow" and the step names the URL (#1079). Set them in the environment to
+change the limit.
+
+## Nightly clean-up
+
+`scripts/clean-build-host.py` keeps the build host tidy so sessions no
+longer write delete lists by hand (#1791). It looks only under two folders
+of the root (default `~/redox`, change with `--root`) and touches nothing
+else:
+
+- **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
+  7 days. Change is the newer of a file's mtime and ctime, so a tree copied in
+  with `cp -p` or `rsync -a` (old mtime, fresh ctime) is not taken for old.
+- **`work/<topic>/…`** — a git checkout or worktree is removed when the pull
+  request of its branch is merged or closed **and** it holds no uncommitted
+  change, no untracked file that git does not ignore, no stash, and no commit
+  that is missing on GitHub. The branch's push state is judged against the
+  pull request's head commit, so a squash merge (which deletes the branch and
+  its remote ref) still counts as pushed. A full clone is also kept while any
+  of its other local branches has an unpushed commit, or while it still has
+  linked worktrees. No pull request, or any doubt: it is kept and listed.
+
+A path always stays, whatever its age, when an open row of the pi-tests
+queue names it (or names a parent or a child of it), when a running process
+is at it or inside it (a process only in a parent folder, such as a login
+shell in the home folder, does not count), or when it is reached through a
+symlink (the script never follows a symlink out of the root). If the queue or
+GitHub cannot be read, the script removes nothing and says so.
+
+It is a **dry run by default**: it lists what it would do and changes
+nothing. Removing needs `--remove`. Paths are printed relative to the root,
+so the output carries no host name or home path and can be pasted into an
+issue.
+
+**Trash and how to get something back.** "Remove" moves the path to
+`<root>/.trash/<date>/` with its original location kept underneath, so
+`cp -a <root>/.trash/<date>/<original path> <original path>` restores it.
+Trash is kept at least 3 full days (the age counts from the end of the
+folder's date) and deleted on a later run. Every move and every delete is one
+line — time, path, size, reason — in `<root>/.trash/clean-build-host.log`.
+
+A clone that still has linked worktrees is never removed, so a worktree is
+always trashed before its clone. After a linked worktree has been trashed, the
+clone still lists it; `clean-build-host.py` runs `git worktree prune` in the
+clone to drop the stale entry. To bring the worktree back, restore it from the
+trash as above and run `git worktree repair <path>` in the clone.
+
+The nightly timer is set up by the host's admin, not by this repository, and
+only after the maintainer has seen a week of dry-run lists.
+`scripts/test-clean-build-host.py` (run in CI) drives the script over a
+throwaway root and checks every rule.
 

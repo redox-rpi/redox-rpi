@@ -1,0 +1,15 @@
+[package]
+name = "mkcard"
+description = "Write an SD card image for the Raspberry Pi: partition table, FAT boot partition with the given files, RedoxFS partitions; runs on Redox and Linux"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# MIT. Without its default "chrono" feature: files get no timestamps.
+# The same crate as fatfsd (tools/redox-fatfs2).
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+# MIT. The commit in config/upstream.lock, like tools/redoxfs-file. On Redox it builds its mount
+# code too, which needs "log" and the redox-rings commit of its own lock.
+redoxfs = { git = "https://gitlab.redox-os.org/redox-os/redoxfs.git", rev = "db847d87c68052618d1427537c7277293a626a18", default-features = false, features = ["std", "log"] }
+redox_syscall = "0.9.5"

@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 08:11:31 +0000
+Subject: [PATCH 2/2] dwc2d: read-only status file for USB sticks (redox-rpi
+ #1713)
+
+Disk::status() of a stick: name, USB address, speed, endpoints, block
+size and size; read and write requests, blocks and time, flushes,
+retries, reset recoveries, cleared stalls, failed requests, the last
+sense data and the last error.
+---
+ drivers/usb/dwc2d/src/storage.rs | 86 +++++++++++++++++++++++++++++++-
+ 1 file changed, 85 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc2d/src/storage.rs b/drivers/usb/dwc2d/src/storage.rs
+index 3da1fcb7..9036a5c5 100644
+--- a/drivers/usb/dwc2d/src/storage.rs
++++ b/drivers/usb/dwc2d/src/storage.rs
+@@ -5,7 +5,8 @@
+ //! the data on bulk IN or OUT, and a command status wrapper (CSW) on bulk
+ //! IN (USB Mass Storage Class Bulk-Only Transport 1.0). Only LUN 0 is used.
+ 
+-use std::time::Duration;
++use std::fmt::Write as _;
++use std::time::{Duration, Instant};
+ 
+ use common::dma::Dma;
+ use driver_block::Disk;
+@@ -157,6 +158,28 @@ pub struct Stick {
+     blocks: u64,
+     /// Vendor and product from INQUIRY, for the log.
+     pub name: String,
++    stats: Stats,
++}
++
++/// Counters for the disk scheme's status file (#1713).
++#[derive(Default)]
++struct Stats {
++    read_requests: u64,
++    read_blocks: u64,
++    read_time_us: u64,
++    write_requests: u64,
++    write_blocks: u64,
++    write_time_us: u64,
++    flushes: u64,
++    /// Commands run again after a passing condition or a failed transfer.
++    retries: u64,
++    reset_recoveries: u64,
++    stalls_cleared: u64,
++    failed_requests: u64,
++    /// Sense key, additional sense code and qualifier of the last failed
++    /// command.
++    last_sense: Option<(u8, u8, u8)>,
++    last_error: Option<(String, Instant)>,
+ }
+ 
+ /// How a command ended.
+@@ -184,6 +207,7 @@ impl Stick {
+             block_size: 0,
+             blocks: 0,
+             name: String::new(),
++            stats: Stats::default(),
+         };
+ 
+         if let Status::Passed(len) = stick.command(&[INQUIRY, 0, 0, 0, 36, 0], true, 36)? {
+@@ -286,6 +310,7 @@ impl Stick {
+     /// Clear a stalled endpoint; its data toggle starts over.
+     fn clear_halt(&mut self, dir_in: bool) -> Result<(), Error> {
+         let endpoint = if dir_in { 0x80 | self.f.ep_in } else { self.f.ep_out };
++        self.stats.stalls_cleared += 1;
+         self.control_request(0x02, REQ_CLEAR_FEATURE, FEATURE_ENDPOINT_HALT, u16::from(endpoint))?;
+         if dir_in {
+             self.in_pid = PID_DATA0;
+@@ -297,6 +322,7 @@ impl Stick {
+ 
+     /// Reset recovery after a phase error or a stalled command (BOT 5.3.4).
+     fn reset_recovery(&mut self) -> Result<(), Error> {
++        self.stats.reset_recoveries += 1;
+         self.control_request(0x21, REQ_BULK_ONLY_RESET, 0, u16::from(self.f.interface))?;
+         self.clear_halt(true)?;
+         self.clear_halt(false)
+@@ -406,6 +432,9 @@ impl Stick {
+         let mut tries = 0;
+         loop {
+             tries += 1;
++            if tries > 1 {
++                self.stats.retries += 1;
++            }
+             if let Some(data) = refill {
+                 self.data[..data.len()].copy_from_slice(data);
+             }
+@@ -424,6 +453,9 @@ impl Stick {
+                     if cdb[0] == SYNCHRONIZE_CACHE_10 && sense.0 == SENSE_ILLEGAL_REQUEST {
+                         return Ok(());
+                     }
++                    self.stats.failed_requests += 1;
++                    self.stats.last_sense = Some(sense);
++                    self.stats.last_error = Some((format!("{what} failed{short}"), Instant::now()));
+                     println!("dwc2d: mass storage: {what} failed{short}, sense {sense:02x?}");
+                     return Err(SysError::new(if sense.0 == SENSE_DATA_PROTECT { EROFS } else { EIO }));
+                 }
+@@ -431,6 +463,8 @@ impl Stick {
+                 // the recovery fails too.
+                 Err(Error::Transfer(_) | Error::Stall) if tries < TRIES && self.reset_recovery().is_ok() => {}
+                 Err(err) => {
++                    self.stats.failed_requests += 1;
++                    self.stats.last_error = Some((format!("{what}: {err:?}"), Instant::now()));
+                     println!("dwc2d: mass storage: {what}: {err:?}");
+                     return Err(SysError::new(ENODEV));
+                 }
+@@ -455,6 +489,47 @@ impl Disk for Stick {
+         self.block_size
+     }
+ 
++    fn status(&self) -> Option<String> {
++        let f = &self.f;
++        let st = &self.stats;
++        let mut text = String::from("## device\n");
++        let _ = writeln!(text, "name: {}", if self.name.is_empty() { "-" } else { &self.name });
++        let _ = writeln!(text, "usb_address: {}", f.address);
++        let _ = writeln!(text, "speed: {:?}", f.speed);
++        let _ = writeln!(text, "interface: {}", f.interface);
++        let _ = writeln!(text, "ep_in: 0x{:02x} (max packet {})", 0x80 | f.ep_in, f.max_packet_in);
++        let _ = writeln!(text, "ep_out: 0x{:02x} (max packet {})", f.ep_out, f.max_packet_out);
++        let _ = writeln!(text, "block_size: {}", self.block_size);
++        let _ = writeln!(text, "size_bytes: {}", Stick::size(self));
++        let _ = writeln!(text, "transfer_max_bytes: {}", self.chunk());
++        text.push_str("## counters\n");
++        let _ = writeln!(text, "read_requests: {}", st.read_requests);
++        let _ = writeln!(text, "read_blocks: {}", st.read_blocks);
++        let _ = writeln!(text, "read_time_us: {}", st.read_time_us);
++        let _ = writeln!(text, "write_requests: {}", st.write_requests);
++        let _ = writeln!(text, "write_blocks: {}", st.write_blocks);
++        let _ = writeln!(text, "write_time_us: {}", st.write_time_us);
++        let _ = writeln!(text, "flushes: {}", st.flushes);
++        let _ = writeln!(text, "retries: {}", st.retries);
++        let _ = writeln!(text, "reset_recoveries: {}", st.reset_recoveries);
++        let _ = writeln!(text, "stalls_cleared: {}", st.stalls_cleared);
++        let _ = writeln!(text, "failed_requests: {}", st.failed_requests);
++        match st.last_sense {
++            Some((key, asc, ascq)) => {
++                let _ = writeln!(text, "last_sense: key 0x{key:02x} asc 0x{asc:02x} ascq 0x{ascq:02x}");
++            }
++            None => text.push_str("last_sense: none\n"),
++        }
++        match &st.last_error {
++            Some((err, at)) => {
++                let _ = writeln!(text, "last_error: {err}");
++                let _ = writeln!(text, "last_error_age_s: {}", at.elapsed().as_secs());
++            }
++            None => text.push_str("last_error: none\n"),
++        }
++        Some(text)
++    }
++
+     fn size(&self) -> u64 {
+         Stick::size(self)
+     }
+@@ -462,6 +537,9 @@ impl Disk for Stick {
+     async fn read(&mut self, block: u64, buffer: &mut [u8]) -> SysResult<usize> {
+         // A read behind the last block is the end of the file.
+         let len = self.on_stick(block, buffer.len())?;
++        let start = Instant::now();
++        self.stats.read_requests += 1;
++        self.stats.read_blocks += (len / self.block_size as usize) as u64;
+         let mut at = block;
+         for part in buffer[..len].chunks_mut(self.chunk()) {
+             let blocks = (part.len() / self.block_size as usize) as u32;
+@@ -470,6 +548,7 @@ impl Disk for Stick {
+             part.copy_from_slice(&self.data[..part.len()]);
+             at += u64::from(blocks);
+         }
++        self.stats.read_time_us += start.elapsed().as_micros() as u64;
+         Ok(len)
+     }
+ 
+@@ -478,6 +557,9 @@ impl Disk for Stick {
+         if len == 0 && !buffer.is_empty() {
+             return Err(SysError::new(ENOSPC));
+         }
++        let start = Instant::now();
++        self.stats.write_requests += 1;
++        self.stats.write_blocks += (len / self.block_size as usize) as u64;
+         let mut at = block;
+         for part in buffer[..len].chunks(self.chunk()) {
+             let blocks = (part.len() / self.block_size as usize) as u32;
+@@ -485,11 +567,13 @@ impl Disk for Stick {
+             self.command_retry(&format!("write at block {at}"), &cdb[..cdb_len], false, part.len(), Some(part))?;
+             at += u64::from(blocks);
+         }
++        self.stats.write_time_us += start.elapsed().as_micros() as u64;
+         Ok(len)
+     }
+ 
+     /// Have the stick write out its cache.
+     async fn flush(&mut self) -> SysResult<()> {
++        self.stats.flushes += 1;
+         self.command_retry("flush", &[SYNCHRONIZE_CACHE_10, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, 0, None)
+     }
+ }

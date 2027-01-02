@@ -1,4 +1,4 @@
-From fb943d58b98f328c84426358fcebbd59153f2548 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 12:09:24 +0000
 Subject: [PATCH] dwc2d: keyboard and mouse poll on a fixed 10 ms grid

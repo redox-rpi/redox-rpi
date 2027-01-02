@@ -1,4 +1,4 @@
-From bc5fcfeb25452ddeb39079a7ad195f7e1ffe864a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Fri, 20 Nov 2026 08:38:18 +0000
 Subject: [PATCH] bcmgenetd: counters in /scheme/network.genet/stats
@@ -8,6 +8,7 @@ out, frames dropped as bad, too big or because the transmit ring stayed
 full, frames waiting in the rings, interrupts and link changes, and the
 controller's own counters (MIB received, good, FCS errors, oversize and
 sent; receive buffer overflows and errors).
+
 ---
  drivers/net/bcmgenetd/src/main.rs | 52 +++++++++++++++++++++++++-
  drivers/net/bcmgenetd/src/regs.rs |  9 +++++
@@ -15,7 +16,7 @@ sent; receive buffer overflows and errors).
  3 files changed, 119 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/bcmgenetd/src/main.rs b/drivers/net/bcmgenetd/src/main.rs
-index b85577f..f8ba7a9 100644
+index 04b5a3b1..d178ae6d 100644
 --- a/drivers/net/bcmgenetd/src/main.rs
 +++ b/drivers/net/bcmgenetd/src/main.rs
 @@ -90,6 +90,11 @@ mod redox {
@@ -113,7 +114,7 @@ index b85577f..f8ba7a9 100644
                          let _ = irq.write(&buf);
                          if stat & (IRQ_RXDMA_DONE | IRQ_TXDMA_DONE) != 0 {
 diff --git a/drivers/net/bcmgenetd/src/regs.rs b/drivers/net/bcmgenetd/src/regs.rs
-index 1f2d61b..238d73d 100644
+index 1f2d61b5..238d73d7 100644
 --- a/drivers/net/bcmgenetd/src/regs.rs
 +++ b/drivers/net/bcmgenetd/src/regs.rs
 @@ -50,6 +50,15 @@ pub const UMAC_MAC1: usize = 0x0810;
@@ -133,7 +134,7 @@ index 1f2d61b..238d73d 100644
  pub const MIB_RESET_RUNT: u32 = 1 << 1;
  pub const MIB_RESET_TX: u32 = 1 << 2;
 diff --git a/drivers/net/bcmgenetd/src/ring.rs b/drivers/net/bcmgenetd/src/ring.rs
-index 2a3e84c..821704f 100644
+index 2a3e84c3..821704f2 100644
 --- a/drivers/net/bcmgenetd/src/ring.rs
 +++ b/drivers/net/bcmgenetd/src/ring.rs
 @@ -63,6 +63,23 @@ pub struct Genet<M: Mmio, B: AsRef<[u8]> + AsMut<[u8]>> {
@@ -247,5 +248,5 @@ index 2a3e84c..821704f 100644
 +    }
  }
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

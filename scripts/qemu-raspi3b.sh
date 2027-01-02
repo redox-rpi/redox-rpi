@@ -22,17 +22,30 @@
 #   --uboot ours      our U-Boot from scripts/build-uboot.sh (default if built),
 #                     with the mainline devicetree adjusted like the config.txt
 #                     overlays on a real Pi (PL011 console, SD on Arasan)
-#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox
-#   --direct <dir>    no U-Boot: kernel8.img and initramfs from
+#   --uboot redox     the prebuilt U-Boot 2022.07 from Redox (the mirror now
+#                     returns 403; use "ours", the default, built by
+#                     scripts/build-uboot.sh)
+#   --direct <dir|card>
+#                     no U-Boot: kernel8.img and initramfs from
 #                     scripts/fw-direct-boot.sh in <dir> (issue #15), loaded
 #                     the way the Pi firmware does; --image is then only the
 #                     SD card, e.g. build/sdcard-direct.img; a cmdline.txt in
-#                     <dir> (from a --card-root card) goes to the kernel too
+#                     <dir> (from a --card-root card) goes to the kernel too.
+#                     <card> is a whole card image from make-sdcard.sh
+#                     --direct (.img): kernel8.img, initramfs and cmdline.txt
+#                     come from its FAT partition, and the card is the SD
+#                     card unless --image names another (#839)
+#   --append <words>  more kernel command line words with --direct, after
+#                     those of cmdline.txt (NAME=value become Redox
+#                     environment variables, as on a Pi)
 #   --usb-net         attach QEMU's USB network card (CDC Ethernet), with
 #                     user networking: guest 10.0.2.15, host 10.0.2.2;
-#                     host port 12323 forwards to devshd in the guest,
-#                     12222 to sshd (DEVSH_PORT=<port> and SSH_PORT=<port>
-#                     pick other ones, for parallel runs); QEMU_TFTP=<dir>
+#                     a free host port forwards to devshd in the guest, another
+#                     to sshd, starting from DEVSH_PORT (12323) and SSH_PORT
+#                     (12222) and stepping up past any in use, so parallel runs
+#                     never share a forward (#1693); the chosen ports are
+#                     printed as "qemu-raspi3b: devsh on 127.0.0.1:<port>,
+#                     ssh on 127.0.0.1:<port>"; QEMU_TFTP=<dir>
 #                     serves that directory over TFTP at 10.0.2.2, for network
 #                     boot (scripts/netboot.sh --server 10.0.2.2 --tftp-only)
 #   --usb-net-socket <group:port>
@@ -47,6 +60,11 @@
 #                     QEMU's hub is full speed, and dwc2d has no split bulk
 #                     transfers. Needs read-write access to the device node
 #                     (udev rule, see patches/experiments/rtl8152/README.md)
+#   --mini-uart <spec>
+#                     connect the mini UART (where the Pi's Bluetooth chip
+#                     sits) to this QEMU character device instead of
+#                     nothing, e.g. tcp:127.0.0.1:12399 for a fake
+#                     controller (patches/experiments/bluetooth/)
 #   --device <spec>   add this QEMU device (repeatable), e.g.
 #                     ds1338,bus=i2c-bus.1,address=0x68 for a clock on I2C
 #                     bus 1 (QEMU has no DS3231; the DS1338 has the same
@@ -97,6 +115,7 @@ expect=()
 timeout=900
 uboot=""
 direct=""
+append=""
 run=()
 sd_size=""
 data=no
@@ -104,6 +123,7 @@ usb_net=no
 usb_host=""
 usb_net_socket=""
 monitor=(-monitor none)
+mini_uart=""
 devices=()
 append=()
 qmp=()
@@ -119,10 +139,15 @@ while [ $# -gt 0 ]; do
         --sd-size) sd_size="$2"; shift 2 ;;
         --data) data=yes; shift ;;
         --uboot) uboot="$2"; shift 2 ;;
-        --direct) uboot=direct; direct="$(cd "$2" && pwd)"; shift 2 ;;
+        --direct)
+            uboot=direct
+            if [ -f "$2" ]; then direct_card="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; else direct="$(cd "$2" && pwd)"; fi
+            shift 2 ;;
+        --append) append="$2"; shift 2 ;;
         --usb-net) usb_net=yes; shift ;;
         --usb-net-socket) usb_net=yes; usb_net_socket="$2"; shift 2 ;;
         --usb-host) usb_host="$2"; shift 2 ;;
+        --mini-uart) mini_uart="$2"; shift 2 ;;
         --device) devices+=(-device "$2"); shift 2 ;;
         --append) append=("-append" "$2"); shift 2 ;;
         --monitor) monitor=(-monitor "unix:$(cd "$(dirname "$2")" && pwd)/$(basename "$2"),server,nowait"); shift 2 ;;
@@ -135,13 +160,32 @@ done
 mkdir -p "$IMAGES"
 cd "$IMAGES"
 
+# A whole direct card: its boot files from the FAT partition (partition 1),
+# the card itself as the SD card.
+if [ -n "${direct_card:-}" ]; then
+    command -v mcopy >/dev/null || { echo "--direct <card> needs mtools (mcopy)" >&2; exit 1; }
+    p1=$(sfdisk -d "$direct_card" 2>/dev/null | sed -n 's/.*[^0-9]1 : start= *\([0-9]*\),.*/\1/p')
+    [ -n "$p1" ] || { echo "$direct_card: no partition 1 (not a card image?)" >&2; exit 1; }
+    direct="$IMAGES/direct-card"
+    rm -rf "$direct"
+    mkdir -p "$direct"
+    for f in kernel8.img initramfs cmdline.txt; do
+        mcopy -n -i "$direct_card@@$((p1 * 512))" "::$f" "$direct/$f" 2>/dev/null || [ "$f" = cmdline.txt ] ||
+            { echo "$direct_card: no $f on the FAT partition" >&2; exit 1; }
+    done
+    [ -n "$image" ] || image="$direct_card"
+fi
+
 sha256() {
     if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
 our_uboot="$ROOT/build/u-boot/u-boot.bin"
 if [ -z "$uboot" ]; then
-    if [ -f "$our_uboot" ]; then uboot=ours; else uboot=redox; fi
+    # Default to our own U-Boot. A missing build/u-boot/u-boot.bin then gives a
+    # clear "run scripts/build-uboot.sh" message below, rather than silently
+    # falling back to the prebuilt download, which now returns 403 (#1386).
+    uboot=ours
 fi
 case "$uboot" in
     ours|direct)
@@ -155,22 +199,31 @@ case "$uboot" in
         if [ "$uboot" = direct ]; then
             firmware=(-kernel "$direct/kernel8.img" -initrd "$direct/initramfs" -dtb qemu-3bp.dtb)
             # A card-root card names its root in cmdline.txt (REDOXFS_UUID),
-            # which the Pi firmware passes in the devicetree.
-            [ ! -f "$direct/cmdline.txt" ] || firmware+=(-append "$(cat "$direct/cmdline.txt")")
+            # which the Pi firmware passes in the devicetree; --append adds
+            # more words.
+            words="$( [ ! -f "$direct/cmdline.txt" ] || tr -d '\r\n' < "$direct/cmdline.txt")"
+            words="$words${append:+${words:+ }$append}"
+            [ -z "$words" ] || firmware+=(-append "$words")
         else
             firmware=(-kernel "$our_uboot" -dtb qemu-3bp.dtb)
         fi
-        # The second serial port is the mini UART, which stays unused.
+        # The second serial port is the mini UART, unused without --mini-uart.
         extra_serial=(-serial null)
         ;;
     redox)
-        [ -f u-boot-rpi-3-b-plus.bin ] || curl -fsSLO "$UBOOT_URL"
+        if [ ! -f u-boot-rpi-3-b-plus.bin ] && ! curl -fsSLO "$UBOOT_URL"; then
+            echo "downloading the prebuilt U-Boot failed: $UBOOT_URL" >&2
+            echo "(the Redox mirror returns 403). Build our own with scripts/build-uboot.sh and use --uboot ours (the default)." >&2
+            exit 1
+        fi
         firmware=(-kernel u-boot-rpi-3-b-plus.bin)
         extra_serial=()
         ;;
     *) echo "unknown U-Boot: $uboot" >&2; exit 1 ;;
 esac
 echo "U-Boot: $uboot"
+# The mini UART is the second serial port of the raspi machines.
+[ -z "$mini_uart" ] || extra_serial=(-serial "$mini_uart")
 
 own_build="$ROOT/upstream/redox/build/aarch64/minimal/harddrive.img"
 if [ -n "$image" ] && [ "$daily" = yes ]; then
@@ -244,6 +297,38 @@ if [ "$data" = yes ]; then
         "$root" | sfdisk -q --no-reread --no-tell-kernel run.img
 fi
 
+# With --usb-net the guest's devshd (2323) and sshd (22) are forwarded to host
+# ports. Pick free ones so two runs on one build host never share a forward: a
+# shared forward sends one run's devsh into the other's guest, and a cleanup
+# that stops "the QEMU on this port" then kills the wrong run (#1693). Bind-test
+# from the requested DEVSH_PORT/SSH_PORT (or the default), step up until free,
+# and print the chosen ports so a caller that passed a port can read the one
+# actually used when its own was taken.
+if [ "$usb_net" = yes ]; then
+    free_port() {
+        python3 - "$1" <<'PY'
+import socket, sys
+p = int(sys.argv[1])
+for _ in range(500):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); s.close(); print(p); break
+    except OSError:
+        s.close(); p += 1
+else:
+    sys.exit("qemu-raspi3b: no free host port at or above " + sys.argv[1])
+PY
+    }
+    DEVSH_PORT="$(free_port "${DEVSH_PORT:-12323}")" || exit 1
+    SSH_PORT="$(free_port "${SSH_PORT:-12222}")" || exit 1
+    # free_port releases each port as soon as it finds it, so nothing is bound
+    # between the two picks: with two runs racing, the ssh search can land on the
+    # devsh port we just chose, and QEMU then refuses the duplicate hostfwd rule
+    # (#1693 comment). Re-pick the ssh port above the devsh one when they match.
+    [ "$SSH_PORT" != "$DEVSH_PORT" ] || SSH_PORT="$(free_port $((DEVSH_PORT + 1)))" || exit 1
+    echo "qemu-raspi3b: devsh on 127.0.0.1:$DEVSH_PORT, ssh on 127.0.0.1:$SSH_PORT"
+fi
+
 qemu=(qemu-system-aarch64
     -M raspi3b -smp 4 -m 1024
     "${firmware[@]}"
@@ -263,8 +348,8 @@ fi
 if [ -n "$usb_net_socket" ]; then
     qemu+=(-netdev "socket,id=usbnet,mcast=$usb_net_socket" -device usb-net,netdev=usbnet)
 elif [ "$usb_net" = yes ]; then
-    # Host port 12323 (or DEVSH_PORT) reaches devshd (port 2323) in the guest,
-    # 12222 (or SSH_PORT) sshd (port 22).
+    # DEVSH_PORT (picked free above) reaches devshd (port 2323) in the guest,
+    # SSH_PORT sshd (port 22).
     qemu+=(-netdev "user,id=usbnet,hostfwd=tcp::${DEVSH_PORT:-12323}-:2323,hostfwd=tcp::${SSH_PORT:-12222}-:22${QEMU_TFTP:+,tftp=$QEMU_TFTP}" -device usb-net,netdev=usbnet)
 fi
 

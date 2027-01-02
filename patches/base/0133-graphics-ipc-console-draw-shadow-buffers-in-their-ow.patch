@@ -1,4 +1,4 @@
-From 66df0d94d9d6cd3e61285fd7b9bc5844892bc058 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.net>
 Date: Sat, 28 Nov 2026 15:01:08 +0000
 Subject: [PATCH] graphics-ipc, console-draw: shadow buffers in their own
@@ -21,10 +21,10 @@ buffers before it allocates the new ones.
  4 files changed, 76 insertions(+), 2 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index adc557f..e1f3d85 100644
+index c3353c70..7c543b8a 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1122,6 +1122,7 @@ version = "0.1.0"
+@@ -1043,6 +1043,7 @@ version = "0.1.0"
  dependencies = [
   "drm",
   "drm-sys",
@@ -33,10 +33,10 @@ index adc557f..e1f3d85 100644
  
  [[package]]
 diff --git a/drivers/graphics/console-draw/src/lib.rs b/drivers/graphics/console-draw/src/lib.rs
-index 8e58e8d..2fdc032 100644
+index 8a44367a..b7f0c912 100644
 --- a/drivers/graphics/console-draw/src/lib.rs
 +++ b/drivers/graphics/console-draw/src/lib.rs
-@@ -578,6 +578,13 @@ impl TextScreen {
+@@ -587,6 +587,13 @@ impl TextScreen {
              return Ok(());
          }
  
@@ -51,7 +51,7 @@ index 8e58e8d..2fdc032 100644
          let mut new_mapping = vec![];
          for (crtc, (connector_info, preferred_mode)) in crtc_connector_map {
 diff --git a/drivers/graphics/graphics-ipc/Cargo.toml b/drivers/graphics/graphics-ipc/Cargo.toml
-index 569f33e..8f924a4 100644
+index 569f33e7..8f924a40 100644
 --- a/drivers/graphics/graphics-ipc/Cargo.toml
 +++ b/drivers/graphics/graphics-ipc/Cargo.toml
 @@ -7,6 +7,7 @@ edition = "2021"
@@ -63,7 +63,7 @@ index 569f33e..8f924a4 100644
  [lints]
  workspace = true
 diff --git a/drivers/graphics/graphics-ipc/src/lib.rs b/drivers/graphics/graphics-ipc/src/lib.rs
-index 54a3156..6b6d554 100644
+index 54a31565..6b6d554c 100644
 --- a/drivers/graphics/graphics-ipc/src/lib.rs
 +++ b/drivers/graphics/graphics-ipc/src/lib.rs
 @@ -67,7 +67,65 @@ pub enum RedoxDrmEvent {

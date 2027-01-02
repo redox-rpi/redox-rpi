@@ -1,4 +1,4 @@
-From 0b0283d0d817445332744446d099af41f9e553c5 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 20 Nov 2026 11:01:01 +0000
 Subject: [PATCH] rpi-firmwared: round a tag answer up to whole words

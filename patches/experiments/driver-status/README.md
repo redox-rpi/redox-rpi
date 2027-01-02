@@ -1,5 +1,10 @@
 # Experiment `driver-status`
 
+**Now default** ([#1689](https://github.com/redox-rpi/redox-rpi/issues/1689)): the
+patches are base `0304`–`0306` (were `0001`–`0003` here) and in every image.
+`--experiment driver-status` is still accepted and adds nothing; this page
+keeps the description.
+
 Drivers offer a read-only `status` file in their scheme, per
 `docs/process/coding-standards.md` ("Drivers: a status file in the
 scheme"). The first ones:

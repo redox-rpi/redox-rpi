@@ -1,0 +1,12 @@
+[package]
+name = "sh-hint"
+description = "/usr/bin/sh that runs bash in sh mode, or says how to install bash and sed"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "sh"
+path = "src/main.rs"
+
+[dependencies]

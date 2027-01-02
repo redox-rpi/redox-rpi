@@ -1,0 +1,981 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 08:09:51 +0000
+Subject: [PATCH] aio.h: asynchronous I/O in user space with worker threads
+
+relibc had the aio functions as unimplemented stubs in a private _aio
+module, so <aio.h> was missing. As glibc, run the requests in user space:
+a pool of up to four worker threads takes them from a queue and runs
+pread, pwrite and fsync (read and write where the file cannot seek). The
+state of each request is in two private members of struct aiocb. Each
+completion wakes a futex that aio_suspend and lio_listio(LIO_WAIT) wait
+on. SIGEV_SIGNAL sends the signal with sigqueue; SIGEV_THREAD starts a
+thread; lio_listio(LIO_NOWAIT) notifies once all its requests are done.
+The workers block all signals. aio_cancel cancels queued requests; a
+running one is AIO_NOTCANCELED. A child of fork() starts a new pool.
+
+Test aio: read, write, fsync, lio_listio, aio_suspend with a timeout on a
+pipe, aio_cancel, and both notifications; expected output from glibc.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/header/_aio/mod.rs                 |  83 ----
+ src/header/{_aio => aio}/cbindgen.toml |  31 ++
+ src/header/aio/mod.rs                  | 544 +++++++++++++++++++++++++
+ src/header/mod.rs                      |   2 +-
+ tests/Makefile.tests.mk                |   1 +
+ tests/aio.c                            | 187 +++++++++
+ tests/expected/aio.stdout              |  30 ++
+ 7 files changed, 794 insertions(+), 84 deletions(-)
+ delete mode 100644 src/header/_aio/mod.rs
+ rename src/header/{_aio => aio}/cbindgen.toml (62%)
+ create mode 100644 src/header/aio/mod.rs
+ create mode 100644 tests/aio.c
+ create mode 100644 tests/expected/aio.stdout
+
+diff --git a/src/header/_aio/mod.rs b/src/header/_aio/mod.rs
+deleted file mode 100644
+index a5e7ad3b..00000000
+--- a/src/header/_aio/mod.rs
++++ /dev/null
+@@ -1,83 +0,0 @@
+-//! `aio.h` implementation.
+-//!
+-//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/aio.h.html>.
+-
+-use crate::{
+-    header::{signal::sigevent, time::timespec},
+-    platform::types::{c_int, c_void, size_t, ssize_t},
+-};
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/aio.h.html>.
+-pub struct aiocb {
+-    pub aio_fildes: c_int,
+-    pub aio_lio_opcode: c_int,
+-    pub aio_reqprio: c_int,
+-    pub aio_buf: *mut c_void,
+-    pub aio_nbytes: size_t,
+-    pub aio_sigevent: sigevent,
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_read.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_read(aiocbp: *mut aiocb) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_write.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_write(aiocbp: *mut aiocb) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn lio_listio(
+-    mode: c_int,
+-    list: *const *const aiocb,
+-    nent: c_int,
+-    sig: *mut sigevent,
+-) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_error.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_error(aiocbp: *const aiocb) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_return.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_return(aiocbp: *mut aiocb) -> ssize_t {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_cancel.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_cancel(fildes: c_int, aiocbp: *mut aiocb) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_suspend.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_suspend(
+-    list: *const *const aiocb,
+-    nent: c_int,
+-    timeout: *const timespec,
+-) -> c_int {
+-    unimplemented!();
+-}
+-
+-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_fsync.html>.
+-// #[unsafe(no_mangle)]
+-#[expect(unused_variables, reason = "function not yet implemented")]
+-pub unsafe extern "C" fn aio_fsync(operation: c_int, aiocbp: *mut aiocb) -> c_int {
+-    unimplemented!();
+-}
+diff --git a/src/header/_aio/cbindgen.toml b/src/header/aio/cbindgen.toml
+similarity index 62%
+rename from src/header/_aio/cbindgen.toml
+rename to src/header/aio/cbindgen.toml
+index 357e702b..af953034 100644
+--- a/src/header/_aio/cbindgen.toml
++++ b/src/header/aio/cbindgen.toml
+@@ -15,6 +15,29 @@ sys_includes = ["signal.h"]
+ after_includes = """
+ #include <bits/off-t.h>   // for off_t from sys/types.h
+ #include <bits/ssize-t.h> // for ssize_t from sys/types.h
++
++// Written here, not by cbindgen: aio_buf is volatile and lio_listio's list
++// is restrict, which Rust types cannot say. Same layout as aiocb in mod.rs.
++struct aiocb {
++  int aio_fildes;
++  int aio_lio_opcode;
++  int aio_reqprio;
++  off_t aio_offset;
++  volatile void *aio_buf;
++  size_t aio_nbytes;
++  struct sigevent aio_sigevent;
++  int __error;
++  ssize_t __return;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int lio_listio(int mode, struct aiocb *__restrict const list[__restrict],
++               int nent, struct sigevent *__restrict sig);
++#ifdef __cplusplus
++}
++#endif
+ """
+ include_guard = "_RELIBC_AIO_H"
+ language = "C"
+@@ -24,3 +47,11 @@ cpp_compat = true
+ 
+ [enum]
+ prefix_with_name = true
++
++[export]
++exclude = ["aiocb", "lio_listio"]
++
++[export.rename]
++"aiocb" = "struct aiocb"
++"sigevent" = "struct sigevent"
++"timespec" = "struct timespec"
+diff --git a/src/header/aio/mod.rs b/src/header/aio/mod.rs
+new file mode 100644
+index 00000000..e7bc017e
+--- /dev/null
++++ b/src/header/aio/mod.rs
+@@ -0,0 +1,544 @@
++//! `aio.h` implementation.
++//!
++//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/aio.h.html>.
++//!
++//! Asynchronous I/O in user space, as glibc does it (redox-rpi #1478): the
++//! kernel has no AIO, so a small pool of worker threads takes requests from
++//! a queue and runs them with `pread`, `pwrite` and `fsync` (`read` and
++//! `write` where the file cannot seek). A request's state is in the private
++//! members of its `aiocb`: `__error` is `EINPROGRESS` until the request is
++//! done, then 0 or the error; `__return` holds the result. Each completion
++//! counts up `COMPLETIONS` and wakes its futex, on which `aio_suspend` and
++//! `lio_listio(LIO_WAIT)` wait. The workers block all signals, so a
++//! `SIGEV_SIGNAL` notification goes to a thread of the program.
++
++use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
++use core::{
++    mem::MaybeUninit,
++    ptr,
++    sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering},
++};
++
++use crate::{
++    error::Errno,
++    header::{
++        bits_sigset_t::sigset_t,
++        errno::{EAGAIN, EBADF, ECANCELED, EINPROGRESS, EINTR, EINVAL, EIO, ESPIPE},
++        fcntl::{F_GETFL, O_SYNC},
++        pthread::{pthread_create, pthread_detach},
++        signal::{
++            NSIG, SIG_SETMASK, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, pthread_sigmask,
++            sigevent, sigfillset, sigval,
++        },
++        time::{CLOCK_MONOTONIC, clock_gettime, timespec},
++        unistd::{fsync, pread, pwrite, read, write},
++    },
++    platform::{
++        self, Pal, PalSignal, Sys,
++        types::{c_int, c_void, off_t, pid_t, pthread_t, size_t, ssize_t},
++    },
++    sync::{Mutex, futex_wait, futex_wake},
++};
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_cancel.html>.
++pub const AIO_CANCELED: c_int = 0;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_cancel.html>.
++pub const AIO_NOTCANCELED: c_int = 1;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_cancel.html>.
++pub const AIO_ALLDONE: c_int = 2;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++pub const LIO_READ: c_int = 0;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++pub const LIO_WRITE: c_int = 1;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++pub const LIO_NOP: c_int = 2;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++pub const LIO_WAIT: c_int = 0;
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++pub const LIO_NOWAIT: c_int = 1;
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/aio.h.html>.
++#[repr(C)]
++pub struct aiocb {
++    pub aio_fildes: c_int,
++    pub aio_lio_opcode: c_int,
++    pub aio_reqprio: c_int,
++    pub aio_offset: off_t,
++    pub aio_buf: *mut c_void,
++    pub aio_nbytes: size_t,
++    pub aio_sigevent: sigevent,
++    /// Private: `EINPROGRESS` while queued or running, then 0 or the error.
++    pub __error: c_int,
++    /// Private: the result of the operation.
++    pub __return: ssize_t,
++}
++
++/// Worker threads at most; more requests wait in the queue.
++const MAX_WORKERS: usize = 4;
++
++#[derive(Clone, Copy, PartialEq)]
++enum Op {
++    Read,
++    Write,
++    Sync,
++}
++
++/// A `lio_listio(LIO_NOWAIT)` with a notification: sent when `left`, the
++/// requests not done yet, reaches 0.
++struct List {
++    left: AtomicUsize,
++    sigevent: sigevent,
++}
++unsafe impl Send for List {}
++unsafe impl Sync for List {}
++
++struct Request {
++    cb: *mut aiocb,
++    op: Op,
++    list: Option<Arc<List>>,
++}
++unsafe impl Send for Request {}
++
++struct Pool {
++    queue: VecDeque<Request>,
++    /// File descriptor and address of each request a worker runs now.
++    running: Vec<(c_int, usize)>,
++    workers: usize,
++    idle: usize,
++    /// The process the workers belong to: a child of fork() has none.
++    pid: pid_t,
++}
++
++static POOL: Mutex<Pool> = Mutex::new(Pool {
++    queue: VecDeque::new(),
++    running: Vec::new(),
++    workers: 0,
++    idle: 0,
++    pid: 0,
++});
++/// Counts up when a request is queued; idle workers wait on it.
++static WORK_SEQ: AtomicU32 = AtomicU32::new(0);
++/// Counts up when a request is done; aio_suspend and LIO_WAIT wait on it.
++static COMPLETIONS: AtomicU32 = AtomicU32::new(0);
++
++fn error_atomic(cb: *const aiocb) -> &'static AtomicI32 {
++    unsafe { AtomicI32::from_ptr(ptr::addr_of!((*cb).__error).cast_mut()) }
++}
++
++fn set_errno(e: c_int) {
++    platform::ERRNO.set(e);
++}
++
++fn check_sigevent(sev: &sigevent) -> Result<(), c_int> {
++    match sev.sigev_notify {
++        SIGEV_NONE => Ok(()),
++        // Signal 0 sends nothing: a zeroed sigevent asks for it.
++        SIGEV_SIGNAL if sev.sigev_signo >= 0 && (sev.sigev_signo as usize) < NSIG => Ok(()),
++        SIGEV_THREAD if sev.sigev_notify_function.is_some() => Ok(()),
++        _ => Err(EINVAL),
++    }
++}
++
++extern "C" fn notify_thread(arg: *mut c_void) -> *mut c_void {
++    let call = unsafe { Box::from_raw(arg.cast::<(extern "C" fn(sigval), sigval)>()) };
++    (call.0)(call.1);
++    ptr::null_mut()
++}
++
++/// Send the notification of a done request or list.
++fn notify(sev: &sigevent) {
++    match sev.sigev_notify {
++        SIGEV_SIGNAL if sev.sigev_signo > 0 => {
++            let _ = Sys::sigqueue(Sys::getpid(), sev.sigev_signo as _, sev.sigev_value);
++        }
++        SIGEV_THREAD => {
++            if let Some(func) = sev.sigev_notify_function {
++                let arg = Box::into_raw(Box::new((func, sev.sigev_value))).cast::<c_void>();
++                let mut thread: pthread_t = ptr::null_mut();
++                let attr = sev.sigev_notify_attributes.cast_const();
++                if unsafe { pthread_create(&mut thread, attr, notify_thread, arg) } == 0 {
++                    // Fails harmlessly if the attributes made it detached.
++                    unsafe { pthread_detach(thread) };
++                } else {
++                    drop(unsafe { Box::from_raw(arg.cast::<(extern "C" fn(sigval), sigval)>()) });
++                }
++            }
++        }
++        _ => {}
++    }
++}
++
++/// Store the result of a request and send its notifications.
++fn finish(req: Request, ret: ssize_t, error: c_int) {
++    // The program may reuse the aiocb once __error is stored: read what
++    // the notification needs before.
++    let sev = unsafe { (*req.cb).aio_sigevent.clone() };
++    unsafe { (*req.cb).__return = ret };
++    error_atomic(req.cb).store(error, Ordering::Release);
++    COMPLETIONS.fetch_add(1, Ordering::Release);
++    futex_wake(&COMPLETIONS, i32::MAX);
++    notify(&sev);
++    if let Some(list) = req.list
++        && list.left.fetch_sub(1, Ordering::AcqRel) == 1
++    {
++        notify(&list.sigevent);
++    }
++}
++
++fn run(req: Request) {
++    let cb = unsafe { &*req.cb };
++    let (fd, buf, len, off) = (cb.aio_fildes, cb.aio_buf, cb.aio_nbytes, cb.aio_offset);
++    let mut ret = match req.op {
++        Op::Read => unsafe { pread(fd, buf, len, off) },
++        Op::Write => unsafe { pwrite(fd, buf, len, off) },
++        Op::Sync => fsync(fd) as ssize_t,
++    };
++    // Pipes, terminals and sockets cannot seek: as glibc, read and write.
++    if ret < 0 && platform::ERRNO.get() == ESPIPE {
++        ret = match req.op {
++            Op::Read => unsafe { read(fd, buf, len) },
++            Op::Write => unsafe { write(fd, buf, len) },
++            Op::Sync => ret,
++        };
++    }
++    let error = if ret < 0 { platform::ERRNO.get() } else { 0 };
++    let addr = req.cb.addr();
++    finish(req, ret, error);
++    let mut pool = POOL.lock();
++    if let Some(i) = pool.running.iter().position(|&(_, a)| a == addr) {
++        pool.running.swap_remove(i);
++    }
++}
++
++extern "C" fn worker(_arg: *mut c_void) -> *mut c_void {
++    // Signals for the program go to its own threads.
++    let mut set = MaybeUninit::<sigset_t>::uninit();
++    unsafe {
++        sigfillset(set.as_mut_ptr());
++        pthread_sigmask(SIG_SETMASK, set.as_ptr(), ptr::null_mut());
++    }
++    loop {
++        let seq = WORK_SEQ.load(Ordering::Acquire);
++        let req = {
++            let mut pool = POOL.lock();
++            match pool.queue.pop_front() {
++                Some(req) => {
++                    let fd = unsafe { (*req.cb).aio_fildes };
++                    pool.running.push((fd, req.cb.addr()));
++                    Some(req)
++                }
++                None => {
++                    pool.idle += 1;
++                    None
++                }
++            }
++        };
++        match req {
++            Some(req) => run(req),
++            None => {
++                futex_wait(&WORK_SEQ, seq, None);
++                POOL.lock().idle -= 1;
++            }
++        }
++    }
++}
++
++/// Check a request and queue it; start a worker if none is idle.
++fn enqueue(cb: *mut aiocb, op: Op, list: Option<Arc<List>>) -> Result<(), c_int> {
++    if cb.is_null() {
++        return Err(EINVAL);
++    }
++    let cbr = unsafe { &*cb };
++    if Sys::fcntl(cbr.aio_fildes, F_GETFL, 0).is_err() {
++        return Err(EBADF);
++    }
++    if cbr.aio_reqprio < 0 {
++        return Err(EINVAL);
++    }
++    check_sigevent(&cbr.aio_sigevent)?;
++    if op != Op::Sync && cbr.aio_offset < 0 {
++        return Err(EINVAL);
++    }
++    unsafe { (*cb).__return = -1 };
++    error_atomic(cb).store(EINPROGRESS, Ordering::Release);
++
++    let mut pool = POOL.lock();
++    let pid = Sys::getpid();
++    if pool.pid != pid {
++        // A child of fork(): the workers stayed in the parent.
++        pool.queue.clear();
++        pool.running.clear();
++        pool.workers = 0;
++        pool.idle = 0;
++        pool.pid = pid;
++    }
++    pool.queue.push_back(Request { cb, op, list });
++    if pool.idle == 0 && pool.workers < MAX_WORKERS {
++        let mut thread: pthread_t = ptr::null_mut();
++        if unsafe { pthread_create(&mut thread, ptr::null(), worker, ptr::null_mut()) } == 0 {
++            unsafe { pthread_detach(thread) };
++            pool.workers += 1;
++        } else if pool.workers == 0 {
++            pool.queue.pop_back();
++            error_atomic(cb).store(EAGAIN, Ordering::Release);
++            return Err(EAGAIN);
++        }
++    }
++    drop(pool);
++    WORK_SEQ.fetch_add(1, Ordering::Release);
++    futex_wake(&WORK_SEQ, 1);
++    Ok(())
++}
++
++fn submit(cb: *mut aiocb, op: Op) -> c_int {
++    match enqueue(cb, op, None) {
++        Ok(()) => 0,
++        Err(e) => {
++            set_errno(e);
++            -1
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_read.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_read(aiocbp: *mut aiocb) -> c_int {
++    submit(aiocbp, Op::Read)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_write.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_write(aiocbp: *mut aiocb) -> c_int {
++    submit(aiocbp, Op::Write)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_fsync.html>.
++///
++/// O_DSYNC asks for less than O_SYNC; both run fsync.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_fsync(operation: c_int, aiocbp: *mut aiocb) -> c_int {
++    if operation != O_SYNC {
++        set_errno(EINVAL);
++        return -1;
++    }
++    submit(aiocbp, Op::Sync)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_error.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_error(aiocbp: *const aiocb) -> c_int {
++    error_atomic(aiocbp).load(Ordering::Acquire)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_return.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_return(aiocbp: *mut aiocb) -> ssize_t {
++    if error_atomic(aiocbp).load(Ordering::Acquire) == EINPROGRESS {
++        set_errno(EINVAL);
++        return -1;
++    }
++    unsafe { (*aiocbp).__return }
++}
++
++/// Wait until one of the requests is done or the deadline passes.
++fn wait_any(list: &[*const aiocb], deadline: Option<&timespec>) -> Result<(), c_int> {
++    loop {
++        let seq = COMPLETIONS.load(Ordering::Acquire);
++        let mut pending = false;
++        for &cb in list {
++            if cb.is_null() {
++                continue;
++            }
++            if error_atomic(cb).load(Ordering::Acquire) != EINPROGRESS {
++                return Ok(());
++            }
++            pending = true;
++        }
++        if !pending {
++            return Ok(());
++        }
++        match unsafe { Sys::futex_wait(COMPLETIONS.as_ptr(), seq, deadline) } {
++            Ok(()) | Err(Errno(EAGAIN)) => {}
++            Err(Errno(e)) => return Err(e),
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_suspend.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_suspend(
++    list: *const *const aiocb,
++    nent: c_int,
++    timeout: *const timespec,
++) -> c_int {
++    if nent < 0 || (nent > 0 && list.is_null()) {
++        set_errno(EINVAL);
++        return -1;
++    }
++    let list = unsafe { core::slice::from_raw_parts(list, nent as usize) };
++    let deadline = match unsafe { timeout.as_ref() } {
++        None => None,
++        Some(t) => {
++            let mut now = timespec::default();
++            unsafe { clock_gettime(CLOCK_MONOTONIC, &mut now) };
++            let mut d = timespec {
++                tv_sec: now.tv_sec + t.tv_sec,
++                tv_nsec: now.tv_nsec + t.tv_nsec,
++            };
++            if d.tv_nsec >= 1_000_000_000 {
++                d.tv_sec += 1;
++                d.tv_nsec -= 1_000_000_000;
++            }
++            Some(d)
++        }
++    };
++    match wait_any(list, deadline.as_ref()) {
++        Ok(()) => 0,
++        Err(e) => {
++            set_errno(if e == EINTR { EINTR } else { EAGAIN });
++            -1
++        }
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/aio_cancel.html>.
++///
++/// Requests still in the queue are canceled; a running one is not.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn aio_cancel(fildes: c_int, aiocbp: *mut aiocb) -> c_int {
++    if Sys::fcntl(fildes, F_GETFL, 0).is_err() {
++        set_errno(EBADF);
++        return -1;
++    }
++    if let Some(cb) = unsafe { aiocbp.as_ref() }
++        && cb.aio_fildes != fildes
++    {
++        set_errno(EINVAL);
++        return -1;
++    }
++    let matches = |cb: *mut aiocb| {
++        if aiocbp.is_null() {
++            unsafe { (*cb).aio_fildes == fildes }
++        } else {
++            cb == aiocbp
++        }
++    };
++    let (canceled, running) = {
++        let mut pool = POOL.lock();
++        let mut canceled = Vec::new();
++        let mut i = 0;
++        while i < pool.queue.len() {
++            if matches(pool.queue[i].cb) {
++                canceled.extend(pool.queue.remove(i));
++            } else {
++                i += 1;
++            }
++        }
++        let running = pool.running.iter().any(|&(fd, addr)| {
++            if aiocbp.is_null() { fd == fildes } else { addr == aiocbp.addr() }
++        });
++        (canceled, running)
++    };
++    let any_canceled = !canceled.is_empty();
++    for req in canceled {
++        finish(req, -1, ECANCELED);
++    }
++    if running {
++        AIO_NOTCANCELED
++    } else if any_canceled {
++        AIO_CANCELED
++    } else {
++        AIO_ALLDONE
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lio_listio.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lio_listio(
++    mode: c_int,
++    list: *const *mut aiocb,
++    nent: c_int,
++    sig: *mut sigevent,
++) -> c_int {
++    if (mode != LIO_WAIT && mode != LIO_NOWAIT) || nent < 0 || (nent > 0 && list.is_null()) {
++        set_errno(EINVAL);
++        return -1;
++    }
++    let list = unsafe { core::slice::from_raw_parts(list, nent as usize) };
++    let group = match unsafe { sig.as_ref() } {
++        Some(sev) if mode == LIO_NOWAIT && sev.sigev_notify != SIGEV_NONE => {
++            if let Err(e) = check_sigevent(sev) {
++                set_errno(e);
++                return -1;
++            }
++            // One count for this call, so the notification cannot go out
++            // before all requests are queued.
++            Some(Arc::new(List {
++                left: AtomicUsize::new(1),
++                sigevent: sev.clone(),
++            }))
++        }
++        _ => None,
++    };
++    let mut failed = false;
++    let mut again = false;
++    for &cb in list {
++        let Some(cbr) = (unsafe { cb.as_ref() }) else {
++            continue;
++        };
++        let op = match cbr.aio_lio_opcode {
++            LIO_NOP => continue,
++            LIO_READ => Op::Read,
++            LIO_WRITE => Op::Write,
++            _ => {
++                unsafe { (*cb).__return = -1 };
++                error_atomic(cb).store(EINVAL, Ordering::Release);
++                failed = true;
++                continue;
++            }
++        };
++        if let Some(group) = &group {
++            group.left.fetch_add(1, Ordering::AcqRel);
++        }
++        if let Err(e) = enqueue(cb, op, group.clone()) {
++            if let Some(group) = &group {
++                group.left.fetch_sub(1, Ordering::AcqRel);
++            }
++            if error_atomic(cb).load(Ordering::Acquire) == EINPROGRESS {
++                unsafe { (*cb).__return = -1 };
++                error_atomic(cb).store(e, Ordering::Release);
++            }
++            again |= e == EAGAIN;
++            failed = true;
++        }
++    }
++    if let Some(group) = group
++        && group.left.fetch_sub(1, Ordering::AcqRel) == 1
++    {
++        notify(&group.sigevent);
++    }
++    if mode == LIO_WAIT {
++        // Wait for each request in turn: when this returns, all are done.
++        for &cb in list {
++            if cb.is_null() || unsafe { (*cb).aio_lio_opcode } == LIO_NOP {
++                continue;
++            }
++            let one = [cb.cast_const()];
++            while error_atomic(cb).load(Ordering::Acquire) == EINPROGRESS {
++                let _ = wait_any(&one, None);
++            }
++            if error_atomic(cb).load(Ordering::Acquire) != 0 {
++                failed = true;
++            }
++        }
++    }
++    if again {
++        set_errno(EAGAIN);
++        return -1;
++    }
++    if failed {
++        set_errno(EIO);
++        return -1;
++    }
++    0
++}
+diff --git a/src/header/mod.rs b/src/header/mod.rs
+index 640d08a0..08e44922 100644
+--- a/src/header/mod.rs
++++ b/src/header/mod.rs
+@@ -1,6 +1,6 @@
+ //! POSIX header implementations.
+ 
+-pub mod _aio;
++pub mod aio;
+ pub mod _fenv;
+ pub mod arpa_inet;
+ pub mod assert;
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..94e5103a 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -38,6 +38,7 @@ endif
+ 
+ # Binaries that should generate the same output every time
+ EXPECT_NAMES=\
++	aio \
+ 	alloca \
+ 	arpa_inet/inet_addr \
+ 	arpa_inet/inet_pton \
+diff --git a/tests/aio.c b/tests/aio.c
+new file mode 100644
+index 00000000..f3c5f62c
+--- /dev/null
++++ b/tests/aio.c
+@@ -0,0 +1,187 @@
++// aio.h in user space (redox-rpi #1478): read, write, fsync, lio_listio,
++// aio_suspend with and without a timeout, aio_cancel, and the SIGEV_SIGNAL
++// and SIGEV_THREAD notifications. Expected output from glibc.
++#include <aio.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <semaphore.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fd;
++static sem_t done;
++static int thread_value;
++
++static const char *name(int e) {
++    switch (e) {
++    case 0: return "0";
++    case EAGAIN: return "EAGAIN";
++    case EBADF: return "EBADF";
++    case ECANCELED: return "ECANCELED";
++    case EINPROGRESS: return "EINPROGRESS";
++    case EINVAL: return "EINVAL";
++    case EIO: return "EIO";
++    default: return "other";
++    }
++}
++
++static void wait_one(struct aiocb *cb) {
++    const struct aiocb *list[1] = { cb };
++    while (aio_error(cb) == EINPROGRESS)
++        aio_suspend(list, 1, NULL);
++}
++
++static void result(const char *what, struct aiocb *cb) {
++    int e = aio_error(cb);
++    ssize_t r = aio_return(cb);
++    printf("%s: error %s, return %zd\n", what, name(e), r);
++}
++
++static void on_thread(union sigval v) {
++    thread_value = v.sival_int;
++    sem_post(&done);
++}
++
++static struct aiocb cb_for(int op, off_t off, void *buf, size_t len) {
++    struct aiocb cb;
++    memset(&cb, 0, sizeof(cb));
++    cb.aio_fildes = fd;
++    cb.aio_lio_opcode = op;
++    cb.aio_offset = off;
++    cb.aio_buf = buf;
++    cb.aio_nbytes = len;
++    cb.aio_sigevent.sigev_notify = SIGEV_NONE;
++    return cb;
++}
++
++int main(void) {
++    FILE *fp = tmpfile();
++    fd = fileno(fp);
++    sem_init(&done, 0, 0);
++    int ret0;
++
++    // aio_write, aio_suspend, aio_read.
++    char out[] = "hello, aio";
++    struct aiocb w = cb_for(LIO_WRITE, 4, out, 10);
++    printf("aio_write: %d\n", aio_write(&w));
++    wait_one(&w);
++    result("write", &w);
++    char in[16] = {0};
++    struct aiocb r = cb_for(LIO_READ, 0, in, sizeof(in));
++    printf("aio_read: %d\n", aio_read(&r));
++    wait_one(&r);
++    result("read", &r);
++    printf("data: [%s]\n", in + 4);
++    printf("zeros: %d %d %d %d\n", in[0], in[1], in[2], in[3]);
++
++    // aio_fsync.
++    struct aiocb s = cb_for(0, 0, NULL, 0);
++    printf("aio_fsync(O_SYNC): %d\n", aio_fsync(O_SYNC, &s));
++    wait_one(&s);
++    result("fsync", &s);
++    errno = 0;
++    ret0 = aio_fsync(12345, &s);
++    printf("aio_fsync(bad op): %d %s\n", ret0, name(errno));
++
++    // lio_listio LIO_WAIT: a NOP, two writes, then two reads.
++    char a[4] = "AAAA", b[4] = "BBBB";
++    struct aiocb nop = cb_for(LIO_NOP, 0, NULL, 0);
++    struct aiocb w1 = cb_for(LIO_WRITE, 0, a, 4), w2 = cb_for(LIO_WRITE, 14, b, 4);
++    struct aiocb *wl[3] = { &nop, &w1, &w2 };
++    printf("lio_listio(write): %d\n", lio_listio(LIO_WAIT, wl, 3, NULL));
++    result("w1", &w1);
++    result("w2", &w2);
++    char r1b[4], r2b[4];
++    struct aiocb r1 = cb_for(LIO_READ, 0, r1b, 4), r2 = cb_for(LIO_READ, 14, r2b, 4);
++    struct aiocb *rl[3] = { &r1, NULL, &r2 };
++    printf("lio_listio(read): %d\n", lio_listio(LIO_WAIT, rl, 3, NULL));
++    printf("read back: [%.4s] [%.4s]\n", r1b, r2b);
++
++    // An unknown opcode fails the list.
++    struct aiocb bad = cb_for(99, 0, a, 4);
++    struct aiocb *bl[1] = { &bad };
++    errno = 0;
++    int ret = lio_listio(LIO_WAIT, bl, 1, NULL);
++    printf("lio_listio(bad opcode): %d %s, aio_error %s\n", ret, name(errno),
++           name(aio_error(&bad)));
++
++    // A bad file descriptor: at once or in aio_error.
++    struct aiocb bf = cb_for(LIO_READ, 0, in, 4);
++    bf.aio_fildes = 999;
++    errno = 0;
++    ret = aio_read(&bf);
++    if (ret == 0) {
++        wait_one(&bf);
++        errno = aio_error(&bf);
++    }
++    printf("bad fd: %s\n", name(errno));
++
++    // aio_cancel with nothing queued, and on a bad descriptor.
++    printf("aio_cancel(idle): %s\n", aio_cancel(fd, NULL) == AIO_ALLDONE ? "AIO_ALLDONE" : "?");
++    errno = 0;
++    ret = aio_cancel(999, NULL);
++    printf("aio_cancel(bad fd): %d %s\n", ret, name(errno));
++
++    // SIGEV_SIGNAL.
++    sigset_t set;
++    sigemptyset(&set);
++    sigaddset(&set, SIGUSR1);
++    sigprocmask(SIG_BLOCK, &set, NULL);
++    struct aiocb ws = cb_for(LIO_WRITE, 20, out, 5);
++    ws.aio_sigevent.sigev_notify = SIGEV_SIGNAL;
++    ws.aio_sigevent.sigev_signo = SIGUSR1;
++    aio_write(&ws);
++    int sig = 0;
++    sigwait(&set, &sig);
++    printf("SIGEV_SIGNAL: %s\n", sig == SIGUSR1 ? "SIGUSR1" : "?");
++    result("signal write", &ws);
++
++    // SIGEV_THREAD.
++    struct aiocb wt = cb_for(LIO_WRITE, 25, out, 3);
++    wt.aio_sigevent.sigev_notify = SIGEV_THREAD;
++    wt.aio_sigevent.sigev_notify_function = on_thread;
++    wt.aio_sigevent.sigev_value.sival_int = 42;
++    aio_write(&wt);
++    sem_wait(&done);
++    printf("SIGEV_THREAD: value %d\n", thread_value);
++    result("thread write", &wt);
++
++    // lio_listio LIO_NOWAIT with one notification for the list.
++    char c1[3], c2[3];
++    struct aiocb n1 = cb_for(LIO_READ, 20, c1, 3), n2 = cb_for(LIO_READ, 25, c2, 3);
++    struct aiocb *nl[2] = { &n1, &n2 };
++    struct sigevent ev;
++    memset(&ev, 0, sizeof(ev));
++    ev.sigev_notify = SIGEV_THREAD;
++    ev.sigev_notify_function = on_thread;
++    ev.sigev_value.sival_int = 7;
++    printf("lio_listio(LIO_NOWAIT): %d\n", lio_listio(LIO_NOWAIT, nl, 2, &ev));
++    sem_wait(&done);
++    printf("list notification: value %d\n", thread_value);
++    printf("list results: %zd %zd [%.3s] [%.3s]\n", aio_return(&n1), aio_return(&n2), c1, c2);
++
++    // A pipe cannot seek; a read on an empty pipe stays in progress.
++    int p[2];
++    if (pipe(p) != 0)
++        return 1;
++    char pb[8] = {0};
++    struct aiocb pr = cb_for(LIO_READ, 0, pb, 5);
++    pr.aio_fildes = p[0];
++    aio_read(&pr);
++    const struct aiocb *pl[2] = { NULL, &pr };
++    struct timespec ts = { 0, 50 * 1000 * 1000 };
++    errno = 0;
++    ret = aio_suspend(pl, 2, &ts);
++    printf("aio_suspend(timeout): %d %s\n", ret, name(errno));
++    printf("in progress: %s\n", aio_error(&pr) == EINPROGRESS ? "yes" : "no");
++    ret = aio_cancel(p[0], &pr);
++    printf("aio_cancel(running): %s\n", ret == AIO_NOTCANCELED ? "AIO_NOTCANCELED" : ret == AIO_CANCELED ? "AIO_CANCELED" : "?");
++    if (write(p[1], "pipe!", 5) != 5)
++        return 1;
++    wait_one(&pr);
++    result("pipe read", &pr);
++    printf("pipe data: [%s]\n", pb);
++    return 0;
++}
+diff --git a/tests/expected/aio.stdout b/tests/expected/aio.stdout
+new file mode 100644
+index 00000000..165aa9b2
+--- /dev/null
++++ b/tests/expected/aio.stdout
+@@ -0,0 +1,30 @@
++aio_write: 0
++write: error 0, return 10
++aio_read: 0
++read: error 0, return 14
++data: [hello, aio]
++zeros: 0 0 0 0
++aio_fsync(O_SYNC): 0
++fsync: error 0, return 0
++aio_fsync(bad op): -1 EINVAL
++lio_listio(write): 0
++w1: error 0, return 4
++w2: error 0, return 4
++lio_listio(read): 0
++read back: [AAAA] [BBBB]
++lio_listio(bad opcode): -1 EIO, aio_error EINVAL
++bad fd: EBADF
++aio_cancel(idle): AIO_ALLDONE
++aio_cancel(bad fd): -1 EBADF
++SIGEV_SIGNAL: SIGUSR1
++signal write: error 0, return 5
++SIGEV_THREAD: value 42
++thread write: error 0, return 3
++lio_listio(LIO_NOWAIT): 0
++list notification: value 7
++list results: 3 3 [hel] [hel]
++aio_suspend(timeout): -1 EAGAIN
++in progress: yes
++aio_cancel(running): AIO_NOTCANCELED
++pipe read: error 0, return 5
++pipe data: [pipe!]
+-- 
+2.53.0
+

@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 20 Dec 2026 00:46:18 +0000
+Subject: [PATCH] dhcpd: keep the address for 30 s after a link drop (redox-rpi
+ #1291)
+
+When the link went down, dhcpd removed the address at once, and netstack
+then resets every TCP connection of the interface. A USB adapter that
+restarts has no link for some seconds, so this ended every ssh session.
+
+Now address and routes stay for 30 s. The default route moves to another
+interface at once, if one has a lease. When the link is back in time,
+dhcpd asks for the same address (INIT-REBOOT, RFC 2131): an ACK keeps the
+lease, a NAK removes it at once. Without an answer it goes when the 30 s
+are over, but at least 10 s after the link came back, and never later than
+the lease ends. Fixed addresses are handled as before.
+---
+ dhcpd/src/main.rs | 253 +++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 219 insertions(+), 34 deletions(-)
+
+diff --git a/dhcpd/src/main.rs b/dhcpd/src/main.rs
+index 2596992d..6b0a6528 100644
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -447,20 +447,42 @@ enum RenewError {
+     Other(String),
+ }
+ 
+-/// Renews `lease` (RFC 2131 RENEWING, sent as broadcast like the first
+-/// exchange): a Request with the address in `ciaddr`. The ACK gives a new
+-/// lease time; router, name server and domain follow it where it has them.
+-fn renew(iface: &str, lease: &Lease, timeout: Duration, verbose: bool) -> Result<(Lease, Times), RenewError> {
++/// Why dhcpd asks for an address it already has.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Again {
++    /// Half of the lease time is over (RFC 2131 RENEWING).
++    Renew,
++    /// The link was down for a moment, maybe it is another network now
++    /// (RFC 2131 INIT-REBOOT, redox-rpi #1291).
++    AfterLinkDown,
++}
++
++/// The Request for the address `addr`: in `ciaddr` to renew the lease, in
++/// option 50 after a link drop. Neither names a server (RFC 2131 4.3.2).
++fn request_again(mac: &MacAddr, tid: u32, addr: [u8; 4], why: Again) -> Dhcp {
++    let mut options = vec![53, 1, 3]; // DHCP Message Type (Request)
++    if why == Again::AfterLinkDown {
++        options.extend_from_slice(&[50, 4]); // Requested IP Address
++        options.extend_from_slice(&addr);
++    }
++    options.extend_from_slice(&[55, 4, 1, 3, 6, 15, 255]); // Parameter Request List
++    let mut request = message(mac, tid, &options);
++    if why == Again::Renew {
++        request.ciaddr = addr;
++    }
++    request
++}
++
++/// Asks for the address of `lease` again, as broadcast like the first
++/// exchange. The ACK gives a new lease time; router, name server and domain
++/// follow it where it has them.
++fn renew(iface: &str, lease: &Lease, why: Again, timeout: Duration, verbose: bool) -> Result<(Lease, Times), RenewError> {
+     let (mac, tid, socket) = exchange(iface, timeout, verbose).map_err(RenewError::Other)?;
+-    let mut request = message(&mac, tid, &[
+-        53, 1, 3, // DHCP Message Type (Request)
+-        55, 4, 1, 3, 6, 15, // Parameter Request List
+-        255,
+-    ]);
+-    request.ciaddr = lease.addr;
++    let request = request_again(&mac, tid, lease.addr, why);
+     send(&socket, &request).map_err(|e| RenewError::Other(format!("failed to send renewal: {e}")))?;
+     if verbose {
+-        println!("DHCP: {iface} sent Request to renew {}", fmt_ip(lease.addr));
++        let what = if why == Again::Renew { "renew" } else { "keep" };
++        println!("DHCP: {iface} sent Request to {what} {}", fmt_ip(lease.addr));
+     }
+     let ack = match receive(&socket, tid, &mac, 5, timeout, verbose) {
+         Ok(ack) => ack,
+@@ -485,12 +507,13 @@ fn iface_order(name: &str) -> (bool, String) {
+     (name.starts_with("wlan"), name.to_string())
+ }
+ 
+-/// The interface whose router becomes the default route.
+-fn preferred(leases: &BTreeMap<String, Lease>) -> Option<(&String, &Lease)> {
++/// The interface whose router becomes the default route. One whose address
++/// is only kept after a link drop counts if there is no other.
++fn preferred<'a>(leases: &'a BTreeMap<String, Lease>, kept: &BTreeMap<String, Kept>) -> Option<(&'a String, &'a Lease)> {
+     leases
+         .iter()
+         .filter(|(_, lease)| lease.router.is_some())
+-        .min_by_key(|(name, _)| iface_order(name))
++        .min_by_key(|(name, _)| (kept.contains_key(*name), iface_order(name)))
+ }
+ 
+ /// Points the default route and the name server at `lease`.
+@@ -924,7 +947,46 @@ fn gone_ifaces(
+ /// `asking`, `no answer`, `bound <address> via <router>`, `fixed <address>`.
+ const STATUS: &str = "/tmp/dhcpd.status";
+ 
+-/// Undoes a lease when its link went down: removes the address and every
++/// How long an address outlives its link (redox-rpi #1291). Without its
++/// address every open TCP connection of the interface is reset, so a short
++/// drop, as from a restart of the USB adapter, would end them all.
++const KEEP: Duration = Duration::from_secs(30);
++/// How long the server has to confirm a kept address once the link is back,
++/// also if `KEEP` ends before.
++const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
++
++/// An address that is kept although its link went down, until the DHCP
++/// server confirms it on the new link.
++struct Kept {
++    /// When it goes.
++    until: Instant,
++    /// When dhcpd has to look at it next.
++    next: Instant,
++    /// When the lease ends: the address never stays longer.
++    end: Option<Instant>,
++}
++
++impl Kept {
++    /// The link went down `now`; the lease itself ends at `end`.
++    fn new(now: Instant, end: Option<Instant>) -> Self {
++        let until = end.map_or(now + KEEP, |end| end.min(now + KEEP));
++        Kept { until, next: until, end }
++    }
++
++    /// The link is back: ask at once.
++    fn link_back(&mut self, now: Instant) {
++        let until = self.until.max(now + CONFIRM_WITHIN);
++        self.until = self.end.map_or(until, |end| end.min(until));
++        self.next = now;
++    }
++
++    /// The link went down again before an answer came.
++    fn link_lost(&mut self) {
++        self.next = self.until;
++    }
++}
++
++/// Undoes a lease when its link stayed down: removes the address and every
+ /// route through the interface (netcfg `addr/rm`). A DHCPRELEASE cannot be
+ /// sent without a link, so the server lets the lease run out.
+ fn release(iface: &str, lease: &Lease) {
+@@ -1095,10 +1157,14 @@ impl Events {
+ /// with no lease after `ANSWER_WITHIN` it prints one line and then asks
+ /// quietly every `RETRY`.
+ ///
+-/// When a link goes down, the lease is undone (redox-rpi #764): address and
+-/// routes go, the default route moves to another lease or, with none left,
+-/// the name server goes back to the image's. While no link is up dhcpd
+-/// blocks on netcfg's link events: no timer, no lines.
++/// When a link goes down, its address stays for `KEEP`, so that open
++/// connections survive a short drop (redox-rpi #1291); the default route
++/// moves to another lease at once, if there is one. When the link is back
++/// in time, dhcpd asks for the same address: an ACK keeps the lease, a NAK
++/// or no answer ends it. When the link stays down, the lease is undone
++/// (redox-rpi #764): address and routes go and, with no lease left, the
++/// name server goes back to the image's. After that dhcpd blocks on
++/// netcfg's link events: no timer, no lines.
+ ///
+ /// A lease with a lease time is renewed at T1 (redox-rpi #118). Without an
+ /// answer dhcpd asks again every `RETRY`, until the lease ends; then, or
+@@ -1120,6 +1186,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
+     let mut renewals: BTreeMap<String, Renewal> = BTreeMap::new();
++    let mut kept: BTreeMap<String, Kept> = BTreeMap::new();
+     let mut links: BTreeMap<String, bool> = BTreeMap::new();
+     let mut default: Option<(String, Lease)> = None;
+     let mut failed: BTreeSet<String> = BTreeSet::new();
+@@ -1199,6 +1266,8 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+             events.unwatch(&format!("ifaces/{iface}/link"));
+             drop_status(&mut status, &iface);
+         }
++        // A lease that a reload or a lost adapter ended is not kept either.
++        kept.retain(|name, _| leases.contains_key(name));
+         for iface in ifaces {
+             if let Some(Start::Static(lease)) = wanted.get(&iface) {
+                 if !leases.contains_key(&iface) {
+@@ -1223,27 +1292,86 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+             }
+             let up = link_up(&iface);
+             match links.insert(iface.clone(), up) {
+-                // Link lost: undo the lease; ask again when it is back,
+-                // maybe on another network.
++                // Link lost: keep the lease for a while.
+                 Some(true) if !up => {
+                     waiting.remove(&iface);
+-                    renewals.remove(&iface);
+-                    // The default route through it went with addr/rm; the
+-                    // comparison below moves it or clears the name server.
+-                    if let Some(lease) = leases.remove(&iface) {
+-                        release(&iface, &lease);
++                    let end = renewals.remove(&iface).map(|renewal| renewal.end);
++                    if let Some(lease) = leases.get(&iface) {
++                        let now = Instant::now();
++                        let kept = kept
++                            .entry(iface.clone())
++                            .and_modify(Kept::link_lost)
++                            .or_insert_with(|| Kept::new(now, end));
++                        let addr = format!("{}/{}", fmt_ip(lease.addr), lease.mask_len);
++                        println!(
++                            "DHCP: {iface} link down, keeping {addr} for {} s",
++                            kept.until.saturating_duration_since(now).as_secs_f32().round()
++                        );
++                        set_status(&mut status, &iface, format!("no link, keeping {addr}"));
+                     }
+                 }
+-                // Link back: start over.
++                // Link back: ask for the kept address, or start over.
+                 Some(false) if up => {
+                     waiting.remove(&iface);
++                    if let Some(kept) = kept.get_mut(&iface) {
++                        kept.link_back(Instant::now());
++                    }
+                 }
+                 _ => {}
+             }
+             if !up {
++                if kept.get(&iface).is_some_and(|kept| Instant::now() < kept.until) {
++                    continue;
++                }
++                // The default route through it goes with addr/rm; the
++                // comparison below clears the name server.
++                if let (Some(_), Some(lease)) = (kept.remove(&iface), leases.remove(&iface)) {
++                    release(&iface, &lease);
++                }
+                 set_status(&mut status, &iface, "no link".into());
+                 continue;
+             }
++            if let (Some(keep), Some(lease)) = (kept.get_mut(&iface), leases.get(&iface).cloned()) {
++                let now = Instant::now();
++                if now < keep.next {
++                    continue;
++                }
++                let left = keep.until.saturating_duration_since(now);
++                let answer = if left.is_zero() {
++                    Err(RenewError::Other(TIMED_OUT.into()))
++                } else {
++                    renew(&iface, &lease, Again::AfterLinkDown, left.min(REPLY_TIMEOUT), verbose)
++                };
++                match answer {
++                    Ok((renewed, times)) => {
++                        kept.remove(&iface);
++                        if let Some(renewal) = Renewal::new(times) {
++                            renewals.insert(iface.clone(), renewal);
++                        }
++                        println!("DHCP: {iface} link up, {}/{} stays", fmt_ip(renewed.addr), renewed.mask_len);
++                        let via = renewed.router.map_or(String::new(), |r| format!(" via {}", fmt_ip(r)));
++                        set_status(&mut status, &iface, format!("bound {}/{}{via}", fmt_ip(renewed.addr), renewed.mask_len));
++                        leases.insert(iface, renewed);
++                        continue;
++                    }
++                    Err(RenewError::Other(err)) if Instant::now() < keep.until => {
++                        if verbose {
++                            eprintln!("dhcpd: {iface}: kept address: {err}");
++                        }
++                        keep.next = (Instant::now() + SCAN).min(keep.until);
++                        set_status(&mut status, &iface, "asking".into());
++                        continue;
++                    }
++                    // Another network, or nobody who knows the address: undo
++                    // the lease and ask for a new one at once.
++                    Err(err) => {
++                        let why = if err == RenewError::Nak { "kept address refused (NAK)" } else { "kept address not confirmed" };
++                        expire(&iface, &lease, why);
++                        kept.remove(&iface);
++                        leases.remove(&iface);
++                    }
++                }
++            }
+             if let Some(lease) = leases.get(&iface).cloned() {
+                 // A lease without a time, or not due yet: nothing to do.
+                 let Some(renewal) = renewals.get_mut(&iface) else { continue };
+@@ -1254,7 +1382,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                 let why = if now >= renewal.end {
+                     "lease ended"
+                 } else {
+-                    match renew(&iface, &lease, REPLY_TIMEOUT, verbose) {
++                    match renew(&iface, &lease, Again::Renew, REPLY_TIMEOUT, verbose) {
+                         Ok((renewed, times)) => {
+                             if verbose {
+                                 println!("DHCP: {iface} renewed {}", fmt_ip(renewed.addr));
+@@ -1343,7 +1471,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                 }
+             }
+         }
+-        let want = preferred(&leases).map(|(n, l)| (n.clone(), l.clone()));
++        let want = preferred(&leases, &kept).map(|(n, l)| (n.clone(), l.clone()));
+         if want != default {
+             match &want {
+                 Some((name, lease)) => match apply_default(name, lease, verbose) {
+@@ -1356,7 +1484,7 @@ fn watch(verbose: bool, mut wanted: BTreeMap<String, Start>, mut ipv6: BTreeSet<
+                 }
+             }
+         }
+-        let next_waiting = waiting.values().map(|w| w.next);
++        let next_waiting = waiting.values().map(|w| w.next).chain(kept.values().map(|k| k.next));
+         events.wait(next_waiting.chain(renewals.values().map(|r| r.next)).min());
+     }
+ }
+@@ -1441,6 +1569,63 @@ ipv6 = "slaac"
+         assert_eq!(parse_dhcp_ifaces(soc, &zero), names(&[]));
+     }
+ 
++    #[test]
++    fn kept_address_test() {
++        use super::{Kept, CONFIRM_WITHIN, KEEP};
++        use std::time::{Duration, Instant};
++        let now = Instant::now();
++        let mut kept = Kept::new(now, None);
++        assert_eq!((kept.until, kept.next), (now + KEEP, now + KEEP));
++        // Back after 5 s: ask at once, KEEP still counts.
++        kept.link_back(now + Duration::from_secs(5));
++        assert_eq!((kept.until, kept.next), (now + KEEP, now + Duration::from_secs(5)));
++        // Gone again before an answer: no new 30 s.
++        kept.link_lost();
++        assert_eq!((kept.until, kept.next), (now + KEEP, now + KEEP));
++        // Back at the last moment: the server still gets its time.
++        let late = now + Duration::from_secs(29);
++        kept.link_back(late);
++        assert_eq!((kept.until, kept.next), (late + CONFIRM_WITHIN, late));
++        // The lease ends first.
++        let end = now + Duration::from_secs(7);
++        let mut kept = Kept::new(now, Some(end));
++        assert_eq!(kept.until, end);
++        kept.link_back(now + Duration::from_secs(5));
++        assert_eq!(kept.until, end);
++        assert_eq!(Kept::new(now, Some(now + 2 * KEEP)).until, now + KEEP);
++    }
++
++    #[test]
++    fn default_route_while_kept_test() {
++        use super::{preferred, Kept, Lease};
++        use std::collections::BTreeMap;
++        use std::time::Instant;
++        let lease = Lease { router: Some([192, 0, 2, 1]), ..Default::default() };
++        let mut leases = BTreeMap::from([("eth0".to_string(), lease.clone()), ("wlan0".to_string(), lease)]);
++        let mut kept = BTreeMap::new();
++        let name = |leases: &_, kept: &_| preferred(leases, kept).map(|(name, _)| name.clone());
++        assert_eq!(name(&leases, &kept).as_deref(), Some("eth0"));
++        // eth0 lost its link: Wi-Fi takes over at once.
++        kept.insert("eth0".to_string(), Kept::new(Instant::now(), None));
++        assert_eq!(name(&leases, &kept).as_deref(), Some("wlan0"));
++        // With no other lease the route stays, for the open connections.
++        leases.remove("wlan0");
++        assert_eq!(name(&leases, &kept).as_deref(), Some("eth0"));
++    }
++
++    #[test]
++    fn request_again_test() {
++        use super::{request_again, Again, MacAddr};
++        let mac = MacAddr { bytes: [2, 0, 0, 0, 9, 2] };
++        let addr = [192, 0, 2, 5];
++        let renew = request_again(&mac, 7, addr, Again::Renew);
++        assert_eq!({ renew.ciaddr }, addr);
++        assert_eq!(renew.options[..4], [53, 1, 3, 55]);
++        let reboot = request_again(&mac, 7, addr, Again::AfterLinkDown);
++        assert_eq!({ reboot.ciaddr }, [0; 4]);
++        assert_eq!(reboot.options[..16], [53, 1, 3, 50, 4, 192, 0, 2, 5, 55, 4, 1, 3, 6, 15, 255]);
++    }
++
+     #[test]
+     fn reload_test() {
+         use super::{changed, parse_start};
+@@ -1581,13 +1766,13 @@ ipv6 = "slaac"
+         let lease = |r: Option<[u8; 4]>| Lease { router: r, ..Lease::default() };
+         let mut leases = BTreeMap::new();
+         leases.insert("wlan0".to_string(), lease(Some([10, 0, 9, 1])));
+-        assert_eq!(preferred(&leases).unwrap().0, "wlan0");
++        assert_eq!(preferred(&leases, &BTreeMap::new()).unwrap().0, "wlan0");
+         leases.insert("eth1".to_string(), lease(None));
+-        assert_eq!(preferred(&leases).unwrap().0, "wlan0");
++        assert_eq!(preferred(&leases, &BTreeMap::new()).unwrap().0, "wlan0");
+         leases.insert("eth1".to_string(), lease(Some([10, 0, 2, 2])));
+-        assert_eq!(preferred(&leases).unwrap().0, "eth1");
++        assert_eq!(preferred(&leases, &BTreeMap::new()).unwrap().0, "eth1");
+         leases.insert("eth0".to_string(), lease(Some([10, 0, 3, 2])));
+-        assert_eq!(preferred(&leases).unwrap().0, "eth0");
++        assert_eq!(preferred(&leases, &BTreeMap::new()).unwrap().0, "eth0");
+     }
+ 
+     #[test]
+-- 
+2.53.0
+

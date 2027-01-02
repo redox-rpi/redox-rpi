@@ -153,6 +153,7 @@ today:
 | Built-in Ethernet (LAN7800 on the 3B+) | the network at boot |
 | USB Ethernet adapter with an RTL8152 or RTL8153 (e.g. Zero 2 W Ethernet HATs, the Anker 565 hub) | used as soon as it has a link; the network moves to it and keeps its address |
 | USB hubs | devices behind them work like the others |
+| USB stick with FAT (not on the Pi 400) | its files are in `/scheme/usb0`; `sudo usbmountd eject usb0` before you pull it out ([USB sticks](usb-sticks.md)) |
 
 When several network adapters are plugged in, the network uses an RTL815x
 with a cable first, then the built-in LAN7800, then an RTL815x without a
@@ -173,9 +174,8 @@ The network adapter in use also shows in `ls /scheme`, as
 `network.usb_lan78xx`, `network.usb_rtl8152` or, in QEMU,
 `network.usb_ecm`.
 
-**Not in the image yet**, each in a pull request: USB sticks and card
-readers ([#25](https://github.com/redox-rpi/redox-rpi/issues/25),
-[#52](https://github.com/redox-rpi/redox-rpi/issues/52)), USB serial
+**Not in the image yet**, each in a pull request: card readers
+([#52](https://github.com/redox-rpi/redox-rpi/issues/52)), USB serial
 adapters for Zigbee or Thread sticks and Arduinos
 ([#50](https://github.com/redox-rpi/redox-rpi/issues/50)), gamepads and
 several keyboards or mice at once
@@ -232,8 +232,8 @@ examples and what to watch out for: [time.md](time.md#timers-running-commands-at
 
 `mqtt-pub` and `mqtt-sub` send and receive MQTT messages, and
 `ha-bridge` shows the Pi's temperature, clock, memory and uptime in Home
-Assistant ([#49](https://github.com/redox-rpi/redox-rpi/issues/49), planned
-for v0.8.0, not in the stable image yet). How to set them up:
+Assistant (branch `mqtt`, not on the release card; its state is in
+[#49](https://github.com/redox-rpi/redox-rpi/issues/49)). How to set them up:
 [smarthome.md](smarthome.md).
 
 ## Installing programs (`pkg`)
@@ -279,8 +279,8 @@ if an output can be heard; otherwise the boot log says why it was skipped.
 To switch it off:
 
 ```sh
-echo off > /etc/startup-sound              # SD-card image
-echo off > /scheme/data/startup-sound      # network or direct boot
+echo off > /etc/startup-sound              # SD card
+echo off > /scheme/data/startup-sound      # with a data partition (network boot)
 ```
 
 ```sh
@@ -295,8 +295,8 @@ no chime and no `tone` or `volume`. On such an image with the redox-rpi
 package repository, `pkg install startup-sound` adds them; they start at
 the next boot (on a card root they stay).
 
-`volume` keeps the volume across reboots (in `/etc/audio-volume`, or on
-network and direct boot in `/scheme/data/audio-volume`).
+`volume` keeps the volume across reboots (in `/etc/audio-volume`, or with
+a data partition, as for network boot, in `/scheme/data/audio-volume`).
 
 ## Where the logs are
 

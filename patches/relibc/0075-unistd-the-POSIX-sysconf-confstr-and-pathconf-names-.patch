@@ -1,0 +1,672 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 11:18:41 +0000
+Subject: [PATCH] unistd: the POSIX sysconf, confstr and pathconf names and
+ option macros
+
+os-test fails 158 include/unistd tests because unistd.h lacks names that
+POSIX.1-2024 requires:
+
+- sysconf: 78 POSIX names were defined only for Linux; they move to the
+  shared constants, keeping the glibc numbers. Seven names new in
+  POSIX.1-2024 (_SC_NSIG, _SC_V8_*, _SC_DEVICE_CONTROL, _SC_XOPEN_UUCP)
+  get numbers from 1000. Redox answers options as the header macros do,
+  limits from limits.h, and -1 without errno where there is no limit.
+  _SC_NSIG is SIGRTMAX + 1.
+- confstr: _CS_V6_ENV, _CS_V7_ENV (glibc numbers), _CS_V8_ENV, the
+  _CS_POSIX_V8_* and _CS_POSIX_V7_THREADS_* names. They answer an empty
+  string, now written into buf (before, these names returned 1 and left
+  buf alone).
+- pathconf: _PC_FALLOC, _PC_TEXTDOMAIN_MAX, _PC_TIMESTAMP_RESOLUTION.
+- unistd.h: the option macros. A version or 1 where relibc has the
+  functions, -1 where it has not (aio, mqueue, CPU-time clocks,
+  priority scheduling, O_DSYNC, encrypt, ...).
+
+Test: tests/unistd/sysconf_names checks that macros and sysconf agree.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ src/header/unistd/cbindgen.toml        |  50 ++++++++
+ src/header/unistd/mod.rs               |  31 ++++-
+ src/header/unistd/pathconf.rs          |  11 ++
+ src/header/unistd/sysconf/constants.rs |  88 ++++++++++++++
+ src/header/unistd/sysconf/linux.rs     |  78 ------------
+ src/header/unistd/sysconf/redox.rs     |  83 ++++++++++++-
+ tests/Makefile.tests.mk                |   1 +
+ tests/unistd/sysconf_names.c           | 159 +++++++++++++++++++++++++
+ 8 files changed, 421 insertions(+), 80 deletions(-)
+ create mode 100644 tests/unistd/sysconf_names.c
+
+diff --git a/src/header/unistd/cbindgen.toml b/src/header/unistd/cbindgen.toml
+index a998d91c..b08b7a79 100644
+--- a/src/header/unistd/cbindgen.toml
++++ b/src/header/unistd/cbindgen.toml
+@@ -37,6 +37,56 @@ after_includes = """
+ #define _POSIX_TIMERS 202405L
+ #define _XOPEN_SHM 1
+ #define _XOPEN_VERSION 700L
++
++// Options and option groups, POSIX.1-2024 (redox-rpi #1478): a version or 1
++// where relibc has the functions, -1 where it has not. Keep in step with
++// sysconf/redox.rs.
++#define _POSIX_CHOWN_RESTRICTED 1
++#define _POSIX_JOB_CONTROL 1
++#define _POSIX_NO_TRUNC 1
++#define _POSIX_REGEXP 1
++#define _POSIX_SAVED_IDS 1
++#define _POSIX_CLOCK_SELECTION 200809L
++#define _POSIX_FSYNC 200809L
++#define _POSIX_MAPPED_FILES 200809L
++#define _POSIX_MEMLOCK 200809L
++#define _POSIX_MEMLOCK_RANGE 200809L
++#define _POSIX_MEMORY_PROTECTION 200809L
++#define _POSIX_READER_WRITER_LOCKS 200809L
++#define _POSIX_SPAWN 200809L
++#define _POSIX_SPIN_LOCKS 200809L
++#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
++#define _POSIX_ADVISORY_INFO (-1)
++#define _POSIX_ASYNCHRONOUS_IO (-1)
++#define _POSIX_CPUTIME (-1)
++#define _POSIX_DEVICE_CONTROL (-1)
++#define _POSIX_IPV6 (-1)
++#define _POSIX_MESSAGE_PASSING (-1)
++#define _POSIX_PRIORITIZED_IO (-1)
++#define _POSIX_PRIORITY_SCHEDULING (-1)
++#define _POSIX_RAW_SOCKETS (-1)
++#define _POSIX_SPORADIC_SERVER (-1)
++#define _POSIX_SYNCHRONIZED_IO (-1)
++#define _POSIX_THREAD_CPUTIME (-1)
++#define _POSIX_THREAD_PRIO_INHERIT (-1)
++#define _POSIX_THREAD_PRIO_PROTECT (-1)
++#define _POSIX_THREAD_PRIORITY_SCHEDULING (-1)
++#define _POSIX_THREAD_PROCESS_SHARED (-1)
++#define _POSIX_THREAD_ROBUST_PRIO_INHERIT (-1)
++#define _POSIX_THREAD_ROBUST_PRIO_PROTECT (-1)
++#define _POSIX_THREAD_SPORADIC_SERVER (-1)
++#define _POSIX_TYPED_MEMORY_OBJECTS (-1)
++#define _POSIX2_VERSION 200809L
++#define _POSIX2_C_DEV (-1)
++#define _POSIX2_FORT_RUN (-1)
++#define _POSIX2_SW_DEV (-1)
++#define _POSIX2_UPE (-1)
++#define _XOPEN_CRYPT (-1)
++#define _XOPEN_ENH_I18N 1
++#define _XOPEN_REALTIME (-1)
++#define _XOPEN_REALTIME_THREADS (-1)
++#define _XOPEN_UNIX (-1)
++#define _XOPEN_UUCP (-1)
+ """
+ language = "C"
+ style = "Tag"
+diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
+index d076e1d0..c8d98a4e 100644
+--- a/src/header/unistd/mod.rs
++++ b/src/header/unistd/mod.rs
+@@ -128,6 +128,27 @@ pub const _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS: c_int = 1144;
+ pub const _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS: c_int = 1145;
+ pub const _CS_POSIX_V7_LPBIG_OFFBIG_LIBS: c_int = 1146;
+ pub const _CS_POSIX_V7_LPBIG_OFFBIG_LINTFLAGS: c_int = 1147;
++pub const _CS_V6_ENV: c_int = 1148;
++pub const _CS_V7_ENV: c_int = 1149;
++// New in POSIX.1-2024 (and _CS_POSIX_V7_THREADS_*), not in glibc; from 1200.
++pub const _CS_POSIX_V7_THREADS_CFLAGS: c_int = 1200;
++pub const _CS_POSIX_V7_THREADS_LDFLAGS: c_int = 1201;
++pub const _CS_POSIX_V8_ILP32_OFF32_CFLAGS: c_int = 1202;
++pub const _CS_POSIX_V8_ILP32_OFF32_LDFLAGS: c_int = 1203;
++pub const _CS_POSIX_V8_ILP32_OFF32_LIBS: c_int = 1204;
++pub const _CS_POSIX_V8_ILP32_OFFBIG_CFLAGS: c_int = 1205;
++pub const _CS_POSIX_V8_ILP32_OFFBIG_LDFLAGS: c_int = 1206;
++pub const _CS_POSIX_V8_ILP32_OFFBIG_LIBS: c_int = 1207;
++pub const _CS_POSIX_V8_LP64_OFF64_CFLAGS: c_int = 1208;
++pub const _CS_POSIX_V8_LP64_OFF64_LDFLAGS: c_int = 1209;
++pub const _CS_POSIX_V8_LP64_OFF64_LIBS: c_int = 1210;
++pub const _CS_POSIX_V8_LPBIG_OFFBIG_CFLAGS: c_int = 1211;
++pub const _CS_POSIX_V8_LPBIG_OFFBIG_LDFLAGS: c_int = 1212;
++pub const _CS_POSIX_V8_LPBIG_OFFBIG_LIBS: c_int = 1213;
++pub const _CS_POSIX_V8_THREADS_CFLAGS: c_int = 1214;
++pub const _CS_POSIX_V8_THREADS_LDFLAGS: c_int = 1215;
++pub const _CS_POSIX_V8_WIDTH_RESTRICTED_ENVS: c_int = 1216;
++pub const _CS_V8_ENV: c_int = 1217;
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html>.
+ #[unsafe(no_mangle)]
+@@ -225,10 +246,18 @@ pub unsafe extern "C" fn confstr(name: c_int, buf: *mut c_char, len: size_t) ->
+                 .try_into()
+                 .unwrap_or_default()
+         }
++        // Every other name: an empty string (no extra flags, no extra
++        // environment). Written into buf like any other answer (#1478).
+         _CS_POSIX_V6_WIDTH_RESTRICTED_ENVS
+         | _CS_POSIX_V5_WIDTH_RESTRICTED_ENVS
+         | _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS
+-        | _CS_POSIX_V6_LP64_OFF64_LIBS..=_CS_POSIX_V7_LPBIG_OFFBIG_LINTFLAGS => 1,
++        | _CS_POSIX_V6_ILP32_OFF32_CFLAGS..=_CS_V7_ENV
++        | _CS_POSIX_V7_THREADS_CFLAGS..=_CS_V8_ENV => {
++            if !buf.is_null() && len > 0 {
++                unsafe { *buf = 0 };
++            }
++            1
++        }
+         _ => {
+             platform::ERRNO.set(errno::EINVAL);
+             0
+diff --git a/src/header/unistd/pathconf.rs b/src/header/unistd/pathconf.rs
+index 742f1439..d5e69f37 100644
+--- a/src/header/unistd/pathconf.rs
++++ b/src/header/unistd/pathconf.rs
+@@ -58,6 +58,12 @@ pub const _PC_ALLOC_SIZE_MIN: c_int = 18;
+ pub const _PC_SYMLINK_MAX: c_int = 19;
+ /// Corresponding pathconf constant for `_POSIX2_SYMLINKS` from `unistd.h`.
+ pub const _PC_2_SYMLINKS: c_int = 20;
++/// Whether `posix_fallocate` works on the file (POSIX.1-2024).
++pub const _PC_FALLOC: c_int = 21;
++/// Corresponding pathconf constant for `TEXTDOMAIN_MAX` (POSIX.1-2024).
++pub const _PC_TEXTDOMAIN_MAX: c_int = 22;
++/// Resolution of the file's timestamps in nanoseconds (POSIX.1-2024).
++pub const _PC_TIMESTAMP_RESOLUTION: c_int = 23;
+ 
+ fn pc(name: c_int) -> c_long {
+     // Settings from musl, some adjusted
+@@ -83,6 +89,11 @@ fn pc(name: c_int) -> c_long {
+         _PC_ALLOC_SIZE_MIN => POSIX_ALLOC_SIZE_MIN,
+         _PC_SYMLINK_MAX => SYMLINK_MAX,
+         _PC_2_SYMLINKS => 1,
++        // posix_fallocate works on RedoxFS; libintl is not part of relibc;
++        // RedoxFS keeps nanoseconds (redox-rpi #1478).
++        _PC_FALLOC => 1,
++        _PC_TEXTDOMAIN_MAX => -1,
++        _PC_TIMESTAMP_RESOLUTION => 1,
+         _ => {
+             platform::ERRNO.set(errno::EINVAL);
+             -1
+diff --git a/src/header/unistd/sysconf/constants.rs b/src/header/unistd/sysconf/constants.rs
+index 7bc8a1e1..ccae7a02 100644
+--- a/src/header/unistd/sysconf/constants.rs
++++ b/src/header/unistd/sysconf/constants.rs
+@@ -54,4 +54,92 @@ pub const _SC_SYMLOOP_MAX: c_int = 173;
+ // ...
+ pub const _SC_HOST_NAME_MAX: c_int = 180;
+ // ...
++
++// Moved from linux.rs, so that Redox has them too (redox-rpi #1478).
++pub const _SC_JOB_CONTROL: c_int = 7;
++pub const _SC_SAVED_IDS: c_int = 8;
++pub const _SC_PRIORITY_SCHEDULING: c_int = 10;
++pub const _SC_ASYNCHRONOUS_IO: c_int = 12;
++pub const _SC_PRIORITIZED_IO: c_int = 13;
++pub const _SC_SYNCHRONIZED_IO: c_int = 14;
++pub const _SC_FSYNC: c_int = 15;
++pub const _SC_MAPPED_FILES: c_int = 16;
++pub const _SC_MEMLOCK: c_int = 17;
++pub const _SC_MEMLOCK_RANGE: c_int = 18;
++pub const _SC_MEMORY_PROTECTION: c_int = 19;
++pub const _SC_MESSAGE_PASSING: c_int = 20;
++pub const _SC_AIO_LISTIO_MAX: c_int = 23;
++pub const _SC_AIO_MAX: c_int = 24;
++pub const _SC_AIO_PRIO_DELTA_MAX: c_int = 25;
++pub const _SC_DELAYTIMER_MAX: c_int = 26;
++pub const _SC_MQ_OPEN_MAX: c_int = 27;
++pub const _SC_MQ_PRIO_MAX: c_int = 28;
++pub const _SC_RTSIG_MAX: c_int = 31;
++pub const _SC_SEM_NSEMS_MAX: c_int = 32;
++pub const _SC_SEM_VALUE_MAX: c_int = 33;
++pub const _SC_TIMER_MAX: c_int = 35;
++pub const _SC_BC_BASE_MAX: c_int = 36;
++pub const _SC_BC_DIM_MAX: c_int = 37;
++pub const _SC_BC_SCALE_MAX: c_int = 38;
++pub const _SC_BC_STRING_MAX: c_int = 39;
++pub const _SC_COLL_WEIGHTS_MAX: c_int = 40;
++pub const _SC_EXPR_NEST_MAX: c_int = 42;
++pub const _SC_LINE_MAX: c_int = 43;
++pub const _SC_2_VERSION: c_int = 46;
++pub const _SC_2_C_BIND: c_int = 47;
++pub const _SC_2_C_DEV: c_int = 48;
++pub const _SC_2_FORT_RUN: c_int = 50;
++pub const _SC_2_SW_DEV: c_int = 51;
++pub const _SC_2_LOCALEDEF: c_int = 52;
++pub const _SC_IOV_MAX: c_int = 60;
++pub const _SC_THREAD_SAFE_FUNCTIONS: c_int = 68;
++pub const _SC_THREAD_DESTRUCTOR_ITERATIONS: c_int = 73;
++pub const _SC_THREAD_KEYS_MAX: c_int = 74;
++pub const _SC_THREAD_STACK_MIN: c_int = 75;
++pub const _SC_THREAD_THREADS_MAX: c_int = 76;
++pub const _SC_THREAD_PRIORITY_SCHEDULING: c_int = 79;
++pub const _SC_THREAD_PRIO_INHERIT: c_int = 80;
++pub const _SC_THREAD_PRIO_PROTECT: c_int = 81;
++pub const _SC_THREAD_PROCESS_SHARED: c_int = 82;
++pub const _SC_ATEXIT_MAX: c_int = 87;
++pub const _SC_XOPEN_VERSION: c_int = 89;
++pub const _SC_XOPEN_UNIX: c_int = 91;
++pub const _SC_XOPEN_CRYPT: c_int = 92;
++pub const _SC_XOPEN_ENH_I18N: c_int = 93;
++pub const _SC_XOPEN_SHM: c_int = 94;
++pub const _SC_2_CHAR_TERM: c_int = 95;
++pub const _SC_2_UPE: c_int = 97;
++pub const _SC_NZERO: c_int = 109;
++pub const _SC_XOPEN_REALTIME: c_int = 130;
++pub const _SC_XOPEN_REALTIME_THREADS: c_int = 131;
++pub const _SC_ADVISORY_INFO: c_int = 132;
++pub const _SC_CLOCK_SELECTION: c_int = 137;
++pub const _SC_CPUTIME: c_int = 138;
++pub const _SC_THREAD_CPUTIME: c_int = 139;
++pub const _SC_READER_WRITER_LOCKS: c_int = 153;
++pub const _SC_SPIN_LOCKS: c_int = 154;
++pub const _SC_REGEXP: c_int = 155;
++pub const _SC_SPAWN: c_int = 159;
++pub const _SC_SPORADIC_SERVER: c_int = 160;
++pub const _SC_THREAD_SPORADIC_SERVER: c_int = 161;
++pub const _SC_TYPED_MEMORY_OBJECTS: c_int = 165;
++pub const _SC_IPV6: c_int = 235;
++pub const _SC_RAW_SOCKETS: c_int = 236;
++pub const _SC_V7_ILP32_OFF32: c_int = 237;
++pub const _SC_V7_ILP32_OFFBIG: c_int = 238;
++pub const _SC_V7_LP64_OFF64: c_int = 239;
++pub const _SC_V7_LPBIG_OFFBIG: c_int = 240;
++pub const _SC_SS_REPL_MAX: c_int = 241;
++pub const _SC_THREAD_ROBUST_PRIO_INHERIT: c_int = 247;
++pub const _SC_THREAD_ROBUST_PRIO_PROTECT: c_int = 248;
++pub const _SC_MINSIGSTKSZ: c_int = 249;
++pub const _SC_SIGSTKSZ: c_int = 250;
++// New in POSIX.1-2024 and not in glibc; numbered from 1000.
++pub const _SC_DEVICE_CONTROL: c_int = 1000;
++pub const _SC_NSIG: c_int = 1001;
++pub const _SC_V8_ILP32_OFF32: c_int = 1002;
++pub const _SC_V8_ILP32_OFFBIG: c_int = 1003;
++pub const _SC_V8_LP64_OFF64: c_int = 1004;
++pub const _SC_V8_LPBIG_OFFBIG: c_int = 1005;
++pub const _SC_XOPEN_UUCP: c_int = 1006;
+ // } POSIX.1
+diff --git a/src/header/unistd/sysconf/linux.rs b/src/header/unistd/sysconf/linux.rs
+index e7ac72ae..344ebcc5 100644
+--- a/src/header/unistd/sysconf/linux.rs
++++ b/src/header/unistd/sysconf/linux.rs
+@@ -10,85 +10,18 @@ use crate::{
+     platform,
+ };
+ 
+-pub const _SC_JOB_CONTROL: c_int = 7;
+-pub const _SC_SAVED_IDS: c_int = 8;
+-pub const _SC_PRIORITY_SCHEDULING: c_int = 10;
+-pub const _SC_ASYNCHRONOUS_IO: c_int = 12;
+-pub const _SC_PRIORITIZED_IO: c_int = 13;
+-pub const _SC_SYNCHRONIZED_IO: c_int = 14;
+-pub const _SC_FSYNC: c_int = 15;
+-pub const _SC_MAPPED_FILES: c_int = 16;
+-pub const _SC_MEMLOCK: c_int = 17;
+-pub const _SC_MEMLOCK_RANGE: c_int = 18;
+-pub const _SC_MEMORY_PROTECTION: c_int = 19;
+-pub const _SC_MESSAGE_PASSING: c_int = 20;
+-pub const _SC_AIO_LISTIO_MAX: c_int = 23;
+-pub const _SC_AIO_MAX: c_int = 24;
+-pub const _SC_AIO_PRIO_DELTA_MAX: c_int = 25;
+-pub const _SC_DELAYTIMER_MAX: c_int = 26;
+-pub const _SC_MQ_OPEN_MAX: c_int = 27;
+-pub const _SC_MQ_PRIO_MAX: c_int = 28;
+-pub const _SC_RTSIG_MAX: c_int = 31;
+-pub const _SC_SEM_NSEMS_MAX: c_int = 32;
+-pub const _SC_SEM_VALUE_MAX: c_int = 33;
+-pub const _SC_TIMER_MAX: c_int = 35;
+-pub const _SC_BC_BASE_MAX: c_int = 36;
+-pub const _SC_BC_DIM_MAX: c_int = 37;
+-pub const _SC_BC_SCALE_MAX: c_int = 38;
+-pub const _SC_BC_STRING_MAX: c_int = 39;
+-pub const _SC_COLL_WEIGHTS_MAX: c_int = 40;
+-pub const _SC_EXPR_NEST_MAX: c_int = 42;
+-pub const _SC_LINE_MAX: c_int = 43;
+-pub const _SC_2_VERSION: c_int = 46;
+-pub const _SC_2_C_BIND: c_int = 47;
+-pub const _SC_2_C_DEV: c_int = 48;
+ pub const _SC_2_FORT_DEV: c_int = 49;
+-pub const _SC_2_FORT_RUN: c_int = 50;
+-pub const _SC_2_SW_DEV: c_int = 51;
+-pub const _SC_2_LOCALEDEF: c_int = 52;
+ pub const _SC_UIO_MAXIOV: c_int = 60;
+-pub const _SC_IOV_MAX: c_int = 60;
+-pub const _SC_THREAD_SAFE_FUNCTIONS: c_int = 68;
+-pub const _SC_THREAD_DESTRUCTOR_ITERATIONS: c_int = 73;
+-pub const _SC_THREAD_KEYS_MAX: c_int = 74;
+-pub const _SC_THREAD_STACK_MIN: c_int = 75;
+-pub const _SC_THREAD_THREADS_MAX: c_int = 76;
+-pub const _SC_THREAD_PRIORITY_SCHEDULING: c_int = 79;
+-pub const _SC_THREAD_PRIO_INHERIT: c_int = 80;
+-pub const _SC_THREAD_PRIO_PROTECT: c_int = 81;
+-pub const _SC_THREAD_PROCESS_SHARED: c_int = 82;
+-pub const _SC_ATEXIT_MAX: c_int = 87;
+ pub const _SC_PASS_MAX: c_int = 88;
+-pub const _SC_XOPEN_VERSION: c_int = 89;
+ pub const _SC_XOPEN_XCU_VERSION: c_int = 90;
+-pub const _SC_XOPEN_UNIX: c_int = 91;
+-pub const _SC_XOPEN_CRYPT: c_int = 92;
+-pub const _SC_XOPEN_ENH_I18N: c_int = 93;
+-pub const _SC_XOPEN_SHM: c_int = 94;
+-pub const _SC_2_CHAR_TERM: c_int = 95;
+-pub const _SC_2_UPE: c_int = 97;
+ pub const _SC_XOPEN_XPG2: c_int = 98;
+ pub const _SC_XOPEN_XPG3: c_int = 99;
+ pub const _SC_XOPEN_XPG4: c_int = 100;
+-pub const _SC_NZERO: c_int = 109;
+ pub const _SC_XBS5_ILP32_OFF32: c_int = 125;
+ pub const _SC_XBS5_ILP32_OFFBIG: c_int = 126;
+ pub const _SC_XBS5_LP64_OFF64: c_int = 127;
+ pub const _SC_XBS5_LPBIG_OFFBIG: c_int = 128;
+ pub const _SC_XOPEN_LEGACY: c_int = 129;
+-pub const _SC_XOPEN_REALTIME: c_int = 130;
+-pub const _SC_XOPEN_REALTIME_THREADS: c_int = 131;
+-pub const _SC_ADVISORY_INFO: c_int = 132;
+-pub const _SC_CLOCK_SELECTION: c_int = 137;
+-pub const _SC_CPUTIME: c_int = 138;
+-pub const _SC_THREAD_CPUTIME: c_int = 139;
+-pub const _SC_READER_WRITER_LOCKS: c_int = 153;
+-pub const _SC_SPIN_LOCKS: c_int = 154;
+-pub const _SC_REGEXP: c_int = 155;
+-pub const _SC_SPAWN: c_int = 159;
+-pub const _SC_SPORADIC_SERVER: c_int = 160;
+-pub const _SC_THREAD_SPORADIC_SERVER: c_int = 161;
+-pub const _SC_TYPED_MEMORY_OBJECTS: c_int = 165;
+ pub const _SC_2_PBS: c_int = 168;
+ pub const _SC_2_PBS_ACCOUNTING: c_int = 169;
+ pub const _SC_2_PBS_LOCATE: c_int = 170;
+@@ -105,22 +38,11 @@ pub const _SC_TRACE_EVENT_FILTER: c_int = 182;
+ pub const _SC_TRACE_INHERIT: c_int = 183;
+ pub const _SC_TRACE_LOG: c_int = 184;
+ 
+-pub const _SC_IPV6: c_int = 235;
+-pub const _SC_RAW_SOCKETS: c_int = 236;
+-pub const _SC_V7_ILP32_OFF32: c_int = 237;
+-pub const _SC_V7_ILP32_OFFBIG: c_int = 238;
+-pub const _SC_V7_LP64_OFF64: c_int = 239;
+-pub const _SC_V7_LPBIG_OFFBIG: c_int = 240;
+-pub const _SC_SS_REPL_MAX: c_int = 241;
+ pub const _SC_TRACE_EVENT_NAME_MAX: c_int = 242;
+ pub const _SC_TRACE_NAME_MAX: c_int = 243;
+ pub const _SC_TRACE_SYS_MAX: c_int = 244;
+ pub const _SC_TRACE_USER_EVENT_MAX: c_int = 245;
+ pub const _SC_XOPEN_STREAMS: c_int = 246;
+-pub const _SC_THREAD_ROBUST_PRIO_INHERIT: c_int = 247;
+-pub const _SC_THREAD_ROBUST_PRIO_PROTECT: c_int = 248;
+-pub const _SC_MINSIGSTKSZ: c_int = 249;
+-pub const _SC_SIGSTKSZ: c_int = 250;
+ 
+ // Defined in unistd.h but we defined it in C
+ const _POSIX_VERSION: c_long = 200809;
+diff --git a/src/header/unistd/sysconf/redox.rs b/src/header/unistd/sysconf/redox.rs
+index 65439ef5..5aa1e988 100644
+--- a/src/header/unistd/sysconf/redox.rs
++++ b/src/header/unistd/sysconf/redox.rs
+@@ -3,7 +3,7 @@ use core::convert::TryInto;
+ use crate::{
+     error::Errno,
+     fs::File,
+-    header::{errno, fcntl, limits, sys_statvfs, unistd::sysconf::constants::*},
++    header::{errno, fcntl, limits, signal, sys_statvfs, unistd::sysconf::constants::*},
+     io::Read,
+     out::Out,
+     platform::{
+@@ -50,6 +50,87 @@ pub(super) fn sysconf_impl(name: c_int) -> c_long {
+         _SC_AVPHYS_PAGES => get_mem_stat().map(|s| s.f_bfree as c_long).unwrap_or(-1),
+         _SC_SIGQUEUE_MAX => 32,
+         _SC_REALTIME_SIGNALS => 202405,
++        // Options: as the macros in unistd.h (redox-rpi #1478).
++        _SC_JOB_CONTROL | _SC_SAVED_IDS | _SC_REGEXP => 1,
++        _SC_2_VERSION
++        | _SC_FSYNC
++        | _SC_MAPPED_FILES
++        | _SC_MEMLOCK
++        | _SC_MEMLOCK_RANGE
++        | _SC_MEMORY_PROTECTION
++        | _SC_READER_WRITER_LOCKS
++        | _SC_SPIN_LOCKS
++        | _SC_SPAWN
++        | _SC_CLOCK_SELECTION
++        | _SC_THREAD_SAFE_FUNCTIONS
++        | _SC_2_C_BIND => 200809,
++        _SC_XOPEN_VERSION => 700,
++        _SC_XOPEN_SHM | _SC_XOPEN_ENH_I18N => 1,
++        _SC_2_C_DEV
++        | _SC_2_CHAR_TERM
++        | _SC_2_FORT_RUN
++        | _SC_2_LOCALEDEF
++        | _SC_2_SW_DEV
++        | _SC_2_UPE
++        | _SC_ADVISORY_INFO
++        | _SC_ASYNCHRONOUS_IO
++        | _SC_CPUTIME
++        | _SC_DEVICE_CONTROL
++        | _SC_IPV6
++        | _SC_MESSAGE_PASSING
++        | _SC_PRIORITIZED_IO
++        | _SC_PRIORITY_SCHEDULING
++        | _SC_RAW_SOCKETS
++        | _SC_SPORADIC_SERVER
++        | _SC_SYNCHRONIZED_IO
++        | _SC_THREAD_CPUTIME
++        | _SC_THREAD_PRIO_INHERIT
++        | _SC_THREAD_PRIO_PROTECT
++        | _SC_THREAD_PRIORITY_SCHEDULING
++        | _SC_THREAD_PROCESS_SHARED
++        | _SC_THREAD_ROBUST_PRIO_INHERIT
++        | _SC_THREAD_ROBUST_PRIO_PROTECT
++        | _SC_THREAD_SPORADIC_SERVER
++        | _SC_TYPED_MEMORY_OBJECTS
++        | _SC_XOPEN_CRYPT
++        | _SC_XOPEN_REALTIME
++        | _SC_XOPEN_REALTIME_THREADS
++        | _SC_XOPEN_UNIX
++        | _SC_XOPEN_UUCP => -1,
++        // Programming environments: only LP64 with 64-bit off_t exists.
++        _SC_V7_LP64_OFF64 | _SC_V8_LP64_OFF64 => 1,
++        _SC_V7_ILP32_OFF32 | _SC_V7_ILP32_OFFBIG | _SC_V7_LPBIG_OFFBIG | _SC_V8_ILP32_OFF32
++        | _SC_V8_ILP32_OFFBIG | _SC_V8_LPBIG_OFFBIG => -1,
++        // Limits.
++        _SC_BC_BASE_MAX => limits::BC_BASE_MAX,
++        _SC_BC_DIM_MAX => limits::BC_DIM_MAX,
++        _SC_BC_SCALE_MAX => limits::BC_SCALE_MAX,
++        _SC_BC_STRING_MAX => limits::BC_STRING_MAX,
++        _SC_COLL_WEIGHTS_MAX => limits::COLL_WEIGHTS_MAX,
++        _SC_EXPR_NEST_MAX => limits::EXPR_NEST_MAX,
++        _SC_LINE_MAX => limits::LINE_MAX,
++        _SC_IOV_MAX => limits::IOV_MAX as c_long,
++        _SC_THREAD_KEYS_MAX => limits::PTHREAD_KEYS_MAX,
++        _SC_THREAD_STACK_MIN => limits::PTHREAD_STACK_MIN,
++        _SC_NZERO => 20,
++        // Highest signal number + 1 (POSIX); NSIG is the old 32.
++        _SC_NSIG => (signal::SIGRTMAX + 1) as c_long,
++        _SC_MINSIGSTKSZ => signal::MINSIGSTKSZ as c_long,
++        _SC_SIGSTKSZ => signal::SIGSTKSZ as c_long,
++        _SC_AIO_LISTIO_MAX
++        | _SC_AIO_MAX
++        | _SC_AIO_PRIO_DELTA_MAX
++        | _SC_ATEXIT_MAX
++        | _SC_DELAYTIMER_MAX
++        | _SC_MQ_OPEN_MAX
++        | _SC_MQ_PRIO_MAX
++        | _SC_RTSIG_MAX
++        | _SC_SEM_NSEMS_MAX
++        | _SC_SEM_VALUE_MAX
++        | _SC_SS_REPL_MAX
++        | _SC_THREAD_DESTRUCTOR_ITERATIONS
++        | _SC_THREAD_THREADS_MAX
++        | _SC_TIMER_MAX => -1,
+         // The numbers Redox used before relibc took the Linux values
+         // (83 and 84). Rust's libc crate kept them up to 0.2.191, so Rust's
+         // std::thread::available_parallelism() and programs built with an
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 6061f874..c50bb182 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -346,6 +346,7 @@ VARIED_NAMES=\
+ 	stdio/printf-wide \
+ 	unistd/sysconf \
+ 	unistd/sysconf_legacy \
++	unistd/sysconf_names \
+ 	pthread/main \
+ 	pthread/cleanup \
+ 	pthread/exit \
+diff --git a/tests/unistd/sysconf_names.c b/tests/unistd/sysconf_names.c
+new file mode 100644
+index 00000000..87628ac8
+--- /dev/null
++++ b/tests/unistd/sysconf_names.c
+@@ -0,0 +1,159 @@
++// The POSIX option macros in unistd.h and sysconf() agree, sysconf limits
++// match limits.h, and the confstr and pathconf names added for os-test
++// answer (redox-rpi #1478).
++#include <errno.h>
++#include <limits.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int bad;
++
++static void check(const char *what, int ok) {
++    if (!ok) {
++        printf("%s: FAIL\n", what);
++        bad = 1;
++    }
++}
++
++// An option macro of -1 means unsupported: sysconf must say -1 too.
++// A positive macro: sysconf gives the same value.
++#define OPTION(macro, sc)                                                    \
++    do {                                                                     \
++        errno = 0;                                                           \
++        long v = sysconf(sc);                                                \
++        check(#sc " == " #macro, v == (long)(macro) && errno == 0);          \
++    } while (0)
++
++#define LIMIT(lim, sc)                                                       \
++    do {                                                                     \
++        errno = 0;                                                           \
++        check(#sc " == " #lim, sysconf(sc) == (long)(lim) && errno == 0);    \
++    } while (0)
++
++// No determinate limit: -1 with errno unchanged.
++#define INDETERMINATE(sc)                                                    \
++    do {                                                                     \
++        errno = 0;                                                           \
++        check(#sc " is -1 without errno", sysconf(sc) == -1 && errno == 0);  \
++    } while (0)
++
++int main(void) {
++#ifdef __redox__
++    // Values: Redox only; on Linux sysconf answers from the host.
++    OPTION(_POSIX_JOB_CONTROL, _SC_JOB_CONTROL);
++    OPTION(_POSIX_SAVED_IDS, _SC_SAVED_IDS);
++    OPTION(_POSIX_REGEXP, _SC_REGEXP);
++    OPTION(_POSIX_FSYNC, _SC_FSYNC);
++    OPTION(_POSIX_MAPPED_FILES, _SC_MAPPED_FILES);
++    OPTION(_POSIX_MEMLOCK, _SC_MEMLOCK);
++    OPTION(_POSIX_MEMLOCK_RANGE, _SC_MEMLOCK_RANGE);
++    OPTION(_POSIX_MEMORY_PROTECTION, _SC_MEMORY_PROTECTION);
++    OPTION(_POSIX_READER_WRITER_LOCKS, _SC_READER_WRITER_LOCKS);
++    OPTION(_POSIX_SPAWN, _SC_SPAWN);
++    OPTION(_POSIX_SPIN_LOCKS, _SC_SPIN_LOCKS);
++    OPTION(_POSIX_CLOCK_SELECTION, _SC_CLOCK_SELECTION);
++    OPTION(_POSIX_THREAD_SAFE_FUNCTIONS, _SC_THREAD_SAFE_FUNCTIONS);
++    OPTION(_POSIX2_VERSION, _SC_2_VERSION);
++    OPTION(_XOPEN_ENH_I18N, _SC_XOPEN_ENH_I18N);
++    OPTION(_POSIX_ADVISORY_INFO, _SC_ADVISORY_INFO);
++    OPTION(_POSIX_ASYNCHRONOUS_IO, _SC_ASYNCHRONOUS_IO);
++    OPTION(_POSIX_CPUTIME, _SC_CPUTIME);
++    OPTION(_POSIX_DEVICE_CONTROL, _SC_DEVICE_CONTROL);
++    OPTION(_POSIX_IPV6, _SC_IPV6);
++    OPTION(_POSIX_MESSAGE_PASSING, _SC_MESSAGE_PASSING);
++    OPTION(_POSIX_PRIORITIZED_IO, _SC_PRIORITIZED_IO);
++    OPTION(_POSIX_PRIORITY_SCHEDULING, _SC_PRIORITY_SCHEDULING);
++    OPTION(_POSIX_RAW_SOCKETS, _SC_RAW_SOCKETS);
++    OPTION(_POSIX_SPORADIC_SERVER, _SC_SPORADIC_SERVER);
++    OPTION(_POSIX_SYNCHRONIZED_IO, _SC_SYNCHRONIZED_IO);
++    OPTION(_POSIX_THREAD_CPUTIME, _SC_THREAD_CPUTIME);
++    OPTION(_POSIX_THREAD_PRIO_INHERIT, _SC_THREAD_PRIO_INHERIT);
++    OPTION(_POSIX_THREAD_PRIO_PROTECT, _SC_THREAD_PRIO_PROTECT);
++    OPTION(_POSIX_THREAD_PRIORITY_SCHEDULING, _SC_THREAD_PRIORITY_SCHEDULING);
++    OPTION(_POSIX_THREAD_PROCESS_SHARED, _SC_THREAD_PROCESS_SHARED);
++    OPTION(_POSIX_THREAD_ROBUST_PRIO_INHERIT, _SC_THREAD_ROBUST_PRIO_INHERIT);
++    OPTION(_POSIX_THREAD_ROBUST_PRIO_PROTECT, _SC_THREAD_ROBUST_PRIO_PROTECT);
++    OPTION(_POSIX_THREAD_SPORADIC_SERVER, _SC_THREAD_SPORADIC_SERVER);
++    OPTION(_POSIX_TYPED_MEMORY_OBJECTS, _SC_TYPED_MEMORY_OBJECTS);
++    OPTION(_POSIX2_C_DEV, _SC_2_C_DEV);
++    OPTION(_POSIX2_FORT_RUN, _SC_2_FORT_RUN);
++    OPTION(_POSIX2_SW_DEV, _SC_2_SW_DEV);
++    OPTION(_POSIX2_UPE, _SC_2_UPE);
++    OPTION(_XOPEN_CRYPT, _SC_XOPEN_CRYPT);
++    OPTION(_XOPEN_REALTIME, _SC_XOPEN_REALTIME);
++    OPTION(_XOPEN_REALTIME_THREADS, _SC_XOPEN_REALTIME_THREADS);
++    OPTION(_XOPEN_UNIX, _SC_XOPEN_UNIX);
++    OPTION(_XOPEN_UUCP, _SC_XOPEN_UUCP);
++
++    // Macros with no sysconf name of their own that os-test checks.
++    check("_POSIX_CHOWN_RESTRICTED != -1", _POSIX_CHOWN_RESTRICTED != -1);
++    check("_POSIX_NO_TRUNC != -1", _POSIX_NO_TRUNC != -1);
++
++    LIMIT(BC_BASE_MAX, _SC_BC_BASE_MAX);
++    LIMIT(BC_DIM_MAX, _SC_BC_DIM_MAX);
++    LIMIT(BC_SCALE_MAX, _SC_BC_SCALE_MAX);
++    LIMIT(BC_STRING_MAX, _SC_BC_STRING_MAX);
++    LIMIT(COLL_WEIGHTS_MAX, _SC_COLL_WEIGHTS_MAX);
++    LIMIT(EXPR_NEST_MAX, _SC_EXPR_NEST_MAX);
++    LIMIT(LINE_MAX, _SC_LINE_MAX);
++    LIMIT(IOV_MAX, _SC_IOV_MAX);
++    LIMIT(PTHREAD_KEYS_MAX, _SC_THREAD_KEYS_MAX);
++    LIMIT(PTHREAD_STACK_MIN, _SC_THREAD_STACK_MIN);
++    LIMIT(20, _SC_NZERO); // NZERO; relibc's limits.h has none yet
++    LIMIT(SIGRTMAX + 1, _SC_NSIG);
++    LIMIT(MINSIGSTKSZ, _SC_MINSIGSTKSZ);
++    LIMIT(SIGSTKSZ, _SC_SIGSTKSZ);
++    INDETERMINATE(_SC_ATEXIT_MAX);
++    INDETERMINATE(_SC_TIMER_MAX);
++    INDETERMINATE(_SC_THREAD_THREADS_MAX);
++#endif
++
++#ifdef __redox__
++    // Only the LP64 environment with a 64-bit off_t exists.
++    check("_SC_V7_LP64_OFF64 > 0", sysconf(_SC_V7_LP64_OFF64) > 0);
++    check("_SC_V8_LP64_OFF64 > 0", sysconf(_SC_V8_LP64_OFF64) > 0);
++    check("_SC_V8_ILP32_OFF32 == -1", sysconf(_SC_V8_ILP32_OFF32) == -1);
++
++#endif
++
++    // An unknown name is still EINVAL.
++    errno = 0;
++    check("sysconf(-5) is EINVAL", sysconf(-5) == -1 && errno == EINVAL);
++
++    // confstr: the new names give an empty string, written into buf.
++    static const int cs[] = {
++        _CS_V7_ENV, _CS_V8_ENV, _CS_POSIX_V7_THREADS_CFLAGS,
++        _CS_POSIX_V8_THREADS_LDFLAGS, _CS_POSIX_V8_LP64_OFF64_CFLAGS,
++        _CS_POSIX_V8_WIDTH_RESTRICTED_ENVS, _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS,
++    };
++    for (size_t i = 0; i < sizeof(cs) / sizeof(cs[0]); i++) {
++        char buf[8];
++        memset(buf, 'x', sizeof(buf));
++        errno = 0;
++        size_t n = confstr(cs[i], buf, sizeof(buf));
++        char what[48];
++        snprintf(what, sizeof(what), "confstr(%d) is \"\"", cs[i]);
++        check(what, n == 1 && buf[0] == '\0' && errno == 0);
++    }
++    errno = 0;
++    check("confstr(-5) is EINVAL", confstr(-5, NULL, 0) == 0 && errno == EINVAL);
++
++#ifdef __redox__
++    // pathconf: the POSIX.1-2024 names answer.
++    errno = 0;
++    check("_PC_TIMESTAMP_RESOLUTION > 0",
++          pathconf("/", _PC_TIMESTAMP_RESOLUTION) > 0 && errno == 0);
++    errno = 0;
++    check("_PC_FALLOC answers", pathconf("/", _PC_FALLOC) != -1 && errno == 0);
++    errno = 0;
++    check("_PC_TEXTDOMAIN_MAX answers",
++          pathconf("/", _PC_TEXTDOMAIN_MAX) == -1 && errno == 0);
++
++#endif
++
++    puts(bad ? "sysconf_names: FAIL" : "sysconf_names: ok");
++    return bad;
++}
+-- 
+2.53.0
+

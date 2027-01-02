@@ -1,0 +1,5 @@
+# Experiment sbc-bench (#1497 step 6): the SBC encoder of tools/sbc with
+# its benchmark, `sbc-encode --bench`. For measurements; Bluetooth audio
+# (btd, step 7) uses the crate as a library. See README.md.
+[packages]
+sbc = "source"
