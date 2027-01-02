@@ -8,7 +8,7 @@
 # does not go together with rpi-fb.
 [source]
 git = "https://github.com/redox-rpi/vc4d.git"
-rev = "bceeece132b74caaf10653f66a4cabd970e9b7da"
+rev = "537d13fd9c60fb9a050e705ddf1639f8f215351f"
 
 [build]
 template = "custom"
