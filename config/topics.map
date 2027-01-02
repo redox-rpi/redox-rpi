@@ -126,6 +126,7 @@ scripts/with-build-lock.sh              ci
 scripts/update-stable.sh                ci
 scripts/relibc-checkout.sh              relibc
 scripts/make-sdcard.sh                  boot
+scripts/web-index.py                    ci
 scripts/netboot*                        boot
 scripts/build-uboot.sh                  boot
 scripts/build-kernel.sh                 boot,ci

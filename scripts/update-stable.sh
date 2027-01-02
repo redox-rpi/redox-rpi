@@ -721,7 +721,10 @@ publish_pkg_repo() {
         fi
         log "packages from $(sed -n 's/^build_id = "\(.*\)"$/\1/p' "$(readlink -f build/manifests/netboot-latest.toml)")"
     fi
-    scripts/publish-pkg-repo.sh >> "$plog" 2>&1 &&
+    scripts/publish-pkg-repo.sh --title "Pi 3B+ / Zero 2 W" --boards rpi3,zero2w \
+        --purpose "Packages from main for the 3B+ and Zero 2 W cards, new with each stable nightly image" \
+        --purpose-de "Pakete aus main für die Karten von 3B+ und Zero 2 W, neu mit jedem stabilen Nightly-Image" \
+        >> "$plog" 2>&1 &&
         log "published the pkg repository: $(tail -n 1 "$plog")" ||
         log "publishing the pkg repository failed, see $plog"
     return 0
