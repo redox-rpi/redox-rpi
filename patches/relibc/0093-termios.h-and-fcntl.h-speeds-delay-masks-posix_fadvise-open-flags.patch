@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 04:07:27 +0000
+Subject: [PATCH] termios.h and fcntl.h: speeds, delay masks, posix_fadvise,
+ open flags
+
+termios.h:
+- On Redox, cfgetispeed and cfgetospeed returned 0 whatever was set,
+  because Redox's struct termios has no speed fields. Keep the speeds in
+  c_cflag bits nothing else uses (output speed in bits 0-4, input in bits
+  16-20), so a set speed reads back and goes through tcsetattr/tcgetattr.
+- Add the XSI output delay masks and values (NLDLY, CRDLY, TABDLY, BSDLY,
+  VTDLY, FFDLY and NL0 ... FF1), with Linux's values. They are free bits
+  in Redox's c_oflag; terminals here do no delays.
+
+fcntl.h:
+- posix_fadvise and POSIX_FADV_*: the advice is a hint; after the EINVAL,
+  EBADF and ESPIPE checks it does nothing.
+- O_DSYNC and O_RSYNC as O_SYNC; O_EXEC and O_SEARCH as O_PATH (as in
+  musl); O_TTY_INIT as 0 (terminals open with conforming settings).
+
+Left out, as they need kernel work: O_CLOFORK, FD_CLOFORK,
+F_DUPFD_CLOFORK (close on fork) and F_GETOWN, F_SETOWN, F_GETOWN_EX,
+F_SETOWN_EX, struct f_owner_ex (SIGIO owner).
+
+Test termios/speed and fcntl/posix_fadvise, their expected output from
+glibc.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/bits_open-flags/redox.rs       | 11 ++++++
+ src/header/fcntl/mod.rs                   | 29 +++++++++++++++
+ src/header/termios/constants.rs           | 30 +++++++++++++++
+ src/header/termios/mod.rs                 | 45 ++++++++++++++++-------
+ tests/Makefile.tests.mk                   |  2 +
+ tests/expected/fcntl/posix_fadvise.stdout | 10 +++++
+ tests/expected/termios/speed.stdout       |  7 ++++
+ tests/fcntl/posix_fadvise.c               | 24 ++++++++++++
+ tests/termios/speed.c                     | 33 +++++++++++++++++
+ 9 files changed, 177 insertions(+), 14 deletions(-)
+ create mode 100644 tests/expected/fcntl/posix_fadvise.stdout
+ create mode 100644 tests/expected/termios/speed.stdout
+ create mode 100644 tests/fcntl/posix_fadvise.c
+ create mode 100644 tests/termios/speed.c
+
+diff --git a/src/header/bits_open-flags/redox.rs b/src/header/bits_open-flags/redox.rs
+index 9c4ef74d..fc90394b 100644
+--- a/src/header/bits_open-flags/redox.rs
++++ b/src/header/bits_open-flags/redox.rs
+@@ -24,6 +24,10 @@ pub const O_ASYNC: c_int = 0x0040_0000;
+ pub const O_FSYNC: c_int = 0x0080_0000;
+ /// Write according to synchronized I/O file integrity completion.
+ pub const O_SYNC: c_int = O_FSYNC;
++/// Synchronized data writes; here as strict as `O_SYNC`.
++pub const O_DSYNC: c_int = O_SYNC;
++/// Synchronized reads; here as `O_SYNC` (as on Linux).
++pub const O_RSYNC: c_int = O_SYNC;
+ /// Atomically set the `FD_CLOEXEC` flag on the new file desciptor.
+ pub const O_CLOEXEC: c_int = 0x0100_0000;
+ /// Create file if it does not exist.
+@@ -39,6 +43,13 @@ pub const O_DIRECTORY: c_int = 0x1000_0000;
+ /// Get a file descriptor to indicate a location in the filesystem tree and
+ /// to perform operations that act purely at the file descriptor level.
+ pub const O_PATH: c_int = 0x2000_0000;
++/// Open for execute only (non-directory); as `O_PATH`, as in musl.
++pub const O_EXEC: c_int = O_PATH;
++/// Open directory for search only; as `O_PATH`, as in musl.
++pub const O_SEARCH: c_int = O_PATH;
++/// Terminals open with conforming settings already, so this is 0 (POSIX
++/// allows that).
++pub const O_TTY_INIT: c_int = 0;
+ /// Non-POSIX, Redox OS specific.
+ ///
+ /// Creates a symlink if with O_CREAT, otherwise reveal
+diff --git a/src/header/fcntl/mod.rs b/src/header/fcntl/mod.rs
+index b1db320b..379fd46f 100644
+--- a/src/header/fcntl/mod.rs
++++ b/src/header/fcntl/mod.rs
+@@ -18,6 +18,14 @@ pub use crate::header::bits_open_flags::*;
+ 
+ use super::errno::EINVAL;
+ 
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/posix_fadvise.html>.
++pub const POSIX_FADV_NORMAL: c_int = 0;
++pub const POSIX_FADV_RANDOM: c_int = 1;
++pub const POSIX_FADV_SEQUENTIAL: c_int = 2;
++pub const POSIX_FADV_WILLNEED: c_int = 3;
++pub const POSIX_FADV_DONTNEED: c_int = 4;
++pub const POSIX_FADV_NOREUSE: c_int = 5;
++
+ #[cfg(target_os = "linux")]
+ #[path = "linux.rs"]
+ pub mod sys;
+@@ -199,3 +207,24 @@ pub unsafe extern "C" fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -
+         .map(|e| e.0)
+         .unwrap_or_default()
+ }
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/posix_fadvise.html>.
++///
++/// The advice is only a hint and the file systems here take none, so after
++/// the checks this does nothing. Returns 0, or EBADF, ESPIPE (pipe or FIFO),
++/// EINVAL (unknown advice or negative length).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advice: c_int) -> c_int {
++    let _ = offset;
++    if !(POSIX_FADV_NORMAL..=POSIX_FADV_NOREUSE).contains(&advice) || len < 0 {
++        return EINVAL;
++    }
++    let mut st = crate::header::sys_stat::stat::default();
++    if unsafe { crate::header::sys_stat::fstat(fd, &raw mut st) } < 0 {
++        return crate::platform::ERRNO.get();
++    }
++    if st.st_mode & crate::header::sys_stat::S_IFMT == crate::header::sys_stat::S_IFIFO {
++        return crate::header::errno::ESPIPE;
++    }
++    0
++}
+diff --git a/src/header/termios/constants.rs b/src/header/termios/constants.rs
+index 6415d251..0dc8f7b4 100644
+--- a/src/header/termios/constants.rs
++++ b/src/header/termios/constants.rs
+@@ -51,6 +51,36 @@ pub const ONLRET: usize = 0o000_040;
+ pub const OFILL: usize = 0o000_100;
+ /// Fill is DEL.
+ pub const OFDEL: usize = 0o000_200;
++// Delay masks and values (XSI). Terminals here do no delays; the bits are
++// only kept, as on Linux.
++/// Select newline delays.
++pub const NLDLY: usize = 0o000_400;
++pub const NL0: usize = 0o000_000;
++pub const NL1: usize = 0o000_400;
++/// Select carriage-return delays.
++pub const CRDLY: usize = 0o003_000;
++pub const CR0: usize = 0o000_000;
++pub const CR1: usize = 0o001_000;
++pub const CR2: usize = 0o002_000;
++pub const CR3: usize = 0o003_000;
++/// Select horizontal-tab delays.
++pub const TABDLY: usize = 0o014_000;
++pub const TAB0: usize = 0o000_000;
++pub const TAB1: usize = 0o004_000;
++pub const TAB2: usize = 0o010_000;
++pub const TAB3: usize = 0o014_000;
++/// Select backspace delays.
++pub const BSDLY: usize = 0o020_000;
++pub const BS0: usize = 0o000_000;
++pub const BS1: usize = 0o020_000;
++/// Select vertical-tab delays.
++pub const VTDLY: usize = 0o040_000;
++pub const VT0: usize = 0o000_000;
++pub const VT1: usize = 0o040_000;
++/// Select form-feed delays.
++pub const FFDLY: usize = 0o100_000;
++pub const FF0: usize = 0o000_000;
++pub const FF1: usize = 0o100_000;
+ /* } c_oflag */
+ 
+ /* c_cflag { */
+diff --git a/src/header/termios/mod.rs b/src/header/termios/mod.rs
+index 7b4bb8a0..2ec272a0 100644
+--- a/src/header/termios/mod.rs
++++ b/src/header/termios/mod.rs
+@@ -154,6 +154,25 @@ pub unsafe extern "C" fn tcgetsid(fildes: c_int) -> pid_t {
+     sid
+ }
+ 
++/// Redox's termios has no speed fields; the speeds are kept in `c_cflag`
++/// bits nothing else uses: output speed in bits 0-4, input in bits 16-20.
++#[cfg(target_os = "redox")]
++mod redox_speed {
++    use super::{speed_t, tcflag_t};
++
++    pub const OUTPUT: u32 = 0;
++    pub const INPUT: u32 = 16;
++    const MASK: tcflag_t = 0o37;
++
++    pub fn get(cflag: tcflag_t, shift: u32) -> speed_t {
++        ((cflag >> shift) & MASK) as speed_t
++    }
++
++    pub fn set(cflag: tcflag_t, shift: u32, speed: speed_t) -> tcflag_t {
++        (cflag & !(MASK << shift)) | ((speed as tcflag_t & MASK) << shift)
++    }
++}
++
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/cfgetispeed.html>.
+ ///
+ /// Extracts the input baud rate from the termios structure reference to by
+@@ -171,10 +190,7 @@ pub unsafe extern "C" fn cfgetispeed(termios_p: *const termios) -> speed_t {
+     }
+     #[cfg(target_os = "redox")]
+     {
+-        //TODO
+-        // used to suppress unused_variables lint, remove when redox implemented
+-        let _not_used_yet_redox = termios_p;
+-        0
++        unsafe { redox_speed::get((*termios_p).c_cflag, redox_speed::INPUT) }
+     }
+ }
+ 
+@@ -195,10 +211,7 @@ pub unsafe extern "C" fn cfgetospeed(termios_p: *const termios) -> speed_t {
+     }
+     #[cfg(target_os = "redox")]
+     {
+-        //TODO
+-        // used to suppress unused_variables lint, remove when redox implemented
+-        let _not_used_yet_redox = termios_p;
+-        0
++        unsafe { redox_speed::get((*termios_p).c_cflag, redox_speed::OUTPUT) }
+     }
+ }
+ 
+@@ -217,11 +230,13 @@ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) ->
+             unsafe { (*termios_p).__c_ispeed = speed };
+             0
+         }
+-        // Redox terminals (ptys, the console) have no line speed and its
+-        // termios no speed field: accept any valid speed (#828).
++        // Redox terminals (ptys, the console) have no line speed, but the
++        // speed is kept for cfget*speed (#828, #1478).
+         #[cfg(target_os = "redox")]
+         B0..=B38400 | B57600..=B4000000 => {
+-            let _ = termios_p;
++            unsafe {
++                (*termios_p).c_cflag = redox_speed::set((*termios_p).c_cflag, redox_speed::INPUT, speed);
++            }
+             0
+         }
+         _ => {
+@@ -246,11 +261,13 @@ pub unsafe extern "C" fn cfsetospeed(termios_p: *mut termios, speed: speed_t) ->
+             unsafe { (*termios_p).__c_ospeed = speed };
+             0
+         }
+-        // Redox terminals (ptys, the console) have no line speed and its
+-        // termios no speed field: accept any valid speed (#828).
++        // Redox terminals (ptys, the console) have no line speed, but the
++        // speed is kept for cfget*speed (#828, #1478).
+         #[cfg(target_os = "redox")]
+         B0..=B38400 | B57600..=B4000000 => {
+-            let _ = termios_p;
++            unsafe {
++                (*termios_p).c_cflag = redox_speed::set((*termios_p).c_cflag, redox_speed::OUTPUT, speed);
++            }
+             0
+         }
+         _ => {
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..d4dfdd3f 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -61,6 +61,7 @@ EXPECT_NAMES=\
+ 	fcntl/fcntl \
+ 	fcntl/open \
+ 	fcntl/openat \
++	fcntl/posix_fadvise \
+ 	fcntl/posix_fallocate \
+ 	features \
+ 	fnmatch \
+@@ -162,6 +163,7 @@ EXPECT_NAMES=\
+ 	sys_stat/utimensat \
+ 	sys_syslog/syslog \
+ 	sys_uio/basic \
++	termios/speed \
+ 	time/asctime \
+ 	time/constants \
+ 	time/gmtime \
+diff --git a/tests/expected/fcntl/posix_fadvise.stdout b/tests/expected/fcntl/posix_fadvise.stdout
+new file mode 100644
+index 00000000..679665de
+--- /dev/null
++++ b/tests/expected/fcntl/posix_fadvise.stdout
+@@ -0,0 +1,10 @@
++advice 0: 0
++advice 1: 0
++advice 2: 0
++advice 3: 0
++advice 4: 0
++advice 5: 0
++bad advice is EINVAL: yes
++negative len is EINVAL: yes
++bad fd is EBADF: yes
++pipe is ESPIPE: yes
+diff --git a/tests/expected/termios/speed.stdout b/tests/expected/termios/speed.stdout
+new file mode 100644
+index 00000000..0361fdb6
+--- /dev/null
++++ b/tests/expected/termios/speed.stdout
+@@ -0,0 +1,7 @@
++ispeed B9600: yes
++ospeed B115200: yes
++ispeed kept: yes
++ospeed B38400: yes
++flags keep speed: yes
++delay masks distinct: yes
++values in masks: yes
+diff --git a/tests/fcntl/posix_fadvise.c b/tests/fcntl/posix_fadvise.c
+new file mode 100644
+index 00000000..f9002b8a
+--- /dev/null
++++ b/tests/fcntl/posix_fadvise.c
+@@ -0,0 +1,24 @@
++// posix_fadvise: hints accepted, errors as POSIX says (redox-rpi #1478).
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <unistd.h>
++
++#include "test_helpers.h"
++
++int main(void) {
++    int fd = open("/tmp/fadvise-test", O_CREAT | O_RDWR | O_TRUNC, 0600);
++    ERROR_IF(open, fd, == -1);
++    int advice[] = {POSIX_FADV_NORMAL, POSIX_FADV_SEQUENTIAL, POSIX_FADV_RANDOM,
++                    POSIX_FADV_WILLNEED, POSIX_FADV_DONTNEED, POSIX_FADV_NOREUSE};
++    for (int i = 0; i < 6; i++) printf("advice %d: %d\n", i, posix_fadvise(fd, 0, 0, advice[i]));
++    printf("bad advice is EINVAL: %s\n", posix_fadvise(fd, 0, 0, 999) == EINVAL ? "yes" : "no");
++    printf("negative len is EINVAL: %s\n", posix_fadvise(fd, 0, -1, POSIX_FADV_NORMAL) == EINVAL ? "yes" : "no");
++    printf("bad fd is EBADF: %s\n", posix_fadvise(-1, 0, 0, POSIX_FADV_NORMAL) == EBADF ? "yes" : "no");
++    int p[2];
++    ERROR_IF(pipe, pipe(p), == -1);
++    printf("pipe is ESPIPE: %s\n", posix_fadvise(p[0], 0, 0, POSIX_FADV_NORMAL) == ESPIPE ? "yes" : "no");
++    close(fd);
++    unlink("/tmp/fadvise-test");
++    return 0;
++}
+diff --git a/tests/termios/speed.c b/tests/termios/speed.c
+new file mode 100644
+index 00000000..b0eb0c3b
+--- /dev/null
++++ b/tests/termios/speed.c
+@@ -0,0 +1,33 @@
++// termios speeds read back after cfset*speed, and delay masks exist
++// (redox-rpi #1478).
++#include <stdio.h>
++#include <string.h>
++#include <termios.h>
++
++#include "test_helpers.h"
++
++int main(void) {
++    struct termios t;
++    memset(&t, 0, sizeof(t));
++    ERROR_IF(cfsetispeed, cfsetispeed(&t, B9600), == -1);
++    ERROR_IF(cfsetospeed, cfsetospeed(&t, B115200), == -1);
++    printf("ispeed B9600: %s\n", cfgetispeed(&t) == B9600 ? "yes" : "no");
++    printf("ospeed B115200: %s\n", cfgetospeed(&t) == B115200 ? "yes" : "no");
++    ERROR_IF(cfsetospeed, cfsetospeed(&t, B38400), == -1);
++    printf("ispeed kept: %s\n", cfgetispeed(&t) == B9600 ? "yes" : "no");
++    printf("ospeed B38400: %s\n", cfgetospeed(&t) == B38400 ? "yes" : "no");
++    t.c_cflag |= CS8 | CREAD | CLOCAL;
++    printf("flags keep speed: %s\n", cfgetospeed(&t) == B38400 && cfgetispeed(&t) == B9600 ? "yes" : "no");
++    tcflag_t masks[] = {NLDLY, CRDLY, TABDLY, BSDLY, VTDLY, FFDLY};
++    int overlap = 0;
++    for (int i = 0; i < 6; i++) {
++        if (masks[i] & (OPOST | ONLCR | OCRNL | ONOCR | ONLRET | OFILL | OFDEL)) overlap = 1;
++        for (int j = 0; j < i; j++) if (masks[i] & masks[j]) overlap = 1;
++    }
++    printf("delay masks distinct: %s\n", overlap ? "no" : "yes");
++    printf("values in masks: %s\n",
++           (NL1 & ~NLDLY) == 0 && (CR3 & ~CRDLY) == 0 && (TAB3 & ~TABDLY) == 0 &&
++           (BS1 & ~BSDLY) == 0 && (VT1 & ~VTDLY) == 0 && (FF1 & ~FFDLY) == 0 &&
++           NL0 == 0 && CR0 == 0 && TAB0 == 0 && BS0 == 0 && VT0 == 0 && FF0 == 0 ? "yes" : "no");
++    return 0;
++}
+-- 
+2.53.0
+

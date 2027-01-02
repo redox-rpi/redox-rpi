@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 22:50:52 +0000
+Subject: [PATCH] Keep a forked job from signalling its sibling jobs
+
+A background job runs in a forked shell that kept a copy of the parent's
+list of background jobs. When SIGTERM ended that job's command,
+watch_foreground called handle_signal, and background_send sent SIGTERM
+to every job in the copied list: to each job the parent had started
+before this one. So `a & b & wait` with b's command killed by SIGTERM
+also ended a's shell; a's command kept running, the parent reported a as
+"exited with 0", and `wait` returned (redox-rpi#1255).
+
+The forked shell now starts with an empty list of its own. It is a new
+list, not the old one cleared, because a watcher thread of the parent
+may have held the old list's lock at the fork.
+
+The parent's watcher also took a job's shell ended by a signal for exit
+status 0. It now reports 128 + the signal, as a shell does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/lib/shell/pipe_exec/fork.rs        | 15 ++++++++++++++-
+ src/lib/shell/pipe_exec/job_control.rs |  2 ++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/lib/shell/pipe_exec/fork.rs b/src/lib/shell/pipe_exec/fork.rs
+index 9780c6f5..88c0ae13 100644
+--- a/src/lib/shell/pipe_exec/fork.rs
++++ b/src/lib/shell/pipe_exec/fork.rs
+@@ -8,7 +8,11 @@ use nix::{
+     sys::signal::{self, SigHandler, Signal},
+     unistd::{self, ForkResult, Pid},
+ };
+-use std::{io, os::unix::io::AsRawFd};
++use std::{
++    io,
++    os::unix::io::AsRawFd,
++    sync::{Arc, Mutex},
++};
+ 
+ impl<'a> Shell<'a> {
+     /// Ensures that the forked child is given a unique process ID.
+@@ -24,6 +28,15 @@ impl<'a> Shell<'a> {
+         match unsafe { unistd::fork() } {
+             Ok(ForkResult::Child) => {
+                 self.opts_mut().grab_tty = false;
++                // The child runs this one job. The other background jobs belong
++                // to the parent shell, which watches them. With the parent's list,
++                // a SIGTERM that ends this job's command made the child send
++                // SIGTERM to every job the parent had started before this one
++                // (watch_foreground -> handle_signal -> background_send), so a
++                // sibling job died and `wait` returned early (redox-rpi#1255).
++                // A new list, not a cleared one: a watcher thread of the parent
++                // may have held the old list's lock at the fork.
++                self.background = Arc::new(Mutex::new(Vec::new()));
+                 unsafe {
+                     signal::signal(Signal::SIGINT, SigHandler::SigDfl).unwrap();
+                     signal::signal(Signal::SIGHUP, SigHandler::SigDfl).unwrap();
+diff --git a/src/lib/shell/pipe_exec/job_control.rs b/src/lib/shell/pipe_exec/job_control.rs
+index 37e7b7bd..fc9898b0 100644
+--- a/src/lib/shell/pipe_exec/job_control.rs
++++ b/src/lib/shell/pipe_exec/job_control.rs
+@@ -199,6 +199,8 @@ impl<'a> Shell<'a> {
+                     break;
+                 }
+                 Ok(WaitStatus::Exited(_, status)) => exit_status = status,
++                // Ended by a signal: report 128 + the signal as a shell does, not 0.
++                Ok(WaitStatus::Signaled(_, signal, _)) => exit_status = 128 + signal as i32,
+                 Ok(WaitStatus::Stopped(..)) => {
+                     if !fg_was_grabbed {
+                         if let Some(ref callback) = &background_event {
+-- 
+2.53.0
+

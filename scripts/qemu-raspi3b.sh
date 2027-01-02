@@ -40,9 +40,12 @@
 #                     environment variables, as on a Pi)
 #   --usb-net         attach QEMU's USB network card (CDC Ethernet), with
 #                     user networking: guest 10.0.2.15, host 10.0.2.2;
-#                     host port 12323 forwards to devshd in the guest,
-#                     12222 to sshd (DEVSH_PORT=<port> and SSH_PORT=<port>
-#                     pick other ones, for parallel runs); QEMU_TFTP=<dir>
+#                     a free host port forwards to devshd in the guest, another
+#                     to sshd, starting from DEVSH_PORT (12323) and SSH_PORT
+#                     (12222) and stepping up past any in use, so parallel runs
+#                     never share a forward (#1693); the chosen ports are
+#                     printed as "qemu-raspi3b: devsh on 127.0.0.1:<port>,
+#                     ssh on 127.0.0.1:<port>"; QEMU_TFTP=<dir>
 #                     serves that directory over TFTP at 10.0.2.2, for network
 #                     boot (scripts/netboot.sh --server 10.0.2.2 --tftp-only)
 #   --usb-net-socket <group:port>
@@ -294,6 +297,38 @@ if [ "$data" = yes ]; then
         "$root" | sfdisk -q --no-reread --no-tell-kernel run.img
 fi
 
+# With --usb-net the guest's devshd (2323) and sshd (22) are forwarded to host
+# ports. Pick free ones so two runs on one build host never share a forward: a
+# shared forward sends one run's devsh into the other's guest, and a cleanup
+# that stops "the QEMU on this port" then kills the wrong run (#1693). Bind-test
+# from the requested DEVSH_PORT/SSH_PORT (or the default), step up until free,
+# and print the chosen ports so a caller that passed a port can read the one
+# actually used when its own was taken.
+if [ "$usb_net" = yes ]; then
+    free_port() {
+        python3 - "$1" <<'PY'
+import socket, sys
+p = int(sys.argv[1])
+for _ in range(500):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); s.close(); print(p); break
+    except OSError:
+        s.close(); p += 1
+else:
+    sys.exit("qemu-raspi3b: no free host port at or above " + sys.argv[1])
+PY
+    }
+    DEVSH_PORT="$(free_port "${DEVSH_PORT:-12323}")" || exit 1
+    SSH_PORT="$(free_port "${SSH_PORT:-12222}")" || exit 1
+    # free_port releases each port as soon as it finds it, so nothing is bound
+    # between the two picks: with two runs racing, the ssh search can land on the
+    # devsh port we just chose, and QEMU then refuses the duplicate hostfwd rule
+    # (#1693 comment). Re-pick the ssh port above the devsh one when they match.
+    [ "$SSH_PORT" != "$DEVSH_PORT" ] || SSH_PORT="$(free_port $((DEVSH_PORT + 1)))" || exit 1
+    echo "qemu-raspi3b: devsh on 127.0.0.1:$DEVSH_PORT, ssh on 127.0.0.1:$SSH_PORT"
+fi
+
 qemu=(qemu-system-aarch64
     -M raspi3b -smp 4 -m 1024
     "${firmware[@]}"
@@ -313,8 +348,8 @@ fi
 if [ -n "$usb_net_socket" ]; then
     qemu+=(-netdev "socket,id=usbnet,mcast=$usb_net_socket" -device usb-net,netdev=usbnet)
 elif [ "$usb_net" = yes ]; then
-    # Host port 12323 (or DEVSH_PORT) reaches devshd (port 2323) in the guest,
-    # 12222 (or SSH_PORT) sshd (port 22).
+    # DEVSH_PORT (picked free above) reaches devshd (port 2323) in the guest,
+    # SSH_PORT sshd (port 22).
     qemu+=(-netdev "user,id=usbnet,hostfwd=tcp::${DEVSH_PORT:-12323}-:2323,hostfwd=tcp::${SSH_PORT:-12222}-:22${QEMU_TFTP:+,tftp=$QEMU_TFTP}" -device usb-net,netdev=usbnet)
 fi
 
