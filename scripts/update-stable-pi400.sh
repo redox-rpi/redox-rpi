@@ -34,7 +34,8 @@
 #   3. Stage it in /srv/tftp/pi400/ (the files the Pi test agent stages; its
 #      *.325 files stay), reboot over the serial console (U-Boot prompt after
 #      a failed load: "boot", up to 3 times), and check two boots: login
-#      prompt, root login, usbhidd in ps, no panic, UNHANDLED or RELIBC PANIC.
+#      prompt, root login, usbhidd in ps, /scheme/ddc answers (#1782), no
+#      panic, UNHANDLED or RELIBC PANIC.
 #   4. Pass: /srv/tftp/stable-pi400 points to the backup; the "Stable image,
 #      Pi 400" block in lab.md and reports/stable-pi400-<date>.md in
 #      redox-rpi/pi-tests.
