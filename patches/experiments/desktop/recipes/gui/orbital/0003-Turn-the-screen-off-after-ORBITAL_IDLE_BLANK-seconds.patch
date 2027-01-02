@@ -1,0 +1,330 @@
+From bd6b20dc3609d388cf7aba00d24e3b8565110cb1 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 20:00:24 +0000
+Subject: [PATCH] Turn the screen off after ORBITAL_IDLE_BLANK seconds without
+ input
+
+With ORBITAL_IDLE_BLANK=<seconds> (unset or 0: never), Orbital sets every
+CRTC without a mode when no input came for that long, and back to its
+framebuffer and mode at the next input. That input only wakes the screen and
+is not passed on. A monotonic timer wakes Orbital when the idle time would be
+over; input in between only moves that moment, so idle input costs nothing.
+
+Writing "off" to /scheme/orbital/screen turns the screen off at once, also
+without ORBITAL_IDLE_BLANK. A key that goes up does not wake the screen and
+is passed on, so that a hot key can do this.
+
+redox-rpi #1503
+---
+ src/compositor/display.rs |  16 +++++
+ src/compositor/mod.rs     |  14 +++++
+ src/core.rs               | 121 ++++++++++++++++++++++++++++++++++++--
+ src/scheme.rs             |   4 ++
+ 4 files changed, 150 insertions(+), 5 deletions(-)
+
+diff --git a/src/compositor/display.rs b/src/compositor/display.rs
+index 4f4d510..c1fa24b 100644
+--- a/src/compositor/display.rs
++++ b/src/compositor/display.rs
+@@ -102,6 +102,18 @@ impl V2DisplayMap {
+         Ok(true)
+     }
+ 
++    /// Screen off (redox-rpi #1503): the CRTC without a mode shows nothing
++    /// (vc4d then scans out an empty display list); with the connector's
++    /// mode and Orbital's framebuffer again, the picture is back.
++    fn set_blank(&self, display_handle: &DrmHandle, blank: bool) -> io::Result<()> {
++        if blank {
++            display_handle.set_crtc(self.crtc, None, (0, 0), &[], None)
++        } else {
++            let mode = display_handle.get_connector(self.connector, true)?.modes()[0];
++            display_handle.set_crtc(self.crtc, Some(self.fb), (0, 0), &[self.connector], Some(mode))
++        }
++    }
++
+     fn image_mut(&mut self) -> ImageRef<'_> {
+         let (width, height) = self.buffer.buffer().size();
+         let display_slice = unsafe {
+@@ -411,6 +423,10 @@ impl Display {
+         )
+     }
+ 
++    pub(super) fn set_blank(&self, display_handle: &DrmHandle, blank: bool) -> io::Result<()> {
++        self.map.set_blank(display_handle, blank)
++    }
++
+     pub(super) fn disable_cursor(&mut self, display_handle: &DrmHandle) -> io::Result<()> {
+         #[allow(deprecated)]
+         display_handle.set_cursor2(self.map.crtc, None::<&DumbBuffer>, (0, 0))
+diff --git a/src/compositor/mod.rs b/src/compositor/mod.rs
+index 140baf8..fe15649 100644
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -151,6 +151,20 @@ impl Compositor {
+         any_resized
+     }
+ 
++    /// Turns every display off (blank) or on again (redox-rpi #1503). On
++    /// again, the whole screen is drawn anew.
++    pub fn set_blank(&mut self, blank: bool) {
++        for (i, display) in self.displays.displays.iter().enumerate() {
++            if let Err(err) = display.set_blank(&self.displays.display_handle, blank) {
++                error!("failed to turn display {} {}: {}", i, if blank { "off" } else { "on" }, err);
++            }
++        }
++        if !blank {
++            let rect = self.screen_rect();
++            self.schedule(rect);
++        }
++    }
++
+     pub fn schedule(&mut self, request: Rect) {
+         if request.is_empty() {
+             return;
+diff --git a/src/core.rs b/src/core.rs
+index dcc598a..a5da791 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -1,6 +1,7 @@
+ use std::{
+     collections::{HashMap, VecDeque},
+-    io::{self, Write},
++    fs::File,
++    io::{self, Read, Write},
+     mem,
+     os::unix::io::AsRawFd,
+     rc::Rc,
+@@ -12,7 +13,7 @@ use event::{EventQueue, user_data};
+ use graphics_ipc::DrmHandle;
+ use inputd::{ConsumerHandle, ConsumerHandleEvent};
+ use log::error;
+-use orbclient::{Color, Event, WindowDragKind, WindowFlags, rect::Rect};
++use orbclient::{Color, Event, EventOption, WindowDragKind, WindowFlags, rect::Rect};
+ use redox_scheme::{
+     CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket,
+     scheme::{IntoTag, Op, OpRead, SchemeState, SchemeSync, register_scheme_inner},
+@@ -55,6 +56,8 @@ pub struct Properties<'a> {
+ enum Handle {
+     SchemeRoot,
+     DisplaySize(usize),
++    /// "screen": turns the displays off.
++    Screen,
+     Window(WindowId),
+     Clipboard(WindowId),
+ }
+@@ -69,6 +72,8 @@ pub struct Orbital {
+     pub(crate) handler: OrbitalScheme,
+     handles: HashMap<usize, Handle>,
+     next_id: usize,
++    /// A client asked to turn the screen off; the main loop does it.
++    screen_off: bool,
+     #[cfg(feature = "wayland")]
+     pub(crate) wayland: crate::wayland::WaylandState,
+     #[cfg(feature = "wayland")]
+@@ -82,6 +87,7 @@ user_data! {
+         DisplayHandle,
+         WaylandSocket,
+         WaylandDisplay,
++        Timer,
+     }
+ }
+ 
+@@ -130,6 +136,7 @@ impl Orbital {
+             handler,
+             handles: HashMap::new(),
+             next_id: 0,
++            screen_off: false,
+             #[cfg(feature = "wayland")]
+             wayland: wayland,
+             #[cfg(feature = "wayland")]
+@@ -184,6 +191,43 @@ impl Orbital {
+             event::EventFlags::READ,
+         )?;
+ 
++        // Screen off after an idle time (redox-rpi #1503): with
++        // ORBITAL_IDLE_BLANK=<seconds> (unset or 0: never), Orbital turns the
++        // displays off when no input came for that long, and on again at
++        // the next input, which is not passed on (it only wakes the
++        // screen). A monotonic timer wakes Orbital at the moment the idle
++        // time would be over; input in between only moves that moment.
++        let idle_blank = std::env::var("ORBITAL_IDLE_BLANK")
++            .ok()
++            .and_then(|v| v.trim().parse::<i64>().ok())
++            .filter(|&secs| secs > 0);
++        let mut idle_timer = match idle_blank {
++            Some(secs) => {
++                let timer = File::open(format!("/scheme/time/{}", libredox::flag::CLOCK_MONOTONIC))?;
++                event_queue.subscribe(timer.as_raw_fd() as usize, Source::Timer, event::EventFlags::READ)?;
++                log::warn!("orbital: the screen turns off after {} s without input", secs);
++                Some(timer)
++            }
++            None => None,
++        };
++        let monotonic_secs =
++            || libredox::call::clock_gettime(libredox::flag::CLOCK_MONOTONIC).map(|t| t.tv_sec).unwrap_or(0);
++        let arm = |timer: &mut File, at: i64| -> io::Result<()> {
++            let mut buf = [0_u8; mem::size_of::<libredox::data::TimeSpec>()];
++            let time = libredox::data::timespec_from_mut_bytes(&mut buf);
++            time.tv_sec = at;
++            time.tv_nsec = 0;
++            timer.write(&buf).map(|_| ())
++        };
++        let mut last_input = monotonic_secs();
++        let mut blanked = false;
++        // Whether the timer still has a time to report; never two of them.
++        let mut armed = false;
++        if let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) {
++            arm(timer, last_input + secs)?;
++            armed = true;
++        }
++
+         let mut session = login_cmd.spawn()?;
+         // With ORBITAL_EXIT_WITH_SESSION set, Orbital ends when the session
+         // it started ends: the desktop can then be quit, and the console
+@@ -275,6 +319,11 @@ impl Orbital {
+                                 self.scheme_write(resp)?;
+                             }
+                         }
++                        if mem::take(&mut self.screen_off) && !blanked {
++                            blanked = true;
++                            log::warn!("orbital: asked to, the screen is off");
++                            self.handler.set_blank(true);
++                        }
+                         self.handle_after()?;
+                     }
+                 }
+@@ -310,6 +359,29 @@ impl Orbital {
+                                     }
+                                 }
+ 
++                                last_input = monotonic_secs();
++                                if blanked {
++                                    // A key that goes up does not wake the
++                                    // screen: after a hot key for
++                                    // screen-off, Super goes up. It is
++                                    // passed on, else Super stays held.
++                                    let (up, wake): (Vec<Event>, Vec<Event>) = events.iter().partition(
++                                        |e| matches!(e.to_option(), EventOption::Key(key) if !key.pressed),
++                                    );
++                                    self.handler.handle_input(&up);
++                                    if wake.is_empty() {
++                                        continue;
++                                    }
++                                    blanked = false;
++                                    log::warn!("orbital: input, the screen is on again");
++                                    self.handler.set_blank(false);
++                                    if let (Some(timer), Some(secs), false) = (idle_timer.as_mut(), idle_blank, armed) {
++                                        arm(timer, last_input + secs)?;
++                                        armed = true;
++                                    }
++                                    continue;
++                                }
++
+                                 self.handler.handle_input(events);
+                             }
+                             ConsumerHandleEvent::Handoff => {}
+@@ -331,6 +403,28 @@ impl Orbital {
+                     #[cfg(feature = "wayland")]
+                     let _ = wayland_display.handle_display(&mut self);
+                 }
++                Source::Timer => {
++                    let (Some(timer), Some(secs)) = (idle_timer.as_mut(), idle_blank) else {
++                        continue;
++                    };
++                    let mut buf = [0_u8; mem::size_of::<libredox::data::TimeSpec>()];
++                    if timer.read(&mut buf)? < buf.len() {
++                        continue;
++                    }
++                    armed = false;
++                    if blanked {
++                        continue;
++                    }
++                    let now = monotonic_secs();
++                    if now - last_input >= secs {
++                        blanked = true;
++                        log::warn!("orbital: no input for {} s, the screen is off", now - last_input);
++                        self.handler.set_blank(true);
++                    } else {
++                        arm(timer, last_input + secs)?;
++                        armed = true;
++                    }
++                }
+             }
+         }
+ 
+@@ -362,6 +456,18 @@ impl SchemeSync for Orbital {
+             }
+         }
+ 
++        // Turns the screen off now (redox-rpi #1503): write "off". Whoever
++        // may open windows may do this too.
++        if path == "screen" {
++            let new_id = self.next_id;
++            self.handles.insert(new_id, Handle::Screen);
++            self.next_id += 1;
++            return Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::empty(),
++            });
++        }
++
+         // FIXME remove once orbclient no longer depends on the DISPLAY env var
+         if let Some(display) = path.strip_prefix("99.") {
+             let display = display.parse().map_err(|_| syscall::Error::new(EINVAL))?;
+@@ -442,7 +548,7 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
+             Handle::Window(id) => id,
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Screen => return Err(syscall::Error::new(EBADF)),
+         };
+ 
+         let slice: &mut [Event] = unsafe {
+@@ -469,6 +575,11 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_write(id, offset, buf),
+             Handle::Window(id) => id,
++            Handle::Screen if buf.trim_ascii() == b"off" => {
++                self.screen_off = true;
++                return Ok(buf.len());
++            }
++            Handle::Screen => return Err(syscall::Error::new(EINVAL)),
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+ 
+@@ -699,7 +810,7 @@ impl Orbital {
+         if let Some(handle) = self.handles.get(&id) {
+             match *handle {
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+-                Handle::SchemeRoot | Handle::DisplaySize(_) => false,
++                Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Screen => false,
+             }
+         } else {
+             false
+@@ -714,7 +825,7 @@ impl Orbital {
+         match handle {
+             Handle::Clipboard(_id) => {}
+             Handle::Window(id) => self.handler.handle_window_close(id),
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => {}
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Screen => {}
+         };
+     }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..c6feb3a 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1621,6 +1621,10 @@ impl OrbitalScheme {
+         None
+     }
+ 
++    pub(crate) fn set_blank(&mut self, blank: bool) {
++        self.compositor.set_blank(blank);
++    }
++
+     pub(crate) fn display_event_handle(&self) -> BorrowedFd<'_> {
+         self.compositor.display_event_handle()
+     }
+-- 
+2.55.0
+
