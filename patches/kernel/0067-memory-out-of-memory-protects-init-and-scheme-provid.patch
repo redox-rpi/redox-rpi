@@ -251,7 +251,7 @@ index 2f2e03c2..5229edb3 100644
      let page_info = get_page_info(new_frame).unwrap_or_else(|| {
          panic!(
 diff --git a/src/scheme/mod.rs b/src/scheme/mod.rs
-index 4c9cd84a..e646affb 100644
+index bb64e676..29459518 100644
 --- a/src/scheme/mod.rs
 +++ b/src/scheme/mod.rs
 @@ -240,6 +240,16 @@ impl SchemeList {
@@ -292,5 +292,5 @@ index 21205ec9..344ff4f8 100644
                  guard.egid = info.egid;
                  guard.prio = (info.prio as usize).min(39);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

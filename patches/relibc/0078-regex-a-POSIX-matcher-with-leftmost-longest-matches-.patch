@@ -1,4 +1,4 @@
-From 63f0d4b24b87ae4b9899b01497471544bdb4c9a5 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 13:39:19 +0000
 Subject: [PATCH] regex: a POSIX matcher with leftmost-longest matches, POSIX
@@ -49,7 +49,7 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
  create mode 100644 tests/regex_posix.c
 
 diff --git a/Cargo.lock b/Cargo.lock
-index e66545b6..b535c875 100644
+index 893cabb1..69151cef 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -389,12 +389,6 @@ version = "0.2.3"
@@ -58,14 +58,14 @@ index e66545b6..b535c875 100644
  
 -[[package]]
 -name = "posix-regex"
--version = "0.1.4"
+-version = "0.2.0"
 -source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "66df580334caab2f744839ab1be85493d7ec731a92d6cf928008ab0b212bf3bc"
+-checksum = "e757c1dfcfc94c8b18f5eb7951723b68a61948b98c7f23ee37e42c77cd0b4800"
 -
  [[package]]
  name = "proc-macro2"
  version = "1.0.107"
-@@ -548,7 +542,6 @@ dependencies = [
+@@ -547,7 +541,6 @@ dependencies = [
   "object",
   "pbkdf2",
   "plain",
@@ -74,14 +74,14 @@ index e66545b6..b535c875 100644
   "rand_jitter",
   "rand_xorshift",
 diff --git a/Cargo.toml b/Cargo.toml
-index 2131b667..5bdd180d 100644
+index cc9df7b0..80bb9682 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -81,7 +81,6 @@ cc = "1"
  bitflags.workspace = true
  arrayvec = { version = "0.7.6", default-features = false }
  cbitset = "0.2"
--posix-regex = { version = "0.1.4", features = ["no_std"] }
+-posix-regex = { version = "0.2", features = ["no_std"] }
  
  rand = { version = "0.10", default-features = false }
  rand_xorshift = "0.5"
@@ -1838,7 +1838,7 @@ index 4d9415a2..7de6832b 100644
  
  #[cfg(target_os = "linux")]
 diff --git a/src/platform/types.rs b/src/platform/types.rs
-index 649b3aab..b58436da 100644
+index 699c1e01..be03dccc 100644
 --- a/src/platform/types.rs
 +++ b/src/platform/types.rs
 @@ -77,7 +77,7 @@ pub type wchar_t = i32;
@@ -1851,10 +1851,10 @@ index 649b3aab..b58436da 100644
  pub type off_t = c_longlong;
  /// The `mode_t` type provided in [`sys/types.h`](crate::header::sys_types).
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 016567de..53d4ec51 100644
+index 6fe75988..ff1e151b 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -73,6 +73,7 @@ EXPECT_NAMES=\
+@@ -76,6 +76,7 @@ EXPECT_NAMES=\
  	math \
  	poll/pollnval \
  	regex \

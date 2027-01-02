@@ -1,0 +1,402 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:48:46 +0000
+Subject: [PATCH] rpi-fbd: read-only status file in its scheme (redox-rpi
+ #1711)
+
+/scheme/display.rpi/status shows what the driver got from the firmware
+(framebuffer size, pitch, depth, buffers, address), the display (its
+size, the requested size, the EDID and monitor name, blanking), the
+settings (DMA or CPU blits, vsync) and counters since start: frames,
+blit bytes and time, vsync waits, flips, mode switches, blanking and
+EDID changes, DMA failures, the last error. It reads only values the
+driver keeps, with no firmware call, so reading never waits for the VPU.
+
+driver-graphics gets an optional status() in GraphicsAdapter (default
+None, so vesad, ihdgd and virtio-gpud have no status file) and serves
+it read-only as "status" in the scheme root, as driver-block does for
+the disk drivers (redox-rpi #1689).
+---
+ drivers/graphics/driver-graphics/src/lib.rs |  65 +++++++-
+ drivers/graphics/rpi-fbd/src/main.rs        |   1 +
+ drivers/graphics/rpi-fbd/src/scheme.rs      | 165 +++++++++++++++++++-
+ 3 files changed, 222 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/graphics/driver-graphics/src/lib.rs b/drivers/graphics/driver-graphics/src/lib.rs
+index d2545be..e1dd5b9 100644
+--- a/drivers/graphics/driver-graphics/src/lib.rs
++++ b/drivers/graphics/driver-graphics/src/lib.rs
+@@ -17,7 +17,7 @@ use redox_scheme::scheme::{SchemeSync, register_scheme_inner};
+ use redox_scheme::{CallerCtx, Response, SignalBehavior, Socket};
+ use scheme_utils::{Blocking, FpathWriter, ResourceOpenResult, ResourceSync, resource_scheme};
+ use syscall::schemev2::NewFdFlags;
+-use syscall::{EINVAL, Error, EventFlags, Result};
++use syscall::{EINVAL, ENOENT, Error, EventFlags, MODE_FILE, Result};
+ 
+ use crate::buffer::DrmBuffer;
+ use crate::handle::DrmHandle;
+@@ -107,6 +107,14 @@ pub trait GraphicsAdapter: Sized + Debug {
+         false
+     }
+ 
++    /// Text for the scheme's read-only `status` file (redox-rpi #1689):
++    /// one `name: value` per line under short headings. Reading it must not
++    /// change the hardware state or wait for the device. `None`: the driver
++    /// has no status file.
++    fn status(&self) -> Option<String> {
++        None
++    }
++
+     fn probe_connector(
+         &mut self,
+         objects: &mut KmsObjects<Self>,
+@@ -291,6 +299,7 @@ resource_scheme! {
+         Control(Control<T>),
+         DrmHandle(DrmHandle<T>),
+         DrmBuffer(DrmBuffer<T>),
++        Status(Status<T>),
+     }
+ }
+ 
+@@ -413,6 +422,17 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+             return Err(Error::new(EINVAL));
+         }
+ 
++        // The status file (redox-rpi #1689): the text as it is at open,
++        // read-only (Status has no write, so writes fail with EBADF).
++        if path == "status" {
++            let text = scheme_data.adapter.status().ok_or(Error::new(ENOENT))?;
++            return Ok(ResourceOpenResult::ThisScheme {
++                data: GraphicsResource::Status(Status(text.into_bytes(), PhantomData)),
++                // read() gets the file position as its offset.
++                flags: NewFdFlags::POSITIONED,
++            });
++        }
++
+         let vt = path.parse::<usize>().map_err(|_| Error::new(EINVAL))?;
+ 
+         // Ensure the VT exists such that the rest of the methods can freely access it.
+@@ -427,6 +447,49 @@ impl<T: GraphicsAdapter> ResourceSync for SchemeRoot<T> {
+     }
+ }
+ 
++/// An open `status` file: its text, read-only.
++struct Status<T>(Vec<u8>, PhantomData<T>);
++
++// Only the length: a close log must not print the whole text.
++impl<T> std::fmt::Debug for Status<T> {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "Status({} bytes)", self.0.len())
++    }
++}
++
++impl<T: GraphicsAdapter> ResourceSync for Status<T> {
++    type SchemeData = GraphicsSchemeData<T>;
++    type ResourceEnum = GraphicsResource<T>;
++
++    fn read(
++        &mut self,
++        _scheme_data: &mut Self::SchemeData,
++        buf: &mut [u8],
++        offset: u64,
++        _fcntl_flags: u32,
++    ) -> Result<usize> {
++        let start = cmp::min(offset, self.0.len() as u64) as usize;
++        let len = cmp::min(buf.len(), self.0.len() - start);
++        buf[..len].copy_from_slice(&self.0[start..start + len]);
++        Ok(len)
++    }
++
++    fn fsize(&mut self, _scheme_data: &mut Self::SchemeData) -> Result<u64> {
++        Ok(self.0.len() as u64)
++    }
++
++    fn fstat(&mut self, _scheme_data: &mut Self::SchemeData, stat: &mut syscall::Stat) -> Result<()> {
++        stat.st_mode = MODE_FILE | 0o444;
++        stat.st_size = self.0.len() as u64;
++        Ok(())
++    }
++
++    fn fpath(&mut self, _scheme_data: &mut Self::SchemeData, w: &mut FpathWriter) -> Result<()> {
++        write!(w, "status").unwrap();
++        Ok(())
++    }
++}
++
+ struct Control<T>(PhantomData<T>);
+ 
+ impl<T> std::fmt::Debug for Control<T> {
+diff --git a/drivers/graphics/rpi-fbd/src/main.rs b/drivers/graphics/rpi-fbd/src/main.rs
+index 98c5263..af0ec5f 100644
+--- a/drivers/graphics/rpi-fbd/src/main.rs
++++ b/drivers/graphics/rpi-fbd/src/main.rs
+@@ -271,6 +271,7 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         dma: blit_dma(),
+         vsync: !setting("RPI_FB_VSYNC").is_some_and(|v| v == "off"),
+         stats: Default::default(),
++        totals: Default::default(),
+         handover: setting("QUIET").is_some_and(|v| !v.is_empty() && v != "0"),
+     };
+     if adapter.handover {
+diff --git a/drivers/graphics/rpi-fbd/src/scheme.rs b/drivers/graphics/rpi-fbd/src/scheme.rs
+index e3132f4..4999032 100644
+--- a/drivers/graphics/rpi-fbd/src/scheme.rs
++++ b/drivers/graphics/rpi-fbd/src/scheme.rs
+@@ -1,5 +1,5 @@
+ use std::alloc::{self, Layout};
+-use std::fmt;
++use std::fmt::{self, Write as _};
+ use std::ptr::{self, NonNull};
+ use std::sync::mpsc;
+ use std::thread;
+@@ -53,6 +53,8 @@ pub struct RpiAdapter {
+     /// firmware does not have the tag.
+     pub vsync: bool,
+     pub stats: Stats,
++    /// Counters since start, for the status file (redox-rpi #1711).
++    pub totals: Totals,
+     /// Quiet boot (`QUIET` set): until the first frame, the screen keeps
+     /// what the firmware drew (its boot screen and Redox's boot steps), so
+     /// a new framebuffer is not cleared and the first frame replaces the
+@@ -60,8 +62,48 @@ pub struct RpiAdapter {
+     pub handover: bool,
+ }
+ 
++/// Counters since start, shown in `/scheme/display.rpi/status`. The blit
++/// counters are the reported `Stats` added up; `status` adds the ones not
++/// reported yet.
++#[derive(Debug)]
++pub struct Totals {
++    since: Instant,
++    blits: Stats,
++    flips: u64,
++    flip_failures: u64,
++    mode_switches: u64,
++    mode_switch_errors: u64,
++    blank_changes: u64,
++    edid_changes: u64,
++    dma_failures: u64,
++    last_error: Option<(String, Instant)>,
++}
++
++impl Default for Totals {
++    fn default() -> Self {
++        Totals {
++            since: Instant::now(),
++            blits: Stats::default(),
++            flips: 0,
++            flip_failures: 0,
++            mode_switches: 0,
++            mode_switch_errors: 0,
++            blank_changes: 0,
++            edid_changes: 0,
++            dma_failures: 0,
++            last_error: None,
++        }
++    }
++}
++
++impl Totals {
++    fn error(&mut self, err: String) {
++        self.last_error = Some((err, Instant::now()));
++    }
++}
++
+ /// Blits since the last report.
+-#[derive(Debug, Default)]
++#[derive(Debug, Default, Clone, Copy)]
+ pub struct Stats {
+     frames: u32,
+     dma_bytes: usize,
+@@ -73,6 +115,17 @@ pub struct Stats {
+ }
+ 
+ impl Stats {
++    /// Adds `other`'s counts to these.
++    fn sum(&mut self, other: &Stats) {
++        self.frames += other.frames;
++        self.dma_bytes += other.dma_bytes;
++        self.dma_time += other.dma_time;
++        self.cpu_bytes += other.cpu_bytes;
++        self.cpu_time += other.cpu_time;
++        self.vsync_waits += other.vsync_waits;
++        self.vsync_time += other.vsync_time;
++    }
++
+     fn add(&mut self, dma: bool, bytes: usize, time: Duration) {
+         if dma {
+             self.dma_bytes += bytes;
+@@ -191,22 +244,36 @@ impl RpiAdapter {
+         });
+         match rx.recv_timeout(DMA_TEST_DEADLINE) {
+             Ok((dma, Ok(()))) => self.dma = Some(dma),
+-            Ok((_, Err(err))) => println!("rpi-fbd: blits with the CPU: DMA test: {err}"),
+-            Err(_) => println!(
+-                "rpi-fbd: blits with the CPU: DMA test not done after {} s",
+-                DMA_TEST_DEADLINE.as_secs()
+-            ),
++            Ok((_, Err(err))) => {
++                println!("rpi-fbd: blits with the CPU: DMA test: {err}");
++                self.totals.dma_failures += 1;
++                self.totals.error(format!("DMA test: {err}"));
++            }
++            Err(_) => {
++                println!(
++                    "rpi-fbd: blits with the CPU: DMA test not done after {} s",
++                    DMA_TEST_DEADLINE.as_secs()
++                );
++                self.totals.dma_failures += 1;
++                self.totals.error("DMA test did not finish".to_owned());
++            }
+         }
+     }
+ 
+     /// A new framebuffer of this size from the firmware, in place of the old:
+     /// double buffered if the GPU memory has room for two, else single.
+     pub fn switch(&mut self, width: u32, height: u32) -> syscall::Result<()> {
++        self.totals.mode_switches += 1;
+         let mode = new_mode(&self.firmware, width, height).map_err(|err| {
+             eprintln!("rpi-fbd: {err}");
++            self.totals.mode_switch_errors += 1;
++            self.totals.error(format!("mode {width}x{height}: {err}"));
+             syscall::Error::new(syscall::EINVAL)
+         })?;
+-        let mut screen = Screen::map(mode)?;
++        let mut screen = Screen::map(mode).inspect_err(|err| {
++            self.totals.mode_switch_errors += 1;
++            self.totals.error(format!("mode {width}x{height}: map: {err}"));
++        })?;
+         if !self.handover {
+             screen.clear();
+         }
+@@ -230,12 +297,14 @@ impl RpiAdapter {
+             None => println!("rpi-fbd: monitor gone (no EDID)"),
+         }
+         self.edid = edid;
++        self.totals.edid_changes += 1;
+         true
+     }
+ 
+     /// Prints the blits since the last call, if there were any.
+     pub fn report(&mut self) {
+         let stats = std::mem::take(&mut self.stats);
++        self.totals.blits.sum(&stats);
+         if stats.frames == 0 {
+             return;
+         }
+@@ -352,6 +421,79 @@ impl GraphicsAdapter for RpiAdapter {
+         b"Raspberry Pi firmware framebuffer"
+     }
+ 
++    /// `/scheme/display.rpi/status` (redox-rpi #1711): what the driver got
++    /// from the firmware and counters since start. Only values the driver
++    /// keeps: no firmware call, so reading it never waits for the VPU.
++    fn status(&self) -> Option<String> {
++        let m = &self.screen.mode;
++        let t = &self.totals;
++        let mut b = t.blits;
++        b.sum(&self.stats);
++        let ms = |d: Duration| d.as_micros();
++        let mut s = String::new();
++        let _ = writeln!(s, "## framebuffer");
++        let _ = writeln!(s, "width: {}", m.width);
++        let _ = writeln!(s, "height: {}", m.height);
++        let _ = writeln!(s, "depth_bits: 32");
++        let _ = writeln!(s, "pitch_bytes: {}", m.stride as usize * 4);
++        let _ = writeln!(s, "stride_pixels: {}", m.stride);
++        let _ = writeln!(s, "buffers: {}", m.buffers);
++        let _ = writeln!(s, "front_buffer: {}", self.screen.front);
++        let _ = writeln!(s, "address: {:#x}", m.base);
++        let _ = writeln!(s, "size_bytes: {}", m.size);
++        let _ = writeln!(s, "## display");
++        let _ = writeln!(s, "display_size: {}x{}", self.display_size.0, self.display_size.1);
++        match self.requested {
++            Some((w, h)) => {
++                let _ = writeln!(s, "requested_size: {w}x{h}");
++            }
++            None => {
++                let _ = writeln!(s, "requested_size: none");
++            }
++        }
++        match &self.edid {
++            Some(edid) => {
++                let _ = writeln!(s, "edid_bytes: {}", edid.len());
++                let name = crate::monitor_name(edid).unwrap_or_else(|| "without a name".to_owned());
++                let _ = writeln!(s, "monitor: {name}");
++            }
++            None => {
++                let _ = writeln!(s, "edid_bytes: 0");
++                let _ = writeln!(s, "monitor: none");
++            }
++        }
++        let _ = writeln!(s, "blanked: {}", self.blanked);
++        let _ = writeln!(s, "## settings");
++        let _ = writeln!(s, "blits: {}", if self.dma.is_some() { "dma" } else { "cpu" });
++        let _ = writeln!(s, "vsync: {}", self.vsync);
++        let _ = writeln!(s, "handover_pending: {}", self.handover);
++        let _ = writeln!(s, "## counters");
++        let _ = writeln!(s, "uptime_s: {}", t.since.elapsed().as_secs());
++        let _ = writeln!(s, "frames: {}", b.frames);
++        let _ = writeln!(s, "dma_bytes: {}", b.dma_bytes);
++        let _ = writeln!(s, "dma_time_us: {}", ms(b.dma_time));
++        let _ = writeln!(s, "cpu_bytes: {}", b.cpu_bytes);
++        let _ = writeln!(s, "cpu_time_us: {}", ms(b.cpu_time));
++        let _ = writeln!(s, "vsync_waits: {}", b.vsync_waits);
++        let _ = writeln!(s, "vsync_time_us: {}", ms(b.vsync_time));
++        let _ = writeln!(s, "flips: {}", t.flips);
++        let _ = writeln!(s, "flip_failures: {}", t.flip_failures);
++        let _ = writeln!(s, "mode_switches: {}", t.mode_switches);
++        let _ = writeln!(s, "mode_switch_errors: {}", t.mode_switch_errors);
++        let _ = writeln!(s, "blank_changes: {}", t.blank_changes);
++        let _ = writeln!(s, "edid_changes: {}", t.edid_changes);
++        let _ = writeln!(s, "dma_failures: {}", t.dma_failures);
++        match &t.last_error {
++            Some((err, at)) => {
++                let _ = writeln!(s, "last_error: {err} ({} s ago)", at.elapsed().as_secs());
++            }
++            None => {
++                let _ = writeln!(s, "last_error: none");
++            }
++        }
++        Some(s)
++    }
++
+     fn init(&mut self, objects: &mut KmsObjects<Self>) {
+         let (crtc, _primary_plane_id) = objects.add_crtc((), (), (), (), None);
+         objects.add_connector(Connector, (), &[crtc]);
+@@ -451,12 +593,14 @@ impl GraphicsAdapter for RpiAdapter {
+                 }
+                 if self.blanked && self.firmware.blank(false) {
+                     self.blanked = false;
++                    self.totals.blank_changes += 1;
+                 }
+             }
+             // No mode: the client turns the display off.
+             None => {
+                 if !self.blanked && self.firmware.blank(true) {
+                     self.blanked = true;
++                    self.totals.blank_changes += 1;
+                 }
+             }
+         }
+@@ -497,12 +641,17 @@ impl GraphicsAdapter for RpiAdapter {
+                 if failed {
+                     println!("rpi-fbd: blits with the CPU from now on");
+                     self.dma = None;
++                    self.totals.dma_failures += 1;
++                    self.totals.error("DMA blit failed, CPU from now on".to_owned());
+                 }
+                 self.stats.frames += 1;
+                 if self.screen.mode.buffers == 2 {
+                     if self.firmware.set_offset(back * self.screen.mode.height) {
+                         self.screen.front = back;
+                         self.screen.flipped = Some(Instant::now());
++                        self.totals.flips += 1;
++                    } else {
++                        self.totals.flip_failures += 1;
+                     }
+                     self.screen.last_damage = own.or(Some(Damage {
+                         x: 0,
+-- 
+2.53.0
+

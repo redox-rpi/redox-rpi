@@ -1,0 +1,3558 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 06:37:04 +0000
+Subject: [PATCH] complex.h: Annex G special values in openlibm
+
+openlibm's complex functions miss most special values of C11/C23 Annex G.
+The inverse functions (Moshier's code) give NaN for every infinite input;
+the long double hyperbolic functions are bare formulas; clog(Inf + iNaN)
+is NaN, because p + rr * I turns +Inf into NaN when rr is NaN. Also
+casin(x + i0) is pi/2 + i0 for every |x| > 1, and cacosh is i cacos(z),
+which has a negative real part below the real axis.
+
+The fixes are changed copies of openlibm/src files in openlibm-redox/src;
+the Makefile copies them over the build copy of openlibm, so the submodule
+stays as it is (README there; diff each file against openlibm/src).
+
+- k_cinv.h: the special values of cacos, cacosh, casinh and catanh for
+  float, double and long double, from G.6.1 and G.6.2, with C23's
+  cacosh(+-0 + iNaN) = NaN + i pi/2. casin and catan use those of casinh
+  and catanh at iz.
+- casinh, catanh, cacosh: -i casin(iz), -i catan(iz) and +-i cacos(z)
+  written out with CMPLX, the sign by the half plane.
+- casin: +-pi/2 + i acosh|x| with the sign of y past +-1 on the real axis;
+  +-0 + i asinh(y) on the imaginary axis.
+- catan: atan(x) + i0 on the real axis; the branch cut past +-i instead of
+  an overflow value; |z| = 1 is fine for atan2.
+- ccoshl, csinhl, ctanhl, cexpl: the special values as in openlibm's
+  double versions (FreeBSD); ctanhl uses Kahan's algorithm as ctanh does.
+  ccosl, csinl, ctanl go through them.
+- clog, clogf, clogl: CMPLX instead of p + rr * I.
+- ctanh, ctanhf (and ctanhl): ctanh(+-0 + i Inf or NaN) = +-0 + iNaN (C23).
+
+Test complex_annexg: 15 functions in float, double and long double on a
+grid of +-0, 0.5, -2, +-Inf and NaN, expected output from glibc; the sign
+is not compared where Annex G leaves it unspecified.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ Makefile                             |   3 +-
+ openlibm-redox/README.md             |  19 ++
+ openlibm-redox/src/k_cinv.h          | 168 ++++++++++++++
+ openlibm-redox/src/s_cacos.c         |  74 +++++++
+ openlibm-redox/src/s_cacosf.c        |  67 ++++++
+ openlibm-redox/src/s_cacosh.c        |  72 ++++++
+ openlibm-redox/src/s_cacoshf.c       |  65 ++++++
+ openlibm-redox/src/s_cacoshl.c       |  66 ++++++
+ openlibm-redox/src/s_cacosl.c        |  70 ++++++
+ openlibm-redox/src/s_casin.c         | 147 +++++++++++++
+ openlibm-redox/src/s_casinf.c        | 143 ++++++++++++
+ openlibm-redox/src/s_casinh.c        |  70 ++++++
+ openlibm-redox/src/s_casinhf.c       |  63 ++++++
+ openlibm-redox/src/s_casinhl.c       |  64 ++++++
+ openlibm-redox/src/s_casinl.c        | 141 ++++++++++++
+ openlibm-redox/src/s_catan.c         | 145 ++++++++++++
+ openlibm-redox/src/s_catanf.c        | 136 ++++++++++++
+ openlibm-redox/src/s_catanh.c        |  70 ++++++
+ openlibm-redox/src/s_catanhf.c       |  63 ++++++
+ openlibm-redox/src/s_catanhl.c       |  64 ++++++
+ openlibm-redox/src/s_catanl.c        | 139 ++++++++++++
+ openlibm-redox/src/s_ccoshl.c        |  80 +++++++
+ openlibm-redox/src/s_ccosl.c         |  63 ++++++
+ openlibm-redox/src/s_cexpl.c         |  87 ++++++++
+ openlibm-redox/src/s_clog.c          |  80 +++++++
+ openlibm-redox/src/s_clogf.c         |  73 +++++++
+ openlibm-redox/src/s_clogl.c         |  74 +++++++
+ openlibm-redox/src/s_csinhl.c        |  79 +++++++
+ openlibm-redox/src/s_csinl.c         |  66 ++++++
+ openlibm-redox/src/s_ctanh.c         | 145 ++++++++++++
+ openlibm-redox/src/s_ctanhf.c        |  84 +++++++
+ openlibm-redox/src/s_ctanhl.c        |  82 +++++++
+ openlibm-redox/src/s_ctanl.c         |  70 ++++++
+ tests/Makefile.tests.mk              |   1 +
+ tests/complex_annexg.c               |  67 ++++++
+ tests/expected/complex_annexg.stdout | 316 +++++++++++++++++++++++++++
+ 36 files changed, 3215 insertions(+), 1 deletion(-)
+ create mode 100644 openlibm-redox/README.md
+ create mode 100644 openlibm-redox/src/k_cinv.h
+ create mode 100644 openlibm-redox/src/s_cacos.c
+ create mode 100644 openlibm-redox/src/s_cacosf.c
+ create mode 100644 openlibm-redox/src/s_cacosh.c
+ create mode 100644 openlibm-redox/src/s_cacoshf.c
+ create mode 100644 openlibm-redox/src/s_cacoshl.c
+ create mode 100644 openlibm-redox/src/s_cacosl.c
+ create mode 100644 openlibm-redox/src/s_casin.c
+ create mode 100644 openlibm-redox/src/s_casinf.c
+ create mode 100644 openlibm-redox/src/s_casinh.c
+ create mode 100644 openlibm-redox/src/s_casinhf.c
+ create mode 100644 openlibm-redox/src/s_casinhl.c
+ create mode 100644 openlibm-redox/src/s_casinl.c
+ create mode 100644 openlibm-redox/src/s_catan.c
+ create mode 100644 openlibm-redox/src/s_catanf.c
+ create mode 100644 openlibm-redox/src/s_catanh.c
+ create mode 100644 openlibm-redox/src/s_catanhf.c
+ create mode 100644 openlibm-redox/src/s_catanhl.c
+ create mode 100644 openlibm-redox/src/s_catanl.c
+ create mode 100644 openlibm-redox/src/s_ccoshl.c
+ create mode 100644 openlibm-redox/src/s_ccosl.c
+ create mode 100644 openlibm-redox/src/s_cexpl.c
+ create mode 100644 openlibm-redox/src/s_clog.c
+ create mode 100644 openlibm-redox/src/s_clogf.c
+ create mode 100644 openlibm-redox/src/s_clogl.c
+ create mode 100644 openlibm-redox/src/s_csinhl.c
+ create mode 100644 openlibm-redox/src/s_csinl.c
+ create mode 100644 openlibm-redox/src/s_ctanh.c
+ create mode 100644 openlibm-redox/src/s_ctanhf.c
+ create mode 100644 openlibm-redox/src/s_ctanhl.c
+ create mode 100644 openlibm-redox/src/s_ctanl.c
+ create mode 100644 tests/complex_annexg.c
+ create mode 100644 tests/expected/complex_annexg.stdout
+
+diff --git a/Makefile b/Makefile
+index 8c06b7cf..d249aaa4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -221,10 +221,11 @@ $(BUILD)/release/ld_so.o: $(SRC)
+ 
+ # Other targets
+ 
+-$(BUILD)/openlibm: openlibm
++$(BUILD)/openlibm: openlibm $(wildcard openlibm-redox/src/*)
+ 	rm -rf $@ $@.partial
+ 	mkdir -p $(BUILD)
+ 	cp -r $< $@.partial
++	cp openlibm-redox/src/* $@.partial/src/
+ 	mv $@.partial $@
+ 	touch $@
+ 
+diff --git a/openlibm-redox/README.md b/openlibm-redox/README.md
+new file mode 100644
+index 00000000..a0754061
+--- /dev/null
++++ b/openlibm-redox/README.md
+@@ -0,0 +1,19 @@
++# openlibm-redox
++
++Changed copies of files from `openlibm/src`. The Makefile copies them over
++the build copy of `openlibm` before it builds `libopenlibm.a`, so that
++relibc can fix openlibm without changing the submodule.
++
++`diff openlibm/src/<file> openlibm-redox/src/<file>` shows each change.
++
++- `k_cinv.h` (new), `s_cacos*.c`, `s_cacosh*.c`, `s_casin*.c`,
++  `s_casinh*.c`, `s_catan*.c`, `s_catanh*.c`: the Annex G special values
++  (C11/C23 G.6) of the inverse complex functions; `casin` past +-1 and on
++  the imaginary axis, `catan` on the real axis and the branch cut.
++- `s_ccoshl.c`, `s_csinhl.c`, `s_ctanhl.c`, `s_cexpl.c`, `s_ccosl.c`,
++  `s_csinl.c`, `s_ctanl.c`: long double versions with the special values,
++  after the double versions.
++- `s_clog*.c`: `clog(+-Inf + iNaN) = +Inf + iNaN`.
++- `s_ctanh*.c`: `ctanh(+-0 + i Inf or NaN) = +-0 + iNaN` (C23).
++
++Found in redox-rpi/redox-rpi#1478.
+diff --git a/openlibm-redox/src/k_cinv.h b/openlibm-redox/src/k_cinv.h
+new file mode 100644
+index 00000000..5c66c285
+--- /dev/null
++++ b/openlibm-redox/src/k_cinv.h
+@@ -0,0 +1,168 @@
++/*
++ * Annex G special values (C11/C23 G.6.1, G.6.2) for the inverse complex
++ * functions; redox-rpi/redox-rpi#1478.
++ *
++ * The file that includes this defines KCI_T, the real type, and KCI_F(f),
++ * the name of math function f for that type (fabs, fabsf or fabsl).
++ * Each kci_ function takes z = x + iy and returns 1, with the result in *re
++ * and *im, when z is a special case: a part is infinite or NaN, or both
++ * parts are zero (for catanh also z = +-1). It returns 0 otherwise, and the
++ * caller computes the finite case.
++ */
++#ifndef K_CINV_H
++#define K_CINV_H
++
++#define KCI_PI		((KCI_T)3.141592653589793238462643383279502884L)
++#define KCI_PI_2	((KCI_T)1.570796326794896619231321691639751442L)
++#define KCI_PI_4	((KCI_T)0.785398163397448309615660845819875721L)
++#define KCI_3PI_4	((KCI_T)2.356194490192344928846982537459627163L)
++#define KCI_INF		((KCI_T)INFINITY)
++
++static inline int
++kci_special(KCI_T x, KCI_T y)
++{
++	return (!isfinite(x) || !isfinite(y) || (x == 0 && y == 0));
++}
++
++/* casinh is odd and conjugate symmetric: work on |x|, |y|. */
++static inline int
++kci_casinh(KCI_T x, KCI_T y, KCI_T *re, KCI_T *im)
++{
++	KCI_T ax = KCI_F(fabs)(x), ay = KCI_F(fabs)(y), a, b;
++
++	if (!kci_special(x, y))
++		return (0);
++	if (ax == 0 && ay == 0) {		/* +0 + i0 */
++		a = 0;
++		b = 0;
++	} else if (isnan(ax)) {
++		a = isinf(ay) ? KCI_INF : ax;	/* NaN + iInf = +-Inf + iNaN */
++		b = ay == 0 ? 0 : ax;		/* NaN + i0 = NaN + i0 */
++	} else if (isinf(ax)) {
++		a = KCI_INF;			/* +Inf + iy, + iInf, + iNaN */
++		b = isnan(ay) ? ay : isinf(ay) ? KCI_PI_4 : 0;
++	} else if (isinf(ay)) {			/* x + iInf = +Inf + i pi/2 */
++		a = KCI_INF;
++		b = KCI_PI_2;
++	} else {				/* x + iNaN = NaN + iNaN */
++		a = ay;
++		b = ay;
++	}
++	*re = KCI_F(copysign)(a, x);
++	*im = KCI_F(copysign)(b, y);
++	return (1);
++}
++
++/* catanh is odd and conjugate symmetric: work on |x|, |y|. */
++static inline int
++kci_catanh(KCI_T x, KCI_T y, KCI_T *re, KCI_T *im)
++{
++	KCI_T ax = KCI_F(fabs)(x), ay = KCI_F(fabs)(y), a, b;
++
++	if (!kci_special(x, y) && !(ax == 1 && ay == 0))
++		return (0);
++	if (ax == 1 && ay == 0) {		/* +1 + i0 = +Inf + i0, divide by zero */
++		a = 1 / ay;
++		b = 0;
++	} else if (ax == 0 && ay == 0) {	/* +0 + i0 */
++		a = 0;
++		b = 0;
++	} else if (isnan(ax)) {
++		if (isinf(ay)) {		/* NaN + iInf = +-0 + i pi/2 */
++			a = 0;
++			b = KCI_PI_2;
++		} else {
++			a = ax;
++			b = ax;
++		}
++	} else if (isinf(ax)) {			/* +Inf + iy, + iInf: +0 + i pi/2 */
++		a = 0;				/* +Inf + iNaN: +0 + iNaN */
++		b = isnan(ay) ? ay : KCI_PI_2;
++	} else if (isinf(ay)) {			/* x + iInf = +0 + i pi/2 */
++		a = 0;
++		b = KCI_PI_2;
++	} else if (ax == 0) {			/* +0 + iNaN = +0 + iNaN */
++		a = 0;
++		b = ay;
++	} else {				/* x + iNaN = NaN + iNaN */
++		a = ay;
++		b = ay;
++	}
++	*re = KCI_F(copysign)(a, x);
++	*im = KCI_F(copysign)(b, y);
++	return (1);
++}
++
++/* cacosh is conjugate symmetric: work on |y|. */
++static inline int
++kci_cacosh(KCI_T x, KCI_T y, KCI_T *re, KCI_T *im)
++{
++	KCI_T ay = KCI_F(fabs)(y), a, b;
++
++	if (!kci_special(x, y))
++		return (0);
++	if (x == 0 && ay == 0) {		/* +-0 + i0 = +0 + i pi/2 */
++		a = 0;
++		b = KCI_PI_2;
++	} else if (x == 0 && isnan(ay)) {	/* +-0 + iNaN = NaN + i pi/2 (C23) */
++		*re = ay;
++		*im = KCI_PI_2;
++		return (1);
++	} else if (isnan(x)) {			/* NaN + iInf = +Inf + iNaN */
++		a = isinf(ay) ? KCI_INF : x;
++		b = x;
++	} else if (isinf(x)) {
++		a = KCI_INF;
++		if (isnan(ay))
++			b = ay;
++		else if (isinf(ay))
++			b = x > 0 ? KCI_PI_4 : KCI_3PI_4;
++		else
++			b = x > 0 ? 0 : KCI_PI;
++	} else if (isinf(ay)) {			/* x + iInf = +Inf + i pi/2 */
++		a = KCI_INF;
++		b = KCI_PI_2;
++	} else {				/* x + iNaN = NaN + iNaN */
++		a = ay;
++		b = ay;
++	}
++	*re = a;
++	*im = KCI_F(copysign)(b, y);
++	return (1);
++}
++
++/* cacos(conj(z)) = conj(cacos(z)): work on |y|, negate the imaginary part. */
++static inline int
++kci_cacos(KCI_T x, KCI_T y, KCI_T *re, KCI_T *im)
++{
++	KCI_T ay = KCI_F(fabs)(y), a, b;
++
++	if (!kci_special(x, y))
++		return (0);
++	if (x == 0 && (ay == 0 || isnan(ay))) {	/* +-0 + i0 = pi/2 - i0 */
++		a = KCI_PI_2;			/* +-0 + iNaN = pi/2 + iNaN */
++		b = ay;
++	} else if (isnan(x)) {			/* NaN + iInf = NaN - iInf */
++		a = x;
++		b = isinf(ay) ? KCI_INF : x;
++	} else if (isinf(x)) {
++		b = KCI_INF;
++		if (isnan(ay))
++			a = ay;
++		else if (isinf(ay))
++			a = x > 0 ? KCI_PI_4 : KCI_3PI_4;
++		else
++			a = x > 0 ? 0 : KCI_PI;
++	} else if (isinf(ay)) {			/* x + iInf = pi/2 - iInf */
++		a = KCI_PI_2;
++		b = KCI_INF;
++	} else {				/* x + iNaN = NaN + iNaN */
++		a = ay;
++		b = ay;
++	}
++	*re = a;
++	*im = -KCI_F(copysign)(b, y);
++	return (1);
++}
++
++#endif /* !K_CINV_H */
+diff --git a/openlibm-redox/src/s_cacos.c b/openlibm-redox/src/s_cacos.c
+new file mode 100644
+index 00000000..07b87c7e
+--- /dev/null
++++ b/openlibm-redox/src/s_cacos.c
+@@ -0,0 +1,74 @@
++/*	$OpenBSD: s_cacos.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacos()
++ *
++ *	Complex circular arc cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex cacos();
++ * double complex z, w;
++ *
++ * w = cacos (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ *
++ * w = arccos z  =  PI/2 - arcsin z.
++ *
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      5200      1.6e-15      2.8e-16
++ *    IEEE      -10,+10     30000      1.8e-14      2.2e-15
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++double complex
++cacos(double complex z)
++{
++	double complex w;
++	double re, im;
++
++	if (kci_cacos(creal(z), cimag(z), &re, &im))
++		return (CMPLX(re, im));
++	w = casin(z);
++	return (CMPLX(M_PI_2 - creal(w), -cimag(w)));
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(cacos, cacosl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_cacosf.c b/openlibm-redox/src/s_cacosf.c
+new file mode 100644
+index 00000000..dfc7d6b8
+--- /dev/null
++++ b/openlibm-redox/src/s_cacosf.c
+@@ -0,0 +1,67 @@
++/*	$OpenBSD: s_cacosf.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacosf()
++ *
++ *	Complex circular arc cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * void cacosf();
++ * cmplxf z, w;
++ *
++ * cacosf( &z, &w );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ *
++ * w = arccos z  =  PI/2 - arcsin z.
++ *
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       9.2e-6       1.2e-6
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++float complex
++cacosf(float complex z)
++{
++	float complex w;
++	float re, im;
++
++	if (kci_cacos(crealf(z), cimagf(z), &re, &im))
++		return (CMPLXF(re, im));
++	w = casinf(z);
++	return (CMPLXF((float)M_PI_2 - crealf(w), -cimagf(w)));
++}
+diff --git a/openlibm-redox/src/s_cacosh.c b/openlibm-redox/src/s_cacosh.c
+new file mode 100644
+index 00000000..3aa9f871
+--- /dev/null
++++ b/openlibm-redox/src/s_cacosh.c
+@@ -0,0 +1,72 @@
++/*	$OpenBSD: s_cacosh.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacosh
++ *
++ *	Complex inverse hyperbolic cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex cacosh();
++ * double complex z, w;
++ *
++ * w = cacosh (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * acosh z = i acos z .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.6e-14     2.1e-15
++ *
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++double complex
++cacosh(double complex z)
++{
++	double complex w;
++	double re, im;
++
++	if (kci_cacosh(creal(z), cimag(z), &re, &im))
++		return (CMPLX(re, im));
++	w = cacos(z);
++	if (signbit(cimag(z)))
++		return (CMPLX(cimag(w), -creal(w)));
++	return (CMPLX(-cimag(w), creal(w)));
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(cacosh, cacoshl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_cacoshf.c b/openlibm-redox/src/s_cacoshf.c
+new file mode 100644
+index 00000000..5d407b5a
+--- /dev/null
++++ b/openlibm-redox/src/s_cacoshf.c
+@@ -0,0 +1,65 @@
++/*	$OpenBSD: s_cacoshf.c,v 1.1 2008/09/07 20:36:09 martynas Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacoshf
++ *
++ *	Complex inverse hyperbolic cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * float complex cacoshf();
++ * float complex z, w;
++ *
++ * w = cacoshf (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * acosh z = i acos z .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.6e-14     2.1e-15
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++float complex
++cacoshf(float complex z)
++{
++	float complex w;
++	float re, im;
++
++	if (kci_cacosh(crealf(z), cimagf(z), &re, &im))
++		return (CMPLXF(re, im));
++	w = cacosf(z);
++	if (signbit(cimagf(z)))
++		return (CMPLXF(cimagf(w), -crealf(w)));
++	return (CMPLXF(-cimagf(w), crealf(w)));
++}
+diff --git a/openlibm-redox/src/s_cacoshl.c b/openlibm-redox/src/s_cacoshl.c
+new file mode 100644
+index 00000000..0f11f578
+--- /dev/null
++++ b/openlibm-redox/src/s_cacoshl.c
+@@ -0,0 +1,66 @@
++/*	$OpenBSD: s_cacoshl.c,v 1.1 2011/07/08 19:25:31 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacoshl
++ *
++ *	Complex inverse hyperbolic cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex cacoshl();
++ * long double complex z, w;
++ *
++ * w = cacoshl (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * acosh z = i acos z .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.6e-14     2.1e-15
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++long double complex
++cacoshl(long double complex z)
++{
++	long double complex w;
++	long double re, im;
++
++	if (kci_cacosh(creall(z), cimagl(z), &re, &im))
++		return (CMPLXL(re, im));
++	w = cacosl(z);
++	if (signbit(cimagl(z)))
++		return (CMPLXL(cimagl(w), -creall(w)));
++	return (CMPLXL(-cimagl(w), creall(w)));
++}
+diff --git a/openlibm-redox/src/s_cacosl.c b/openlibm-redox/src/s_cacosl.c
+new file mode 100644
+index 00000000..0194bb03
+--- /dev/null
++++ b/openlibm-redox/src/s_cacosl.c
+@@ -0,0 +1,70 @@
++/*	$OpenBSD: s_cacosl.c,v 1.3 2011/07/20 21:02:51 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cacosl()
++ *
++ *	Complex circular arc cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex cacosl();
++ * long double complex z, w;
++ *
++ * w = cacosl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ *
++ * w = arccos z  =  PI/2 - arcsin z.
++ *
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      5200      1.6e-15      2.8e-16
++ *    IEEE      -10,+10     30000      1.8e-14      2.2e-15
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++static const long double PIO2L = 1.570796326794896619231321691639751442098585L;
++
++long double complex
++cacosl(long double complex z)
++{
++	long double complex w;
++	long double re, im;
++
++	if (kci_cacos(creall(z), cimagl(z), &re, &im))
++		return (CMPLXL(re, im));
++	w = casinl(z);
++	return (CMPLXL(KCI_PI_2 - creall(w), -cimagl(w)));
++}
+diff --git a/openlibm-redox/src/s_casin.c b/openlibm-redox/src/s_casin.c
+new file mode 100644
+index 00000000..332f377f
+--- /dev/null
++++ b/openlibm-redox/src/s_casin.c
+@@ -0,0 +1,147 @@
++/*	$OpenBSD: s_casin.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casin()
++ *
++ *	Complex circular arc sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex casin();
++ * double complex z, w;
++ *
++ * w = casin (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse complex sine:
++ *
++ *                               2
++ * w = -i clog( iz + csqrt( 1 - z ) ).
++ *
++ * casin(z) = -i casinh(iz)
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10     10100       2.1e-15     3.4e-16
++ *    IEEE      -10,+10     30000       2.2e-14     2.7e-15
++ * Larger relative error can be observed for z near zero.
++ * Also tested by csin(casin(z)) = z.
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++double complex
++casin(double complex z)
++{
++	double complex w;
++	static double complex ca, ct, zz, z2;
++	double x, y;
++
++	x = creal (z);
++	y = cimag (z);
++
++	{
++		double re, im;
++
++		/* casin(z) = -i casinh(iz) */
++		if (kci_casinh(-y, x, &re, &im))
++			return (CMPLX(im, -re));
++	}
++	/* casin(+-0 + iy) = +-0 + i asinh(y) */
++	if (x == 0)
++		return (CMPLX(x, asinh(y)));
++
++	if (y == 0) {
++		if (fabs(x) > 1)
++			return (CMPLX(copysign(M_PI_2, x), copysign(acosh(fabs(x)), y)));
++		return (CMPLX(asin(x), y));
++	}
++
++	/* Power series expansion */
++	/*
++	b = cabs(z);
++	if( b < 0.125 ) {
++		z2.r = (x - y) * (x + y);
++		z2.i = 2.0 * x * y;
++
++		cn = 1.0;
++		n = 1.0;
++		ca.r = x;
++		ca.i = y;
++		sum.r = x;
++		sum.i = y;
++		do {
++			ct.r = z2.r * ca.r  -  z2.i * ca.i;
++			ct.i = z2.r * ca.i  +  z2.i * ca.r;
++			ca.r = ct.r;
++			ca.i = ct.i;
++
++			cn *= n;
++			n += 1.0;
++			cn /= n;
++			n += 1.0;
++			b = cn/n;
++
++			ct.r *= b;
++			ct.i *= b;
++			sum.r += ct.r;
++			sum.i += ct.i;
++			b = fabs(ct.r) + fabs(ct.i);
++		}
++		while( b > MACHEP );
++		w->r = sum.r;
++		w->i = sum.i;
++		return;
++	}
++	*/
++
++	ca = x + y * I;
++	ct = ca * I;
++	/* sqrt( 1 - z*z) */
++	/* cmul( &ca, &ca, &zz ) */
++	/*x * x  -  y * y */
++	zz = (x - y) * (x + y) + (2.0 * x * y) * I;
++
++	zz = 1.0 - creal(zz) - cimag(zz) * I;
++	z2 = csqrt (zz);
++
++	zz = ct + z2;
++	zz = clog (zz);
++	/* multiply by 1/i = -i */
++	w = zz * (-1.0 * I);
++	return (w);
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(casin, casinl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_casinf.c b/openlibm-redox/src/s_casinf.c
+new file mode 100644
+index 00000000..34a22e50
+--- /dev/null
++++ b/openlibm-redox/src/s_casinf.c
+@@ -0,0 +1,143 @@
++/*	$OpenBSD: s_casinf.c,v 1.3 2011/07/20 19:28:33 martynas Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casinf()
++ *
++ *	Complex circular arc sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * void casinf();
++ * cmplxf z, w;
++ *
++ * casinf( &z, &w );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse complex sine:
++ *
++ *                               2
++ * w = -i clog( iz + csqrt( 1 - z ) ).
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.1e-5      1.5e-6
++ * Larger relative error can be observed for z near zero.
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++float complex
++casinf(float complex z)
++{
++	float complex w;
++	float x, y;
++	static float complex ca, ct, zz, z2;
++	/*
++	float cn, n;
++	static float a, b, s, t, u, v, y2;
++	static cmplxf sum;
++	*/
++
++	x = crealf(z);
++	y = cimagf(z);
++
++	{
++		float re, im;
++
++		/* casin(z) = -i casinh(iz) */
++		if (kci_casinh(-y, x, &re, &im))
++			return (CMPLXF(im, -re));
++	}
++	/* casin(+-0 + iy) = +-0 + i asinh(y) */
++	if (x == 0)
++		return (CMPLXF(x, asinhf(y)));
++
++	if (y == 0) {
++		if (fabsf(x) > 1)
++			return (CMPLXF(copysignf((float)M_PI_2, x), copysignf(acoshf(fabsf(x)), y)));
++		return (CMPLXF(asinf(x), y));
++	}
++
++	/* Power series expansion */
++	/*
++	b = cabsf(z);
++	if(b < 0.125) {
++		z2.r = (x - y) * (x + y);
++		z2.i = 2.0 * x * y;
++
++		cn = 1.0;
++		n = 1.0;
++		ca.r = x;
++		ca.i = y;
++		sum.r = x;
++		sum.i = y;
++		do {
++			ct.r = z2.r * ca.r  -  z2.i * ca.i;
++			ct.i = z2.r * ca.i  +  z2.i * ca.r;
++			ca.r = ct.r;
++			ca.i = ct.i;
++
++			cn *= n;
++			n += 1.0;
++			cn /= n;
++			n += 1.0;
++			b = cn/n;
++
++			ct.r *= b;
++			ct.i *= b;
++			sum.r += ct.r;
++			sum.i += ct.i;
++			b = fabsf(ct.r) + fabsf(ct.i);
++		}
++		while(b > MACHEPF);
++		w->r = sum.r;
++		w->i = sum.i;
++		return;
++	}
++	*/
++
++
++	ca = x + y * I;
++	ct = ca * I;	/* iz */
++	/* sqrt( 1 - z*z) */
++	/* cmul( &ca, &ca, &zz ) */
++	/*x * x  -  y * y */
++	zz = (x - y) * (x + y) + (2.0f * x * y) * I;
++	zz = 1.0f - crealf(zz) - cimagf(zz) * I;
++	z2 = csqrtf (zz);
++
++	zz = ct + z2;
++	zz = clogf (zz);
++	/* multiply by 1/i = -i */
++	w = zz * (-1.0f * I);
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_casinh.c b/openlibm-redox/src/s_casinh.c
+new file mode 100644
+index 00000000..73c36d08
+--- /dev/null
++++ b/openlibm-redox/src/s_casinh.c
+@@ -0,0 +1,70 @@
++/*	$OpenBSD: s_casinh.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casinh
++ *
++ *	Complex inverse hyperbolic sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex casinh();
++ * double complex z, w;
++ *
++ * w = casinh (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * casinh z = -i casin iz .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.8e-14     2.6e-15
++ *
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++double complex
++casinh(double complex z)
++{
++	double complex w;
++	double re, im;
++
++	if (kci_casinh(creal(z), cimag(z), &re, &im))
++		return (CMPLX(re, im));
++	w = casin(CMPLX(-cimag(z), creal(z)));
++	return (CMPLX(cimag(w), -creal(w)));
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(casinh, casinhl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_casinhf.c b/openlibm-redox/src/s_casinhf.c
+new file mode 100644
+index 00000000..0210057d
+--- /dev/null
++++ b/openlibm-redox/src/s_casinhf.c
+@@ -0,0 +1,63 @@
++/*	$OpenBSD: s_casinhf.c,v 1.1 2008/09/07 20:36:09 martynas Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casinhf
++ *
++ *	Complex inverse hyperbolic sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * float complex casinhf();
++ * float complex z, w;
++ *
++ * w = casinhf (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * casinh z = -i casin iz .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.8e-14     2.6e-15
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++float complex
++casinhf(float complex z)
++{
++	float complex w;
++	float re, im;
++
++	if (kci_casinh(crealf(z), cimagf(z), &re, &im))
++		return (CMPLXF(re, im));
++	w = casinf(CMPLXF(-cimagf(z), crealf(z)));
++	return (CMPLXF(cimagf(w), -crealf(w)));
++}
+diff --git a/openlibm-redox/src/s_casinhl.c b/openlibm-redox/src/s_casinhl.c
+new file mode 100644
+index 00000000..640cccf5
+--- /dev/null
++++ b/openlibm-redox/src/s_casinhl.c
+@@ -0,0 +1,64 @@
++/*	$OpenBSD: s_casinhl.c,v 1.1 2011/07/08 19:25:31 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casinhl
++ *
++ *	Complex inverse hyperbolic sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex casinhf();
++ * long double complex z, w;
++ *
++ * w = casinhl (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * casinh z = -i casin iz .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.8e-14     2.6e-15
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++long double complex
++casinhl(long double complex z)
++{
++	long double complex w;
++	long double re, im;
++
++	if (kci_casinh(creall(z), cimagl(z), &re, &im))
++		return (CMPLXL(re, im));
++	w = casinl(CMPLXL(-cimagl(z), creall(z)));
++	return (CMPLXL(cimagl(w), -creall(w)));
++}
+diff --git a/openlibm-redox/src/s_casinl.c b/openlibm-redox/src/s_casinl.c
+new file mode 100644
+index 00000000..ef73d7d4
+--- /dev/null
++++ b/openlibm-redox/src/s_casinl.c
+@@ -0,0 +1,141 @@
++/*	$OpenBSD: s_casinl.c,v 1.3 2011/07/20 21:02:51 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							casinl()
++ *
++ *	Complex circular arc sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex casinl();
++ * long double complex z, w;
++ *
++ * w = casinl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse complex sine:
++ *
++ *                               2
++ * w = -i clog( iz + csqrt( 1 - z ) ).
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10     10100       2.1e-15     3.4e-16
++ *    IEEE      -10,+10     30000       2.2e-14     2.7e-15
++ * Larger relative error can be observed for z near zero.
++ * Also tested by csin(casin(z)) = z.
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++#if	LDBL_MANT_DIG == 64
++static const long double MACHEPL= 5.42101086242752217003726400434970855712890625E-20L;
++#elif	LDBL_MANT_DIG == 113
++static const long double MACHEPL = 9.629649721936179265279889712924636592690508e-35L;
++#endif
++
++static const long double PIO2L = 1.570796326794896619231321691639751442098585L;
++
++long double complex
++casinl(long double complex z)
++{
++	long double complex w;
++	long double x, y, b;
++	static long double complex ca, ct, zz, z2;
++
++	x = creall(z);
++	y = cimagl(z);
++
++	{
++		long double re, im;
++
++		/* casin(z) = -i casinh(iz) */
++		if (kci_casinh(-y, x, &re, &im))
++			return (CMPLXL(im, -re));
++	}
++	/* casin(+-0 + iy) = +-0 + i asinh(y) */
++	if (x == 0)
++		return (CMPLXL(x, asinhl(y)));
++
++	if (y == 0) {
++		if (fabsl(x) > 1)
++			return (CMPLXL(copysignl(KCI_PI_2, x), copysignl(acoshl(fabsl(x)), y)));
++		return (CMPLXL(asinl(x), y));
++	}
++
++	/* Power series expansion */
++	b = cabsl(z);
++	if (b < 0.125L) {
++		long double complex sum;
++		long double n, cn;
++
++		z2 = (x - y) * (x + y) + (2.0L * x * y) * I;
++		cn = 1.0L;
++		n = 1.0L;
++		ca = x + y * I;
++		sum = x + y * I;
++		do {
++			ct = z2 * ca;
++			ca = ct;
++
++			cn *= n;
++			n += 1.0L;
++			cn /= n;
++			n += 1.0L;
++			b = cn/n;
++
++			ct *= b;
++			sum += ct;
++			b = cabsl(ct);
++		}
++
++		while (b > MACHEPL);
++		w = sum;
++		return w;
++	}
++
++	ca = x + y * I;
++	ct = ca * I;	/* iz */
++	/* sqrt(1 - z*z) */
++	/* cmul(&ca, &ca, &zz) */
++	/* x * x  -  y * y */
++	zz = (x - y) * (x + y) + (2.0L * x * y) * I;
++	zz = 1.0L - creall(zz) - cimagl(zz) * I;
++	z2 = csqrtl(zz);
++
++	zz = ct + z2;
++	zz = clogl(zz);
++	/* multiply by 1/i = -i */
++	w = zz * (-1.0L * I);
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_catan.c b/openlibm-redox/src/s_catan.c
+new file mode 100644
+index 00000000..369a753a
+--- /dev/null
++++ b/openlibm-redox/src/s_catan.c
+@@ -0,0 +1,145 @@
++/*	$OpenBSD: s_catan.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catan()
++ *
++ *	Complex circular arc tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex catan();
++ * double complex z, w;
++ *
++ * w = catan (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *          1       (    2x     )
++ * Re w  =  - arctan(-----------)  +  k PI
++ *          2       (     2    2)
++ *                  (1 - x  - y )
++ *
++ *               ( 2         2)
++ *          1    (x  +  (y+1) )
++ * Im w  =  - log(------------)
++ *          4    ( 2         2)
++ *               (x  +  (y-1) )
++ *
++ * Where k is an arbitrary integer.
++ *
++ * catan(z) = -i catanh(iz).
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      5900       1.3e-16     7.8e-18
++ *    IEEE      -10,+10     30000       2.3e-15     8.5e-17
++ * The check catan( ctan(z) )  =  z, with |x| and |y| < PI/2,
++ * had peak relative error 1.5e-16, rms relative error
++ * 2.9e-17.  See also clog().
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++#define MAXNUM 1.0e308
++
++static const double DP1 = 3.14159265160560607910E0;
++static const double DP2 = 1.98418714791870343106E-9;
++static const double DP3 = 1.14423774522196636802E-17;
++
++static double
++_redupi(double x)
++{
++	double t;
++	long i;
++
++	t = x/M_PI;
++	if(t >= 0.0)
++		t += 0.5;
++	else
++		t -= 0.5;
++
++	i = t;	/* the multiple */
++	t = i;
++	t = ((x - t * DP1) - t * DP2) - t * DP3;
++	return (t);
++}
++
++double complex
++catan(double complex z)
++{
++	double complex w;
++	double a, t, x, x2, y;
++
++	x = creal (z);
++	y = cimag (z);
++
++	{
++		double re, im;
++
++		/* catan(z) = -i catanh(iz) */
++		if (kci_catanh(-y, x, &re, &im))
++			return (CMPLX(im, -re));
++	}
++	if (y == 0)
++		return (CMPLX(atan(x), y));
++	if (x == 0 && fabs(y) > 1)
++		return (CMPLX(copysign(M_PI_2, x), atanh(1 / y)));
++
++	x2 = x * x;
++	a = 1.0 - x2 - (y * y);
++
++	t = 0.5 * atan2 (2.0 * x, a);
++	w = _redupi (t);
++
++	t = y - 1.0;
++	a = x2 + (t * t);
++	if (a == 0.0)
++	goto ovrf;
++
++	t = y + 1.0;
++	a = (x2 + (t * t))/a;
++	w = CMPLX(creal(w), 0.25 * log (a));
++	return (w);
++
++ovrf:
++	/*mtherr ("catan", OVERFLOW);*/
++	w = MAXNUM + MAXNUM * I;
++	return (w);
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(catan, catanl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_catanf.c b/openlibm-redox/src/s_catanf.c
+new file mode 100644
+index 00000000..ba2a531c
+--- /dev/null
++++ b/openlibm-redox/src/s_catanf.c
+@@ -0,0 +1,136 @@
++/*	$OpenBSD: s_catanf.c,v 1.2 2010/07/18 18:42:26 guenther Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catanf()
++ *
++ *	Complex circular arc tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * float complex catanf();
++ * float complex z, w;
++ *
++ * w = catanf( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *          1       (    2x     )
++ * Re w  =  - arctan(-----------)  +  k PI
++ *          2       (     2    2)
++ *                  (1 - x  - y )
++ *
++ *               ( 2         2)
++ *          1    (x  +  (y+1) )
++ * Im w  =  - log(------------)
++ *          4    ( 2         2)
++ *               (x  +  (y-1) )
++ *
++ * Where k is an arbitrary integer.
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000        2.3e-6      5.2e-8
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++#define MAXNUMF 1.0e38F
++
++static const double DP1 = 3.140625;
++static const double DP2 = 9.67502593994140625E-4;
++static const double DP3 = 1.509957990978376432E-7;
++
++static float
++_redupif(float xx)
++{
++	float x, t;
++	long i;
++
++	x = xx;
++	t = x/(float)M_PI;
++	if(t >= 0.0)
++		t += 0.5;
++	else
++		t -= 0.5;
++
++	i = t;	/* the multiple */
++	t = i;
++	t = ((x - t * DP1) - t * DP2) - t * DP3;
++	return(t);
++}
++
++float complex
++catanf(float complex z)
++{
++	float complex w;
++	float a, t, x, x2, y;
++
++	x = crealf(z);
++	y = cimagf(z);
++
++	{
++		float re, im;
++
++		/* catan(z) = -i catanh(iz) */
++		if (kci_catanh(-y, x, &re, &im))
++			return (CMPLXF(im, -re));
++	}
++	if (y == 0)
++		return (CMPLXF(atanf(x), y));
++	if (x == 0 && fabsf(y) > 1)
++		return (CMPLXF(copysignf((float)M_PI_2, x), atanhf(1 / y)));
++
++	x2 = x * x;
++	a = 1.0f - x2 - (y * y);
++
++	t = 0.5f * atan2f(2.0f * x, a);
++	w = _redupif(t);
++
++	t = y - 1.0f;
++	a = x2 + (t * t);
++	if(a == 0.0f)
++		goto ovrf;
++
++	t = y + 1.0f;
++	a = (x2 + (t * t))/a;
++	w = CMPLXF(crealf(w), 0.25f * logf (a));
++	return (w);
++
++ovrf:
++	/*mtherr( "catanf", OVERFLOW );*/
++	w = MAXNUMF + MAXNUMF * I;
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_catanh.c b/openlibm-redox/src/s_catanh.c
+new file mode 100644
+index 00000000..fb4c119e
+--- /dev/null
++++ b/openlibm-redox/src/s_catanh.c
+@@ -0,0 +1,70 @@
++/*	$OpenBSD: s_catanh.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catanh
++ *
++ *	Complex inverse hyperbolic tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex catanh();
++ * double complex z, w;
++ *
++ * w = catanh (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse tanh, equal to  -i catan (iz);
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       2.3e-16     6.2e-17
++ *
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T double
++#define KCI_F(n) n
++#include "k_cinv.h"
++
++#include "math_private.h"
++
++double complex
++catanh(double complex z)
++{
++	double complex w;
++	double re, im;
++
++	if (kci_catanh(creal(z), cimag(z), &re, &im))
++		return (CMPLX(re, im));
++	w = catan(CMPLX(-cimag(z), creal(z)));
++	return (CMPLX(cimag(w), -creal(w)));
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(catanh, catanhl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_catanhf.c b/openlibm-redox/src/s_catanhf.c
+new file mode 100644
+index 00000000..b7697998
+--- /dev/null
++++ b/openlibm-redox/src/s_catanhf.c
+@@ -0,0 +1,63 @@
++/*	$OpenBSD: s_catanhf.c,v 1.1 2008/09/07 20:36:09 martynas Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catanhf
++ *
++ *	Complex inverse hyperbolic tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * float complex catanhf();
++ * float complex z, w;
++ *
++ * w = catanhf (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse tanh, equal to  -i catan (iz);
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       2.3e-16     6.2e-17
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T float
++#define KCI_F(n) n##f
++#include "k_cinv.h"
++
++float complex
++catanhf(float complex z)
++{
++	float complex w;
++	float re, im;
++
++	if (kci_catanh(crealf(z), cimagf(z), &re, &im))
++		return (CMPLXF(re, im));
++	w = catanf(CMPLXF(-cimagf(z), crealf(z)));
++	return (CMPLXF(cimagf(w), -crealf(w)));
++}
+diff --git a/openlibm-redox/src/s_catanhl.c b/openlibm-redox/src/s_catanhl.c
+new file mode 100644
+index 00000000..0a57f5e9
+--- /dev/null
++++ b/openlibm-redox/src/s_catanhl.c
+@@ -0,0 +1,64 @@
++/*	$OpenBSD: s_catanhl.c,v 1.1 2011/07/08 19:25:31 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catanhl
++ *
++ *	Complex inverse hyperbolic tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex catanhl();
++ * long double complex z, w;
++ *
++ * w = catanhl (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Inverse tanh, equal to  -i catan (iz);
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       2.3e-16     6.2e-17
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++long double complex
++catanhl(long double complex z)
++{
++	long double complex w;
++	long double re, im;
++
++	if (kci_catanh(creall(z), cimagl(z), &re, &im))
++		return (CMPLXL(re, im));
++	w = catanl(CMPLXL(-cimagl(z), creall(z)));
++	return (CMPLXL(cimagl(w), -creall(w)));
++}
+diff --git a/openlibm-redox/src/s_catanl.c b/openlibm-redox/src/s_catanl.c
+new file mode 100644
+index 00000000..141f12d1
+--- /dev/null
++++ b/openlibm-redox/src/s_catanl.c
+@@ -0,0 +1,139 @@
++/*	$OpenBSD: s_catanl.c,v 1.3 2011/07/20 21:02:51 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							catanl()
++ *
++ *	Complex circular arc tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex catanl();
++ * long double complex z, w;
++ *
++ * w = catanl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *          1       (    2x     )
++ * Re w  =  - arctan(-----------)  +  k PI
++ *          2       (     2    2)
++ *                  (1 - x  - y )
++ *
++ *               ( 2         2)
++ *          1    (x  +  (y+1) )
++ * Im w  =  - log(------------)
++ *          4    ( 2         2)
++ *               (x  +  (y-1) )
++ *
++ * Where k is an arbitrary integer.
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      5900       1.3e-16     7.8e-18
++ *    IEEE      -10,+10     30000       2.3e-15     8.5e-17
++ * The check catan( ctan(z) )  =  z, with |x| and |y| < PI/2,
++ * had peak relative error 1.5e-16, rms relative error
++ * 2.9e-17.  See also clog().
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++#define KCI_T long double
++#define KCI_F(n) n##l
++#include "k_cinv.h"
++
++static const long double PIL = 3.141592653589793238462643383279502884197169L;
++static const long double DP1 = 3.14159265358979323829596852490908531763125L;
++static const long double DP2 = 1.6667485837041756656403424829301998703007e-19L;
++static const long double DP3 = 1.8830410776607851167459095484560349402753e-39L;
++
++static long double
++redupil(long double x)
++{
++	long double t;
++	long i;
++
++	t = x / PIL;
++	if (t >= 0.0L)
++		t += 0.5L;
++	else
++		t -= 0.5L;
++
++	i = t;	/* the multiple */
++	t = i;
++	t = ((x - t * DP1) - t * DP2) - t * DP3;
++	return (t);
++}
++
++long double complex
++catanl(long double complex z)
++{
++	long double complex w;
++	long double a, t, x, x2, y;
++
++	x = creall(z);
++	y = cimagl(z);
++
++	{
++		long double re, im;
++
++		/* catan(z) = -i catanh(iz) */
++		if (kci_catanh(-y, x, &re, &im))
++			return (CMPLXL(im, -re));
++	}
++	if (y == 0)
++		return (CMPLXL(atanl(x), y));
++	if (x == 0 && fabsl(y) > 1)
++		return (CMPLXL(copysignl((PIL * 0.5L), x), atanhl(1 / y)));
++
++	x2 = x * x;
++	a = 1.0L - x2 - (y * y);
++
++	t = atan2l(2.0L * x, a) * 0.5L;
++	w = redupil(t);
++
++	t = y - 1.0L;
++	a = x2 + (t * t);
++	if (a == 0.0L)
++		goto ovrf;
++
++	t = y + 1.0L;
++	a = (x2 + (t * t)) / a;
++	w = CMPLXL(creall(w), 0.25L * logl(a));
++	return (w);
++
++ovrf:
++	/*mtherr( "catanl", OVERFLOW );*/
++	w = LDBL_MAX + LDBL_MAX * I;
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_ccoshl.c b/openlibm-redox/src/s_ccoshl.c
+new file mode 100644
+index 00000000..b71aa671
+--- /dev/null
++++ b/openlibm-redox/src/s_ccoshl.c
+@@ -0,0 +1,80 @@
++/*	$OpenBSD: s_ccoshl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							ccoshl
++ *
++ *	Complex hyperbolic cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex ccoshl();
++ * long double complex z, w;
++ *
++ * w = ccoshl (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * ccosh(z) = cosh x  cos y + i sinh x sin y .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       2.9e-16     8.1e-17
++ *
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++ccoshl(long double complex z)
++{
++	long double x, y;
++
++	x = creall(z);
++	y = cimagl(z);
++	if (isfinite(x) && isfinite(y)) {
++		if (y == 0)
++			return (CMPLXL(coshl(x), x * y));
++		return (CMPLXL(coshl(x) * cosl(y), sinhl(x) * sinl(y)));
++	}
++	/* ccosh(+-0 +- i Inf or NaN) = NaN +- i0 */
++	if (x == 0)
++		return (CMPLXL(y - y, copysignl(0, x * (y - y))));
++	/* ccosh(+-Inf or NaN +- i0) = +Inf or NaN +- i0 */
++	if (y == 0)
++		return (CMPLXL(x * x, copysignl(0, x) * y));
++	/* ccosh(x + i Inf or NaN) = NaN + i NaN, x finite nonzero */
++	if (isfinite(x))
++		return (CMPLXL(y - y, x * (y - y)));
++	if (isinf(x)) {
++		/* ccosh(+-Inf + i Inf or NaN) = +Inf + i NaN */
++		if (!isfinite(y))
++			return (CMPLXL(x * x, x * (y - y)));
++		/* ccosh(+-Inf + iy) = +Inf cis(y) */
++		return (CMPLXL((x * x) * cosl(y), x * sinl(y)));
++	}
++	/* ccosh(NaN + iy) = NaN + i NaN, y nonzero */
++	return (CMPLXL((x * x) * (y - y), (x + x) * (y - y)));
++}
+diff --git a/openlibm-redox/src/s_ccosl.c b/openlibm-redox/src/s_ccosl.c
+new file mode 100644
+index 00000000..ccca5bb6
+--- /dev/null
++++ b/openlibm-redox/src/s_ccosl.c
+@@ -0,0 +1,63 @@
++/*	$OpenBSD: s_ccosl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							ccosl()
++ *
++ *	Complex circular cosine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex ccosl();
++ * long double complex z, w;
++ *
++ * w = ccosl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *
++ *     w = cos x  cosh y  -  i sin x sinh y.
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      8400       4.5e-17     1.3e-17
++ *    IEEE      -10,+10     30000       3.8e-16     1.0e-16
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++ccosl(long double complex z)
++{
++
++	/* ccos(z) = ccosh(iz) */
++	return (ccoshl(CMPLXL(-cimagl(z), creall(z))));
++}
+diff --git a/openlibm-redox/src/s_cexpl.c b/openlibm-redox/src/s_cexpl.c
+new file mode 100644
+index 00000000..6ea90b9f
+--- /dev/null
++++ b/openlibm-redox/src/s_cexpl.c
+@@ -0,0 +1,87 @@
++/*	$OpenBSD: s_cexpl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							cexpl()
++ *
++ *	Complex exponential function
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex cexpl();
++ * long double complex z, w;
++ *
++ * w = cexpl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Returns the exponential of the complex argument z
++ * into the complex result w.
++ *
++ * If
++ *     z = x + iy,
++ *     r = exp(x),
++ *
++ * then
++ *
++ *     w = r cos y + i r sin y.
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      8700       3.7e-17     1.1e-17
++ *    IEEE      -10,+10     30000       3.0e-16     8.7e-17
++ *
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++cexpl(long double complex z)
++{
++	long double x, y, r;
++
++	x = creall(z);
++	y = cimagl(z);
++	/* cexp(x + i0) = exp(x) + i0, also for x Inf or NaN */
++	if (y == 0)
++		return (CMPLXL(expl(x), y));
++	if (!isfinite(y)) {
++		/* cexp(-Inf + i Inf or NaN) = +-0 +- i0 */
++		if (isinf(x) && x < 0)
++			return (CMPLXL(0.0L, 0.0L));
++		/* cexp(+Inf + i Inf or NaN) = +-Inf + i NaN */
++		if (isinf(x))
++			return (CMPLXL(x, y - y));
++		/* cexp(x + i Inf or NaN) = NaN + i NaN, x finite or NaN */
++		return (CMPLXL(y - y, y - y));
++	}
++	/* cexp(NaN + iy) = NaN + i NaN, y nonzero */
++	if (isnan(x))
++		return (CMPLXL(x, x));
++	/* exp(x) cis(y), also +0 cis(y) for -Inf and +Inf cis(y) for +Inf */
++	r = expl(x);
++	return (CMPLXL(r * cosl(y), r * sinl(y)));
++}
+diff --git a/openlibm-redox/src/s_clog.c b/openlibm-redox/src/s_clog.c
+new file mode 100644
+index 00000000..3d0940ce
+--- /dev/null
++++ b/openlibm-redox/src/s_clog.c
+@@ -0,0 +1,80 @@
++/*	$OpenBSD: s_clog.c,v 1.6 2013/07/03 04:46:36 espie Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							clog.c
++ *
++ *	Complex natural logarithm
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * double complex clog();
++ * double complex z, w;
++ *
++ * w = clog (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Returns complex logarithm to the base e (2.718...) of
++ * the complex argument x.
++ *
++ * If z = x + iy, r = sqrt( x**2 + y**2 ),
++ * then
++ *       w = log(r) + i arctan(y/x).
++ *
++ * The arctangent ranges from -PI to +PI.
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      7000       8.5e-17     1.9e-17
++ *    IEEE      -10,+10     30000       5.0e-15     1.1e-16
++ *
++ * Larger relative error can be observed for z near 1 +i0.
++ * In IEEE arithmetic the peak absolute error is 5.2e-16, rms
++ * absolute error 1.0e-16.
++ */
++
++#include <float.h>
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++#include "math_private.h"
++
++double complex
++clog(double complex z)
++{
++	double complex w;
++	double p, rr;
++
++	/*rr = sqrt( z->r * z->r  +  z->i * z->i );*/
++	rr = cabs(z);
++	p = log(rr);
++	rr = atan2 (cimag (z), creal (z));
++	/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++	w = CMPLX(p, rr);
++	return (w);
++}
++
++#if	LDBL_MANT_DIG == DBL_MANT_DIG
++openlibm_strong_reference(clog, clogl);
++#endif	/* LDBL_MANT_DIG == DBL_MANT_DIG */
+diff --git a/openlibm-redox/src/s_clogf.c b/openlibm-redox/src/s_clogf.c
+new file mode 100644
+index 00000000..6277f18b
+--- /dev/null
++++ b/openlibm-redox/src/s_clogf.c
+@@ -0,0 +1,73 @@
++/*	$OpenBSD: s_clogf.c,v 1.2 2010/07/18 18:42:26 guenther Exp $	*/
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							clogf.c
++ *
++ *	Complex natural logarithm
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * void clogf();
++ * cmplxf z, w;
++ *
++ * clogf( &z, &w );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Returns complex logarithm to the base e (2.718...) of
++ * the complex argument x.
++ *
++ * If z = x + iy, r = sqrt( x**2 + y**2 ),
++ * then
++ *       w = log(r) + i arctan(y/x).
++ *
++ * The arctangent ranges from -PI to +PI.
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.9e-6       6.2e-8
++ *
++ * Larger relative error can be observed for z near 1 +i0.
++ * In IEEE arithmetic the peak absolute error is 3.1e-7.
++ *
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++float complex
++clogf(float complex z)
++{
++	float complex w;
++	float p, rr, x, y;
++
++	x = crealf(z);
++	y = cimagf(z);
++	rr = atan2f(y, x);
++	p = cabsf(z);
++	p = logf(p);
++	/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++	w = CMPLXF(p, rr);
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_clogl.c b/openlibm-redox/src/s_clogl.c
+new file mode 100644
+index 00000000..62bd1f5f
+--- /dev/null
++++ b/openlibm-redox/src/s_clogl.c
+@@ -0,0 +1,74 @@
++/*	$OpenBSD: s_clogl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							clogl.c
++ *
++ *	Complex natural logarithm
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex clogl();
++ * long double complex z, w;
++ *
++ * w = clogl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * Returns complex logarithm to the base e (2.718...) of
++ * the complex argument x.
++ *
++ * If z = x + iy, r = sqrt( x**2 + y**2 ),
++ * then
++ *       w = log(r) + i arctan(y/x).
++ *
++ * The arctangent ranges from -PI to +PI.
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      7000       8.5e-17     1.9e-17
++ *    IEEE      -10,+10     30000       5.0e-15     1.1e-16
++ *
++ * Larger relative error can be observed for z near 1 +i0.
++ * In IEEE arithmetic the peak absolute error is 5.2e-16, rms
++ * absolute error 1.0e-16.
++ */
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++long double complex
++clogl(long double complex z)
++{
++	long double complex w;
++	long double p, rr;
++
++	/*rr = sqrt(z->r * z->r  +  z->i * z->i);*/
++	p = cabsl(z);
++	p = logl(p);
++	rr = atan2l(cimagl(z), creall(z));
++	/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++	w = CMPLXL(p, rr);
++	return (w);
++}
+diff --git a/openlibm-redox/src/s_csinhl.c b/openlibm-redox/src/s_csinhl.c
+new file mode 100644
+index 00000000..92b25c17
+--- /dev/null
++++ b/openlibm-redox/src/s_csinhl.c
+@@ -0,0 +1,79 @@
++/*	$OpenBSD: s_csinhl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							csinhl
++ *
++ *	Complex hyperbolic sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex csinhl();
++ * long double complex z, w;
++ *
++ * w = csinhl (z);
++ *
++ * DESCRIPTION:
++ *
++ * csinh z = (cexp(z) - cexp(-z))/2
++ *         = sinh x * cos y  +  i cosh x * sin y .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       3.1e-16     8.2e-17
++ *
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++csinhl(long double complex z)
++{
++	long double x, y;
++
++	x = creall(z);
++	y = cimagl(z);
++	if (isfinite(x) && isfinite(y)) {
++		if (y == 0)
++			return (CMPLXL(sinhl(x), y));
++		return (CMPLXL(sinhl(x) * cosl(y), coshl(x) * sinl(y)));
++	}
++	/* csinh(+-0 +- i Inf or NaN) = +-0 + i NaN */
++	if (x == 0)
++		return (CMPLXL(x, y - y));
++	/* csinh(+-Inf or NaN +- i0) = +-Inf or NaN +- i0 */
++	if (y == 0)
++		return (CMPLXL(x, y));
++	/* csinh(x + i Inf or NaN) = NaN + i NaN, x finite nonzero */
++	if (isfinite(x))
++		return (CMPLXL(y - y, x * (y - y)));
++	if (isinf(x)) {
++		/* csinh(+-Inf + i Inf or NaN) = +-Inf + i NaN */
++		if (!isfinite(y))
++			return (CMPLXL(x * x, x * (y - y)));
++		/* csinh(+-Inf + iy) = +-Inf cos(y) + i Inf sin(y) */
++		return (CMPLXL(x * cosl(y), INFINITY * sinl(y)));
++	}
++	/* csinh(NaN + iy) = NaN + i NaN, y nonzero */
++	return (CMPLXL((x * x) * (y - y), (x + x) * (y - y)));
++}
+diff --git a/openlibm-redox/src/s_csinl.c b/openlibm-redox/src/s_csinl.c
+new file mode 100644
+index 00000000..74856624
+--- /dev/null
++++ b/openlibm-redox/src/s_csinl.c
+@@ -0,0 +1,66 @@
++/*	$OpenBSD: s_csinl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							csinl()
++ *
++ *	Complex circular sine
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex csinl();
++ * long double complex z, w;
++ *
++ * w = csinl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *
++ *     w = sin x  cosh y  +  i cos x sinh y.
++ *
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      8400       5.3e-17     1.3e-17
++ *    IEEE      -10,+10     30000       3.8e-16     1.0e-16
++ * Also tested by csin(casin(z)) = z.
++ *
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++csinl(long double complex z)
++{
++
++	/* csin(z) = -i csinh(iz) */
++	z = csinhl(CMPLXL(-cimagl(z), creall(z)));
++	return (CMPLXL(cimagl(z), -creall(z)));
++}
+diff --git a/openlibm-redox/src/s_ctanh.c b/openlibm-redox/src/s_ctanh.c
+new file mode 100644
+index 00000000..f8d8d4c5
+--- /dev/null
++++ b/openlibm-redox/src/s_ctanh.c
+@@ -0,0 +1,145 @@
++/*-
++ * Copyright (c) 2011 David Schultz
++ * All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice unmodified, this list of conditions, and the following
++ *    disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
++ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
++ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
++ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
++ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++/*
++ * Hyperbolic tangent of a complex argument z = x + i y.
++ *
++ * The algorithm is from:
++ *
++ *   W. Kahan.  Branch Cuts for Complex Elementary Functions or Much
++ *   Ado About Nothing's Sign Bit.  In The State of the Art in
++ *   Numerical Analysis, pp. 165 ff.  Iserles and Powell, eds., 1987.
++ *
++ * Method:
++ *
++ *   Let t    = tan(x)
++ *       beta = 1/cos^2(y)
++ *       s    = sinh(x)
++ *       rho  = cosh(x)
++ *
++ *   We have:
++ *
++ *   tanh(z) = sinh(z) / cosh(z)
++ *
++ *             sinh(x) cos(y) + i cosh(x) sin(y)
++ *           = ---------------------------------
++ *             cosh(x) cos(y) + i sinh(x) sin(y)
++ *
++ *             cosh(x) sinh(x) / cos^2(y) + i tan(y)
++ *           = -------------------------------------
++ *                    1 + sinh^2(x) / cos^2(y)
++ *
++ *             beta rho s + i t
++ *           = ----------------
++ *               1 + beta s^2
++ *
++ * Modifications:
++ *
++ *   I omitted the original algorithm's handling of overflow in tan(x) after
++ *   verifying with nearpi.c that this can't happen in IEEE single or double
++ *   precision.  I also handle large x differently.
++ */
++
++#include "cdefs-compat.h"
++//__FBSDID("$FreeBSD: src/lib/msun/src/s_ctanh.c,v 1.2 2011/10/21 06:30:16 das Exp $");
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++#include "math_private.h"
++
++OLM_DLLEXPORT double complex
++ctanh(double complex z)
++{
++	double x, y;
++	double t, beta, s, rho, denom;
++	u_int32_t hx, ix, lx;
++
++	x = creal(z);
++	y = cimag(z);
++
++	EXTRACT_WORDS(hx, lx, x);
++	ix = hx & 0x7fffffff;
++
++	/*
++	 * ctanh(NaN + i 0) = NaN + i 0
++	 *
++	 * ctanh(NaN + i y) = NaN + i NaN		for y != 0
++	 *
++	 * The imaginary part has the sign of x*sin(2*y), but there's no
++	 * special effort to get this right.
++	 *
++	 * ctanh(+-Inf +- i Inf) = +-1 +- 0
++	 *
++	 * ctanh(+-Inf + i y) = +-1 + 0 sin(2y)		for y finite
++	 *
++	 * The imaginary part of the sign is unspecified.  This special
++	 * case is only needed to avoid a spurious invalid exception when
++	 * y is infinite.
++	 */
++	if (ix >= 0x7ff00000) {
++		if ((ix & 0xfffff) | lx)	/* x is NaN */
++			return (CMPLX(x, (y == 0 ? y : x * y)));
++		SET_HIGH_WORD(x, hx - 0x40000000);	/* x = copysign(1, x) */
++		return (CMPLX(x, copysign(0, isinf(y) ? y : sin(y) * cos(y))));
++	}
++
++	/*
++	 * ctanh(x + i NAN) = NaN + i NaN
++	 * ctanh(x +- i Inf) = NaN + i NaN
++	 */
++	/* redox-rpi: ctanh(+-0 + i Inf or NaN) = +-0 + i NaN (C23). */
++	if (!isfinite(y))
++		return (CMPLX(x == 0 ? x : y - y, y - y));
++
++	/*
++	 * ctanh(+-huge + i +-y) ~= +-1 +- i 2sin(2y)/exp(2x), using the
++	 * approximation sinh^2(huge) ~= exp(2*huge) / 4.
++	 * We use a modified formula to avoid spurious overflow.
++	 */
++	if (ix >= 0x40360000) {	/* x >= 22 */
++		double exp_mx = exp(-fabs(x));
++		return (CMPLX(copysign(1, x),
++		    4 * sin(y) * cos(y) * exp_mx * exp_mx));
++	}
++
++	/* Kahan's algorithm */
++	t = tan(y);
++	beta = 1.0 + t * t;	/* = 1 / cos^2(y) */
++	s = sinh(x);
++	rho = sqrt(1 + s * s);	/* = cosh(x) */
++	denom = 1 + beta * s * s;
++	return (CMPLX((beta * rho * s) / denom, t / denom));
++}
++
++OLM_DLLEXPORT double complex
++ctan(double complex z)
++{
++
++	/* ctan(z) = -I * ctanh(I * z) */
++	z = ctanh(CMPLX(-cimag(z), creal(z)));
++	return (CMPLX(cimag(z), -creal(z)));
++}
+diff --git a/openlibm-redox/src/s_ctanhf.c b/openlibm-redox/src/s_ctanhf.c
+new file mode 100644
+index 00000000..271cd775
+--- /dev/null
++++ b/openlibm-redox/src/s_ctanhf.c
+@@ -0,0 +1,84 @@
++/*-
++ * Copyright (c) 2011 David Schultz
++ * All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice unmodified, this list of conditions, and the following
++ *    disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
++ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
++ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
++ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
++ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++/*
++ * Hyperbolic tangent of a complex argument z.  See s_ctanh.c for details.
++ */
++
++#include "cdefs-compat.h"
++//__FBSDID("$FreeBSD: src/lib/msun/src/s_ctanhf.c,v 1.2 2011/10/21 06:30:16 das Exp $");
++
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++#include "math_private.h"
++
++OLM_DLLEXPORT float complex
++ctanhf(float complex z)
++{
++	float x, y;
++	float t, beta, s, rho, denom;
++	u_int32_t hx, ix;
++
++	x = crealf(z);
++	y = cimagf(z);
++
++	GET_FLOAT_WORD(hx, x);
++	ix = hx & 0x7fffffff;
++
++	if (ix >= 0x7f800000) {
++		if (ix & 0x7fffff)
++			return (CMPLXF(x, (y == 0 ? y : x * y)));
++		SET_FLOAT_WORD(x, hx - 0x40000000);
++		return (CMPLXF(x,
++		    copysignf(0, isinf(y) ? y : sinf(y) * cosf(y))));
++	}
++
++	/* redox-rpi: ctanh(+-0 + i Inf or NaN) = +-0 + i NaN (C23). */
++	if (!isfinite(y))
++		return (CMPLXF(x == 0 ? x : y - y, y - y));
++
++	if (ix >= 0x41300000) {	/* x >= 11 */
++		float exp_mx = expf(-fabsf(x));
++		return (CMPLXF(copysignf(1, x),
++		    4 * sinf(y) * cosf(y) * exp_mx * exp_mx));
++	}
++
++	t = tanf(y);
++	beta = 1.0 + t * t;
++	s = sinhf(x);
++	rho = sqrtf(1 + s * s);
++	denom = 1 + beta * s * s;
++	return (CMPLXF((beta * rho * s) / denom, t / denom));
++}
++
++OLM_DLLEXPORT float complex
++ctanf(float complex z)
++{
++
++	z = ctanhf(CMPLXF(-cimagf(z), crealf(z)));
++	return (CMPLXF(cimagf(z), -crealf(z)));
++}
+diff --git a/openlibm-redox/src/s_ctanhl.c b/openlibm-redox/src/s_ctanhl.c
+new file mode 100644
+index 00000000..a2bd5acb
+--- /dev/null
++++ b/openlibm-redox/src/s_ctanhl.c
+@@ -0,0 +1,82 @@
++/*	$OpenBSD: s_ctanhl.c,v 1.2 2011/07/20 19:28:33 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							ctanhl
++ *
++ *	Complex hyperbolic tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex ctanhl();
++ * long double complex z, w;
++ *
++ * w = ctanhl (z);
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * tanh z = (sinh 2x  +  i sin 2y) / (cosh 2x + cos 2y) .
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    IEEE      -10,+10     30000       1.7e-14     2.4e-16
++ *
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++ctanhl(long double complex z)
++{
++	long double x, y, t, beta, s, rho, denom;
++
++	x = creall(z);
++	y = cimagl(z);
++	if (!isfinite(x)) {
++		/* ctanh(NaN + i0) = NaN + i0, ctanh(NaN + iy) = NaN + i NaN */
++		if (isnan(x))
++			return (CMPLXL(x, (y == 0 ? y : x * y)));
++		/* ctanh(+-Inf + iy) = +-1 + i0 sin(2y), +-1 +- i0 for y Inf */
++		return (CMPLXL(copysignl(1, x),
++		    copysignl(0, isinf(y) ? y : sinl(y) * cosl(y))));
++	}
++	/* ctanh(+-0 + i Inf or NaN) = +-0 + i NaN (C23), else NaN + i NaN */
++	if (!isfinite(y))
++		return (CMPLXL(x == 0 ? x : y - y, y - y));
++	/* tanh(x) is +-1 here: ctanh = +-1 + i 4 sin(y) cos(y) exp(-2|x|) */
++	if (fabsl(x) >= 40) {
++		long double exp_mx = expl(-fabsl(x));
++
++		return (CMPLXL(copysignl(1, x),
++		    4 * sinl(y) * cosl(y) * exp_mx * exp_mx));
++	}
++	/* Kahan's algorithm, as in ctanh */
++	t = tanl(y);
++	beta = 1 + t * t;	/* 1 / cos^2(y) */
++	s = sinhl(x);
++	rho = sqrtl(1 + s * s);	/* cosh(x) */
++	denom = 1 + beta * s * s;
++	return (CMPLXL((beta * rho * s) / denom, t / denom));
++}
+diff --git a/openlibm-redox/src/s_ctanl.c b/openlibm-redox/src/s_ctanl.c
+new file mode 100644
+index 00000000..5f646842
+--- /dev/null
++++ b/openlibm-redox/src/s_ctanl.c
+@@ -0,0 +1,70 @@
++/*	$OpenBSD: s_ctanl.c,v 1.3 2011/07/20 21:02:51 martynas Exp $	*/
++
++/*
++ * Copyright (c) 2008 Stephen L. Moshier <steve@moshier.net>
++ *
++ * Permission to use, copy, modify, and distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++/*							ctanl()
++ *
++ *	Complex circular tangent
++ *
++ *
++ *
++ * SYNOPSIS:
++ *
++ * long double complex ctanl();
++ * long double complex z, w;
++ *
++ * w = ctanl( z );
++ *
++ *
++ *
++ * DESCRIPTION:
++ *
++ * If
++ *     z = x + iy,
++ *
++ * then
++ *
++ *           sin 2x  +  i sinh 2y
++ *     w  =  --------------------.
++ *            cos 2x  +  cosh 2y
++ *
++ * On the real axis the denominator is zero at odd multiples
++ * of PI/2.  The denominator is evaluated by its Taylor
++ * series near these points.
++ *
++ *
++ * ACCURACY:
++ *
++ *                      Relative error:
++ * arithmetic   domain     # trials      peak         rms
++ *    DEC       -10,+10      5200       7.1e-17     1.6e-17
++ *    IEEE      -10,+10     30000       7.2e-16     1.2e-16
++ * Also tested by ctan * ccot = 1 and catan(ctan(z))  =  z.
++ */
++#include <openlibm_complex.h>
++#include <openlibm_math.h>
++
++/* redox-rpi: Annex G special values (redox-rpi/redox-rpi#1478). */
++
++long double complex
++ctanl(long double complex z)
++{
++
++	/* ctan(z) = -i ctanh(iz) */
++	z = ctanhl(CMPLXL(-cimagl(z), creall(z)));
++	return (CMPLXL(cimagl(z), -creall(z)));
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..d6b81c93 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -125,6 +125,7 @@ EXPECT_NAMES=\
+ 	string/mem \
+ 	string/memcpy \
+ 	string/memmem \
++	complex_annexg \
+ 	string/strcat \
+ 	string/strchr \
+ 	string/strchrnul \
+diff --git a/tests/complex_annexg.c b/tests/complex_annexg.c
+new file mode 100644
+index 00000000..06382b7d
+--- /dev/null
++++ b/tests/complex_annexg.c
+@@ -0,0 +1,67 @@
++// Annex G (C11/C23 G.6) values of the complex functions on a grid of
++// special and branch-cut inputs, in double, float and long double
++// (redox-rpi #1478). Expected output from glibc. A part prints as nan,
++// +-inf, +-0 or its value to four decimals. Where Annex G leaves the sign
++// unspecified, the sign is not printed: a zero or infinity next to a NaN
++// ("NaN +- i0", "+-Inf + iNaN"), and a zero result of a non-finite input
++// whose other part is zero too ("cexp(-Inf + iInf) = +-0 +- i0").
++#include <complex.h>
++#include <math.h>
++#include <stdio.h>
++
++#define GRID 7
++static const double v[GRID] = {0.0, -0.0, 0.5, -2.0, INFINITY, -INFINITY, NAN};
++
++static void part(double d, int nosign) {
++    if (isnan(d))
++        printf("nan");
++    else if (isinf(d))
++        printf(nosign ? "inf" : d > 0 ? "+inf" : "-inf");
++    else if (d == 0)
++        printf(nosign ? "0" : signbit(d) ? "-0" : "+0");
++    else
++        printf("%c%.4f", signbit(d) ? '-' : '+', fabs(d));
++}
++
++#define FNS(S) \
++    {"cacos" #S, cacos##S}, {"casin" #S, casin##S}, {"catan" #S, catan##S}, \
++    {"cacosh" #S, cacosh##S}, {"casinh" #S, casinh##S}, {"catanh" #S, catanh##S}, \
++    {"ccos" #S, ccos##S}, {"csin" #S, csin##S}, {"ctan" #S, ctan##S}, \
++    {"ccosh" #S, ccosh##S}, {"csinh" #S, csinh##S}, {"ctanh" #S, ctanh##S}, \
++    {"cexp" #S, cexp##S}, {"clog" #S, clog##S}, {"csqrt" #S, csqrt##S}
++
++#define RUN(T, MK, RE, IM, list) \
++    for (size_t i = 0; i < sizeof(list) / sizeof(list[0]); i++) \
++        for (int a = 0; a < GRID; a++) { \
++            printf("%s(", list[i].name); \
++            part(v[a], 0); \
++            printf(" + iy):"); \
++            for (int b = 0; b < GRID; b++) { \
++                T complex w = list[i].f(MK((T)v[a], (T)v[b])); \
++                double re = RE(w), im = IM(w); \
++                int zz = re == 0 && im == 0 && !(isfinite(v[a]) && isfinite(v[b])); \
++                printf(" ("); \
++                part(re, isnan(im) || zz); \
++                printf(","); \
++                part(im, isnan(re) || zz); \
++                printf(")"); \
++            } \
++            printf("\n"); \
++        }
++
++static const struct { const char *name; double complex (*f)(double complex); } d[] = {FNS()};
++static const struct { const char *name; float complex (*f)(float complex); } f[] = {FNS(f)};
++static const struct { const char *name; long double complex (*f)(long double complex); } l[] = {FNS(l)};
++
++int main(void) {
++    printf("y:");
++    for (int b = 0; b < GRID; b++) {
++        printf(" ");
++        part(v[b], 0);
++    }
++    printf("\n");
++    RUN(double, CMPLX, creal, cimag, d)
++    RUN(float, CMPLXF, crealf, cimagf, f)
++    RUN(long double, CMPLXL, creall, cimagl, l)
++    return 0;
++}
+diff --git a/tests/expected/complex_annexg.stdout b/tests/expected/complex_annexg.stdout
+new file mode 100644
+index 00000000..1a821904
+--- /dev/null
++++ b/tests/expected/complex_annexg.stdout
+@@ -0,0 +1,316 @@
++y: +0 -0 +0.5000 -2.0000 +inf -inf nan
++cacos(+0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacos(-0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacos(+0.5000 + iy): (+1.0472,-0) (+1.0472,+0) (+1.1185,-0.5306) (+1.3498,+1.4657) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacos(-2.0000 + iy): (+3.1416,-1.3170) (+3.1416,+1.3170) (+2.8638,-1.3618) (+2.3250,+1.7343) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacos(+inf + iy): (+0,-inf) (+0,+inf) (+0,-inf) (+0,+inf) (+0.7854,-inf) (+0.7854,+inf) (nan,inf)
++cacos(-inf + iy): (+3.1416,-inf) (+3.1416,+inf) (+3.1416,-inf) (+3.1416,+inf) (+2.3562,-inf) (+2.3562,+inf) (nan,inf)
++cacos(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++casin(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4812) (+0,-1.4436) (+0,+inf) (+0,-inf) (0,nan)
++casin(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4812) (-0,-1.4436) (-0,+inf) (-0,-inf) (0,nan)
++casin(+0.5000 + iy): (+0.5236,+0) (+0.5236,-0) (+0.4523,+0.5306) (+0.2210,-1.4657) (+0,+inf) (+0,-inf) (nan,nan)
++casin(-2.0000 + iy): (-1.5708,+1.3170) (-1.5708,-1.3170) (-1.2930,+1.3618) (-0.7542,-1.7343) (-0,+inf) (-0,-inf) (nan,nan)
++casin(+inf + iy): (+1.5708,+inf) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,-inf) (+0.7854,+inf) (+0.7854,-inf) (nan,inf)
++casin(-inf + iy): (-1.5708,+inf) (-1.5708,-inf) (-1.5708,+inf) (-1.5708,-inf) (-0.7854,+inf) (-0.7854,-inf) (nan,inf)
++casin(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++catan(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5493) (+1.5708,-0.5493) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catan(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5493) (-1.5708,-0.5493) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catan(+0.5000 + iy): (+0.4636,+0) (+0.4636,-0) (+0.5536,+0.4024) (+1.4215,-0.5004) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catan(-2.0000 + iy): (-1.1071,+0) (-1.1071,-0) (-1.1266,+0.0964) (-1.3112,-0.2389) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catan(+inf + iy): (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0)
++catan(-inf + iy): (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0)
++catan(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,0) (nan,0) (nan,nan)
++cacosh(+0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacosh(-0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacosh(+0.5000 + iy): (+0,+1.0472) (+0,-1.0472) (+0.5306,+1.1185) (+1.4657,-1.3498) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacosh(-2.0000 + iy): (+1.3170,+3.1416) (+1.3170,-3.1416) (+1.3618,+2.8638) (+1.7343,-2.3250) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacosh(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++cacosh(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++cacosh(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++casinh(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5236) (+1.3170,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinh(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5236) (-1.3170,-1.5708) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinh(+0.5000 + iy): (+0.4812,+0) (+0.4812,-0) (+0.5306,+0.4523) (+1.3618,-1.2930) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinh(-2.0000 + iy): (-1.4436,+0) (-1.4436,-0) (-1.4657,+0.2210) (-1.7343,-0.7542) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinh(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++casinh(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+0) (-inf,-0) (-inf,+0.7854) (-inf,-0.7854) (inf,nan)
++casinh(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++catanh(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4636) (+0,-1.1071) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanh(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4636) (-0,-1.1071) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanh(+0.5000 + iy): (+0.5493,+0) (+0.5493,-0) (+0.4024,+0.5536) (+0.0964,-1.1266) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++catanh(-2.0000 + iy): (-0.5493,+1.5708) (-0.5493,-1.5708) (-0.5004,+1.4215) (-0.2389,-1.3112) (-0,+1.5708) (-0,-1.5708) (nan,nan)
++catanh(+inf + iy): (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanh(-inf + iy): (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanh(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++ccos(+0 + iy): (+1.0000,-0) (+1.0000,+0) (+1.1276,-0) (+3.7622,+0) (+inf,-0) (+inf,+0) (nan,0)
++ccos(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+1.1276,+0) (+3.7622,-0) (+inf,+0) (+inf,-0) (nan,0)
++ccos(+0.5000 + iy): (+0.8776,-0) (+0.8776,+0) (+0.9896,-0.2498) (+3.3016,+1.7388) (+inf,-inf) (+inf,+inf) (nan,nan)
++ccos(-2.0000 + iy): (-0.4161,+0) (-0.4161,-0) (-0.4693,+0.4738) (-1.5656,-3.2979) (-inf,+inf) (-inf,-inf) (nan,nan)
++ccos(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccos(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccos(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csin(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5211) (+0,-3.6269) (+0,+inf) (+0,-inf) (0,nan)
++csin(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5211) (-0,-3.6269) (-0,+inf) (-0,-inf) (0,nan)
++csin(+0.5000 + iy): (+0.4794,+0) (+0.4794,-0) (+0.5406,+0.4573) (+1.8037,-3.1829) (+inf,+inf) (+inf,-inf) (nan,nan)
++csin(-2.0000 + iy): (-0.9093,-0) (-0.9093,+0) (-1.0253,-0.2169) (-3.4210,+1.5093) (-inf,-inf) (-inf,+inf) (nan,nan)
++csin(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csin(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csin(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++ctan(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4621) (+0,-0.9640) (+0,+1.0000) (+0,-1.0000) (0,nan)
++ctan(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4621) (-0,-0.9640) (-0,+1.0000) (-0,-1.0000) (0,nan)
++ctan(+0.5000 + iy): (+0.5463,+0) (+0.5463,-0) (+0.4039,+0.5641) (+0.0302,-0.9799) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctan(-2.0000 + iy): (+2.1850,+0) (+2.1850,-0) (+0.8509,+1.3213) (+0.0284,-1.0238) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctan(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctan(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (-0,+1.0000) (-0,-1.0000) (nan,nan)
++ctan(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ccosh(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0) (-0.4161,-0) (nan,0) (nan,0) (nan,0)
++ccosh(-0 + iy): (+1.0000,-0) (+1.0000,+0) (+0.8776,-0) (-0.4161,+0) (nan,0) (nan,0) (nan,0)
++ccosh(+0.5000 + iy): (+1.1276,+0) (+1.1276,-0) (+0.9896,+0.2498) (-0.4693,-0.4738) (nan,nan) (nan,nan) (nan,nan)
++ccosh(-2.0000 + iy): (+3.7622,-0) (+3.7622,+0) (+3.3016,-1.7388) (-1.5656,+3.2979) (nan,nan) (nan,nan) (nan,nan)
++ccosh(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++ccosh(-inf + iy): (+inf,-0) (+inf,+0) (+inf,-inf) (-inf,+inf) (inf,nan) (inf,nan) (inf,nan)
++ccosh(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++csinh(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4794) (-0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinh(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4794) (+0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinh(+0.5000 + iy): (+0.5211,+0) (+0.5211,-0) (+0.4573,+0.5406) (-0.2169,-1.0253) (nan,nan) (nan,nan) (nan,nan)
++csinh(-2.0000 + iy): (-3.6269,+0) (-3.6269,-0) (-3.1829,+1.8037) (+1.5093,-3.4210) (nan,nan) (nan,nan) (nan,nan)
++csinh(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinh(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+inf) (+inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinh(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++ctanh(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5463) (+0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanh(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5463) (-0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanh(+0.5000 + iy): (+0.4621,+0) (+0.4621,-0) (+0.5641,+0.4039) (+1.3213,+0.8509) (nan,nan) (nan,nan) (nan,nan)
++ctanh(-2.0000 + iy): (-0.9640,+0) (-0.9640,-0) (-0.9799,+0.0302) (-1.0238,+0.0284) (nan,nan) (nan,nan) (nan,nan)
++ctanh(+inf + iy): (+1.0000,+0) (+1.0000,-0) (+1.0000,+0) (+1.0000,+0) (+1.0000,+0) (+1.0000,-0) (+1.0000,+0)
++ctanh(-inf + iy): (-1.0000,+0) (-1.0000,-0) (-1.0000,+0) (-1.0000,+0) (-1.0000,+0) (-1.0000,-0) (-1.0000,+0)
++ctanh(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++cexp(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexp(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexp(+0.5000 + iy): (+1.6487,+0) (+1.6487,-0) (+1.4469,+0.7904) (-0.6861,-1.4992) (nan,nan) (nan,nan) (nan,nan)
++cexp(-2.0000 + iy): (+0.1353,+0) (+0.1353,-0) (+0.1188,+0.0649) (-0.0563,-0.1231) (nan,nan) (nan,nan) (nan,nan)
++cexp(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++cexp(-inf + iy): (0,0) (0,0) (0,0) (0,0) (0,0) (0,0) (0,0)
++cexp(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++clog(+0 + iy): (-inf,+0) (-inf,-0) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clog(-0 + iy): (-inf,+3.1416) (-inf,-3.1416) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clog(+0.5000 + iy): (-0.6931,+0) (-0.6931,-0) (-0.3466,+0.7854) (+0.7235,-1.3258) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clog(-2.0000 + iy): (+0.6931,+3.1416) (+0.6931,-3.1416) (+0.7235,+2.8966) (+1.0397,-2.3562) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clog(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++clog(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++clog(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csqrt(+0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrt(-0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrt(+0.5000 + iy): (+0.7071,+0) (+0.7071,-0) (+0.7769,+0.3218) (+1.1317,-0.8836) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrt(-2.0000 + iy): (+0,+1.4142) (+0,-1.4142) (+0.1754,+1.4251) (+0.6436,-1.5538) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrt(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+inf) (+inf,-inf) (inf,nan)
++csqrt(-inf + iy): (+0,+inf) (+0,-inf) (+0,+inf) (+0,-inf) (+inf,+inf) (+inf,-inf) (nan,inf)
++csqrt(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+inf,+inf) (+inf,-inf) (nan,nan)
++cacosf(+0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacosf(-0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacosf(+0.5000 + iy): (+1.0472,-0) (+1.0472,+0) (+1.1185,-0.5306) (+1.3498,+1.4657) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacosf(-2.0000 + iy): (+3.1416,-1.3170) (+3.1416,+1.3170) (+2.8638,-1.3618) (+2.3250,+1.7343) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacosf(+inf + iy): (+0,-inf) (+0,+inf) (+0,-inf) (+0,+inf) (+0.7854,-inf) (+0.7854,+inf) (nan,inf)
++cacosf(-inf + iy): (+3.1416,-inf) (+3.1416,+inf) (+3.1416,-inf) (+3.1416,+inf) (+2.3562,-inf) (+2.3562,+inf) (nan,inf)
++cacosf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++casinf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4812) (+0,-1.4436) (+0,+inf) (+0,-inf) (0,nan)
++casinf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4812) (-0,-1.4436) (-0,+inf) (-0,-inf) (0,nan)
++casinf(+0.5000 + iy): (+0.5236,+0) (+0.5236,-0) (+0.4523,+0.5306) (+0.2210,-1.4657) (+0,+inf) (+0,-inf) (nan,nan)
++casinf(-2.0000 + iy): (-1.5708,+1.3170) (-1.5708,-1.3170) (-1.2930,+1.3618) (-0.7542,-1.7343) (-0,+inf) (-0,-inf) (nan,nan)
++casinf(+inf + iy): (+1.5708,+inf) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,-inf) (+0.7854,+inf) (+0.7854,-inf) (nan,inf)
++casinf(-inf + iy): (-1.5708,+inf) (-1.5708,-inf) (-1.5708,+inf) (-1.5708,-inf) (-0.7854,+inf) (-0.7854,-inf) (nan,inf)
++casinf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++catanf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5493) (+1.5708,-0.5493) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catanf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5493) (-1.5708,-0.5493) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catanf(+0.5000 + iy): (+0.4636,+0) (+0.4636,-0) (+0.5536,+0.4024) (+1.4215,-0.5004) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catanf(-2.0000 + iy): (-1.1071,+0) (-1.1071,-0) (-1.1266,+0.0964) (-1.3112,-0.2389) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catanf(+inf + iy): (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0)
++catanf(-inf + iy): (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0)
++catanf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,0) (nan,0) (nan,nan)
++cacoshf(+0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacoshf(-0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacoshf(+0.5000 + iy): (+0,+1.0472) (+0,-1.0472) (+0.5306,+1.1185) (+1.4657,-1.3498) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacoshf(-2.0000 + iy): (+1.3170,+3.1416) (+1.3170,-3.1416) (+1.3618,+2.8638) (+1.7343,-2.3250) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacoshf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++cacoshf(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++cacoshf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++casinhf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5236) (+1.3170,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinhf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5236) (-1.3170,-1.5708) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinhf(+0.5000 + iy): (+0.4812,+0) (+0.4812,-0) (+0.5306,+0.4523) (+1.3618,-1.2930) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinhf(-2.0000 + iy): (-1.4436,+0) (-1.4436,-0) (-1.4657,+0.2210) (-1.7343,-0.7542) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinhf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++casinhf(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+0) (-inf,-0) (-inf,+0.7854) (-inf,-0.7854) (inf,nan)
++casinhf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++catanhf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4636) (+0,-1.1071) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanhf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4636) (-0,-1.1071) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanhf(+0.5000 + iy): (+0.5493,+0) (+0.5493,-0) (+0.4024,+0.5536) (+0.0964,-1.1266) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++catanhf(-2.0000 + iy): (-0.5493,+1.5708) (-0.5493,-1.5708) (-0.5004,+1.4215) (-0.2389,-1.3112) (-0,+1.5708) (-0,-1.5708) (nan,nan)
++catanhf(+inf + iy): (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanhf(-inf + iy): (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanhf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++ccosf(+0 + iy): (+1.0000,-0) (+1.0000,+0) (+1.1276,-0) (+3.7622,+0) (+inf,-0) (+inf,+0) (nan,0)
++ccosf(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+1.1276,+0) (+3.7622,-0) (+inf,+0) (+inf,-0) (nan,0)
++ccosf(+0.5000 + iy): (+0.8776,-0) (+0.8776,+0) (+0.9896,-0.2498) (+3.3016,+1.7388) (+inf,-inf) (+inf,+inf) (nan,nan)
++ccosf(-2.0000 + iy): (-0.4161,+0) (-0.4161,-0) (-0.4693,+0.4738) (-1.5656,-3.2979) (-inf,+inf) (-inf,-inf) (nan,nan)
++ccosf(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccosf(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccosf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csinf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5211) (+0,-3.6269) (+0,+inf) (+0,-inf) (0,nan)
++csinf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5211) (-0,-3.6269) (-0,+inf) (-0,-inf) (0,nan)
++csinf(+0.5000 + iy): (+0.4794,+0) (+0.4794,-0) (+0.5406,+0.4573) (+1.8037,-3.1829) (+inf,+inf) (+inf,-inf) (nan,nan)
++csinf(-2.0000 + iy): (-0.9093,-0) (-0.9093,+0) (-1.0253,-0.2169) (-3.4210,+1.5093) (-inf,-inf) (-inf,+inf) (nan,nan)
++csinf(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csinf(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csinf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++ctanf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4621) (+0,-0.9640) (+0,+1.0000) (+0,-1.0000) (0,nan)
++ctanf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4621) (-0,-0.9640) (-0,+1.0000) (-0,-1.0000) (0,nan)
++ctanf(+0.5000 + iy): (+0.5463,+0) (+0.5463,-0) (+0.4039,+0.5641) (+0.0302,-0.9799) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanf(-2.0000 + iy): (+2.1850,+0) (+2.1850,-0) (+0.8509,+1.3213) (+0.0284,-1.0238) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanf(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanf(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (-0,+1.0000) (-0,-1.0000) (nan,nan)
++ctanf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ccoshf(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0) (-0.4161,-0) (nan,0) (nan,0) (nan,0)
++ccoshf(-0 + iy): (+1.0000,-0) (+1.0000,+0) (+0.8776,-0) (-0.4161,+0) (nan,0) (nan,0) (nan,0)
++ccoshf(+0.5000 + iy): (+1.1276,+0) (+1.1276,-0) (+0.9896,+0.2498) (-0.4693,-0.4738) (nan,nan) (nan,nan) (nan,nan)
++ccoshf(-2.0000 + iy): (+3.7622,-0) (+3.7622,+0) (+3.3016,-1.7388) (-1.5656,+3.2979) (nan,nan) (nan,nan) (nan,nan)
++ccoshf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++ccoshf(-inf + iy): (+inf,-0) (+inf,+0) (+inf,-inf) (-inf,+inf) (inf,nan) (inf,nan) (inf,nan)
++ccoshf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++csinhf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4794) (-0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinhf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4794) (+0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinhf(+0.5000 + iy): (+0.5211,+0) (+0.5211,-0) (+0.4573,+0.5406) (-0.2169,-1.0253) (nan,nan) (nan,nan) (nan,nan)
++csinhf(-2.0000 + iy): (-3.6269,+0) (-3.6269,-0) (-3.1829,+1.8037) (+1.5093,-3.4210) (nan,nan) (nan,nan) (nan,nan)
++csinhf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinhf(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+inf) (+inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinhf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++ctanhf(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5463) (+0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanhf(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5463) (-0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanhf(+0.5000 + iy): (+0.4621,+0) (+0.4621,-0) (+0.5641,+0.4039) (+1.3213,+0.8509) (nan,nan) (nan,nan) (nan,nan)
++ctanhf(-2.0000 + iy): (-0.9640,+0) (-0.9640,-0) (-0.9799,+0.0302) (-1.0238,+0.0284) (nan,nan) (nan,nan) (nan,nan)
++ctanhf(+inf + iy): (+1.0000,+0) (+1.0000,-0) (+1.0000,+0) (+1.0000,+0) (+1.0000,+0) (+1.0000,-0) (+1.0000,+0)
++ctanhf(-inf + iy): (-1.0000,+0) (-1.0000,-0) (-1.0000,+0) (-1.0000,+0) (-1.0000,+0) (-1.0000,-0) (-1.0000,+0)
++ctanhf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++cexpf(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexpf(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexpf(+0.5000 + iy): (+1.6487,+0) (+1.6487,-0) (+1.4469,+0.7904) (-0.6861,-1.4992) (nan,nan) (nan,nan) (nan,nan)
++cexpf(-2.0000 + iy): (+0.1353,+0) (+0.1353,-0) (+0.1188,+0.0649) (-0.0563,-0.1231) (nan,nan) (nan,nan) (nan,nan)
++cexpf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++cexpf(-inf + iy): (0,0) (0,0) (0,0) (0,0) (0,0) (0,0) (0,0)
++cexpf(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++clogf(+0 + iy): (-inf,+0) (-inf,-0) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogf(-0 + iy): (-inf,+3.1416) (-inf,-3.1416) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogf(+0.5000 + iy): (-0.6931,+0) (-0.6931,-0) (-0.3466,+0.7854) (+0.7235,-1.3258) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogf(-2.0000 + iy): (+0.6931,+3.1416) (+0.6931,-3.1416) (+0.7235,+2.8966) (+1.0397,-2.3562) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++clogf(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++clogf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csqrtf(+0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtf(-0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtf(+0.5000 + iy): (+0.7071,+0) (+0.7071,-0) (+0.7769,+0.3218) (+1.1317,-0.8836) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtf(-2.0000 + iy): (+0,+1.4142) (+0,-1.4142) (+0.1754,+1.4251) (+0.6436,-1.5538) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtf(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+inf) (+inf,-inf) (inf,nan)
++csqrtf(-inf + iy): (+0,+inf) (+0,-inf) (+0,+inf) (+0,-inf) (+inf,+inf) (+inf,-inf) (nan,inf)
++csqrtf(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+inf,+inf) (+inf,-inf) (nan,nan)
++cacosl(+0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacosl(-0 + iy): (+1.5708,-0) (+1.5708,+0) (+1.5708,-0.4812) (+1.5708,+1.4436) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,nan)
++cacosl(+0.5000 + iy): (+1.0472,-0) (+1.0472,+0) (+1.1185,-0.5306) (+1.3498,+1.4657) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacosl(-2.0000 + iy): (+3.1416,-1.3170) (+3.1416,+1.3170) (+2.8638,-1.3618) (+2.3250,+1.7343) (+1.5708,-inf) (+1.5708,+inf) (nan,nan)
++cacosl(+inf + iy): (+0,-inf) (+0,+inf) (+0,-inf) (+0,+inf) (+0.7854,-inf) (+0.7854,+inf) (nan,inf)
++cacosl(-inf + iy): (+3.1416,-inf) (+3.1416,+inf) (+3.1416,-inf) (+3.1416,+inf) (+2.3562,-inf) (+2.3562,+inf) (nan,inf)
++cacosl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++casinl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4812) (+0,-1.4436) (+0,+inf) (+0,-inf) (0,nan)
++casinl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4812) (-0,-1.4436) (-0,+inf) (-0,-inf) (0,nan)
++casinl(+0.5000 + iy): (+0.5236,+0) (+0.5236,-0) (+0.4523,+0.5306) (+0.2210,-1.4657) (+0,+inf) (+0,-inf) (nan,nan)
++casinl(-2.0000 + iy): (-1.5708,+1.3170) (-1.5708,-1.3170) (-1.2930,+1.3618) (-0.7542,-1.7343) (-0,+inf) (-0,-inf) (nan,nan)
++casinl(+inf + iy): (+1.5708,+inf) (+1.5708,-inf) (+1.5708,+inf) (+1.5708,-inf) (+0.7854,+inf) (+0.7854,-inf) (nan,inf)
++casinl(-inf + iy): (-1.5708,+inf) (-1.5708,-inf) (-1.5708,+inf) (-1.5708,-inf) (-0.7854,+inf) (-0.7854,-inf) (nan,inf)
++casinl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++catanl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5493) (+1.5708,-0.5493) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catanl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5493) (-1.5708,-0.5493) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catanl(+0.5000 + iy): (+0.4636,+0) (+0.4636,-0) (+0.5536,+0.4024) (+1.4215,-0.5004) (+1.5708,+0) (+1.5708,-0) (nan,nan)
++catanl(-2.0000 + iy): (-1.1071,+0) (-1.1071,-0) (-1.1266,+0.0964) (-1.3112,-0.2389) (-1.5708,+0) (-1.5708,-0) (nan,nan)
++catanl(+inf + iy): (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0) (+1.5708,-0) (+1.5708,+0)
++catanl(-inf + iy): (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0) (-1.5708,-0) (-1.5708,+0)
++catanl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,0) (nan,0) (nan,nan)
++cacoshl(+0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacoshl(-0 + iy): (+0,+1.5708) (+0,-1.5708) (+0.4812,+1.5708) (+1.4436,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,+1.5708)
++cacoshl(+0.5000 + iy): (+0,+1.0472) (+0,-1.0472) (+0.5306,+1.1185) (+1.4657,-1.3498) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacoshl(-2.0000 + iy): (+1.3170,+3.1416) (+1.3170,-3.1416) (+1.3618,+2.8638) (+1.7343,-2.3250) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++cacoshl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++cacoshl(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++cacoshl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++casinhl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5236) (+1.3170,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinhl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5236) (-1.3170,-1.5708) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinhl(+0.5000 + iy): (+0.4812,+0) (+0.4812,-0) (+0.5306,+0.4523) (+1.3618,-1.2930) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++casinhl(-2.0000 + iy): (-1.4436,+0) (-1.4436,-0) (-1.4657,+0.2210) (-1.7343,-0.7542) (-inf,+1.5708) (-inf,-1.5708) (nan,nan)
++casinhl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++casinhl(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+0) (-inf,-0) (-inf,+0.7854) (-inf,-0.7854) (inf,nan)
++casinhl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++catanhl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4636) (+0,-1.1071) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanhl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4636) (-0,-1.1071) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanhl(+0.5000 + iy): (+0.5493,+0) (+0.5493,-0) (+0.4024,+0.5536) (+0.0964,-1.1266) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++catanhl(-2.0000 + iy): (-0.5493,+1.5708) (-0.5493,-1.5708) (-0.5004,+1.4215) (-0.2389,-1.3112) (-0,+1.5708) (-0,-1.5708) (nan,nan)
++catanhl(+inf + iy): (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (+0,+1.5708) (+0,-1.5708) (0,nan)
++catanhl(-inf + iy): (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (-0,+1.5708) (-0,-1.5708) (0,nan)
++catanhl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+0,+1.5708) (+0,-1.5708) (nan,nan)
++ccosl(+0 + iy): (+1.0000,-0) (+1.0000,+0) (+1.1276,-0) (+3.7622,+0) (+inf,-0) (+inf,+0) (nan,0)
++ccosl(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+1.1276,+0) (+3.7622,-0) (+inf,+0) (+inf,-0) (nan,0)
++ccosl(+0.5000 + iy): (+0.8776,-0) (+0.8776,+0) (+0.9896,-0.2498) (+3.3016,+1.7388) (+inf,-inf) (+inf,+inf) (nan,nan)
++ccosl(-2.0000 + iy): (-0.4161,+0) (-0.4161,-0) (-0.4693,+0.4738) (-1.5656,-3.2979) (-inf,+inf) (-inf,-inf) (nan,nan)
++ccosl(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccosl(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++ccosl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csinl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5211) (+0,-3.6269) (+0,+inf) (+0,-inf) (0,nan)
++csinl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5211) (-0,-3.6269) (-0,+inf) (-0,-inf) (0,nan)
++csinl(+0.5000 + iy): (+0.4794,+0) (+0.4794,-0) (+0.5406,+0.4573) (+1.8037,-3.1829) (+inf,+inf) (+inf,-inf) (nan,nan)
++csinl(-2.0000 + iy): (-0.9093,-0) (-0.9093,+0) (-1.0253,-0.2169) (-3.4210,+1.5093) (-inf,-inf) (-inf,+inf) (nan,nan)
++csinl(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csinl(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++csinl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,inf) (nan,inf) (nan,nan)
++ctanl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4621) (+0,-0.9640) (+0,+1.0000) (+0,-1.0000) (0,nan)
++ctanl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4621) (-0,-0.9640) (-0,+1.0000) (-0,-1.0000) (0,nan)
++ctanl(+0.5000 + iy): (+0.5463,+0) (+0.5463,-0) (+0.4039,+0.5641) (+0.0302,-0.9799) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanl(-2.0000 + iy): (+2.1850,+0) (+2.1850,-0) (+0.8509,+1.3213) (+0.0284,-1.0238) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanl(+inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ctanl(-inf + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (-0,+1.0000) (-0,-1.0000) (nan,nan)
++ctanl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (+0,+1.0000) (+0,-1.0000) (nan,nan)
++ccoshl(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0) (-0.4161,-0) (nan,0) (nan,0) (nan,0)
++ccoshl(-0 + iy): (+1.0000,-0) (+1.0000,+0) (+0.8776,-0) (-0.4161,+0) (nan,0) (nan,0) (nan,0)
++ccoshl(+0.5000 + iy): (+1.1276,+0) (+1.1276,-0) (+0.9896,+0.2498) (-0.4693,-0.4738) (nan,nan) (nan,nan) (nan,nan)
++ccoshl(-2.0000 + iy): (+3.7622,-0) (+3.7622,+0) (+3.3016,-1.7388) (-1.5656,+3.2979) (nan,nan) (nan,nan) (nan,nan)
++ccoshl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++ccoshl(-inf + iy): (+inf,-0) (+inf,+0) (+inf,-inf) (-inf,+inf) (inf,nan) (inf,nan) (inf,nan)
++ccoshl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++csinhl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.4794) (-0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinhl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.4794) (+0,-0.9093) (0,nan) (0,nan) (0,nan)
++csinhl(+0.5000 + iy): (+0.5211,+0) (+0.5211,-0) (+0.4573,+0.5406) (-0.2169,-1.0253) (nan,nan) (nan,nan) (nan,nan)
++csinhl(-2.0000 + iy): (-3.6269,+0) (-3.6269,-0) (-3.1829,+1.8037) (+1.5093,-3.4210) (nan,nan) (nan,nan) (nan,nan)
++csinhl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinhl(-inf + iy): (-inf,+0) (-inf,-0) (-inf,+inf) (+inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++csinhl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++ctanhl(+0 + iy): (+0,+0) (+0,-0) (+0,+0.5463) (+0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanhl(-0 + iy): (-0,+0) (-0,-0) (-0,+0.5463) (-0,+2.1850) (0,nan) (0,nan) (0,nan)
++ctanhl(+0.5000 + iy): (+0.4621,+0) (+0.4621,-0) (+0.5641,+0.4039) (+1.3213,+0.8509) (nan,nan) (nan,nan) (nan,nan)
++ctanhl(-2.0000 + iy): (-0.9640,+0) (-0.9640,-0) (-0.9799,+0.0302) (-1.0238,+0.0284) (nan,nan) (nan,nan) (nan,nan)
++ctanhl(+inf + iy): (+1.0000,+0) (+1.0000,-0) (+1.0000,+0) (+1.0000,+0) (+1.0000,+0) (+1.0000,-0) (+1.0000,+0)
++ctanhl(-inf + iy): (-1.0000,+0) (-1.0000,-0) (-1.0000,+0) (-1.0000,+0) (-1.0000,+0) (-1.0000,-0) (-1.0000,+0)
++ctanhl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++cexpl(+0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexpl(-0 + iy): (+1.0000,+0) (+1.0000,-0) (+0.8776,+0.4794) (-0.4161,-0.9093) (nan,nan) (nan,nan) (nan,nan)
++cexpl(+0.5000 + iy): (+1.6487,+0) (+1.6487,-0) (+1.4469,+0.7904) (-0.6861,-1.4992) (nan,nan) (nan,nan) (nan,nan)
++cexpl(-2.0000 + iy): (+0.1353,+0) (+0.1353,-0) (+0.1188,+0.0649) (-0.0563,-0.1231) (nan,nan) (nan,nan) (nan,nan)
++cexpl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+inf) (-inf,-inf) (inf,nan) (inf,nan) (inf,nan)
++cexpl(-inf + iy): (0,0) (0,0) (0,0) (0,0) (0,0) (0,0) (0,0)
++cexpl(nan + iy): (nan,0) (nan,0) (nan,nan) (nan,nan) (nan,nan) (nan,nan) (nan,nan)
++clogl(+0 + iy): (-inf,+0) (-inf,-0) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogl(-0 + iy): (-inf,+3.1416) (-inf,-3.1416) (-0.6931,+1.5708) (+0.6931,-1.5708) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogl(+0.5000 + iy): (-0.6931,+0) (-0.6931,-0) (-0.3466,+0.7854) (+0.7235,-1.3258) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogl(-2.0000 + iy): (+0.6931,+3.1416) (+0.6931,-3.1416) (+0.7235,+2.8966) (+1.0397,-2.3562) (+inf,+1.5708) (+inf,-1.5708) (nan,nan)
++clogl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+0.7854) (+inf,-0.7854) (inf,nan)
++clogl(-inf + iy): (+inf,+3.1416) (+inf,-3.1416) (+inf,+3.1416) (+inf,-3.1416) (+inf,+2.3562) (+inf,-2.3562) (inf,nan)
++clogl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (inf,nan) (inf,nan) (nan,nan)
++csqrtl(+0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtl(-0 + iy): (+0,+0) (+0,-0) (+0.5000,+0.5000) (+1.0000,-1.0000) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtl(+0.5000 + iy): (+0.7071,+0) (+0.7071,-0) (+0.7769,+0.3218) (+1.1317,-0.8836) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtl(-2.0000 + iy): (+0,+1.4142) (+0,-1.4142) (+0.1754,+1.4251) (+0.6436,-1.5538) (+inf,+inf) (+inf,-inf) (nan,nan)
++csqrtl(+inf + iy): (+inf,+0) (+inf,-0) (+inf,+0) (+inf,-0) (+inf,+inf) (+inf,-inf) (inf,nan)
++csqrtl(-inf + iy): (+0,+inf) (+0,-inf) (+0,+inf) (+0,-inf) (+inf,+inf) (+inf,-inf) (nan,inf)
++csqrtl(nan + iy): (nan,nan) (nan,nan) (nan,nan) (nan,nan) (+inf,+inf) (+inf,-inf) (nan,nan)
+-- 
+2.53.0
+

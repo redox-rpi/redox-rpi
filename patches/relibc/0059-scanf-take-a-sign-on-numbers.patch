@@ -14,9 +14,17 @@ does: unsigned conversions wrap, and the most negative signed value
 Seen in Sopwith: a high score line such as "AAA -9000 0 0" was skipped
 when the table was loaded. New test stdio/scanf_sign.
 ---
+ src/header/stdio/scanf.rs | 18 +++++++++++++++-
+ tests/Makefile.tests.mk   |  1 +
+ tests/stdio/scanf_sign.c  | 44 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 62 insertions(+), 1 deletion(-)
+ create mode 100644 tests/stdio/scanf_sign.c
+
+diff --git a/src/header/stdio/scanf.rs b/src/header/stdio/scanf.rs
+index 2eac447b..a64fd244 100644
 --- a/src/header/stdio/scanf.rs
 +++ b/src/header/stdio/scanf.rs
-@@ -202,6 +202,17 @@
+@@ -202,6 +202,17 @@ pub unsafe fn inner_scanf<T: Kind>(
                      let mut prefixed = false;
                      let mut dot = false;
  
@@ -34,7 +42,7 @@ when the table was loaded. New test stdio/scanf_sign.
                      while width.map(|w| w > 0).unwrap_or(true)
                          && (('0'..='7').contains(&character)
                              || (radix >= 10 && ('8'..='9').contains(&character))
-@@ -257,6 +268,7 @@
+@@ -257,6 +268,7 @@ pub unsafe fn inner_scanf<T: Kind>(
                              } else {
                                  n.parse::<$type>().map_err(|_| 0)?
                              };
@@ -42,7 +50,7 @@ when the table was loaded. New test stdio/scanf_sign.
                              if !ignore {
                                  unsafe { *ap.next_arg::<*mut $type>() = n };
                                  matched += 1;
-@@ -276,7 +288,11 @@
+@@ -276,7 +288,11 @@ pub unsafe fn inner_scanf<T: Kind>(
                                  if prefixed { 0 as $type }
                                  else { return Ok(matched); }
                              } else {
@@ -55,9 +63,11 @@ when the table was loaded. New test stdio/scanf_sign.
                              };
                              if !ignore {
                                  unsafe { *ap.next_arg::<*mut $final>() = n as $final };
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 5d0530c6..b090f2a2 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -304,6 +304,7 @@
+@@ -307,6 +307,7 @@ VARIED_NAMES=\
  	stdio/tmpnam \
  	stdlib/bsearch \
  	stdlib/mktemp \
@@ -65,6 +75,9 @@ when the table was loaded. New test stdio/scanf_sign.
  	stdlib/realpath \
  	sys_epoll/epoll \
  	sys_epoll/epoll_del \
+diff --git a/tests/stdio/scanf_sign.c b/tests/stdio/scanf_sign.c
+new file mode 100644
+index 00000000..6b6957dd
 --- /dev/null
 +++ b/tests/stdio/scanf_sign.c
 @@ -0,0 +1,44 @@
@@ -112,3 +125,6 @@ when the table was loaded. New test stdio/scanf_sign.
 +    CHECK(sscanf("- 5", "%d", &i) == 0 && i == 7, "got %d", i);
 +    return failed;
 +}
+-- 
+2.53.0
+

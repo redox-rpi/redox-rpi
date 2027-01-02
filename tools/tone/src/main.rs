@@ -14,11 +14,13 @@
 //!                     fade, from left to right; about 1.8 s
 //! tone check          the audiohw contract: a short write fails with
 //!                     EINVAL, a full ring answers EWOULDBLOCK
-//! tone wait path [seconds]
+//! tone wait path [seconds] [--if-redoxfs disk]
 //!                     waits until the path exists, at most `seconds`
 //!                     (default 30); exit 1 on timeout. For the startup
 //!                     sound: a `sleep` loop would start the 10 MB uutils
-//!                     binary every second (#757).
+//!                     binary every second (#757). With --if-redoxfs, exit
+//!                     1 at once when `disk` is there and holds no RedoxFS:
+//!                     a card without a data partition (#1559).
 //! ```
 //!
 //! The sound fades in and out over 10 ms against clicks. Default: 1000 Hz,
@@ -31,7 +33,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::FromRawFd;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: tone [sweep|chime] [-f hz] [-s seconds] [-a amplitude] [-c both|left|right] [-o file] | check | wait path [seconds]";
+const USAGE: &str = "usage: tone [sweep|chime] [-f hz] [-s seconds] [-a amplitude] [-c both|left|right] [-o file] | check | wait path [seconds] [--if-redoxfs disk]";
 const RATE: f64 = 44_100.0;
 const CHUNK: usize = 2048;
 const O_NONBLOCK: i32 = 0x0004_0000;
@@ -179,8 +181,31 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
-/// `tone wait path [seconds]`: polls every 100 ms until `path` exists.
+/// RedoxFS's signature at the start of block 0 (redoxfs::SIGNATURE).
+const REDOXFS_SIGNATURE: &[u8; 8] = b"RedoxFS\0";
+
+/// Whether `disk` can be read and does not start with a RedoxFS header: then
+/// nothing will be mounted from it. The same test as `redoxfs --if-redoxfs`
+/// (redoxfs patch 0043), which 60_data.service uses. A disk that is not
+/// there yet (driver still starting) or cannot be read gives `false`.
+fn holds_no_redoxfs(disk: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = File::open(disk) else { return false };
+    // A whole block: disk schemes read in blocks.
+    let mut block = vec![0u8; 4096];
+    match file.read(&mut block) {
+        Ok(count) if count >= REDOXFS_SIGNATURE.len() => !block.starts_with(REDOXFS_SIGNATURE),
+        _ => false,
+    }
+}
+
+/// `tone wait path [seconds] [--if-redoxfs disk]`: polls every 100 ms until
+/// `path` exists, or until `disk` shows that it never will.
 fn wait(args: &[String]) -> Result<(), String> {
+    let (args, disk) = match args {
+        [rest @ .., flag, disk] if flag == "--if-redoxfs" => (rest, Some(disk)),
+        _ => (args, None),
+    };
     let (path, seconds) = match args {
         [path] => (path, 30.0),
         [path, seconds] => (path, seconds.parse::<f64>().map_err(|_| format!("wait: not a number: {seconds}"))?),
@@ -190,6 +215,11 @@ fn wait(args: &[String]) -> Result<(), String> {
     loop {
         if std::path::Path::new(path).exists() {
             return Ok(());
+        }
+        if let Some(disk) = disk {
+            if holds_no_redoxfs(disk) {
+                return Err(format!("wait: no RedoxFS on {disk}, no {path} to wait for"));
+            }
         }
         if std::time::Instant::now() >= end {
             return Err(format!("wait: no {path} after {seconds} s"));

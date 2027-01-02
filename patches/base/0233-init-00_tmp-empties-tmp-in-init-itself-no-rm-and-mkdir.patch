@@ -1,4 +1,4 @@
-From 319340e89535fe9df635ffae2d63d6f0e4a96adb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 18:21:35 +0000
 Subject: [PATCH] init: 00_tmp empties /tmp in init itself, no rm and mkdir
@@ -15,7 +15,7 @@ script command tmpdir <path> does the same in init.
  2 files changed, 42 insertions(+), 4 deletions(-)
 
 diff --git a/init.d/00_tmp b/init.d/00_tmp
-index f3e7a33..bdbd53e 100644
+index f3e7a33f..bdbd53e7 100644
 --- a/init.d/00_tmp
 +++ b/init.d/00_tmp
 @@ -1,4 +1,3 @@
@@ -27,7 +27,7 @@ index f3e7a33..bdbd53e 100644
 +# and mkdir processes (redox-rpi #1175)
 +tmpdir /tmp
 diff --git a/init/src/script.rs b/init/src/script.rs
-index 1f80246..a862ebf 100644
+index 1f80246a..a862ebfb 100644
 --- a/init/src/script.rs
 +++ b/init/src/script.rs
 @@ -48,6 +48,10 @@ pub struct Command {
@@ -101,3 +101,6 @@ index 1f80246..a862ebf 100644
  #[derive(Clone, Debug)]
  struct Process {
      cmd: String,
+-- 
+2.53.0
+

@@ -8,7 +8,6 @@ receive FIFO was full: about 1.4 % TCP retransmits at 100 Mbit/s. Now it
 is set from what both link partners advertise, at every link-up: the MAC
 sends a pause frame when the FIFO holds 8.5 KiB and obeys the partner's.
 The link-up line says which.
-
 ---
  drivers/usb/dwc2d/src/lan78xx.rs | 48 +++++++++++++++++++++++++++++++-
  drivers/usb/dwc2d/src/main.rs    | 11 +++++++-
@@ -124,5 +123,5 @@ index a865ba0b..10959835 100644
                  }
              }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

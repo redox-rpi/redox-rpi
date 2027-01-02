@@ -126,6 +126,30 @@ Our [#207](https://github.com/redox-rpi/redox-rpi/issues/207). Checked against t
   spun inside spin without handling TLB shootdowns, now loops on
   `try_upgrade` like the others. Pi result: our row 384.
 
+## A payload unmapped or protected during a call (bug)
+
+Our [#1216](https://github.com/redox-rpi/redox-rpi/issues/1216) and [#1644](https://github.com/redox-rpi/redox-rpi/issues/1644).
+
+- **What breaks:** a program whose second thread unmaps the payload of a
+  scheme call while the service holds the call panics the kernel on a later
+  call: `cannot add_ref to free frame` in `PageInfo::add_ref`, from
+  `Grant::borrow`. If the thread makes the payload read-only instead, the
+  service still writes to it.
+- **Why:** `src/context/memory.rs`, `PageFaultCtx::correct_external`: when
+  the caller's grant is gone, the "grant didn't exist" branch maps a new
+  frame with one reference into the caller and the same frame into the
+  service; the service's unmap frees it while the caller still maps it.
+  The branch for an existing grant does not look at whether the caller's
+  page still allows writes. On unmap, the borrower unpins every
+  `FmapBorrowed` grant in the whole span, also ones mapped there after the
+  borrow.
+- **Our fix:** kernel patch `0107`: the borrower keeps the list of grants
+  it pinned and unpins exactly those; when the caller's page is gone or no
+  longer writable, the service gets a zeroed page of its own (call payloads
+  only; the proc scheme's mappings for loaders and debuggers are as
+  before).
+- **Tested:** `kerncheck lent-unmap` in QEMU raspi3b and on the Pi 3B+.
+
 ## A killed thread does not cancel its pending scheme call (bug)
 
 Our [#401](https://github.com/redox-rpi/redox-rpi/issues/401). Checked against the kernel we pin, `c951af42`.

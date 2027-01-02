@@ -10,7 +10,6 @@ a disk scheme, `disk.mmc` or the name given as first argument.
 Not started at boot yet: bcm2835-sdhcid keeps the card. Start it by hand
 as `bcm2835-sdhostd disk.sdhost` to test it next to the old driver; with
 an argument it stays in the foreground instead of notifying init.
-
 ---
  Cargo.toml                                  |   1 +
  Makefile                                    |   2 +-
@@ -23,7 +22,7 @@ an argument it stays in the foreground instead of notifying init.
  create mode 100644 drivers/storage/bcm2835-sdhostd/src/main.rs
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 9f1e0fb8..2765f34f 100644
+index 01d49f3b..682958a9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -60,6 +60,7 @@ members = [
@@ -851,5 +850,5 @@ index 00000000..929f8297
 +    );
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
