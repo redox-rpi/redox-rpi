@@ -17,12 +17,16 @@ of the issue gets one case that is removed and one that stays:
   * with the queue or GitHub unreadable the guard removes nothing
   * trash older than the window is purged; newer trash stays
 
+The web root (#1810) is a sample folder of its own: test repositories, cards
+and backup folders, each rule with one that goes and one that stays.
+
 The pull-request lookup, the queue read, the GitHub probe and the process scan
 are replaced with fakes, so the test needs no network and no gh.
 """
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -228,6 +232,8 @@ def run(root, queue_text, gh_ok, used, pr_map, *extra):
     cb.github_reachable = lambda: gh_ok
     cb.pr_state_via_gh = lambda path, branch: pr_map.get(branch, (None, None))
     cb.process_paths = lambda: set(used)
+    if "--web-root" not in extra:     # never the real one of a build host
+        extra = ("--web-root", str(Path(root) / "no-web"), *extra)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = cb.main(["--root", str(root), "--now", str(NOW), *extra])
@@ -339,6 +345,214 @@ with tempfile.TemporaryDirectory() as tmp:
           "trash older than the window is purged")
     check((root / ".trash" / new_day).exists(),
           "trash inside the window stays")
+
+
+# --- web root (#1810) ---------------------------------------------------------
+check(cb.names_word("see pkg/ns1230.", "ns1230") and
+      cb.names_word("`/pkg/test/ns1230`", "ns1230"),
+      "names_word: a repository in a path or at the end of a sentence")
+check(not cb.names_word("pi400-min-direct and ns12301", "pi400-min") and
+      not cb.names_word("ns12301", "ns1230"),
+      "names_word: part of a longer name does not count")
+check(not cb.names_word("v0.11.0-dev-372-gab", "v0.11.0-dev-37"),
+      "names_word: part of a longer build ID does not count")
+check(cb.names_family("`swiftflash redox:redox-rpi-foo`", "redox-rpi-foo") and
+      cb.names_family("redox-rpi-foo-v0.11.0-dev-1.img.xz", "redox-rpi-foo") and
+      not cb.names_family("redox-rpi-foo-bar", "redox-rpi-foo"),
+      "names_family: the family alone or in a file name, not a longer family")
+_real = cb.standard_families(cb.ROOT / "docs/standard-images.md")
+check({"redox-rpi", "redox-rpi-pi400-desktop"} <= _real,
+      "standard_families: reads the table of docs/standard-images.md")
+check(cb.standard_families("/no/such/file") == set(),
+      "standard_families: empty when the file cannot be read")
+
+_pr = {"url": "https://github.com/o/r/pull/7", "title": "T", "body": "B",
+       "comments": {"totalCount": 1, "nodes": [{"body": "C"}]},
+       "reviews": {"totalCount": 1, "nodes": [
+           {"body": "", "comments": {"totalCount": 1, "nodes": [{"body": "R"}]}}]}}
+
+
+def pull_requests(pr, count=1, more=None):
+    answers = {"graphql": [{"data": {"search": {"issueCount": count, "nodes": [pr]}}}]}
+    real, cb.gh_pages = cb.gh_pages, lambda *a: answers.get(a[0], more)
+    try:
+        return cb.read_pull_requests()
+    finally:
+        cb.gh_pages = real
+
+
+_long = {**_pr, "comments": {"totalCount": 101, "nodes": []}}
+check(pull_requests(_pr) == "T\nB\nC\nR",
+      "pull requests: title, text, comments and review comments")
+check("page 2" in pull_requests(_long, more=[[{"body": "page 1"}], [{"body": "page 2"}]]),
+      "pull requests: a long discussion is read to its end")
+check(pull_requests(_long) is None and pull_requests(_pr, count=2) is None,
+      "pull requests: an incomplete answer counts as unreadable")
+with tempfile.TemporaryDirectory() as tmp:
+    gh = Path(tmp) / "gh"
+    gh.write_text("#!/bin/sh\necho '[1]'; echo '[2]'\n")
+    gh.chmod(0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = f"{tmp}:{path}"
+    check(cb.gh_pages("x") == [[1], [2]], "gh_pages: one JSON value per page")
+    gh.write_text("#!/bin/sh\nexit 1\n")
+    check(cb.gh_pages("x") is None, "gh_pages: None when gh fails")
+    os.environ["PATH"] = path
+
+
+def card(web, family, version, day, t=OLD):
+    """A card with its side files, built on 2026-12-<day>."""
+    name = f"{family}-{version}.img.xz"
+    for ext, text in (("", "x"), (".sha256", "x"), (".manifest.toml", ""),
+                      (".meta.json", json.dumps({
+                          "family": family, "version": version,
+                          "date": f"2026-12-{day:02}T00:00:00Z"}))):
+        f = web / "sdcard" / (name + ext)
+        f.write_text(text)
+        os.utime(f, (t, t))
+    return f"sdcard/{name}"
+
+
+def build_web(tmp):
+    """The sample web root, and name -> path for what the checks look at."""
+    web = Path(tmp) / "web"
+    (web / "sdcard").mkdir(parents=True)
+    for name, purpose in (("aarch64-unknown-redox", None), ("lasting", "For cards"),
+                          ("oldtest", None), ("rowtest", None), ("broken", None),
+                          ("norepo", None), ("test/old1", None), ("test/row2", None),
+                          ("test/pr3", None), ("test/fresh4", None),
+                          ("test/linked5", None), ("test/used6", None)):
+        d = web / "pkg" / name
+        d.mkdir(parents=True)
+        if name != "norepo":
+            (d / "repo.toml").write_text("[packages]\n")
+        if purpose:
+            (d / "repo.meta.json").write_text(json.dumps({"purpose": purpose}))
+        if name == "broken":
+            (d / "repo.meta.json").write_text("{")
+        set_tree_mtime(d, RECENT if "fresh" in name else OLD)
+    (web / "pkg/alias").symlink_to("test/linked5")
+    c = {
+        "old": card(web, "redox-rpi-old1", "v0.11.0-dev-1-gaa", 1),
+        "fresh": card(web, "redox-rpi-fresh1", "v0.11.0-dev-2-gaa", 2, RECENT),
+        "in-pr": card(web, "redox-rpi-inpr1", "v0.11.0-dev-3-gaa", 3),
+        "fam-oldest": card(web, "redox-rpi-fam1", "v0.11.0-dev-4-gaa", 4),
+        "fam-named": card(web, "redox-rpi-fam1", "v0.11.0-dev-5-gaa", 5),
+        "fam-newest": card(web, "redox-rpi-fam1", "v0.11.0-dev-6-gaa", 6),
+        "std-3": card(web, "redox-rpi-pi400-desktop", "v0.11.0-dev-7-gaa", 7),
+        "std-2": card(web, "redox-rpi-pi400-desktop", "v0.11.0-dev-8-gaa", 8),
+        "std-1": card(web, "redox-rpi-pi400-desktop", "v0.11.0-dev-9-gaa", 9),
+        "rel-3": card(web, "redox-rpi", "v0.9.0", 10),
+        "rel-2": card(web, "redox-rpi", "v0.10.0", 11),
+        "rel-1rc": card(web, "redox-rpi", "v0.11.0-rc1", 12),
+        "rel-1": card(web, "redox-rpi", "v0.11.0", 13),
+    }
+    for name, day in (("backup-v0.1-a", 1), ("backup-v0.1-b", 2), ("backup-v0.1-c", 3),
+                      ("backup-v0.1-d", 4), ("backup-pi400-v0.1-a", 1)):
+        d = web / name
+        d.mkdir()
+        (d / "manifest.toml").write_text(f'built = "2026-12-{day:02}T00:00:00Z"\n')
+        set_tree_mtime(d, OLD)
+    (web / "stable").symlink_to("backup-v0.1-b")     # an older one is the stable one
+    (web / "models/big").mkdir(parents=True)         # not ours to judge
+    set_tree_mtime(web / "models", OLD)
+    return web, c
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = os.path.realpath(tmp)
+    root = Path(tmp) / "redox"
+    root.mkdir()
+    web, c = build_web(tmp)
+    rows = ("| 1 | `flat http://192.0.2.1:8080/pkg/rowtest` and `/pkg/test/row2` |\n"
+            "| 2 | `swiftflash redox:redox-rpi-fam1`, build `v0.11.0-dev-5-gaa` |\n"
+            "## Done\n| 3 | `pkg/oldtest`, redox-rpi-old1 |\n")
+    pulls = "Packages in `pkg/test/pr3`, card redox-rpi-inpr1."
+    used = {str(web / "pkg/test/used6/repo.toml")}
+    cb.read_pull_requests = lambda: pulls
+    everything = sorted(str(p) for p in web.rglob("*"))
+    gone = ["pkg/oldtest", "pkg/test/old1", c["old"], c["fam-oldest"], c["std-3"],
+            c["rel-3"], "backup-v0.1-a"]
+    stays = {"pkg/aarch64-unknown-redox": "general repository",
+             "pkg/lasting": "lasting repository",
+             "pkg/rowtest": "open pi-tests row",
+             "pkg/broken": "cannot be read",
+             "pkg/norepo": "only listed",
+             "pkg/alias": "symlink",
+             "pkg/test/row2": "open pi-tests row",
+             "pkg/test/pr3": "open pull request",
+             "pkg/test/fresh4": "changed within",
+             "pkg/test/linked5": "a link points to it",
+             "pkg/test/used6": "running process",
+             c["fresh"]: "changed within",
+             c["in-pr"]: "open pull request",
+             c["fam-named"]: "open pi-tests row",
+             c["fam-newest"]: "newest build of a family",
+             c["std-2"]: "standard card", c["std-1"]: "standard card",
+             c["rel-2"]: "release card", c["rel-1rc"]: "release card",
+             c["rel-1"]: "release card",
+             "backup-v0.1-b": "a link points to it",
+             "backup-v0.1-c": "last 2 backups", "backup-v0.1-d": "last 2 backups",
+             "backup-pi400-v0.1-a": "last 2 backups"}
+
+    def web_run(queue, *extra, gh_ok=True):
+        return run(root, queue, gh_ok, used, {}, "--web-root", str(web), *extra)
+
+    def untouched():
+        return sorted(str(p) for p in web.rglob("*")) == everything
+
+    rc, out = web_run(rows)
+    check(rc == 0, "web root: dry run exits 0")
+    listed = {line.split()[3] for line in out.splitlines()
+              if line.startswith("would remove [web]")}
+    check(listed == set(gone), f"web root: exactly the old test files go {listed ^ set(gone)}")
+    for rel, why in stays.items():
+        r = kept_reason(out, rel)
+        check(r is not None and why in r, f"web root: {rel} stays ({why})")
+    check("models" not in out, "web root: other folders are not even listed")
+    check(untouched(), "web root: a dry run changes nothing")
+
+    rc, out = web_run(rows, "--remove")
+    check("web root: " in out and "would remove [web] pkg/oldtest" in out and untouched(),
+          "web root: --remove alone only lists it")
+    for what, (rc, out) in {
+            "the test list": web_run(None, "--remove", "--remove-web"),
+            "GitHub": web_run(rows, "--remove", "--remove-web", gh_ok=False)}.items():
+        check("GUARD" in out and "remove [web]" not in out and untouched(),
+              f"web root: nothing is removed when {what} is unreadable")
+    cb.read_pull_requests = lambda: None
+    rc, out = web_run(rows, "--remove", "--remove-web")
+    check("pull requests could not be read" in out and untouched(),
+          "web root: nothing is removed when the pull requests are unreadable")
+    cb.read_pull_requests = lambda: pulls
+    real, cb.standard_families = cb.standard_families, lambda doc: set()
+    rc, out = web_run(rows)
+    check("would remove [web] sdcard/" not in out,
+          "web root: every card stays when the table of cards is unreadable")
+    cb.standard_families = real
+    rc, out = run(web, rows, True, used, {}, "--web-root", str(web),
+                  "--remove", "--remove-web")
+    check("trash would be inside it" in out and untouched(),
+          "web root: nothing is removed when the trash would be in the web root")
+
+    rc, out = web_run(rows, "--remove", "--remove-web")
+    check(all(not (web / g).exists() for g in gone) and
+          all((web / s).exists() for s in stays) and (web / "models/big").exists(),
+          "web root: --remove --remove-web moves exactly the listed files")
+    check(not list((web / "sdcard").glob("redox-rpi-old1-*")),
+          "web root: a card goes with its side files")
+    trash = root / ".trash"
+    check(len(list(trash.rglob("redox-rpi-old1-*"))) == 4 and
+          len(list(trash.rglob("oldtest/repo.toml"))) == 1,
+          "web root: what was removed is in the trash")
+    check("\tremove\tweb:pkg/oldtest\t" in (trash / "clean-build-host.log").read_text(),
+          "web root: each move is one log line")
+    index = json.loads((web / "sdcard/index.json").read_text())["images"]
+    check({f"sdcard/{i['file']}" for i in index} ==
+          {s for s in stays if s.startswith("sdcard/")} and "WARNING" not in out,
+          "web root: index.json lists the cards that are left")
+    check("rowtest" in (web / "index.html").read_text(),
+          "web root: the start page is written again")
 
 
 print()

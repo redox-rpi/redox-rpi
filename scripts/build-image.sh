@@ -40,7 +40,9 @@
 #   --pkg-repo    with pkg-repo: the image names the flat repository
 #                 <build server>:8080/pkg/<name> instead of /pkg, for a card
 #                 family with a repository of its own (pi400-min, Pi test
-#                 1353). Not with --release, which names the GitHub release
+#                 1353). Not with --release, which names the GitHub release.
+#                 test/<name> names a test repository, /pkg/test/<name>
+#                 (docs/build-host.md, "Test repositories", #1810)
 #   --release     name of a release or release candidate (v0.3.0-rc2): shown
 #                 above the login prompt, as RELEASE in /etc/redox-rpi-release
 #                 and as release in the manifest (docs/release-process.md);
@@ -161,7 +163,8 @@ while [ $# -gt 0 ]; do
             pkg_only+=("$2")
             shift 2 ;;
         --pkg-repo)
-            [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "--pkg-repo needs the name of a repository under /pkg, like pi400-min" >&2; exit 1; }
+            [[ "${2:-}" =~ ^(test/)?[A-Za-z0-9][A-Za-z0-9._-]*$ && "$2" != *..* && "$2" != test ]] ||
+                { echo "--pkg-repo needs the name of a repository under /pkg, like pi400-min or test/<name>" >&2; exit 1; }
             pkg_repo_name="$2"
             shift 2 ;;
         --release)
@@ -1368,7 +1371,8 @@ make_vars=(
 # prefix already made from other archives stops the build, since recipes
 # may have been built with that toolchain too.
 prime_toolchain() {
-    local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
+    local cache
+    cache="$(. "$ROOT/scripts/lab-env.sh"; echo "$REDOX_TOOLCHAIN_CACHE")"
     local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
     local file sum have
     while read -r file sum; do

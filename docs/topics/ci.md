@@ -84,8 +84,8 @@ tests are built every night.
   stable image passed or nothing changed since it; not when it failed or a
   test was on the Pi. The unit runs
   [`scripts/build-visit-images.sh`](../../scripts/build-visit-images.sh)
-  from `~/redox-rpi-stable`, a unit of its own so the nightly ends as before.
-- It builds in its own clone `~/redox-rpi-visit`: the stable image's commit,
+  from the nightly's clone, a unit of its own so the nightly ends as before.
+- It builds in its own clone (`visit` in `REDOX_NIGHTLY_DIR`): the stable image's commit,
   or the newest `origin/<branch>` for an image with `ref=`. It never touches
   the Pi, the serial console, `/srv/tftp/redox` or the stable image, and
   makes no release and no package repository.
@@ -121,7 +121,7 @@ tests are built every night.
   "nightly visit `<name>`", with what they check.
 - `/srv/tftp/visit/status.txt` has one line per image: built, unchanged,
   failed or deadline, with build ID, commit and ref. Log:
-  `~/redox-rpi/logs/visit/<date>.log`. A failure does not touch the nightly.
+  with the nightly's logs. A failure does not touch the nightly.
 - **Adding an image:** a line in the config with name, owner topic and the
   `scripts/build-image.sh` options, `ref=<branch>` (a branch of this
   repository) while its experiments are not on main (drop it at the

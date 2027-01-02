@@ -19,7 +19,7 @@
 # The Pi 400 has no power plug, and the checks need no network (GENET works
 # since Test 1016, but the image is checked as the rows use it: over serial),
 # so everything goes over its serial console: the log
-# REDOX_PI400_SERIAL_LOG (default ~/redox-rpi/logs/serial-pi400.log, written
+# REDOX_PI400_SERIAL_LOG (default serial-pi400.log in REDOX_LAB_LOGS, written
 # by the host's serial logger, the only reader of the port) and printf to
 # REDOX_PI400_SERIAL. If the Pi 400 hangs, only a person brings it back.
 #
@@ -85,13 +85,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 . "$ROOT/scripts/lab-env.sh"
 REPO=redox-rpi/redox-rpi
-TESTS="${PI_TESTS_CLONE:-$HOME/pi-tests-stable}"
+TESTS="${PI_TESTS_CLONE:-$(lab_folder "$REDOX_NIGHTLY_DIR/pi-tests" "$HOME/pi-tests-stable")}"
 TFTP=/srv/tftp
 STAGE="$TFTP/pi400"
 STABLE_LINK="$TFTP/stable-pi400"
 TOKEN_FILE="$HOME/.config/redox-rpi/github-token"
 ISSUE_TITLE="Nightly: main fails on the Pi 400"
-SERIAL_LOG="${REDOX_PI400_SERIAL_LOG:-$HOME/redox-rpi/logs/serial-pi400.log}"
+SERIAL_LOG="${REDOX_PI400_SERIAL_LOG:-$REDOX_LAB_LOGS/serial-pi400.log}"
 # Seconds from "reboot" to the login prompt (U-Boot over TFTP, the image is
 # about 80 MB).
 BOOT_TIMEOUT=600

@@ -74,10 +74,17 @@ relies on these services and paths. Setup steps for your own server are in
 | Path | Content | Read by |
 |---|---|---|
 | `/` | `harddrive.img.gz`, `bootloader-live.efi`, `netboot.scr` | U-Boot's `wget` (falls back to TFTP) |
+| `/index.html` | start page: package repositories and the newest cards | people |
 | `/stable/` | the promoted stable network-boot image | the nightly |
 | `/sdcard/` | SD card images, `.sha256`, manifests, `index.json` | SwiftFlash, browsers, Raspberry Pi Imager |
 | `/visit/` | images for person tests, `index.html` | people |
 | `/pkg/` | our package repository | `pkg` on the Pi |
+
+`scripts/web-index.py` writes the start page; `publish-pkg-repo.sh` and
+`publish-sdcard.sh` run it after each publish, and `scripts/web-index.py page`
+does it by hand. Describe a new standing repository once when you publish it,
+with `--title`, `--purpose`, `--purpose-de` and `--boards`; without a purpose
+it is listed as a test repository.
 
 Port 8080 and the paths must stay as they are: U-Boot on cards already in
 use has them built in.
@@ -93,6 +100,20 @@ What the server has to do:
 - read-only access to the served directory
 
 Discussion of the server: [#436](https://github.com/redox-rpi/redox-rpi/issues/436).
+
+### Test repositories
+
+A package repository for one test goes to `/pkg/test/<name>`, a short word
+plus the issue or test number (#1810):
+
+```sh
+scripts/publish-pkg-repo.sh --flat --out /srv/tftp/pkg/test/ns1230 <package>...
+scripts/build-image.sh --experiment pkg-hold --experiment pkg-repo --pkg-repo test/ns1230
+```
+
+Name the repository, or the test card's family, in the test row or in the
+pull request. What nobody names is listed by the [clean-up](#nightly-clean-up)
+after 7 days and goes once removing is switched on.
 
 ## x86_64 Linux (Debian, Ubuntu, Fedora, Arch, …)
 
@@ -118,10 +139,58 @@ Notes:
   from a toolchain cache, not from static.redox-os.org: Redox replaces those
   archives in place, and a new set broke fresh clones (#1624). The archives
   and their sha256 are in `config/toolchain.lock`; the cache is
-  `$REDOX_TOOLCHAIN_CACHE` (default `~/rpi-project/toolchain-cache`), with the
+  `$REDOX_TOOLCHAIN_CACHE` (default `~/redox/cache/toolchain`), with the
   files in `x86_64-unknown-linux-gnu/aarch64-unknown-redox/`. A new build host
   needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
+
+## Shared build clones
+
+A clone with its build output takes about 10 GB, so the sessions on a build
+host share a few full clones instead of keeping one each: `build/1`,
+`build/2`, … under the root (default `~/redox`; `--root` or
+`REDOX_BUILD_ROOT` changes it). `scripts/build-clone.py` records who uses
+which one (#1796):
+
+```sh
+cd "$(scripts/build-clone.py take kernel --for '#123')"   # holder: one word, your area
+git fetch && git switch --detach origin/my-branch
+scripts/build-image.sh --sdcard
+scripts/build-clone.py release kernel
+scripts/build-clone.py list          # holder, branch and state of every clone
+```
+
+- Edit in a work copy of your own (a `git worktree`), push the branch, and
+  use the shared clone only to build and test it. The detached checkout
+  above always is the pushed state and leaves no old branch behind.
+- `take` prints the path of a free clone, one with a finished build first. It
+  passes over a clone that nobody holds but where uncommitted or unpushed
+  work or a running process was left, and says so. Ask whoever left it; the
+  script never resets, cleans or switches anything.
+- `release` is refused while there are uncommitted changes, commits on no
+  remote, or running processes in the clone. `--force --clone N --reason …`
+  releases a clone whose holder is gone; it is logged. Work left in it still
+  keeps the clone back until somebody has dealt with it.
+- A clone stays taken until it is released, also over a restart of the host.
+  The records and a log are in `build/.clones/`, outside the clones.
+- This is a record that everyone has to use, not a barrier: `build-image.sh`
+  does not check it. Its own lock only keeps two builds in one clone apart.
+- Images in the clone's `images/` and `upstream/redox/build/` are
+  overwritten by the next holder's build. Copy what you need before release.
+
+What a switch costs (SD card image, 6 cores, one run each, other light work
+on the host):
+
+| Build in a shared clone | No store | With the package store |
+|---|---|---|
+| First build in a fresh clone | 1099 s (filling the store) | 430 s |
+| Nothing changed | 107 s | not measured |
+| To a branch with one changed kernel patch / back to main | 158 s / 166 s | 170 s / 272 s |
+| To a branch with one changed base patch / back to main | 246 s / 256 s | 314 s / 113 s |
+
+So the store pays off for a fresh clone, and hardly in one that is already
+built: even a build without changes cooks 29 recipes again, because their
+files get new time stamps (#1802).
 
 ## Package store
 
@@ -239,12 +308,64 @@ git transfer below 1000 bytes/s for 2 minutes fails with "Operation too
 slow" and the step names the URL (#1079). Set them in the environment to
 change the limit.
 
+## Nightly
+
+`scripts/update-stable.sh` builds main every night, tests it on the Pi and
+makes it the stable image if it passes (its header has the steps). The timer
+is set up by the host's admin; this is what it relies on (#1805).
+
+**Folders and lab values** come from `~/.config/redox-rpi/lab.env`
+(`KEY=value` lines, full paths, read by `scripts/lab-env.sh`):
+
+| Name | What for | Without it |
+|---|---|---|
+| `REDOX_LAB_LOGS` | serial console logs (`serial.log`, `serial-pi400.log`), logs of the nightly's parts | `~/redox/test/logs` |
+| `REDOX_NIGHTLY_DIR` | the nightly's clones `pi-tests`, `visit`, `tcc-track` | `~/redox/build/nightly` |
+| `REDOX_TOOLCHAIN_CACHE` | pinned toolchain archives | `~/redox/cache/toolchain` |
+| `REDOX_PKG_STORE` | package store that the nightly fills | no store |
+| `REDOX_BUILD_SERVER` | address the Pi boots and installs from | images without our package repository; needed for the Pi test |
+| `REDOX_PI`, `REDOX_PI_SERIAL` | the test Pi and its serial console | a night without the Pi |
+| `REDOX_PI400_SERIAL` | the Pi 400's serial console | no Pi 400 image |
+
+On a host that still has the earlier folders (`~/redox-rpi/logs`,
+`~/pi-tests-stable`, `~/rpi-project/toolchain-cache`, …) those stay the
+default.
+
+**A night without the Pi:** with `--no-pi`, or by itself when the Pi's
+settings, its serial device or its serial log are missing, the script builds
+main, fills the package store, runs chaos in QEMU and writes the reports. It
+stages nothing, keeps the stable image, publishes no packages and opens no
+issue about the Pi. The log ends with `… builds, but was NOT tested on the
+Pi: <reason>`.
+
+**What the admin sets up:**
+- `lab.env` with the names above, and the GitHub token in
+  `~/.config/redox-rpi/github-token` (mode 600). For the packages also the
+  signing key in `~/.config/redox-rpi/pkg-key/`, for the CI image mirror
+  `~/.config/redox-rpi/ci-image-token`.
+- A clone of this repository for the nightly alone, in
+  `~/redox/build/nightly/redox-rpi`. Nobody else works there.
+  The check of the package repository needs `build/tools/bin/pkgar` in it;
+  `scripts/publish-pkg-repo.sh` names the command and installs it at the
+  first publish. Until then the log says that the check did not run.
+- A service that runs a copy of the clone's `scripts/update-stable.sh` in a
+  login shell, with `UPDATE_STABLE_ROOT` set to the clone, and appends the
+  output to a file per day; and a timer for it. The script deletes the copy.
+- A reader that appends each serial console to its file in
+  `REDOX_LAB_LOGS`, as the only reader of the port.
+- `/srv/tftp`, writable for the nightly's user, with the
+  [services above](#what-the-project-needs-from-a-build-server).
+- For the TCC track, in the service's environment: `VC4EMUL` (resim's
+  program) and the folder of the VC4 compiler (`scripts/tcc-track.sh`).
+- Only one host runs the nightly with pushing on: two would both write the
+  night's records into pi-tests. Try a new host with `--no-push`.
+
 ## Nightly clean-up
 
 `scripts/clean-build-host.py` keeps the build host tidy so sessions no
-longer write delete lists by hand (#1791). It looks only under two folders
-of the root (default `~/redox`, change with `--root`) and touches nothing
-else:
+longer write delete lists by hand (#1791). It looks under two folders
+of the root (default `~/redox`, change with `--root`) and at the test files of
+the [web root](#clean-up-of-the-web-root), and touches nothing else:
 
 - **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
   7 days. Change is the newer of a file's mtime and ctime, so a tree copied in
@@ -287,4 +408,34 @@ The nightly timer is set up by the host's admin, not by this repository, and
 only after the maintainer has seen a week of dry-run lists.
 `scripts/test-clean-build-host.py` (run in CI) drives the script over a
 throwaway root and checks every rule.
+
+### Clean-up of the web root
+
+The third area is the web server's folder, `$REDOX_WEB_ROOT` or `/srv/tftp`
+(`--web-root`), since #1810. The script judges three kinds of entries there
+and never touches anything else:
+
+| Entry | Always kept |
+|---|---|
+| Test repositories: everything in `pkg/test/`, and a folder in `pkg/` with a `repo.toml` whose `repo.meta.json` has no `purpose`. A folder in `pkg/` without a `repo.toml` is only listed | none |
+| Cards in `sdcard/`, each with its `.sha256`, `.manifest.toml` and `.meta.json` | release card: the last 2 versions; other families in the table of [standard-images.md](standard-images.md#our-images): the last 2 builds; a test family that an open row or pull request names: the newest build |
+| `backup-…` folders of the stable images | the last 2 per board |
+
+Everything else of these goes when all of this is true:
+
+- No open row of the pi-tests queue names it. For a card that is the file or
+  its build ID.
+- No open pull request of the organisation names it, in its text, its
+  comments or its reviews.
+- Nothing in it changed for 7 days (`--web-days`), no link points to it and
+  no process uses it.
+
+If the queue or the pull requests cannot be read, nothing in the web root is
+judged. If the trash would be inside the web root, nothing there is touched.
+
+**Removing is a switch of its own:** `--remove` alone still only lists the web
+root; `--remove --remove-web` moves the entries to the trash too, and then
+writes `sdcard/index.json` and the start page again. Switching it on is the
+maintainer's decision, after a week of lists. To bring something back, copy it
+from the trash as above; for a card run `scripts/sdcard-index.py` afterwards.
 

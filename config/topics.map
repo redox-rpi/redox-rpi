@@ -123,9 +123,14 @@ scripts/regression-*                    ci
 scripts/code-metrics.py                 quality
 scripts/bugreport-*                     quality
 scripts/with-build-lock.sh              ci
+scripts/build-clone.py                  ci
 scripts/update-stable.sh                ci
+scripts/test-nightly-settings.sh        ci
+scripts/lab-env.sh                      ci
+scripts/lab_env.py                      ci
 scripts/relibc-checkout.sh              relibc
 scripts/make-sdcard.sh                  boot
+scripts/web-index.py                    ci
 scripts/netboot*                        boot
 scripts/build-uboot.sh                  boot
 scripts/build-kernel.sh                 boot,ci
