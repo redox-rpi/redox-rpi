@@ -34,7 +34,8 @@
 #   3. Stage it in /srv/tftp/pi400/ (the files the Pi test agent stages; its
 #      *.325 files stay), reboot over the serial console (U-Boot prompt after
 #      a failed load: "boot", up to 3 times), and check two boots: login
-#      prompt, root login, usbhidd in ps, no panic, UNHANDLED or RELIBC PANIC.
+#      prompt, root login, usbhidd in ps, /scheme/ddc answers (#1782), no
+#      panic, UNHANDLED or RELIBC PANIC.
 #   4. Pass: /srv/tftp/stable-pi400 points to the backup; the "Stable image,
 #      Pi 400" block in lab.md and reports/stable-pi400-<date>.md in
 #      redox-rpi/pi-tests.
@@ -393,6 +394,16 @@ check_boot() {
         echo "PASS boot $n usbhidd running"
     else
         echo "FAIL boot $n usbhidd not running"; ok=0
+    fi
+    # As regression-set.py's ddc-scheme (#1648, #1782): a live server refuses
+    # a path below /scheme/ddc before it touches the bus. With a monitor on
+    # at power-on that server is vc4d, without one ddcd.
+    start="$(size)"; serial_type 'cat /scheme/ddc/probe'
+    sleep 5
+    if since "$start" | grep -aq 'Permission denied'; then
+        echo "PASS boot $n ddc: /scheme/ddc answers"
+    else
+        echo "FAIL boot $n ddc: nothing serves /scheme/ddc"; ok=0
     fi
     [ "$ok" = 1 ]
 }

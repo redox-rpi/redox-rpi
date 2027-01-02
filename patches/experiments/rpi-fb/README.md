@@ -11,8 +11,8 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
 - The display driver chosen at boot ([#967](https://github.com/redox-rpi/redox-rpi/issues/967)):
   the image has `rpi-fbd` and `vc4d` (package `vc4d`,
   [`recipes/other/vc4d/`](recipes/other/vc4d/recipe.toml), only `vc4d`
-  and its screenshot tool `vc4shot`, from the same vc4d commit as package
-  `ddc`). Without the key the board decides
+  and its screenshot tool `vc4shot`; package `ddc` has its own pin).
+  Without the key the board decides
   ([#667](https://github.com/redox-rpi/redox-rpi/issues/667),
   [`0079`](base/0079-rpi-fbd-vc4d-is-the-default-display-driver-on-the-BCM2711.patch)):
   `vc4d` on the Pi 4 and 400 (BCM2711) when a monitor is there at boot
@@ -29,7 +29,8 @@ scripts/build-image.sh --experiment timesync --experiment rtl8152 --experiment r
   and stays off for `vc4d`; `vesad` shows the boot framebuffer until
   `vc4d` starts (`/usr/lib/init.d/15_vc4d.service`, with `VC4D_OPT_IN=1`,
   so it ends at once when it is not chosen). `ddcd` ends when `vc4d` is
-  chosen, since `vc4d` then serves `/scheme/ddc`. An unknown value means
+  chosen, since `vc4d` then serves `/scheme/ddc`, on the Pi 4 and 400 also
+  without `/etc/vc4d-edid-on` (#1648). An unknown value means
   `rpi-fbd`, with a log line. No switch at run time: fbcond, Orbital and
   the boot log hold the display.
 - DDC/CI without vc4d ([#958](https://github.com/redox-rpi/redox-rpi/issues/958)):

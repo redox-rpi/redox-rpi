@@ -56,6 +56,13 @@ Checks, in this order:
                 driver whose issue is still open is reported, not failed,
                 until that issue lands. Drivers that do not run on this
                 board are left out
+  ddc-scheme    #1648, #1782: an image with the tool `ddc` has a live
+                /scheme/ddc, from ddcd or from vc4d, whichever drives the
+                display. Once the tool was there and the scheme was not,
+                because the image's vc4d was older than the fix. On a Pi 4
+                or 400 run it with a monitor on at power-on: only then
+                vc4d, not ddcd, serves the scheme. The check does not talk
+                to the monitor (skip without /usr/bin/ddc)
   usr-bin       #1231: every program in /usr/bin can start - each
                 script's #! interpreter and each ELF binary's NEEDED
                 libraries are present in the image (static, nothing is
@@ -1484,6 +1491,21 @@ def check_driver_status(sh, check):
     check("driver-status", not missing, "; ".join(parts))
 
 
+def check_ddc_scheme(sh, check):
+    """#1648, #1782: the image has the tool ddc, so something serves /scheme/ddc."""
+    if not has(sh, "/usr/bin/ddc"):
+        check("ddc-scheme", None, "no /usr/bin/ddc (package ddc)")
+        return
+    # The name stays in /scheme after its server ended, so open a path below
+    # it, as ddc does: a live server refuses it with "Permission denied"
+    # before it touches the bus.
+    out = sh.run("cat /scheme/ddc/probe", timeout=30)
+    alive = any("Permission denied" in l for l in out)
+    running = [n for n in ("vc4d", "ddcd", "rpi-fbd") if n in context_pids(sh, ("vc4d", "ddcd", "rpi-fbd"))]
+    check("ddc-scheme", alive, ("/scheme/ddc answers" if alive else "nothing serves /scheme/ddc")
+          + "; running: " + (", ".join(running) or "none of vc4d, ddcd, rpi-fbd"), raw=None if alive else out)
+
+
 def check_cp_times(sh, check):
     """#1232: cp -p / cp -a should keep the modification time.
 
@@ -1857,6 +1879,7 @@ def main():
             ("usr-bin", lambda: check_usr_bin(sh, check, args)),
             ("usr-bin-run", lambda: check_usr_bin_run(sh, check, args)),
             ("driver-status", lambda: check_driver_status(sh, check)),
+            ("ddc-scheme", lambda: check_ddc_scheme(sh, check)),
             ("sig-pipe", lambda: check_ion(sh, check, "sig-pipe", "/usr/share/sig-pipe/check.ion", tcc,
                                            "SIGREPRO", lambda out: any("SIGREPRO: pass" in l for l in out))),
             ("scanf-pipe", lambda: check_ion(sh, check, "scanf-pipe", "/usr/share/scanf-pipe/check.ion", tcc,
