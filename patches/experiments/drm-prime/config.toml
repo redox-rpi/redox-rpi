@@ -1,0 +1,3 @@
+# Experiment drm-prime (#1113, test only): relibc's PRIME_FD_TO_HANDLE of
+# another driver's buffer, for v3d-prime (Pi 400) and vc4-prime (Pi 3
+# family). Only a relibc patch; no packages.

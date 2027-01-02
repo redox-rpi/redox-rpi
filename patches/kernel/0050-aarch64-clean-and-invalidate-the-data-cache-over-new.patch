@@ -53,5 +53,5 @@ index cd72660b..5760f837 100644
 +    unsafe { asm!("dsb sy", options(nostack)) };
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

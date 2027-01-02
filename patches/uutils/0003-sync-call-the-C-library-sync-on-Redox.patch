@@ -1,0 +1,38 @@
+From 03cb8d040ec182ff243f541cc67d7914c426dc9f Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 04:35:12 +0000
+Subject: [PATCH] sync: call the C library sync() on Redox
+
+rustix and the libc crate have no sync() for Redox, so sync could not be
+built there. relibc has it and now writes out every file system
+(redox-rpi #1449).
+---
+ src/uu/sync/src/sync.rs | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/uu/sync/src/sync.rs b/src/uu/sync/src/sync.rs
+index 9339031d2..06266a35e 100644
+--- a/src/uu/sync/src/sync.rs
++++ b/src/uu/sync/src/sync.rs
+@@ -33,7 +33,18 @@ mod platform {
+         reason = "fn sig must match on all platforms"
+     )]
+     pub fn do_sync() -> UResult<()> {
++        #[cfg(not(target_os = "redox"))]
+         rustix::fs::sync();
++        // rustix and the libc crate leave sync out on Redox; the C library
++        // (relibc) has it.
++        #[cfg(target_os = "redox")]
++        {
++            unsafe extern "C" {
++                fn sync();
++            }
++            // SAFETY: sync() takes no arguments and cannot fail.
++            unsafe { sync() };
++        }
+         Ok(())
+     }
+ 
+-- 
+2.53.0
+

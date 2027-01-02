@@ -1,9 +1,10 @@
 name: QEMU boot test
 
-# Checks that all patches apply to the upstream commits pinned in
-# config/upstream.lock, builds the pinned kernel with our patches and boots it
-# with the latest daily server image in QEMU's Raspberry Pi 3 machine.
-# upstream-weekly.yml does the same with the latest upstream sources.
+# Builds the pinned kernel (config/upstream.lock) with our patches and boots
+# it with the latest daily server image in QEMU's Raspberry Pi 3 machine.
+# That the patches apply to the pinned commits is checked separately in
+# patches.yml (git apply, no fuzz); it still reports whether they apply to the
+# newest upstream below. upstream-weekly.yml boots the newest upstream kernel.
 # The full image from the pinned sources is built and tested on the real Pi
 # every night on the build host (scripts/update-stable.sh).
 
@@ -123,13 +124,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm zstd
 
-      # Pull requests: also against the base, so a change that breaks an
-      # experiment which applies on the base fails here (#672). Parked
-      # experiments (patches/experiments/parked.txt) never fail.
-      - name: Check patches on the pinned commits
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/check-patches.sh ${BASE_SHA:+--base "$BASE_SHA"}
+      # The strict "do the patches apply to the pinned commits" check moved to
+      # its own workflow (patches.yml), so a release-day burst of pushes to
+      # main cannot cancel it before it finishes (#1510). This job still needs
+      # the patches to apply to build the kernel below, which fails loudly if
+      # they do not.
 
       # The per-experiment recipe-list check below (139 invocations) is the
       # slowest part of this job (#1421). Its result can only change when the

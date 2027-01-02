@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Thu, 24 Dec 2026 11:20:48 +0000
+Subject: [PATCH] fenv.h: keep the complex and I macros of complex.h
+
+fenv.h did #undef complex and #undef I after including openlibm_fenv.h.
+openlibm_fenv.h defines neither (no architecture header includes
+complex.h), so the lines only removed the macros a program got from
+complex.h: with complex.h before fenv.h, "double complex x" no longer
+parsed. All 66 os-test basic/complex tests failed to compile on this.
+
+Test: tests/fenv/complex includes complex.h, then fenv.h, and uses
+double complex and I.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
+---
+ include/fenv.h          |  2 --
+ tests/Makefile.tests.mk |  1 +
+ tests/fenv/complex.c    | 20 ++++++++++++++++++++
+ 3 files changed, 21 insertions(+), 2 deletions(-)
+ create mode 100644 tests/fenv/complex.c
+
+diff --git a/include/fenv.h b/include/fenv.h
+index e2437bd8..b762729a 100644
+--- a/include/fenv.h
++++ b/include/fenv.h
+@@ -1,3 +1 @@
+ #include <openlibm_fenv.h>
+-#undef complex
+-#undef I
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index fe989985..6061f874 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -241,6 +241,7 @@ VARIED_NAMES=\
+ 	math_ldbl \
+ 	limits \
+ 	limits_cpp \
++	fenv/complex \
+ 	locale/setlocale-env \
+ 	math_fma \
+ 	math_fenv_ldbl \
+diff --git a/tests/fenv/complex.c b/tests/fenv/complex.c
+new file mode 100644
+index 00000000..3037dcbc
+--- /dev/null
++++ b/tests/fenv/complex.c
+@@ -0,0 +1,20 @@
++// complex.h still works after fenv.h is included (redox-rpi #1478): relibc's
++// fenv.h used to #undef complex and I, so "double complex" stopped parsing.
++#include <complex.h>
++#include <fenv.h>
++#include <stdio.h>
++
++#ifndef complex
++#error "fenv.h removed the complex macro"
++#endif
++#ifndef I
++#error "fenv.h removed the I macro"
++#endif
++
++int main(void) {
++    feclearexcept(FE_ALL_EXCEPT);
++    double complex z = 3.0 + 4.0 * I;
++    int ok = creal(z) == 3.0 && cimag(z) == 4.0 && cabs(z) == 5.0;
++    puts(ok ? "complex after fenv.h: ok" : "complex after fenv.h: FAIL");
++    return !ok;
++}
+-- 
+2.53.0
+

@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Wed, 23 Dec 2026 23:45:00 +0000
+Subject: [PATCH] stripcore.sh: long double helpers from libgcc, which raise FP
+ flags
+
+On aarch64 long double is a 128-bit type done in software. The helpers
+(__addtf3, __divtf3, compares, conversions) came from the Rust
+compiler_builtins crate, which does not raise the floating-point
+exception flags, so fetestexcept() after a long double function such as
+sqrtl(-1) or acosl(inf) saw nothing. libgcc, linked with -lgcc, has
+helpers that raise them. compiler_builtins calls the helpers itself, so
+they cannot be stripped like the libm functions; stripcore.sh now makes
+them local, and the rest of libc links to the libgcc ones
+(redox-rpi #1394).
+---
+ stripcore.sh            | 15 +++++++++++++++
+ tests/Makefile.tests.mk |  1 +
+ tests/math_fenv_ldbl.c  | 36 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 52 insertions(+)
+ create mode 100644 tests/math_fenv_ldbl.c
+
+diff --git a/stripcore.sh b/stripcore.sh
+index 4269101a..38a1fc84 100755
+--- a/stripcore.sh
++++ b/stripcore.sh
+@@ -15,3 +15,18 @@ for sym in cbrtf ceilf copysignf fabsf fdimf floorf fmaf fmaxf fminf fmodf rintf
+             cbrt ceil copysign fabs fdim floor fma fmax fmin fmod rint round sqrt trunc; do \
+     "$OBJCOPY" --globalize-symbol=$sym --strip-symbol=$sym "$target"; \
+ done
++
++# compiler_builtins also has the soft-float helpers for the 128-bit long
++# double of aarch64 and riscv64. They do not raise the floating-point
++# exception flags, so fetestexcept() after a long double function saw
++# nothing. libgcc (linked with -lgcc) has versions that raise them.
++# compiler_builtins calls these helpers itself, so they cannot be
++# stripped; make them local so the rest of libc links to libgcc.
++for sym in __addtf3 __subtf3 __multf3 __divtf3 __powitf2 \
++            __eqtf2 __netf2 __lttf2 __letf2 __getf2 __gttf2 __unordtf2 \
++            __extendhftf2 __extendsftf2 __extenddftf2 \
++            __trunctfhf2 __trunctfsf2 __trunctfdf2 \
++            __fixtfsi __fixtfdi __fixtfti __fixunstfsi __fixunstfdi __fixunstfti \
++            __floatsitf __floatditf __floattitf __floatunsitf __floatunditf __floatuntitf; do \
++    "$OBJCOPY" --localize-symbol=$sym "$target"; \
++done
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 6a053e37..eef1c1d3 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -242,6 +242,7 @@ VARIED_NAMES=\
+ 	limits_cpp \
+ 	locale/setlocale-env \
+ 	math_fma \
++	math_fenv_ldbl \
+ 	poll/poll \
+ 	stdio/printf_hhd \
+ 	pthread/timedwait \
+diff --git a/tests/math_fenv_ldbl.c b/tests/math_fenv_ldbl.c
+new file mode 100644
+index 00000000..9eb4e242
+--- /dev/null
++++ b/tests/math_fenv_ldbl.c
+@@ -0,0 +1,36 @@
++// long double functions raise the floating-point exception flags. On
++// aarch64 long double is a 128-bit type done in software, and the
++// compiler_builtins helpers did not raise the flags (redox-rpi #1394).
++#include <fenv.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static volatile long double zero = 0.0L, one = 1.0L, inf = INFINITY;
++static int bad;
++
++static void check(const char *what, int want) {
++    int got = fetestexcept(FE_ALL_EXCEPT) & want;
++    printf("%s: %s\n", what, got == want ? "ok" : "FAIL");
++    bad |= got != want;
++    feclearexcept(FE_ALL_EXCEPT);
++}
++
++int main(void) {
++    volatile long double r;
++    feclearexcept(FE_ALL_EXCEPT);
++
++    r = one / zero;
++    check("1.0L / 0.0L raises FE_DIVBYZERO", FE_DIVBYZERO);
++    r = zero / zero;
++    check("0.0L / 0.0L raises FE_INVALID", FE_INVALID);
++    r = sqrtl(-one);
++    check("sqrtl(-1) raises FE_INVALID", FE_INVALID);
++    r = acosl(inf);
++    check("acosl(inf) raises FE_INVALID", FE_INVALID);
++    r = nextafterl(zero, one);
++    check("nextafterl(0, 1) raises FE_UNDERFLOW", FE_UNDERFLOW);
++    (void)r;
++
++    return bad ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+-- 
+2.53.0
+

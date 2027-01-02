@@ -36,7 +36,7 @@ index 8f2c6abd..71e337c6 100644
  x86_kvm_pv = []
  
 diff --git a/src/arch/aarch64/device/irqchip/mod.rs b/src/arch/aarch64/device/irqchip/mod.rs
-index b6282520..8be9aa83 100644
+index f7734501..718a20b8 100644
 --- a/src/arch/aarch64/device/irqchip/mod.rs
 +++ b/src/arch/aarch64/device/irqchip/mod.rs
 @@ -20,6 +20,12 @@ pub(crate) fn new_irqchip(ic_str: &str) -> Option<Box<dyn InterruptController>>
@@ -147,5 +147,5 @@ index e186c7b0..a64b4c4f 100644
                  }
              };
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

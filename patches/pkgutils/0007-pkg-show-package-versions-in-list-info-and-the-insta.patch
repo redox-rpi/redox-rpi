@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 26 Dec 2026 17:42:51 +0100
+Subject: [PATCH] pkg: show package versions in list, info and the install
+ prompt
+
+The installed state (etc/pkg/packages.toml) kept only the hash of each
+package, so nothing could show which version is installed.
+
+- InstallState records `version` (optional; older files still load).
+- `pkg list` prints "name version".
+- The install prompt prints the version of each package to install or
+  remove, and "old -> new" for updates.
+- `pkg info` adds an "installed:" line next to the repository's version.
+
+The version is the package's `version`, or its build date
+(time_identifier) when the recipe has none or "TODO". Packages installed
+before this change show "?" until their next update.
+---
+ pkg-cli/src/main.rs           |  9 +++++----
+ pkg-lib/src/callback/plain.rs |  7 ++++---
+ pkg-lib/src/library.rs        | 13 ++++++++++++-
+ pkg-lib/src/package.rs        | 15 +++++++++++++++
+ pkg-lib/src/package_state.rs  | 35 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 71 insertions(+), 8 deletions(-)
+
+diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
+index e9afc2e..d011ae4 100644
+--- a/pkg-cli/src/main.rs
++++ b/pkg-cli/src/main.rs
+@@ -300,9 +300,10 @@ fn execute_command(
+             println!("{}", info);
+         }
+         Commands::List => {
+-            let packages = library.get_installed_packages()?;
+-            for (i, name) in packages.iter().enumerate() {
+-                write_package(i, name, color_support);
++            let packages = library.get_installed_versions();
++            for (i, (name, version)) in packages.iter().enumerate() {
++                let version = if version.is_empty() { "?" } else { version };
++                write_package(i, &format!("{} {}", name, version), color_support);
+             }
+         }
+         Commands::Test => unreachable!(),
+@@ -338,7 +339,7 @@ fn execute_command(
+ 
+     Ok(())
+ }
+-fn write_package(index: usize, name: &PackageName, color_support: bool) {
++fn write_package(index: usize, name: &dyn std::fmt::Display, color_support: bool) {
+     if color_support {
+         println!(
+             "{}{}{}: {}",
+diff --git a/pkg-lib/src/callback/plain.rs b/pkg-lib/src/callback/plain.rs
+index 814c854..3c7cc44 100644
+--- a/pkg-lib/src/callback/plain.rs
++++ b/pkg-lib/src/callback/plain.rs
+@@ -191,21 +191,22 @@ impl Callback for PlainCallback {
+         if !list.install.is_empty() {
+             eprintln!("Packages to install:");
+             for pkg in &list.install {
+-                eprintln!("  + {}", pkg);
++                eprintln!("  + {} {}", pkg, list.version_of(pkg).1);
+             }
+         }
+ 
+         if !list.update.is_empty() {
+             eprintln!("Packages to update:");
+             for pkg in &list.update {
+-                eprintln!("  ~ {}", pkg);
++                let (old, new) = list.version_of(pkg);
++                eprintln!("  ~ {} {} -> {}", pkg, old, new);
+             }
+         }
+ 
+         if !list.uninstall.is_empty() {
+             eprintln!("Packages to uninstall:");
+             for pkg in &list.uninstall {
+-                eprintln!("  - {}", pkg);
++                eprintln!("  - {} {}", pkg, list.version_of(pkg).0);
+             }
+         }
+ 
+diff --git a/pkg-lib/src/library.rs b/pkg-lib/src/library.rs
+index 2d896c8..279bf31 100644
+--- a/pkg-lib/src/library.rs
++++ b/pkg-lib/src/library.rs
+@@ -78,6 +78,11 @@ impl Library {
+         })
+     }
+ 
++    /// Installed packages with their recorded version ("" if unknown).
++    pub fn get_installed_versions(&self) -> Vec<(PackageName, String)> {
++        self.package_state.get_installed_versions()
++    }
++
+     pub fn get_installed_packages(&self) -> Result<Vec<PackageName>, Error> {
+         Ok(self.package_state.get_installed_list())
+     }
+@@ -277,12 +282,18 @@ impl Library {
+     }
+ 
+     pub fn info(&mut self, package: PackageName) -> Result<PackageInfo, Error> {
+-        let installed = self.package_state.get_installed_list().contains(&package);
++        let installed_version = self
++            .package_state
++            .installed
++            .get(&package)
++            .map(|s| s.version.clone());
++        let installed = installed_version.is_some();
+         let package = self.backend.get_package_detail(&package)?;
+         let remote = self.backend.get_remote_detail(&package.remote)?;
+ 
+         Ok(PackageInfo {
+             installed,
++            installed_version,
+             package,
+             remote,
+         })
+diff --git a/pkg-lib/src/package.rs b/pkg-lib/src/package.rs
+index 6b08301..13ea74a 100644
+--- a/pkg-lib/src/package.rs
++++ b/pkg-lib/src/package.rs
+@@ -117,6 +117,16 @@ impl Package {
+         toml::to_string(self).unwrap()
+     }
+ 
++    /// Version shown to users: `version`, or the build date when the recipe
++    /// has none ("" or "TODO"), or "" when neither is known.
++    pub fn display_version(&self) -> String {
++        let v = self.version.trim();
++        if !v.is_empty() && v != "TODO" {
++            return v.to_string();
++        }
++        self.time_identifier.get(..10).unwrap_or("").to_string()
++    }
++
+     pub fn apply_from_ident(&mut self, ident: SourceIdentifier) {
+         self.commit_identifier = ident.commit_identifier;
+         self.patch_identifier = ident.patch_identifier;
+@@ -390,6 +400,8 @@ impl Borrow<str> for PackageName {
+ #[derive(Debug)]
+ pub struct PackageInfo {
+     pub installed: bool,
++    /// version recorded when the package was installed, if known
++    pub installed_version: Option<String>,
+     pub package: RemotePackage,
+     pub remote: crate::RemotePath,
+ }
+@@ -419,6 +431,9 @@ impl fmt::Display for PackageInfo {
+             // only present if this is not a metapackage
+             writeln!(f, "version:       {}", p.version)?;
+         }
++        if let Some(v) = &self.installed_version {
++            writeln!(f, "installed:     {}", if v.is_empty() { "?" } else { v })?;
++        }
+         writeln!(f, "remote:        {}", self.package.remote)?;
+         writeln!(f, "remote_path:   {}", self.remote.path)?;
+         writeln!(f, "target:        {}", p.target)?;
+diff --git a/pkg-lib/src/package_state.rs b/pkg-lib/src/package_state.rs
+index fcc83cd..87c43ea 100644
+--- a/pkg-lib/src/package_state.rs
++++ b/pkg-lib/src/package_state.rs
+@@ -50,6 +50,10 @@ pub struct TriggerState {
+ pub struct InstallState {
+     pub remote: RemoteName,
+     pub blake3: String,
++    /// version shown to users (see [`Package::display_version`]); empty in
++    /// files written before this field existed
++    #[serde(default, skip_serializing_if = "String::is_empty")]
++    pub version: String,
+     #[serde(default, skip_serializing_if = "<&bool>::not")]
+     pub manual: bool,
+     // only useful during install
+@@ -70,6 +74,7 @@ impl InstallState {
+         Self {
+             remote,
+             blake3: pkg.blake3.clone(),
++            version: pkg.display_version(),
+             manual,
+             network_size: pkg.network_size,
+             storage_size: pkg.storage_size,
+@@ -84,6 +89,8 @@ pub struct PackageList {
+     pub install: Vec<PackageName>,
+     pub uninstall: Vec<PackageName>,
+     pub update: Vec<PackageName>,
++    /// (old, new) version of each package in the lists above; "" if unknown
++    pub versions: BTreeMap<PackageName, (String, String)>,
+     pub install_size: u64,
+     pub network_size: u64,
+     pub uninstall_size: u64,
+@@ -541,11 +548,15 @@ impl PackageState {
+             match (old_item, new_item) {
+                 (Some((k1, v1)), Some((k2, v2))) => match k1.cmp(k2) {
+                     Ordering::Less => {
++                        diff.versions
++                            .insert(k1.clone(), (v1.version.clone(), String::new()));
+                         diff.uninstall.push(k1.clone());
+                         diff.uninstall_size += v1.storage_size;
+                         old_item = old.next();
+                     }
+                     Ordering::Greater => {
++                        diff.versions
++                            .insert(k2.clone(), (String::new(), v2.version.clone()));
+                         diff.install.push(k2.clone());
+                         diff.install_size += v2.storage_size;
+                         diff.network_size += v2.network_size;
+@@ -553,6 +564,8 @@ impl PackageState {
+                     }
+                     Ordering::Equal => {
+                         if v1.blake3 != v2.blake3 {
++                            diff.versions
++                                .insert(k1.clone(), (v1.version.clone(), v2.version.clone()));
+                             diff.update.push(k1.clone());
+                             diff.install_size += v2.storage_size;
+                             diff.uninstall_size += v1.storage_size;
+@@ -563,11 +576,15 @@ impl PackageState {
+                     }
+                 },
+                 (Some((k1, v1)), None) => {
++                    diff.versions
++                        .insert(k1.clone(), (v1.version.clone(), String::new()));
+                     diff.uninstall.push(k1.clone());
+                     diff.uninstall_size += v1.storage_size;
+                     old_item = old.next();
+                 }
+                 (None, Some((k2, v2))) => {
++                    diff.versions
++                        .insert(k2.clone(), (String::new(), v2.version.clone()));
+                     diff.install.push(k2.clone());
+                     diff.install_size += v2.storage_size;
+                     diff.network_size += v2.network_size;
+@@ -584,6 +601,14 @@ impl PackageState {
+         self.installed.keys().cloned().collect()
+     }
+ 
++    /// Installed packages with their recorded version ("" if unknown).
++    pub fn get_installed_versions(&self) -> Vec<(PackageName, String)> {
++        self.installed
++            .iter()
++            .map(|(k, v)| (k.clone(), v.version.clone()))
++            .collect()
++    }
++
+     /// Mark packages manually installed or not. Returns list of changed packages.
+     /// PackageState are not marked automatically in any install mechanism.
+     pub fn mark_as_manual(&mut self, manual: bool, packages: &[PackageName]) -> Vec<PackageName> {
+@@ -744,6 +769,16 @@ impl PackageList {
+     pub fn package_count(&self) -> usize {
+         self.install.len() + self.uninstall.len() + self.update.len()
+     }
++    /// (old, new) version of a listed package, "?" where unknown.
++    pub fn version_of(&self, package: &PackageName) -> (&str, &str) {
++        match self.versions.get(package) {
++            Some((o, n)) => (
++                if o.is_empty() { "?" } else { o.as_str() },
++                if n.is_empty() { "?" } else { n.as_str() },
++            ),
++            None => ("?", "?"),
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+-- 
+2.53.0
+

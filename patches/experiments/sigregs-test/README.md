@@ -1,5 +1,8 @@
 # Experiment: sigregs, register test for the signal entry
 
+Test only (`test-only`, #693): kept as a check until it runs in the relibc
+suite or the regression set ([#1694](https://github.com/redox-rpi/redox-rpi/issues/1694)).
+
 Adds [`tools/sigregs`](../../../tools/sigregs) to the image. It checks that
 taking a signal leaves every register of the interrupted code unchanged:
 the main thread loads a known pattern into x1-x17, x19-x29 and v0-v31 and
