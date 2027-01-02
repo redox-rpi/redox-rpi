@@ -1349,7 +1349,8 @@ make_vars=(
 # prefix already made from other archives stops the build, since recipes
 # may have been built with that toolchain too.
 prime_toolchain() {
-    local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
+    local cache
+    cache="$(. "$ROOT/scripts/lab-env.sh"; echo "$REDOX_TOOLCHAIN_CACHE")"
     local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
     local file sum have
     while read -r file sum; do

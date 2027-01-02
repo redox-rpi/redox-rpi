@@ -46,7 +46,8 @@
 # write /.uuid (schemaVersion 1, only the image block: id = family, version
 # = the version in the file name) into the FAT first partition of a copy,
 # compress with xz -9, write .sha256, .manifest.toml and .meta.json, move the
-# image into place last, and rewrite index.json (scripts/sdcard-index.py).
+# image into place last, and rewrite index.json (scripts/sdcard-index.py)
+# and the web server's start page (scripts/web-index.py).
 # SDCARD_DIR in the environment publishes elsewhere (for tests).
 #
 # Needs: xz, mtools, partx (util-linux), python3 3.11+.
@@ -214,6 +215,9 @@ fi
 plan="$work/test-plan.md"
 "$ROOT/scripts/pi-tests-queue.sh" > "$plan" 2>/dev/null || : > "$plan"
 python3 "$ROOT/scripts/sdcard-index.py" "$DIR" "$plan"
+# The web server's start page (#1807); does nothing outside the web root.
+python3 "$ROOT/scripts/web-index.py" page "$DIR" ||
+    echo "the card is published, but the start page was not written" >&2
 
 # Only for the message: the URL if lab.env names the image server.
 . "$ROOT/scripts/lab-env.sh"

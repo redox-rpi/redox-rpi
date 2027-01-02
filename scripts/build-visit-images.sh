@@ -13,7 +13,7 @@
 #   --only      build only this image
 #   --deadline  instead of the deadline in config/visit-images.conf
 #
-# Builds in its own clone (VISIT_CLONE, default ~/redox-rpi-visit), never on
+# Builds in its own clone (VISIT_CLONE, default ~/redox/build/nightly/visit), never on
 # the Pi or its serial console, and never touches /srv/tftp/redox or the
 # stable image. The list of images comes from the config file of this
 # script's checkout.
@@ -46,7 +46,6 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONF="$ROOT/config/visit-images.conf"
-CLONE="${VISIT_CLONE:-$HOME/redox-rpi-visit}"
 URL=https://github.com/redox-rpi/redox-rpi.git
 TFTP=/srv/tftp
 OUT="$TFTP/visit"
@@ -55,6 +54,7 @@ STATUS="$OUT/status.txt"
 # Build server address and image server URL: scripts/lab-env.sh (lab.env).
 . "$ROOT/scripts/lab-env.sh"
 lab_need REDOX_BUILD_SERVER REDOX_HTTP_BASE
+CLONE="${VISIT_CLONE:-$(lab_folder "$REDOX_NIGHTLY_DIR/visit" "$HOME/redox-rpi-visit")}"
 SERVER="$REDOX_BUILD_SERVER"
 KEEP=3
 
