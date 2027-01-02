@@ -29,14 +29,16 @@ current driver.
  }
  
  struct FirmwareScheme {
-@@ -359,7 +365,7 @@
+@@ -359,9 +365,9 @@
          path: &str,
          flags: usize,
          _fcntl_flags: u32,
 -        _ctx: &CallerCtx,
 +        ctx: &CallerCtx,
      ) -> Result<OpenResult> {
-         if !matches!(self.handles.get(dirfd)?, Handle::Root) {
+         // The top directory a program opened (`Dir`; bcm2835-audiohwd keeps it
+         // for after its null namespace) is a base like the root (#868).
+         if !matches!(self.handles.get(dirfd)?, Handle::Root | Handle::Dir) {
              return Err(Error::new(EACCES));
 @@ -367,6 +373,12 @@
          let path = path.trim_matches('/');

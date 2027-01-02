@@ -1,4 +1,4 @@
-From 114c2091772d5fae4035c87d9208140c8f7926b9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 15:34:24 +0000
 Subject: [PATCH] headers: hide non-POSIX names when a program asks for POSIX
@@ -78,7 +78,7 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1478.
  create mode 100644 tests/header_strict_posix.c
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 2131b667..551933d5 100644
+index 80bb9682..17cfd8f2 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -53,7 +53,7 @@ mismatched_lifetime_syntaxes = "deny"
@@ -189,36 +189,36 @@ index 6e8d9fbb..5d7c28e6 100644
 +[export.rename]
 +"DIR" = "__DIR"
 diff --git a/src/header/dirent/mod.rs b/src/header/dirent/mod.rs
-index 1a89a775..60778468 100644
+index dd74f8a4..ab83f50a 100644
 --- a/src/header/dirent/mod.rs
 +++ b/src/header/dirent/mod.rs
-@@ -230,6 +230,8 @@ pub extern "C" fn closedir(dir: Box<DIR>) -> c_int {
-     dir.close().map(|()| 0).or_minus_one_errno()
+@@ -247,6 +247,8 @@ pub extern "C" fn closedir(dirp: Box<DIR>) -> c_int {
+     dirp.close().map(|()| 0).or_minus_one_errno()
  }
  
 +// Non-POSIX: hidden in a strict POSIX build (see features.h).
 +#[cfg(not(relibc_hide_ext))]
- /// See <https://man.freebsd.org/cgi/man.cgi?query=fdopendir&sektion=3>
+ /// Non-POSIX, see <https://man.freebsd.org/cgi/man.cgi?query=fdopendir&sektion=3>.
  ///
- /// FreeBSD extension that transfers ownership of the directory file descriptor to the user.
-@@ -384,6 +386,8 @@ pub unsafe extern "C" fn scandir(
+ /// FreeBSD extension that transfers ownership of the directory file descriptor
+@@ -470,6 +472,8 @@ pub unsafe extern "C" fn scandir(
      }
  }
  
 +// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
 +#[cfg(not(relibc_hide_xsi))]
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/seekdir.html>.
- #[unsafe(no_mangle)]
- pub extern "C" fn seekdir(dir: &mut DIR, off: c_long) {
-@@ -395,6 +399,8 @@ pub extern "C" fn seekdir(dir: &mut DIR, off: c_long) {
-     dir.seek(off);
+ ///
+ /// Sets the position of the next `readdir()` operation on the directory stream
+@@ -484,6 +488,8 @@ pub extern "C" fn seekdir(dirp: &mut DIR, loc: c_long) {
+     dirp.seek(loc);
  }
  
 +// XSI: hidden in a POSIX build without _XOPEN_SOURCE (see features.h).
 +#[cfg(not(relibc_hide_xsi))]
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/telldir.html>.
- #[unsafe(no_mangle)]
- pub extern "C" fn telldir(dir: &mut DIR) -> c_long {
+ ///
+ /// Obtains the current location associated with the directory stream specified
 diff --git a/src/header/errno/cbindgen.toml b/src/header/errno/cbindgen.toml
 index bb0f55f0..83239b4b 100644
 --- a/src/header/errno/cbindgen.toml
@@ -411,7 +411,7 @@ index c5ea2706..a4f0a29d 100644
  language = "C"
  style = "Tag"
 diff --git a/src/header/net_if/mod.rs b/src/header/net_if/mod.rs
-index 6828b35c..9bcfdc4e 100644
+index 0b3b9de4..002311db 100644
 --- a/src/header/net_if/mod.rs
 +++ b/src/header/net_if/mod.rs
 @@ -95,44 +95,84 @@ pub unsafe extern "C" fn if_nametoindex(name: *const c_char) -> c_uint {
@@ -751,7 +751,7 @@ index ea0ee221..77c753fc 100644
 +#[cfg(not(relibc_hide_ext))]
  pub const MADV_DODUMP: c_int = 6;
 diff --git a/src/header/sys_stat/cbindgen.toml b/src/header/sys_stat/cbindgen.toml
-index 8113f695..88e1a5e1 100644
+index be60fb89..4deeb59d 100644
 --- a/src/header/sys_stat/cbindgen.toml
 +++ b/src/header/sys_stat/cbindgen.toml
 @@ -6,6 +6,7 @@
@@ -763,10 +763,10 @@ index 8113f695..88e1a5e1 100644
  after_includes = """
  #include <bits/sys/stat.h> // for blkcnt_t and blksize_t from sys/types.h
 diff --git a/src/header/sys_stat/mod.rs b/src/header/sys_stat/mod.rs
-index 9f1c65e5..9a2c8278 100644
+index c56678f9..e3c9d1fe 100644
 --- a/src/header/sys_stat/mod.rs
 +++ b/src/header/sys_stat/mod.rs
-@@ -219,6 +219,8 @@ pub unsafe extern "C" fn mkfifo(path: *const c_char, mode: mode_t) -> c_int {
+@@ -228,6 +228,8 @@ pub unsafe extern "C" fn mkfifo(path: *const c_char, mode: mode_t) -> c_int {
      Sys::mkfifo(path, mode).map(|()| 0).or_minus_one_errno()
  }
  
@@ -775,7 +775,7 @@ index 9f1c65e5..9a2c8278 100644
  /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mknod.html>.
  #[unsafe(no_mangle)]
  pub unsafe extern "C" fn mknod(path: *const c_char, mode: mode_t, dev: dev_t) -> c_int {
-@@ -226,6 +228,8 @@ pub unsafe extern "C" fn mknod(path: *const c_char, mode: mode_t, dev: dev_t) ->
+@@ -235,6 +237,8 @@ pub unsafe extern "C" fn mknod(path: *const c_char, mode: mode_t, dev: dev_t) ->
      Sys::mknod(path, mode, dev).map(|()| 0).or_minus_one_errno()
  }
  
@@ -1033,10 +1033,10 @@ index 8172de8f..7b4bb8a0 100644
  ///
  /// Sets the terminal to something similar to "raw" mode: input is available
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index ed65be81..aab88d5e 100644
+index eec86a1a..9829fad8 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -64,7 +64,9 @@ EXPECT_NAMES=\
+@@ -66,7 +66,9 @@ EXPECT_NAMES=\
  	fnmatch \
  	fnmatch_posix \
  	glob \

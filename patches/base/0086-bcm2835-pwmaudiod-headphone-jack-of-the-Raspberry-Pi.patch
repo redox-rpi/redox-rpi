@@ -41,7 +41,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-pwmaudiod.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index b2eb2c93..4789463c 100644
+index f57b245d..ae9c9e10 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -56,6 +56,7 @@ members = [
@@ -1487,5 +1487,5 @@ index 00000000..0fff6d57
 +cmd = "bcm2835-pwmaudiod"
 +type = { scheme = "audiohw" }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

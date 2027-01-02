@@ -1,5 +1,6 @@
 //! Dates on a FAT partition: local time in 2-second steps, 1980 to 2107.
 
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fatfs::{Date, DateTime, Time, TimeProvider};
@@ -68,19 +69,40 @@ pub fn now() -> i64 {
 #[derive(Debug)]
 pub struct Clock;
 
+/// The last date given, with its Unix second. The crate asks after every
+/// write, and `localtime_r` reads the `/etc/localtime` link each time: a
+/// request to the root filesystem, which made small writes slow (#1426).
+static TODAY: Mutex<Option<(i64, DateTime)>> = Mutex::new(None);
+
 impl TimeProvider for Clock {
     fn get_current_date(&self) -> Date {
         self.get_current_date_time().date
     }
 
     fn get_current_date_time(&self) -> DateTime {
-        from_unix(now())
+        let secs = now();
+        let mut last = TODAY.lock().unwrap_or_else(|err| err.into_inner());
+        match *last {
+            Some((at, date)) if at == secs => date,
+            _ => {
+                let date = from_unix(secs);
+                *last = Some((secs, date));
+                date
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_is_now() {
+        let date = Clock.get_current_date_time();
+        assert!((to_unix(date) - now()).abs() <= 2, "{date:?}");
+        assert_eq!(Clock.get_current_date_time().date, date.date);
+    }
 
     #[test]
     fn round_trip_and_limits() {

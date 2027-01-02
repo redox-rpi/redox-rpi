@@ -11,7 +11,6 @@ fixed address like a lease that never ends, so it gets the default route
 and the name server under the same rules as a DHCP lease (the first wired
 interface wins). A missing or malformed value gives one line and skips
 the section.
-
 ---
  dhcpd/src/main.rs | 173 ++++++++++++++++++++++++++++++++++++++--------
  1 file changed, 143 insertions(+), 30 deletions(-)
@@ -290,5 +289,5 @@ index fcf23e10..16c81944 100644
  
      fn reply(op: u8, tid: u32, mac: [u8; 6], options: &[u8]) -> Vec<u8> {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

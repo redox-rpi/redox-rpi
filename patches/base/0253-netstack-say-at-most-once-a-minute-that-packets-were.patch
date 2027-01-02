@@ -1,4 +1,4 @@
-From fa52dfaad69bb6e93e924ba36215e5a5a2eb1543 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Sat, 19 Dec 2026 17:08:53 +0000
 Subject: [PATCH] netstack: say at most once a minute that packets were dropped

@@ -1,4 +1,4 @@
-From 4ab85a2d36383cdc7439736524dc894c3a155ef0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:41:08 +0000
 Subject: [PATCH] fcntl: a lock conflict is EAGAIN, not EWOULDBLOCK
@@ -13,10 +13,10 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index a77a217c..abf4064d 100644
+index d5e75eb6..7b21316c 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -31,8 +31,8 @@ use crate::{
+@@ -34,8 +34,8 @@ use crate::{
      header::{
          bits_sigset_t::sigset_t,
          errno::{
@@ -27,7 +27,7 @@ index a77a217c..abf4064d 100644
          },
          fcntl::{
              self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
-@@ -429,7 +429,12 @@ impl Pal for Sys {
+@@ -445,7 +445,12 @@ impl Pal for Sys {
                              len + start,
                              flock.l_pid
                          );

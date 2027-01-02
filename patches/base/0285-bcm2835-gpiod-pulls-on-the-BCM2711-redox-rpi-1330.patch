@@ -14,7 +14,7 @@ brcm,bcm2711-gpio.
  2 files changed, 46 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
-index bd7fd13..ca1072e 100644
+index bd7fd137..ca1072ee 100644
 --- a/drivers/bcm2835-gpiod/src/gpio.rs
 +++ b/drivers/bcm2835-gpiod/src/gpio.rs
 @@ -1,5 +1,6 @@
@@ -121,7 +121,7 @@ index bd7fd13..ca1072e 100644
      fn mode_codes_round_trip() {
          for name in ["in", "out", "alt0", "alt1", "alt2", "alt3", "alt4", "alt5"] {
 diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
-index 613fc21..2033d36 100644
+index 613fc21f..2033d36e 100644
 --- a/drivers/bcm2835-gpiod/src/main.rs
 +++ b/drivers/bcm2835-gpiod/src/main.rs
 @@ -287,6 +287,7 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
@@ -146,3 +146,6 @@ index 613fc21..2033d36 100644
  
      let socket = Socket::create().expect("bcm2835-gpiod: failed to create the gpio scheme");
      let handler = Blocking::new(Box::new(socket), 16);
+-- 
+2.53.0
+
