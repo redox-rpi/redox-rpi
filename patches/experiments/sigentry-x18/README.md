@@ -25,7 +25,7 @@ aarch64-unknown-redox` shows `"features": "+v8a"` and nothing else, and
 x18 holds a live value, the interrupted code continues with x18 set to
 its own instruction address.
 
-Experiment [`t1-memmap`](../t1-memmap), QEMU, 700 starts, 8 crashes:
+Experiment `t1-memmap` (removed in #693), QEMU, 700 starts, 8 crashes:
 
 - 7 of the 8 (6 times `pwd`, once `sha256sum`) crash in relibc's dynamic
   linker code (`DSO::relocate`, `Dynamic::symbol_name`), and each of them

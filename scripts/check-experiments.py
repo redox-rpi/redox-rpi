@@ -93,7 +93,8 @@ for name in dirs:
 
 # A recipe that more than one experiment overlays must be the same in each
 # when a build may name them in any order: the one named last counts.
-SHARED = {"libs/sdl1-mixer": ["orbital-apps", "tuxtype"]}  # #903
+SHARED = {"libs/sdl1-mixer": ["orbital-apps", "tuxtype"],  # #903
+          "libs/sdl1": ["sdl1-orbital", "orbital-apps"]}  # #1701
 
 
 def files(d):

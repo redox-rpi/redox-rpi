@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:01:38 +0000
+Subject: [PATCH 314/316] bcm2835-gpiod: read-only status file (redox-rpi
+ #1704)
+
+/scheme/gpio/status: the GPFSEL and GPLEV registers raw (and the
+BCM2711 pull registers), each pin decoded with its pull, open handles,
+and write counters since start with the last error. Reading it only
+reads registers: no pin changes.
+---
+ drivers/bcm2835-gpiod/src/gpio.rs |  35 +++++++++
+ drivers/bcm2835-gpiod/src/main.rs | 122 +++++++++++++++++++++++++++++-
+ 2 files changed, 153 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/bcm2835-gpiod/src/gpio.rs b/drivers/bcm2835-gpiod/src/gpio.rs
+index ca1072ee..fddd5383 100644
+--- a/drivers/bcm2835-gpiod/src/gpio.rs
++++ b/drivers/bcm2835-gpiod/src/gpio.rs
+@@ -193,6 +193,38 @@ impl Gpio {
+         self.write(GPPUD, 0);
+         self.write(reg, 0);
+     }
++
++    pub fn bcm2711(&self) -> bool {
++        self.bcm2711
++    }
++
++    /// The registers the status file shows, raw: GPFSEL0 to 5, GPLEV0 and
++    /// 1, and on the BCM2711 the four pull registers. Reading them changes
++    /// nothing (GPSET, GPCLR and GPPUDCLK are write-only and left out).
++    pub fn registers(&self) -> Vec<(String, u32)> {
++        let mut regs: Vec<(String, u32)> = (0..6).map(|n| (format!("GPFSEL{n}"), self.read(GPFSEL0 + n * 4))).collect();
++        regs.extend((0..2).map(|n| (format!("GPLEV{n}"), self.read(GPLEV0 + n * 4))));
++        if self.bcm2711 {
++            regs.extend(
++                (0..4).map(|n| (format!("GPIO_PUP_PDN_CNTRL_REG{n}"), self.read(GPIO_PUP_PDN_CNTRL_REG0 + n * 4))),
++            );
++        }
++        regs
++    }
++
++    /// The pull a pin has now, read from the BCM2711's registers; `None` on
++    /// the BCM2835, which cannot read it back.
++    pub fn pull(&self, pin: u32) -> Option<Pull> {
++        if !self.bcm2711 {
++            return None;
++        }
++        let (reg, shift) = pull_field(pin);
++        Some(match self.read(reg) >> shift & 0b11 {
++            0b01 => Pull::Up,
++            0b10 => Pull::Down,
++            _ => Pull::None,
++        })
++    }
+ }
+ 
+ /// Register and bit shift of a pin's pull field on the BCM2711.
+@@ -223,6 +255,9 @@ mod tests {
+         assert_eq!(pull_field(33), (0xe8 + 4, 2));
+         assert_eq!(pull_field(53), (0xf0, 10));
+         assert!(pull_field(53).0 < REGS_LEN);
++        // The last register the status file reads.
++        assert!(GPIO_PUP_PDN_CNTRL_REG0 + 3 * 4 < REGS_LEN);
++        assert!(GPLEV0 + 4 < REGS_LEN);
+     }
+ 
+     #[test]
+diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
+index 2033d36e..33ec356b 100644
+--- a/drivers/bcm2835-gpiod/src/main.rs
++++ b/drivers/bcm2835-gpiod/src/main.rs
+@@ -7,6 +7,9 @@
+ //! - `/scheme/gpio/<pin>/pull`: writing `up`, `down` or `none` sets the pull
+ //!   resistor; reading gives the last setting, or `unknown` (the hardware
+ //!   cannot be read back)
++//! - `/scheme/gpio/status`: read-only; the registers raw, each pin decoded,
++//!   open handles and the counters since start (redox-rpi #1704). Reading
++//!   it changes no pin.
+ //!
+ //! The pins of the serial console (14, 15) and of the SD card (48 to 53)
+ //! cannot be changed here: a wrong mode would cut the console or the root
+@@ -14,6 +17,7 @@
+ 
+ use std::fmt::Write as _;
+ use std::process;
++use std::time::Instant;
+ 
+ use fdt::Fdt;
+ use redox_scheme::scheme::SchemeSync;
+@@ -71,6 +75,59 @@ struct GpioScheme {
+     /// The last pull setting of each pin.
+     pulls: [Option<Pull>; PINS as usize],
+     handles: HandleMap<Handle>,
++    counters: Counters,
++}
++
++/// Counters since start, for `/scheme/gpio/status`.
++struct Counters {
++    since: Instant,
++    mode_writes: u64,
++    value_writes: u64,
++    pull_writes: u64,
++    /// Writes to a pin of the console or SD card (EPERM).
++    refused_protected: u64,
++    /// Writes with a value the file does not take (EINVAL).
++    invalid_values: u64,
++    last_error: Option<(String, Instant)>,
++}
++
++impl Counters {
++    fn new() -> Self {
++        Self {
++            since: Instant::now(),
++            mode_writes: 0,
++            value_writes: 0,
++            pull_writes: 0,
++            refused_protected: 0,
++            invalid_values: 0,
++            last_error: None,
++        }
++    }
++
++    fn record(&mut self, pin: u32, setting: Setting, value: &str, result: &Result<()>) {
++        let name = match setting {
++            Setting::Mode => "mode",
++            Setting::Pull => "pull",
++            Setting::Value => "value",
++        };
++        match result {
++            Ok(()) => match setting {
++                Setting::Mode => self.mode_writes += 1,
++                Setting::Pull => self.pull_writes += 1,
++                Setting::Value => self.value_writes += 1,
++            },
++            Err(err) => {
++                if err.errno == EPERM {
++                    self.refused_protected += 1;
++                } else {
++                    self.invalid_values += 1;
++                }
++                // At most a few bytes of the value: it is the caller's text.
++                let value: String = value.chars().take(8).collect();
++                self.last_error = Some((format!("{err} writing {value:?} to {pin}/{name}"), Instant::now()));
++            }
++        }
++    }
+ }
+ 
+ impl GpioScheme {
+@@ -82,6 +139,52 @@ impl GpioScheme {
+         text
+     }
+ 
++    /// The text of `/scheme/gpio/status`. Only register reads: no pin
++    /// changes, nothing waits.
++    fn status(&self) -> String {
++        let c = &self.counters;
++        let mut s = String::new();
++        let _ = writeln!(s, "## controller");
++        let _ = writeln!(s, "pins: {PINS}");
++        let _ = writeln!(s, "pull_registers: {}", if self.gpio.bcm2711() { "BCM2711 (read back)" } else { "BCM2835 (write-only)" });
++        let _ = writeln!(s, "protected_pins: {}", PROTECTED.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
++        let _ = writeln!(s, "## registers");
++        for (name, value) in self.gpio.registers() {
++            let _ = writeln!(s, "{name}: 0x{value:08x}");
++        }
++        let _ = writeln!(s, "## pins");
++        for pin in 0..PINS {
++            let pull = match self.gpio.pull(pin) {
++                Some(pull) => pull.name(),
++                None => self.pulls[pin as usize].map_or("unknown", Pull::name),
++            };
++            let _ = writeln!(
++                s,
++                "gpio{pin}: {} {} pull {pull}{}",
++                self.gpio.mode(pin).name(),
++                u8::from(self.gpio.level(pin)),
++                if PROTECTED.contains(&pin) { " protected" } else { "" }
++            );
++        }
++        let _ = writeln!(s, "## counters");
++        let _ = writeln!(s, "uptime_s: {}", c.since.elapsed().as_secs());
++        let _ = writeln!(s, "open_handles: {}", self.handles.iter().filter(|(_, h)| !matches!(h, Handle::Root)).count());
++        let _ = writeln!(s, "mode_writes: {}", c.mode_writes);
++        let _ = writeln!(s, "value_writes: {}", c.value_writes);
++        let _ = writeln!(s, "pull_writes: {}", c.pull_writes);
++        let _ = writeln!(s, "refused_protected: {}", c.refused_protected);
++        let _ = writeln!(s, "invalid_values: {}", c.invalid_values);
++        match &c.last_error {
++            Some((err, at)) => {
++                let _ = writeln!(s, "last_error: {err} ({} s ago)", at.elapsed().as_secs());
++            }
++            None => {
++                let _ = writeln!(s, "last_error: none");
++            }
++        }
++        s
++    }
++
+     fn contents(&self, pin: u32, setting: Setting) -> String {
+         match setting {
+             Setting::Mode => format!("{}\n", self.gpio.mode(pin).name()),
+@@ -140,6 +243,8 @@ impl SchemeSync for GpioScheme {
+             [""] => Handle::Top,
+             ["pins"] if write => return Err(Error::new(EROFS)),
+             ["pins"] => Handle::File(self.pins().into_bytes()),
++            ["status"] if write => return Err(Error::new(EROFS)),
++            ["status"] => Handle::File(self.status().into_bytes()),
+             [pin] => {
+                 parse_pin(pin).ok_or(Error::new(ENOENT))?;
+                 Handle::PinDir
+@@ -191,9 +296,15 @@ impl SchemeSync for GpioScheme {
+         let Handle::Write(pin, setting) = *self.handles.get(id)? else {
+             return Err(Error::new(EBADF));
+         };
+-        let value = std::str::from_utf8(buf).map_err(|_| Error::new(EINVAL))?.trim();
+-        self.set(pin, setting, value)?;
+-        Ok(buf.len())
++        let value = String::from_utf8_lossy(buf);
++        let value = value.trim();
++        let result = if std::str::from_utf8(buf).is_err() {
++            Err(Error::new(EINVAL))
++        } else {
++            self.set(pin, setting, value)
++        };
++        self.counters.record(pin, setting, value, &result);
++        result.map(|()| buf.len())
+     }
+ 
+     // Shells truncate a file before writing to it.
+@@ -211,7 +322,9 @@ impl SchemeSync for GpioScheme {
+         opaque_offset: u64,
+     ) -> Result<DirentBuf<&'buf mut [u8]>> {
+         let names: Vec<(String, DirentKind)> = match self.handles.get(id)? {
+-            Handle::Top => std::iter::once(("pins".to_string(), DirentKind::Regular))
++            Handle::Top => ["pins", "status"]
++                .into_iter()
++                .map(|name| (name.to_string(), DirentKind::Regular))
+                 .chain((0..PINS).map(|pin| (pin.to_string(), DirentKind::Directory)))
+                 .collect(),
+             Handle::PinDir => PIN_FILES.iter().map(|name| (name.to_string(), DirentKind::Regular)).collect(),
+@@ -302,6 +415,7 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         gpio: unsafe { Gpio::new(regs, bcm2711) },
+         pulls: [None; PINS as usize],
+         handles: HandleMap::new(),
++        counters: Counters::new(),
+     };
+     println!("bcm2835-gpiod: {PINS} pins at 0x{phys:08x}{}", if bcm2711 { " (BCM2711 pulls)" } else { "" });
+ 
+-- 
+2.53.0
+

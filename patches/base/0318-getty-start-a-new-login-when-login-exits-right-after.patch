@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.net>
+Date: Sun, 27 Dec 2026 09:47:43 +0000
+Subject: [PATCH] getty: start a new login when login exits right after its
+ last output (redox-rpi#1732)
+
+getty checked for login's exit only after an event, and the PTY gives
+none when login exits. If login wrote its last output and then exited
+(a logout), getty waited for good: no new login on that console until a
+reboot. A thread now waits for login and wakes the event queue through
+a mio Waker; getty shows the last output and starts a new login.
+---
+ getty/src/main.rs | 47 +++++++++++++++++++++++++++++++----------------
+ 1 file changed, 31 insertions(+), 16 deletions(-)
+
+diff --git a/getty/src/main.rs b/getty/src/main.rs
+index a2b44521..4d31e7db 100644
+--- a/getty/src/main.rs
++++ b/getty/src/main.rs
+@@ -5,8 +5,10 @@ use std::io::{self, ErrorKind, Read, Stderr, Write};
+ use std::os::unix::fs::OpenOptionsExt;
+ use std::os::unix::io::AsRawFd;
+ use std::os::unix::process::CommandExt;
+-use std::process::{Child, Command};
++use std::process::Command;
+ use std::str;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::{Duration, Instant};
+ 
+ use libc::{EAGAIN, O_NOCTTY, O_NONBLOCK, grantpt, ptsname, unlockpt};
+@@ -55,8 +57,10 @@ fn fail(s: &str, stderr: &mut io::Stderr) -> ! {
+ 
+ const TTY: mio::Token = mio::Token(0);
+ const MASTER: mio::Token = mio::Token(1);
++/// Woken when login has exited (redox-rpi#1732).
++const LOGIN_EXITED: mio::Token = mio::Token(2);
+ 
+-pub fn handle(event_queue: &mut mio::Poll, tty: &mut File, master: &mut File, process: &mut Child) {
++pub fn handle(event_queue: &mut mio::Poll, tty: &mut File, master: &mut File, exited: &AtomicBool) {
+     // tty_fd => Display
+     // master_fd => PTY
+ 
+@@ -116,7 +120,7 @@ pub fn handle(event_queue: &mut mio::Poll, tty: &mut File, master: &mut File, pr
+     let mut input_pending = handle_event(MASTER);
+ 
+     'events: loop {
+-        let mut events = mio::Events::with_capacity(2);
++        let mut events = mio::Events::with_capacity(3);
+         // With input pending, retry it soon even without an event
+         let timeout = input_pending.then(|| Duration::from_millis(10));
+         // A signal interrupts the wait (EINTR): wait again (redox-rpi#1728).
+@@ -132,20 +136,15 @@ pub fn handle(event_queue: &mut mio::Poll, tty: &mut File, master: &mut File, pr
+             input_pending = handle_event(TTY);
+         }
+ 
+-        match process.try_wait() {
+-            Ok(status) => match status {
+-                Some(_code) => break 'events,
+-                None => (),
+-            },
+-            Err(err) => match err.kind() {
+-                ErrorKind::WouldBlock => (),
+-                _ => panic!("getty: failed to wait on child: {:?}", err),
+-            },
++        // The PTY gives no event when login exits, so the check used to
++        // run only after some output: an exit right after its last output
++        // left getty waiting for good (redox-rpi#1732). The waiter thread
++        // wakes the queue instead. Show what login wrote last, then return.
++        if exited.load(Ordering::Acquire) {
++            handle_event(MASTER);
++            break 'events;
+         }
+     }
+-
+-    let _ = process.kill();
+-    process.wait().expect("getty: failed to wait on login");
+ }
+ 
+ fn write_nonblocking(file: &mut File, mut data: &[u8], name: &str) {
+@@ -264,6 +263,10 @@ fn daemon(tty: &mut File, clear: bool, contain: bool, stderr: &mut Stderr) {
+ 
+     // FIXME maybe switch to mio?
+     let mut event_queue = mio::Poll::new().expect("getty: failed to open event queue");
++    let waker = Arc::new(
++        mio::Waker::new(event_queue.registry(), LOGIN_EXITED)
++            .expect("getty: failed to create waker"),
++    );
+ 
+     event_queue
+         .registry()
+@@ -331,7 +334,19 @@ fn daemon(tty: &mut File, clear: bool, contain: bool, stderr: &mut Stderr) {
+ 
+         match command.spawn() {
+             Ok(mut process) => {
+-                handle(&mut event_queue, tty, &mut master, &mut process);
++                // Wait for login in its own thread and wake the event queue
++                // when it exits (redox-rpi#1732).
++                let exited = Arc::new(AtomicBool::new(false));
++                let waiter = {
++                    let (exited, waker) = (exited.clone(), waker.clone());
++                    std::thread::spawn(move || {
++                        let _ = process.wait();
++                        exited.store(true, Ordering::Release);
++                        let _ = waker.wake();
++                    })
++                };
++                handle(&mut event_queue, tty, &mut master, &exited);
++                let _ = waiter.join();
+             }
+             Err(err) => fail(&format!("getty: failed to execute login: {}", err), stderr),
+         }
+-- 
+2.53.0
+
