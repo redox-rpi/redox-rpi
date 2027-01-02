@@ -28,6 +28,11 @@ Orbital on a new VT for that user, with no second login
   (`ORBITAL_VT_FILE`); `desktop` prints it and switches there when Orbital
   already runs (Test 855: a second `desktop`
   after Exit opened on VT 4 while the display stayed on the console).
+- Orbital (`recipes/gui/orbital/0003`) tells windows about new input after
+  every batch of input events and moves the cursor once per batch. Before,
+  it did both only when the input queue was empty; a hardware cursor move
+  per mouse event kept the queue full while the mouse moved, so typed
+  letters appeared only after the mouse stopped (#1647, Test 1344).
 
 When Orbital already runs, `desktop` just switches to it. `--yes` is still
 accepted and changes nothing. Keys and menu:
