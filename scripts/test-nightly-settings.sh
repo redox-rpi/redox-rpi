@@ -48,6 +48,10 @@ printf '/build/\n/upstream/\n' > "$T/origin/.gitignore"
 cat > "$T/origin/scripts/build-image.sh" <<'STUB'
 #!/usr/bin/env bash
 [ ! -e "$HOME/build-fails" ] || { echo "error: does not compile"; exit 1; }
+if [ -e "$HOME/net-fails" ]; then
+    line="$(head -n 1 "$HOME/net-fails")"; sed -i 1d "$HOME/net-fails"
+    [ -z "$line" ] || { echo "$line"; exit 1; }
+fi
 mkdir -p build/manifests upstream/redox/build/aarch64/minimal
 echo image > upstream/redox/build/aarch64/minimal/harddrive.img
 echo 'build_id = "v0-stub"' > build/manifests/netboot-latest.toml
@@ -105,6 +109,14 @@ check "--no-pi: nothing staged, no issue" untouched
 night -- --no-pi
 check "--no-pi: a build that fails is exit 1" [ "$rc" = 1 ]
 check "--no-pi: a build that fails opens no Pi issue" untouched
+
+rm "$T/home/build-fails"
+# As the cookbook fails after a lost connection, once more with another text.
+printf '%s\n' "curl: (6) Could not resolve host: example.org" \
+    'Unable to sync keys: TomlRead(Error { message: "missing field `pkey`" })' > "$T/home/net-fails"
+printf '#!/bin/sh\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
+night -- --no-pi
+check "a lost connection: the third try builds" has "v0-stub builds"
 
 [ "$fails" = 0 ] && echo ok || { echo "$fails failed; last output:"; cat "$T/out"; }
 [ "$fails" = 0 ]

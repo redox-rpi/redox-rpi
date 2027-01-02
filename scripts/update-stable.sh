@@ -193,9 +193,11 @@ pi3_busy() {
 # fail the night on the first try (#1335): on 2026-12-22 the night failed only
 # because gitlab.redox-os.org did not resolve for a few minutes while the
 # kernel source was fetched.
+# "Unable to sync keys" is the cookbook without the package server's key: the
+# try after a lost connection can still fail on it, the one after that works.
 network_failure() {
     grep -qaiE \
-        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable' \
+        'could not resolve host|couldn.t resolve host|temporary failure in name resolution|unable to access .*\.git|could not connect to server|failed to connect to|connection (timed out|refused|reset)|connection was reset|gnutls_handshake|gnutls recv error|tls connect error|ssl_error|unexpected disconnect|the requested url returned error: 5|rpc failed|early eof|transfer closed|operation timed out|network is unreachable|unable to sync keys' \
         "$1"
 }
 
