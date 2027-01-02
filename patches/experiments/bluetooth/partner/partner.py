@@ -18,7 +18,8 @@ The chip listens on TCP, as H4 (the UART framing).
   headset    classic headphones (#1497 step 3): found by an inquiry, Secure
              Simple Pairing without a display (Just Works), named "Test headset";
              L2CAP channels (step 4) on PSM 0x0019 (AVDTP's, nothing behind it
-             yet) and 0x1001 (sends back what comes), SDP on 0x0001
+             yet) and 0x1001 (sends back what comes), SDP on 0x0001 with an
+             A2DP Sink record (step 5)
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -28,7 +29,8 @@ it was connected, or at the very moment the other side starts it, if that is
 earlier. --do: a command is read from FILE once it exists, and FILE is
 deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
-connections, as when Wi-Fi is switched). Prints one line per event, no keys.
+connections, as when Wi-Fi is switched), `sdp` (the headphones read the
+other side's Audio Source records and stay connected). Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -37,7 +39,7 @@ import sys
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
 
-from bumble import ll, lmp  # noqa: E402
+from bumble import a2dp, ll, lmp, sdp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData, PhysicalTransport  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
@@ -224,6 +226,7 @@ async def start_headset(link, index, args):
 
     serve(0x0019, False)
     serve(0x1001, True)
+    device.sdp_service_records = {0x00010001: a2dp.make_audio_sink_service_sdp_records(0x00010001)}
     device.on("connection", connected)
     await device.power_on()
     await device.set_discoverable(True)
@@ -329,6 +332,9 @@ async def obey(path, chip, devices):
             continue
         os.remove(path)
         say(f"now: {word}")
+        if word == "sdp":
+            await read_sources(devices)
+            continue
         if word == "reset":
             chip.hci_revision = 0
         for device in devices:
@@ -350,6 +356,27 @@ async def obey(path, chip, devices):
                 await device.set_discoverable(True)
             else:
                 await advertise(device)
+
+
+async def read_sources(devices):
+    """The headphones ask the other side for Audio Source records, as real
+    ones do before they stream."""
+    for device in devices:
+        for connection in list(device.connections.values()):
+            if not device.classic_enabled:
+                continue
+            try:
+                async with sdp.Client(connection) as client:
+                    found = await client.search_attributes([UUID.from_16_bits(0x110A)], [(0x0000, 0xFFFF)])
+            except Exception as err:  # noqa: BLE001
+                say(f"headset: sdp failed {type(err).__name__}")
+                continue
+            for record in found:
+                attributes = {a.id: a.value for a in record}
+                profile = attributes[0x0009].value[0].value
+                psm = attributes[0x0004].value[0].value[1].value
+                say(f"headset: sdp Audio Source, A2DP {profile[1].value >> 8}.{profile[1].value & 0xff}, psm {psm:04x}")
+            say(f"headset: sdp {len(found)} records")
 
 
 async def main():

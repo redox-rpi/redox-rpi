@@ -5,7 +5,9 @@
 # after they were away and after a restart, and `bt forget` ends that.
 # L2CAP (step 4): channels opened and closed 50 times on SDP's and AVDTP's
 # PSM, data split and joined (the chip takes 27 bytes per packet), a PSM
-# the headphones do not offer, and no channel left over. The
+# the headphones do not offer, and no channel left over. SDP (step 5): `bt
+# info 1` reads the headphones' A2DP Sink record, and they read our A2DP
+# Source record. The
 # chip and the headphones are played by partner/partner.py (Bumble).
 #
 # Usage: BUMBLE=<source folder of google/bumble> patches/experiments/bluetooth/classic-qemu-check.sh [image]
@@ -24,10 +26,13 @@ qemu_log="$ROOT/images/qemu-test.log"
 rm -f "$qemu_log"
 python3 "$(dirname "$0")/partner/partner.py" --port "$port" --kinds headset --do "$work/do" --keys "$work/keys" > "$it" 2>&1 &
 partner=$!
-# The headphones are away (off) for 8 s after A5.
+# The headphones read our SDP records after S2, and are away (off) for 8 s
+# after A5.
 (
-    until tr -d '\r' 2> /dev/null < "$qemu_log" | grep -q "^A5$"; do sleep 0.1; done
-    echo "sleep 8" > "$work/do.new" && mv "$work/do.new" "$work/do"
+    for step in "S2 sdp" "A5 sleep 8"; do
+        until tr -d '\r' 2> /dev/null < "$qemu_log" | grep -q "^${step%% *}\$"; do sleep 0.1; done
+        echo "${step#* }" > "$work/do.new" && mv "$work/do.new" "$work/do"
+    done
 ) &
 events=$!
 trap 'kill $partner $events 2>/dev/null; rm -rf "$work"' EXIT
@@ -45,6 +50,9 @@ file='$(ls -d /scheme/data/bluetooth /etc/bluetooth ^> /dev/null | head -1)'
     --run "echo L3; bt l2cap 1 0x1001 3 3000; echo L3 \$?" \
     --run "echo L4; bt l2cap 1 0x1003 1; echo L4 \$?" \
     --run "echo L5; bt list; echo L6" \
+    --run "echo S1; bt info 1; echo S1 \$?" \
+    --run "echo S2; sleep 5; echo S3" \
+    --run "echo S4; bt l2cap 1 1 1; echo S5" \
     --run "sleep 2; echo A5" \
     --run "sleep 3; bt list; sleep 40; echo A6; bt list; echo A7" > /dev/null 2>&1
 status=$?
@@ -83,6 +91,12 @@ check "and that ends with an error" L4 L5 "^L4 [1-9]"
 check "the headphones stay connected" L5 L6 "^1 headphones Test headset \(.*, connected\)$"
 count "the headphones saw 53 channels open" "-eq 53" "^headset: channel (0019|1001) open$" "$partner_log"
 count "and closed" "-eq 53" "^headset: channel (0019|1001) closed$" "$partner_log"
+check "SDP: bt info reads the A2DP Sink record" S1 S2 "^service [0-9]+: Audio Sink \(0x110b\); profile A2DP \(0x110d\) 1\.3; L2CAP psm 0x0019, AVDTP [0-9]\.[0-9]"
+check "SDP: and counts the services" S1 S2 "^services: [1-9]"
+check "SDP: bt info ends well" S1 S2 "^S1 0$"
+count "SDP: the headphones read our Audio Source record" "-eq 1" "^headset: sdp Audio Source, A2DP 1\.4, psm 0019$" "$partner_log"
+count "SDP: one record of it" "-eq 1" "^headset: sdp 1 records$" "$partner_log"
+check "SDP: no channel left after both" S4 S5 "0 channels left"
 count "the headphones were paired once" "-eq 1" "^headset: paired$" "$partner_log"
 count "Just Works: nobody was asked to compare" "-eq 0" "^confirm" "$log"
 check "they connect again after they were away" A6 A7 "^1 headphones Test headset \(.*, connected\)$"

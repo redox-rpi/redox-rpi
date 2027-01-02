@@ -74,12 +74,14 @@ pub struct Channel {
     pub received: VecDeque<Vec<u8>>,
     /// Why it failed, for whoever waits.
     pub failed: Option<String>,
+    /// Opened by the other side: we serve it (SDP).
+    pub incoming: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct L2cap {
     pub channels: BTreeMap<u16, Channel>,
-    /// PSMs the other side may open (none before step 5).
+    /// PSMs the other side may open: SDP's (step 5).
     pub listen: BTreeSet<u16>,
     /// Fragments joined so far, by link.
     partial: BTreeMap<u16, Vec<u8>>,
@@ -94,6 +96,11 @@ pub struct L2cap {
 }
 
 impl L2cap {
+    /// Offers SDP to the other side, nothing else.
+    pub fn serving_sdp() -> Self {
+        Self { listen: [PSM_SDP].into(), ..Self::default() }
+    }
+
     fn id(&mut self) -> u8 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
@@ -206,6 +213,14 @@ pub fn acl_in(c: &mut Classic, p: &[u8]) {
             rest = &tail[len..];
         }
     } else if let Some(channel) = c.l2cap.channels.get_mut(&cid).filter(|ch| ch.handle == handle && ch.phase == Phase::Open) {
+        // Our SDP server answers at once.
+        if channel.incoming && channel.psm == PSM_SDP {
+            let (remote, mtu) = (channel.remote, channel.their_mtu.min(MTU));
+            let answer = crate::sdp::answer(payload, mtu);
+            let acl = acl_len(c);
+            c.l2cap.queue(handle, remote, &answer, acl);
+            return;
+        }
         if channel.received.len() >= MAX_QUEUED {
             channel.received.pop_front();
         }
@@ -248,6 +263,7 @@ fn signaling(c: &mut Classic, handle: u16, code: u8, id: u8, data: &[u8]) {
                     their_mtu: DEFAULT_MTU,
                     received: VecDeque::new(),
                     failed: None,
+                    incoming: true,
                 };
                 l.channels.insert(local, channel);
                 l.configure(local, acl);
@@ -392,7 +408,7 @@ pub async fn open(classic: &RefCell<Classic>, address: [u8; 6], psm: u16) -> Res
         let l = &mut c.l2cap;
         let local = l.cid();
         let id = l.id();
-        let channel = Channel { handle, psm, local, remote: 0, phase: Phase::Connecting, their_mtu: DEFAULT_MTU, received: VecDeque::new(), failed: None };
+        let channel = Channel { handle, psm, local, remote: 0, phase: Phase::Connecting, their_mtu: DEFAULT_MTU, received: VecDeque::new(), failed: None, incoming: false };
         l.channels.insert(local, channel);
         l.waiting.insert(id, local);
         l.signal(handle, CONNECTION_REQUEST, id, &[psm.to_le_bytes(), local.to_le_bytes()].concat(), acl);
@@ -523,7 +539,7 @@ mod tests {
     fn split_and_joined() {
         let mut c = classic();
         let payload: Vec<u8> = (0..300u16).map(|i| i as u8).collect();
-        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0x55, phase: Phase::Open, their_mtu: 672, received: VecDeque::new(), failed: None });
+        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0x55, phase: Phase::Open, their_mtu: 672, received: VecDeque::new(), failed: None, incoming: false });
         let packets = from_chip(0x40, &payload, 27);
         assert_eq!(packets.len(), (304usize).div_ceil(27));
         assert_eq!(u16_at(&packets[0], 1).unwrap() >> 12, 0b10);
@@ -538,7 +554,7 @@ mod tests {
     #[test]
     fn a_channel_opens_and_closes() {
         let mut c = classic();
-        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0, phase: Phase::Connecting, their_mtu: DEFAULT_MTU, received: VecDeque::new(), failed: None });
+        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0, phase: Phase::Connecting, their_mtu: DEFAULT_MTU, received: VecDeque::new(), failed: None, incoming: false });
         // They take it, ask for their MTU and take ours.
         signaling(&mut c, 0x0b, CONNECTION_RESPONSE, 1, &[0x55, 0, 0x40, 0, 0, 0, 0, 0]);
         signaling(&mut c, 0x0b, CONFIGURE_REQUEST, 7, &[0x40, 0, 0, 0, OPTION_MTU, 2, 0x00, 0x04]);
@@ -559,7 +575,7 @@ mod tests {
     #[test]
     fn what_they_ask_for() {
         let mut c = classic();
-        // No PSM is offered before step 5; unknown commands are rejected.
+        // Only SDP is offered; unknown commands are rejected.
         signaling(&mut c, 0x0b, CONNECTION_REQUEST, 3, &[0x19, 0, 0x61, 0]);
         signaling(&mut c, 0x0b, ECHO_REQUEST, 4, b"hi");
         signaling(&mut c, 0x0b, INFORMATION_REQUEST, 5, &[2, 0]);
@@ -588,8 +604,8 @@ mod tests {
     #[test]
     fn a_lost_link_takes_its_channels() {
         let mut c = classic();
-        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0x55, phase: Phase::Open, their_mtu: 672, received: VecDeque::new(), failed: None });
-        c.l2cap.channels.insert(0x41, Channel { handle: 0x0b, psm: 0x19, local: 0x41, remote: 0, phase: Phase::Connecting, their_mtu: 672, received: VecDeque::new(), failed: None });
+        c.l2cap.channels.insert(0x40, Channel { handle: 0x0b, psm: 0x19, local: 0x40, remote: 0x55, phase: Phase::Open, their_mtu: 672, received: VecDeque::new(), failed: None, incoming: false });
+        c.l2cap.channels.insert(0x41, Channel { handle: 0x0b, psm: 0x19, local: 0x41, remote: 0, phase: Phase::Connecting, their_mtu: 672, received: VecDeque::new(), failed: None, incoming: false });
         c.l2cap.queue(0x0b, 0x55, b"x", 27);
         c.l2cap.link_lost(0x0b);
         assert!(c.l2cap.out.is_empty());
