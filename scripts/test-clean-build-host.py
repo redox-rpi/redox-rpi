@@ -88,6 +88,8 @@ check(not cb.path_is_protected("/r/work/other", {"/r/work/foo"}),
 _qp = cb.queue_protected_paths("run `~/redox/work/keepme/` now", "/root")
 check(os.path.join(os.path.expanduser("~"), "redox/work/keepme") in _qp,
       "queue_protected_paths: expands ~ in a backtick path")
+check("/root/image/t1450" in cb.queue_protected_paths("img `image/t1450`", "/root"),
+      "queue_protected_paths: recognises an image/ path (the host's test-image folder)")
 
 # point 3: a process must be at or below the path, not above it
 check(cb.path_in_use("/r/scratch/t/x", {"/r/scratch/t/x"}),

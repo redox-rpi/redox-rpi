@@ -310,7 +310,7 @@ def pr_state_via_gh(path, branch):
 # A path-like token: starts with ~, / or one of the known top folders, and
 # holds at least one slash. Picked out of backtick spans and plain prose.
 PATH_TOKEN = re.compile(
-    r"(?<![\w./])((?:~|/|(?:scratch|work|payloads|repos|build|cache|test|archive)/)"
+    r"(?<![\w./])((?:~|/|(?:scratch|work|image|repos|build|cache|test|archive)/)"
     r"[\w./+-]*[\w+-])")
 
 
