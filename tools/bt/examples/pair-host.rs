@@ -75,6 +75,7 @@ impl Owner for Host {
         BTreeSet::new()
     }
     fn hold(&self, _address: [u8; 6], _held: bool) {}
+    fn route(&self, _to: &str) {}
 }
 
 fn main() {

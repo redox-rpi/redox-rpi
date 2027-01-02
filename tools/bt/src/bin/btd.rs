@@ -47,6 +47,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// audiod's choice of output, `hw` or `bt` (`audio-output`).
+const AUDIO_ROUTE: &str = "/scheme/audio/output";
+
 use bt::btaudio::{BtAudio, FileSink, Stream, FAKE_PAYLOAD_MAX};
 use bt::chip;
 use bt::hci::{error, Hci, RESET};
@@ -467,6 +470,14 @@ impl Owner for Chip {
     fn hold(&self, address: [u8; 6], held: bool) {
         let mut set = self.held.borrow_mut();
         if held { set.insert(address) } else { set.remove(&address) };
+    }
+    fn route(&self, to: &str) {
+        match std::fs::write(AUDIO_ROUTE, to) {
+            Ok(()) => self.log(format!("audio: sound to {to}")),
+            // No audiod, or one without Bluetooth headphones.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => self.log(format!("audio: sound to {to}: {AUDIO_ROUTE}: {err}")),
+        }
     }
 }
 
