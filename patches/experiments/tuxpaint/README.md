@@ -38,6 +38,14 @@ scripts/publish-pkg-repo.sh --flat --out <dir> --closure rpi-desktop --closure t
   Paint's own colour cursors (`nofancycursors`: SDL 1.2 on Orbital draws
   them in software, and they leave copies on the screen).
 - Pictures go to `~/.tuxpaint/saved`.
+- `label-utf8.patch` ([#1793](https://github.com/redox-rpi/redox-rpi/issues/1793)):
+  Tux Paint reads a saved text label with one `fscanf("%lc")` per character,
+  and relibc before patch 0103 read one byte per `%lc`. With a non-ASCII
+  character in the label, Tux Paint then hung at start on the last drawing.
+  The patch reads the label as UTF-8 itself, and opens a drawing whose label
+  data do not parse without its labels. The saved format stays the same. The
+  reader part goes once the images carry relibc patch 0103
+  ([#1795](https://github.com/redox-rpi/redox-rpi/pull/1795)); the checks stay.
 - The SDL 1.2 recipe of experiment `sdl1-orbital` keeps SDL's `loadso`
   (upstream builds with `--disable-loadso`): Tux Paint loads its Magic
   tools (`/usr/lib/tuxpaint/plugins`, 46 of them) with `SDL_LoadObject`.
