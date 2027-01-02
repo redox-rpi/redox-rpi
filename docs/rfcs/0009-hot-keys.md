@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Accepted (2027-01-02) |
 | Created | 2026-12-05 |
 | Related | [#936](https://github.com/redox-rpi/redox-rpi/issues/936) (hot key service), [redox-rpi/apps#3](https://github.com/redox-rpi/apps/issues/3) (package `hotkeys`), [#917](https://github.com/redox-rpi/redox-rpi/issues/917) (monitor app), [RFC 0008](0008-display-control.md) (display control), [RFC 0005](0005-generic-extensions.md) (generic extensions) |
 | Releases | after the decision; not tied to a release |
@@ -100,7 +100,7 @@ unless the file says so.
 - To keep it that way, this RFC proposes that a combination **must
   include Super, Ctrl or Alt**. Otherwise a service could register plain
   letters and learn, key by key, what someone types, a password for
-  example. (The prototype does not enforce this yet; see Open questions.)
+  example. (See "Settled with the decision".)
 - Only root can open the handle, and root can already read the keyboard
   drivers' output, so the hook adds no new power beyond that.
 
@@ -166,22 +166,22 @@ upstream post.
   is proposed here.
 - Per-user hot keys, or hot keys only while a given user is logged in.
 
-## Open questions
+## Settled with the decision
 
-1. Root only, or root and a group (for example `input`), so the service
-   need not run as root?
-2. Enforce a modifier (Super, Ctrl or Alt) in `inputd`, as proposed in
-   section 4, or leave it to the service?
-3. Should `inputd` also refuse Orbital's shortcuts, or is the service's
-   check enough?
-4. Should a second registration of the same combination fail instead of
-   both handles getting it?
+The RFC was accepted as proposed. That answers the questions the draft
+left open:
+
+1. **Root only** may open the handle (section 3); no group for now.
+2. **`inputd` enforces a modifier:** a combination without Super, Ctrl or
+   Alt is refused (section 4).
+3. **Orbital's shortcuts** are refused by the service, not by `inputd`
+   (section 6).
+4. **The same combination in two handles:** both get the line (section 2).
 
 ## Steps
 
-1. Decision on this RFC.
-2. The hook as a base patch in redox-rpi (#936). A prototype exists on
-   branch `hotkeys-936` (base patch 0175), held until the decision.
+1. Decision on this RFC: accepted 2027-01-02.
+2. The hook as a base patch in redox-rpi (#936, pull request #1632).
 3. The package `hotkeys` in redox-rpi/apps (apps#3): service, recipe,
    default configuration. Ground work is on branch `hotkeys-3`.
 4. `ddc set input #N` and steps like `ddc set brightness +10`, so hot keys
