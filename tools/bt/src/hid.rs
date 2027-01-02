@@ -98,8 +98,14 @@ pub struct Controller {
 impl Controller {
     /// From the device's SDP records; None if it has no gamepad report.
     pub fn from_records(records: &[Record]) -> Option<Self> {
-        let layout = PadLayout::parse(&report_descriptor(records)?)?;
-        let layout = match vendor_product(records) {
+        Self::from_map(&report_descriptor(records)?, vendor_product(records))
+    }
+
+    /// From a report descriptor (an LE report map) and, if known, vendor
+    /// and product; None if it has no gamepad report.
+    pub fn from_map(map: &[u8], ids: Option<(u16, u16)>) -> Option<Self> {
+        let layout = PadLayout::parse(map)?;
+        let layout = match ids {
             Some((vendor, product)) => layout.with_quirks(vendor, product),
             None => layout,
         };
@@ -175,7 +181,7 @@ impl Link {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hidreport::{DPAD_DOWN, DPAD_LEFT, DPAD_UP};
     use crate::sdp::Element::*;
@@ -290,7 +296,7 @@ mod tests {
     ];
 
     /// Xbox Series controller over Bluetooth LE, 045e:0b13.
-    const XBOX_SERIES: &[u8] = &[
+    pub(crate) const XBOX_SERIES: &[u8] = &[
         0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x09, 0x30, 0x09, 0x31,
         0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95, 0x02, 0x75, 0x10, 0x81, 0x02, 0xC0, 0x09, 0x01,
         0xA1, 0x00, 0x09, 0x32, 0x09, 0x35, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95, 0x02, 0x75,
