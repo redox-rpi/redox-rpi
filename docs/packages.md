@@ -141,10 +141,104 @@ assets sit side by side, with no `aarch64-unknown-redox/` directory, so:
   follows GitHub's download redirect.
 - `pkg` names a repository by its host: for a GitHub release that is
   `github.com`, also in `/etc/pkg/hold`.
-- Of two lines on the same host (another port or path), the first one in
-  `/etc/pkg.d` order counts; `pkg` warns about the later one. A package
-  comes from the first repository in that order that has it, so the flat
-  line goes before `50_redox` (for example `/etc/pkg.d/30_flat`).
+- A second line on the same host (another port or path) is used too, under
+  a name made of its host and path (patch `0005`). A package comes from the
+  first repository in `/etc/pkg.d` order that has it, so the flat line goes
+  before `50_redox` (for example `/etc/pkg.d/30_flat`).
+
+### The channel file
+
+From v0.11.0 a release card finds the patch releases of its own minor
+version with `pkg update` alone
+([#1295](https://github.com/redox-rpi/redox-rpi/issues/1295)). Its line also
+names a small file in redox-rpi/pkg, one per minor version, that holds one
+line: the newest patch release, such as `v0.11.1`.
+
+```
+flat https://github.com/redox-rpi/pkg/releases/download/v0.11.0 channel https://raw.githubusercontent.com/redox-rpi/pkg/main/channel/v0.11
+```
+
+`pkg` (patch `patches/pkgutils/0012`) replaces only the last part of the
+first address, the release:
+
+- The file must name one release of the same minor version, and its number
+  must not be lower than the card's. So the file can neither send a card to
+  another place nor to the next minor version.
+- If the file is missing, not reachable or wrong, `pkg` prints a warning and
+  uses the release in the line. Packages that are newer already stay.
+- `pkg` reads the file once per run, at the first download. `pkg list` and
+  `pkg remove` do not ask for it.
+- The name of the repository stays `github.com`, so `/etc/pkg/hold` and the
+  stored key work as before.
+
+A release card also holds the public key of our package releases from the
+start, in `/etc/pkg/packages.toml`
+(`patches/experiments/pkg-repo/id_ed25519.pub.toml`), so `pkg` does not take
+the key from the first download. `build-image.sh --release` stops if the
+image lacks the line or the key.
+
+A card older than v0.11.0 does not get the line by an update. Who changes the
+file and when: [release process](release-process.md#release), steps 5 and 7.
+
+**Protection of redox-rpi/pkg.** Every card with the line follows the branch
+`main` there, so that branch needs these settings. The maintainer sets them,
+in this order:
+
+1. The workflow below goes into redox-rpi/pkg as
+   `.github/workflows/channel.yml`, by a pull request. It runs
+   [`scripts/check-pkg-channel.py`](../scripts/check-pkg-channel.py) from
+   this repository: the release exists and is no pre-release, has the same
+   minor version and the key that the cards hold, and the number goes up.
+
+   ```yaml
+   name: channel
+   on:
+     pull_request:
+       branches: [main]
+   permissions:
+     contents: read
+   jobs:
+     channel:
+       runs-on: ubuntu-24.04
+       timeout-minutes: 5
+       steps:
+         - uses: actions/checkout@v4
+           with:
+             fetch-depth: 0
+             path: pkg
+         - uses: actions/checkout@v4
+           with:
+             repository: redox-rpi/redox-rpi
+             path: redox-rpi
+         - name: channel files
+           env:
+             GH_TOKEN: ${{ github.token }}
+           run: redox-rpi/scripts/check-pkg-channel.py pkg HEAD^1 HEAD
+   ```
+
+   It has no `paths` filter on purpose: a required check that does not run
+   blocks the pull request. `HEAD` is GitHub's merge of the pull request,
+   `HEAD^1` is `main` before it.
+2. In redox-rpi/pkg, Settings → Rules → Rulesets → New ruleset → New branch
+   ruleset:
+
+   | Setting | Value |
+   |---|---|
+   | Ruleset name | `main` |
+   | Enforcement status | Active |
+   | Bypass list | empty |
+   | Target branches | Include default branch |
+   | Restrict deletions | on |
+   | Block force pushes | on |
+   | Require a pull request before merging | on, required approvals 0 |
+   | Require status checks to pass | on, with the check `channel` from GitHub Actions |
+   | all other rules | off |
+
+   Required approvals stay at 0: nobody can approve their own pull request.
+
+Not covered: a pull request can change the workflow itself, so its diff still
+has to be read before the merge. Nor do these rules protect the files of a
+release that is already published; `pkg` checks every package's signature.
 
 ### The release's package set
 
@@ -291,7 +385,7 @@ repositories, ahead of upstream's `50_redox`:
 
 | Build | `/etc/pkg.d` | `/etc/pkg/hold` |
 |---|---|---|
-| `--release vX.Y.Z` | `40_redox-rpi`: the GitHub release `vX.Y.Z` | the names alone |
+| `--release vX.Y.Z` | `40_redox-rpi`: the GitHub release `vX.Y.Z` and the [channel file](#the-channel-file) `vX.Y` | the names alone |
 | on the build host (lab, internal) | `40_redox-rpi`: the build server's repository; `45_redox-rpi-release`: the GitHub release of the newest release tag at the commit | the names alone |
 | no `REDOX_BUILD_SERVER` and no `--release` (CI, your PC) | only `50_redox`, with a note in the build log | the names alone |
 | `--no-pkg-repo` | only `50_redox` | the names alone |

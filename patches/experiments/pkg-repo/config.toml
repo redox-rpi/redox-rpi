@@ -3,7 +3,8 @@
 # - @PKG_REPO@, the /etc/pkg.d line of our repository: on a --release build
 #   the assets of the GitHub release of redox-rpi/pkg with the release's
 #   tag (flat https://github.com/redox-rpi/pkg/releases/download/v0.9.0,
-#   #1020); on every other build the repository on the build host,
+#   #1020) and the channel file of its minor version, which names the newest
+#   patch release (#1295); on every other build the repository on the build host,
 #   http://<REDOX_BUILD_SERVER>:8080/pkg (scripts/publish-pkg-repo.sh), by
 #   address because the build host's name does not resolve in QEMU.
 # - @PKG_HOST@, the name pkg gives that repository: its host, github.com or

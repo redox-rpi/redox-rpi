@@ -31,7 +31,12 @@ This experiment adds `/etc/pkg.d/40_redox-rpi` with
 line is `flat https://github.com/redox-rpi/pkg/releases/download/<tag>`
 instead, the assets of the GitHub release with the release's tag (a
 candidate's `-rcN` dropped), and the hold list names `github.com`: a
-release image never names the build server (#1020). With
+release image never names the build server (#1020). The release line goes on
+with `channel https://raw.githubusercontent.com/redox-rpi/pkg/main/channel/<minor version>`,
+the file that names the newest patch release, and the image holds the public
+key of our package releases, `id_ed25519.pub.toml` in this folder
+([#1295](https://github.com/redox-rpi/redox-rpi/issues/1295),
+[packages.md](../../../docs/packages.md#the-channel-file)). With
 `--pkg-repo <name>` the line is `flat http://<build-server>:8080/pkg/<name>`,
 a card family's own repository on the build host (the Pi 400 min cards
 take `pi400-min`, Pi test 1353). `pkg` reads the files in
@@ -66,6 +71,9 @@ Publish again after each build that should reach the Pis; the index keeps
 packages published earlier. `pkg update` compares checksums, not versions
 or dates: a Pi with a newer build than the repository gets the
 repository's older packages. So publish every build that goes onto Pis.
+
+`qemu-channel-check.sh <release card>` checks the channel file in QEMU, with
+a small test repository of its own.
 
 ## QEMU test (2026-10-30)
 
