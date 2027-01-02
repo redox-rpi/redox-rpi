@@ -96,9 +96,11 @@ pub struct L2cap {
 }
 
 impl L2cap {
-    /// Offers SDP to the other side, nothing else.
+    /// Offers SDP to the other side, and the HID channels a paired game
+    /// controller opens when it wakes (#1551; encrypted links only, as for
+    /// every PSM but SDP).
     pub fn serving_sdp() -> Self {
-        Self { listen: [PSM_SDP].into(), ..Self::default() }
+        Self { listen: [PSM_SDP, crate::hid::PSM_CONTROL, crate::hid::PSM_INTERRUPT].into(), ..Self::default() }
     }
 
     fn id(&mut self) -> u8 {

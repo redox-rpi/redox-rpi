@@ -20,6 +20,9 @@ The chip listens on TCP, as H4 (the UART framing).
              L2CAP channels (step 4) on PSM 0x0019 (AVDTP's, nothing behind it
              yet) and 0x1001 (sends back what comes), SDP on 0x0001 with an
              A2DP Sink record (step 5)
+  classicpad a classic game controller (#1551): an Xbox One S's class of
+             device, HID record (its real report descriptor) and PnP record,
+             Just Works, named "Test classicpad"
 --passkey: what a person types: the digits are read from FILE once it exists,
 and FILE is deleted. --keys: where the devices keep their keys, to be found
 again at the next start. --private: the devices advertise with an address
@@ -30,7 +33,10 @@ earlier. --do: a command is read from FILE once it exists, and FILE is
 deleted: `sleep 3` (the devices disconnect and are silent for 3 s, as a
 keyboard that saves power), `reset` (the chip loses its firmware and its
 connections, as when Wi-Fi is switched), `sdp` (the headphones read the
-other side's Audio Source records and stay connected). Prints one line per event, no keys.
+other side's Audio Source records and stay connected), `press` (the
+controller sends a few reports: A, then the right stick left and LT, then
+nothing held), `wake` (the controller drops its link, then connects to the
+host by itself and opens its HID channels, as one that wakes up). Prints one line per event, no keys.
 """
 import argparse
 import asyncio
@@ -39,7 +45,7 @@ import sys
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.environ["BUMBLE"]]
 
-from bumble import a2dp, avdtp, ll, lmp, sdp  # noqa: E402
+from bumble import a2dp, avdtp, hid, ll, lmp, sdp  # noqa: E402
 from bumble.controller import Controller  # noqa: E402
 from bumble.core import UUID, AdvertisingData, PhysicalTransport  # noqa: E402
 from bumble.device import Device, DeviceConfiguration  # noqa: E402
@@ -137,7 +143,7 @@ class Chip(Controller):
             eir = (bytes([len(name) + 1, 0x09]) + name).ljust(240, b"\0")
             loop.call_later(0.2 * (i + 1), self.send_hci_packet, HCI_Extended_Inquiry_Result_Event(
                 num_responses=1, bd_addr=headset.chip.public_address, page_scan_repetition_mode=1, reserved=0,
-                class_of_device=HEADSET_CLASS, clock_offset=0, rssi=-60, extended_inquiry_response=eir))
+                class_of_device=headset.class_of_device, clock_offset=0, rssi=-60, extended_inquiry_response=eir))
         loop.call_later(1.0, self.send_hci_packet, HCI_Inquiry_Complete_Event(status=0))
         say(f"inquiry: {len(found)} found")
 
@@ -223,6 +229,122 @@ class Person(PairingDelegate):
 
 HEADSET_CLASS = 0x240418  # audio, headphones
 
+# Class of device: peripheral, gamepad.
+CLASSIC_PAD_CLASS = 0x002508
+# The Xbox One S (045e:02fd) over Bluetooth classic, as xpadneo dumped it.
+XBOX_ONE_S_MAP = bytes.fromhex(
+    "05010905a10185010901a10009300931150027ffff0000950275108102c00901a100093209351500"
+    "27ffff0000950275108102c0050209c5150026ff039501750a810215002500750695018103050209"
+    "c4150026ff039501750a81021500250075069501810305010939150125083500463b016614007504"
+    "950181427504950115002500350045006500810305091901290f150025017501950f810215002500"
+    "750195018103050c0a24021500250195017501810215002500750795018103050c09018502a10105"
+    "0c0a23021500250195017501810215002500750795018103c0050f09218503a10209971500250175"
+    "0495019102150025007504950191030970150025647508950491020950660110550e150026ff0075"
+    "089501910209a7150026ff0075089501910265005500097c150026ff00750895019102c005060920"
+    "8504150026ff00750895018102c000"
+)
+
+
+def pnp_record(handle, vendor, product):
+    """The Device ID record (PnP Information), vendor IDs from USB."""
+    attr, element = sdp.ServiceAttribute, sdp.DataElement
+    return [
+        attr(sdp.SDP_SERVICE_RECORD_HANDLE_ATTRIBUTE_ID, element.unsigned_integer_32(handle)),
+        attr(sdp.SDP_SERVICE_CLASS_ID_LIST_ATTRIBUTE_ID, element.sequence([element.uuid(UUID.from_16_bits(0x1200))])),
+        attr(0x0200, element.unsigned_integer_16(0x0103)),
+        attr(0x0201, element.unsigned_integer_16(vendor)),
+        attr(0x0202, element.unsigned_integer_16(product)),
+        attr(0x0203, element.unsigned_integer_16(0x0903)),
+        attr(0x0204, element.boolean(True)),
+        attr(0x0205, element.unsigned_integer_16(0x0002)),
+    ]
+
+
+def xbox_report(sticks=(0x8000,) * 4, triggers=(0, 0), hat=0, buttons=0, consumer=0):
+    """Report 1 of the Xbox One S: sticks, triggers, hat, buttons, Back."""
+    data = bytes([0x01])
+    for v in (*sticks, *triggers):
+        data += v.to_bytes(2, "little")
+    return data + bytes([hat]) + buttons.to_bytes(2, "little") + bytes([consumer])
+
+
+async def start_classic_pad(link, index, args):
+    """A classic game controller: HID on PSM 0x11 and 0x13."""
+    kind = "classicpad"
+    chip = Controller(kind, link=link, public_address=f"F0:F1:F2:F3:F4:{0xF0 + index:02X}")
+    config = DeviceConfiguration(name="Test classicpad", classic_enabled=True, class_of_device=CLASSIC_PAD_CLASS)
+    device = Device.from_config_with_hci(config, chip, chip)
+    if args.keys:
+        device.keystore = JsonKeyStore(kind, os.path.join(args.keys, kind + ".json"))
+    io = PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT
+    device.pairing_config_factory = lambda connection: PairingConfig(sc=True, mitm=False, bonding=True, delegate=Person(kind, None, io))
+
+    def connected(connection):
+        say(f"{kind}: connected")
+        connection.on("disconnection", lambda reason: say(f"{kind}: disconnected {reason}"))
+        connection.on("classic_pairing", lambda: say(f"{kind}: paired"))
+        connection.on("classic_pairing_failure", lambda status: say(f"{kind}: pairing failed {status}"))
+
+    pad = hid.Device(device)
+    pad.on(pad.EVENT_CONNECTION, lambda: say(f"{kind}: hid open"))
+    pad.on(pad.EVENT_DISCONNECTION, lambda: say(f"{kind}: hid closed"))
+    record = hid.DeviceSdpRecord(0x00010001, XBOX_ONE_S_MAP, device_subclass=0x08, boot_device=False, service_name=b"Test classicpad")
+    device.sdp_service_records = {
+        0x00010001: record.to_service_attributes(),
+        0x00010002: pnp_record(0x00010002, 0x045E, 0x02FD),
+    }
+    device.on("connection", connected)
+    await device.power_on()
+    await device.set_discoverable(True)
+    await device.set_connectable(True)
+    device.chip = chip
+    device.pad = pad
+    return device
+
+
+async def press(devices):
+    for device in devices:
+        pad = getattr(device, "pad", None)
+        if pad is None or pad.interrupt_channel is None:
+            continue
+        for report in (
+            xbox_report(),
+            xbox_report(buttons=0x0001),
+            xbox_report(sticks=(0x8000, 0x8000, 0, 0x8000), triggers=(0x3FF, 0)),
+            xbox_report(),
+        ):
+            pad.send_interrupt_data(report)
+            await asyncio.sleep(0.3)
+        say("classicpad: pressed")
+
+
+async def wake(chip, devices):
+    """The controller wakes: it connects to the host and opens HID itself."""
+    for device in devices:
+        pad = getattr(device, "pad", None)
+        if pad is None:
+            continue
+        for connection in list(device.connections.values()):
+            await connection.disconnect()
+        await device.set_connectable(False)
+        await asyncio.sleep(2)
+        try:
+            connection = await device.connect(chip.public_address, transport=PhysicalTransport.BR_EDR)
+            # It opens HID at once; the host refuses until it has encrypted
+            # the link with the stored key, so it tries again.
+            for _ in range(30):
+                try:
+                    await pad.connect(connection)
+                    break
+                except Exception:  # noqa: BLE001
+                    await asyncio.sleep(0.5)
+            else:
+                raise RuntimeError("HID did not open")
+            say("classicpad: woke and opened hid")
+        except Exception as err:  # noqa: BLE001
+            say(f"classicpad: wake failed {type(err).__name__} {err}")
+        await device.set_connectable(True)
+
 
 async def start_headset(link, index, args):
     """Classic only: connectable and discoverable, keeps its link key."""
@@ -301,6 +423,8 @@ async def start_headset(link, index, args):
 async def start_device(link, index, kind, args):
     if kind == "headset":
         return await start_headset(link, index, args)
+    if kind == "classicpad":
+        return await start_classic_pad(link, index, args)
     chip = Controller(kind, link=link)
     chip.le_features = LeFeatureMask.LE_ENCRYPTION
     name = "Test " + kind
@@ -397,6 +521,12 @@ async def obey(path, chip, devices):
         say(f"now: {word}")
         if word == "sdp":
             await read_sources(devices)
+            continue
+        if word == "press":
+            await press(devices)
+            continue
+        if word == "wake":
+            await wake(chip, devices)
             continue
         if word == "reset":
             chip.hci_revision = 0
