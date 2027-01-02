@@ -19,6 +19,13 @@ G=/scheme/gpio
     --run "echo up > $G/17/pull" --run "echo P17 \$(cat $G/17/pull) P18 \$(cat $G/18/pull)" \
     --run "echo out > $G/14/mode" --run "echo bogus > $G/17/mode" --run "cat $G/60/mode" \
     --run "cat $G/pins" \
+    --run "gpio set 22 1; echo SET \$? \$(gpio get 22)" \
+    --run "gpio set 14 1; echo CONSOLE \$?" \
+    --run "gpio in 22; echo IN \$?" \
+    --run "echo jack > /scheme/audiohw/output; gpio pwm 18 20000 50; echo JACK \$?" \
+    --run "echo hdmi > /scheme/audiohw/output; gpio pwm 18 20000 50; echo NOCLOCK \$?" \
+    --run "gpio set 18 0; echo FREE \$?" \
+    --run "cat $G/status" \
     --run "cat /scheme/rpi-firmware/power_led" > /dev/null 2>&1
 status=$?
 log="$(tr -d '\r' < "$ROOT/images/qemu-test.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
@@ -37,4 +44,12 @@ check "console pin refused" "Operation not permitted"
 check "bad mode refused" "Invalid argument"
 check "pin 60 missing" "No such file or directory"
 check "pins table" "^17 out 0$"
+check "gpio set switches and the pin is free after it" "^SET 0 1"
+check "gpio refuses the console" "^CONSOLE 1"
+check "gpio in" "^IN 0"
+# QEMU has no PWM clock: PWM itself needs a Pi, who gets the block does not.
+check "PWM refused while the jack is chosen" "^gpio: GPIO 18 is in use"
+check "PWM without a clock is an error" "^NOCLOCK 1"
+check "pin free after a refused PWM" "^FREE 0"
+check "nobody holds the PWM" "^pwm_user: none"
 exit $failed

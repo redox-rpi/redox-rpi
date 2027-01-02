@@ -1,0 +1,406 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 2 Jan 2027 21:01:12 +0000
+Subject: [PATCH] bcm2835-audiohwd: hold the PWM block while the jack is chosen
+ (redox-rpi #1356)
+
+PWM on the pin header uses the same block. The jack takes it from
+bcm2835-gpiod before it starts and gives it back when it is parked;
+switching to the jack while a program uses PWM on the header fails with
+EBUSY and the old output keeps playing. The clock code moves to
+bcm2835-gpiod, which needs it too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Cargo.lock                                 |  1 +
+ drivers/audio/bcm2835-audiohwd/Cargo.toml  |  1 +
+ drivers/audio/bcm2835-audiohwd/src/jack.rs | 94 ++++++++++++++++++----
+ drivers/audio/bcm2835-audiohwd/src/main.rs | 28 +++++--
+ drivers/audio/bcm2835-audiohwd/src/pwm.rs  | 67 ++-------------
+ 5 files changed, 111 insertions(+), 80 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 7860d889..be374fe7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -274,6 +274,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+ name = "bcm2835-audiohwd"
+ version = "0.1.0"
+ dependencies = [
++ "bcm2835-gpiod",
+  "common",
+  "daemon",
+  "fdt 0.2.0-alpha1",
+diff --git a/drivers/audio/bcm2835-audiohwd/Cargo.toml b/drivers/audio/bcm2835-audiohwd/Cargo.toml
+index c5237c72..91af2ea3 100644
+--- a/drivers/audio/bcm2835-audiohwd/Cargo.toml
++++ b/drivers/audio/bcm2835-audiohwd/Cargo.toml
+@@ -6,6 +6,7 @@ edition = "2021"
+ 
+ [dependencies]
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
++bcm2835-gpiod = { path = "../../bcm2835-gpiod" }
+ common = { path = "../../common" }
+ daemon = { path = "../../../daemon" }
+ scheme-utils = { path = "../../../scheme-utils" }
+diff --git a/drivers/audio/bcm2835-audiohwd/src/jack.rs b/drivers/audio/bcm2835-audiohwd/src/jack.rs
+index c30eaf13..2e443e33 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/jack.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/jack.rs
+@@ -8,10 +8,18 @@
+ //! 46 ms later. Parked (another output plays, or after `stop`), the outputs
+ //! rest at 0 V. Without a PWM block (QEMU) the ring is played by the clock
+ //! instead, so `audiod` and the scheme still run.
++//!
++//! PWM on the pin header uses the same block (redox-rpi #1356). The jack
++//! holds it from `claim` to `park`, also while idle; `bcm2835-gpiod`
++//! connects its pins meanwhile and refuses the other side with `EBUSY`.
+ 
+ use std::fmt::Write as _;
++use std::fs::{File, OpenOptions};
++use std::os::unix::io::AsRawFd;
+ use std::time::Instant;
+ 
++use bcm2835_gpiod::block;
++use bcm2835_gpiod::clock::PwmClock;
+ use fdt::Fdt;
+ use syscall::error::{Error, Result, EINVAL, ENODEV, EWOULDBLOCK};
+ 
+@@ -29,8 +37,8 @@ const DREQ_PWM: u32 = 5;
+ /// PLLD divided by 2: 250 MHz, a range of 2834 at 44.1 kHz stereo (about
+ /// 11.5 bits).
+ const CLOCK_DIVISOR: u32 = 2;
+-/// The pins of the jack, function ALT0 (PWM0 and PWM1).
+-const PINS: [u32; 2] = [40, 41];
++/// The PWM block at `bcm2835-gpiod`, which also connects the jack's pins.
++const PWM_BLOCK: &str = "/scheme/gpio/pwm-block";
+ /// Slots of the ramp from 0 V up to the middle at start, against the click:
+ /// about 46 ms.
+ const RAMP_SLOTS: usize = 4;
+@@ -73,8 +81,57 @@ impl Out {
+     }
+ }
+ 
++/// The jack's hold on the PWM block. Closing the file, also by a crash,
++/// gives the block back.
++struct Block {
++    /// None without `bcm2835-gpiod`: then nobody else uses the block.
++    file: Option<File>,
++    held: bool,
++}
++
++impl Block {
++    /// Opened before the driver enters the null namespace.
++    fn open() -> Block {
++        let file = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(PWM_BLOCK)
++            .map_err(|err| eprintln!("bcm2835-audiohwd: jack: {PWM_BLOCK}: {err}"))
++            .ok();
++        Block { file, held: false }
++    }
++
++    fn take(&mut self) -> Result<()> {
++        if !self.held {
++            self.command(block::TAKE)?;
++            self.held = true;
++        }
++        Ok(())
++    }
++
++    fn give(&mut self) {
++        if self.held {
++            self.held = false;
++            if let Err(err) = self.command(block::GIVE) {
++                eprintln!("bcm2835-audiohwd: jack: cannot give the PWM block back: {err}");
++            }
++        }
++    }
++
++    fn command(&self, command: u64) -> Result<()> {
++        let Some(file) = &self.file else {
++            return Ok(());
++        };
++        let mut answer = [0; 8];
++        libredox::call::call_ro(file.as_raw_fd() as usize, &mut answer, syscall::CallFlags::empty(), &[command, 0])
++            .map(|_| ())
++            .map_err(|err| Error::new(err.errno()))
++    }
++}
++
+ pub struct Jack {
+     out: Out,
++    block: Block,
+     ring: Ring,
+     range: u32,
+     clock_hz: u32,
+@@ -99,17 +156,26 @@ pub struct Jack {
+ }
+ 
+ impl Jack {
+-    /// Map the PWM and its clock, set up the DMA ring and the pins, parked:
++    /// Map the PWM and its clock, set up the DMA ring, parked:
+     /// the outputs stay at 0 V until `start`.
+     pub fn open(fdt: &Fdt) -> Jack {
+         let pwm_bus = bus_addr(fdt, &["brcm,bcm2835-pwm"], PWM_BUS_ADDR);
+         let pwm_phys = soc_phys(fdt, pwm_bus);
+         let cm_phys = soc_phys(fdt, bus_addr(fdt, &["brcm,bcm2835-cprman"], CPRMAN_BUS_ADDR));
+         // SAFETY: `map` maps a whole page from each block for the process;
+-        // both blocks are page aligned, so more than `new` needs.
+-        let pwm = unsafe { Pwm::new(map(pwm_phys), map(cm_phys), CLOCK_DIVISOR) };
++        // both blocks are page aligned, so more than either `new` needs.
++        let pwm = unsafe { Pwm::new(map(pwm_phys), PwmClock::new(map(cm_phys)), CLOCK_DIVISOR) };
+         let (range, clock_hz) = (pwm.range, pwm.clock_hz);
+-        let out = Self::open_pwm(fdt, pwm, pwm_bus, pwm_phys).unwrap_or_else(|why| {
++        // Trying the block out would disturb a program that drives the
++        // header (only when this driver starts again later). Then the jack
++        // stays silent until the next start.
++        let mut block = Block::open();
++        let tried = match block.take() {
++            Ok(()) => Self::open_pwm(fdt, pwm, pwm_bus, pwm_phys),
++            Err(err) => Err(format!("the PWM block is taken ({err})")),
++        };
++        block.give();
++        let out = tried.unwrap_or_else(|why| {
+             println!("bcm2835-audiohwd: jack: {why}, playing to the clock");
+             Out::Clock {
+                 start: Instant::now(),
+@@ -119,6 +185,7 @@ impl Jack {
+         });
+         Jack {
+             out,
++            block,
+             ring: Ring::new(SLOTS, RAMP_SLOTS),
+             range,
+             clock_hz,
+@@ -141,8 +208,7 @@ impl Jack {
+         if !pwm.present() {
+             return Err(format!("no PWM block at 0x{pwm_phys:08x} (QEMU?)"));
+         }
+-        // QEMU keeps the PWM registers but has no PWM clock. Tried before
+-        // the pins are switched, so nothing reaches the jack.
++        // QEMU keeps the PWM registers but has no PWM clock.
+         let started = pwm.start(true);
+         pwm.stop();
+         if let Err(err) = started {
+@@ -150,12 +216,6 @@ impl Jack {
+         }
+         let fifo_bus = (pwm_bus + Pwm::FIFO_OFFSET) as u32;
+         let dma = DmaRing::new(fdt, CHANNEL_JACK, fifo_bus, DREQ_PWM)?;
+-        // With the PWM stopped the pins rest at 0 V.
+-        for pin in PINS {
+-            if let Err(err) = std::fs::write(format!("/scheme/gpio/{pin}/mode"), "alt0") {
+-                eprintln!("bcm2835-audiohwd: jack: GPIO {pin} to alt0: {err}");
+-            }
+-        }
+         println!(
+             "bcm2835-audiohwd: jack: PWM at 0x{pwm_phys:08x}, clock {} MHz (PLLD/{CLOCK_DIVISOR}), range {} ({} Hz), DMA channel {} at 0x{:08x}, {SLOTS} x {SLOT_FRAMES} frames",
+             pwm.clock_hz / 1_000_000,
+@@ -270,6 +330,10 @@ impl Jack {
+ }
+ 
+ impl Player for Jack {
++    fn claim(&mut self) -> Result<()> {
++        self.block.take()
++    }
++
+     fn start(&mut self) {
+         if !self.parked {
+             return;
+@@ -298,6 +362,8 @@ impl Player for Jack {
+         }
+         self.idle = None;
+         self.parked = true;
++        // The outputs are at 0 V, and stay there as plain pins.
++        self.block.give();
+     }
+ 
+     fn play(&mut self, chunk: &[u8], peak: u16, _counters: &mut Counters) -> Result<()> {
+diff --git a/drivers/audio/bcm2835-audiohwd/src/main.rs b/drivers/audio/bcm2835-audiohwd/src/main.rs
+index d71dea49..652b5232 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/main.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/main.rs
+@@ -13,8 +13,8 @@
+ //!   board has>` and `default <output> (<where it came from>)`; writing
+ //!   `jack` or `hdmi` switches now (root only). The old output ramps down,
+ //!   the new one starts; a gap of up to one ring (93 ms). An output the
+-//!   board does not have fails with `ENODEV` and the old one keeps
+-//!   playing.
++//!   board does not have fails with `ENODEV`, the jack while a program
++//!   uses PWM on the pin header with `EBUSY`; the old one keeps playing.
+ //! - `/scheme/audiohw/stats`: the active output's lines (the first is
+ //!   `output jack`, `output hdmi` or `output none (<why>)`), then counters
+ //!   over both outputs: `chunks`, `loud_chunks` (a sample at 1/256 of full
+@@ -79,6 +79,11 @@ pub struct Counters {
+ 
+ /// An output: set up at start, parked (silent, at rest) until started.
+ pub trait Player {
++    /// Take the hardware shared with other drivers, before `start`; `park`
++    /// gives it back.
++    fn claim(&mut self) -> Result<()> {
++        Ok(())
++    }
+     /// Start playing silence; chunks follow.
+     fn start(&mut self);
+     /// Ramp down and stop; the output rests until the next `start`.
+@@ -173,16 +178,21 @@ impl Driver {
+     fn switch(&mut self, request: &[u8]) -> Result<()> {
+         let text = std::str::from_utf8(request).map_err(|_| Error::new(EINVAL))?;
+         let to = Which::parse(text).ok_or(Error::new(EINVAL))?;
+-        if self.outs.get(to).is_none() {
+-            eprintln!("bcm2835-audiohwd: no {} output on this board; staying on {}", to.name(), self.outs.active.name());
++        let active = self.outs.active;
++        let Some(next) = self.outs.get(to) else {
++            eprintln!("bcm2835-audiohwd: no {} output on this board; staying on {}", to.name(), active.name());
+             return Err(Error::new(ENODEV));
+-        }
++        };
+         if self.stopped {
+             return Err(Error::new(ENODEV));
+         }
+-        if to == self.outs.active {
++        if to == active {
+             return Ok(());
+         }
++        if let Err(err) = next.claim() {
++            eprintln!("bcm2835-audiohwd: {} is in use ({err}); staying on {}", to.name(), active.name());
++            return Err(err);
++        }
+         self.outs.active().park();
+         self.outs.active = to;
+         self.outs.active().start();
+@@ -483,11 +493,15 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         started: Instant::now(),
+         handles: HandleMap::new(),
+     };
++    if let Err(err) = driver.outs.active().claim() {
++        eprintln!("bcm2835-audiohwd: {} is in use ({err}); playing on hdmi", driver.outs.active.name());
++        driver.outs.active = Which::Hdmi;
++    }
+     driver.outs.active().start();
+     println!(
+         "bcm2835-audiohwd: outputs {}, playing on {} ({})",
+         driver.outs.names(),
+-        driver.default.0.name(),
++        driver.outs.active.name(),
+         driver.default.1
+     );
+ 
+diff --git a/drivers/audio/bcm2835-audiohwd/src/pwm.rs b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
+index 457729f7..25bcab08 100644
+--- a/drivers/audio/bcm2835-audiohwd/src/pwm.rs
++++ b/drivers/audio/bcm2835-audiohwd/src/pwm.rs
+@@ -12,6 +12,8 @@
+ 
+ use std::time::{Duration, Instant};
+ 
++use bcm2835_gpiod::clock::PwmClock;
++
+ // PWM registers, as byte offsets.
+ const CTL: usize = 0x00;
+ const STA: usize = 0x04;
+@@ -45,22 +47,13 @@ const DMAC_ENAB: u32 = 1 << 31;
+ /// The datasheet's reset values for the PANIC and DREQ thresholds.
+ const DMAC_THRESHOLDS: u32 = 7 << 8 | 7;
+ 
+-// Clock manager, PWM clock
+-const CM_PWMCTL: usize = 0xa0;
+-const CM_PWMDIV: usize = 0xa4;
+-const CM_PASSWD: u32 = 0x5a << 24;
+-const CM_SRC_PLLD: u32 = 6;
+-const CM_ENAB: u32 = 1 << 4;
+-const CM_KILL: u32 = 1 << 5;
+-const CM_BUSY: u32 = 1 << 7;
+-
+ /// PLLD on the Raspberry Pi 3, as the firmware sets it up.
+ pub const PLLD_HZ: u32 = 500_000_000;
+ pub const SAMPLE_RATE: u32 = 44_100;
+ 
+ pub struct Pwm {
+     regs: *mut u32,
+-    cm: *mut u32,
++    clock: PwmClock,
+     /// Clock ticks per sample; a sample value goes from 0 to `range`.
+     pub range: u32,
+     pub clock_hz: u32,
+@@ -71,18 +64,15 @@ pub struct Pwm {
+ unsafe impl Send for Pwm {}
+ 
+ impl Pwm {
+-    /// `regs` points at the PWM block, `cm` at the clock manager.
+-    ///
+     /// # Safety
+     ///
+-    /// Both must be mapped as device memory, `regs` for at least 0x24
+-    /// bytes (up to RNG2) and `cm` for at least 0xa8 (up to CM_PWMDIV),
+-    /// for as long as this value lives.
+-    pub unsafe fn new(regs: *mut u32, cm: *mut u32, divisor: u32) -> Self {
++    /// `regs` must point at the PWM block, mapped as device memory for at
++    /// least 0x24 bytes (up to RNG2), for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32, clock: PwmClock, divisor: u32) -> Self {
+         let clock_hz = PLLD_HZ / divisor;
+         Pwm {
+             regs,
+-            cm,
++            clock,
+             range: (clock_hz + SAMPLE_RATE) / (2 * SAMPLE_RATE),
+             clock_hz,
+         }
+@@ -134,34 +124,7 @@ impl Pwm {
+ 
+     /// Run the PWM clock at PLLD / `divisor`.
+     pub fn set_clock(&self, divisor: u32) -> Result<(), String> {
+-        // Stop the clock and wait until it has stopped; kill it if it hangs.
+-        self.write_cm(CM_PWMCTL, CM_PASSWD | (self.read_cm(CM_PWMCTL) & 0xf));
+-        if !self.wait_cm(false) {
+-            self.write_cm(CM_PWMCTL, CM_PASSWD | CM_KILL);
+-            self.write_cm(CM_PWMCTL, CM_PASSWD);
+-            if !self.wait_cm(false) {
+-                return Err(format!("PWM clock does not stop (CM_PWMCTL 0x{:08x})", self.read_cm(CM_PWMCTL)));
+-            }
+-        }
+-        // Integer divisor in bits 23:12, no fraction, no MASH.
+-        self.write_cm(CM_PWMDIV, CM_PASSWD | divisor << 12);
+-        self.write_cm(CM_PWMCTL, CM_PASSWD | CM_SRC_PLLD);
+-        self.write_cm(CM_PWMCTL, CM_PASSWD | CM_SRC_PLLD | CM_ENAB);
+-        if !self.wait_cm(true) {
+-            return Err(format!("PWM clock does not start (CM_PWMCTL 0x{:08x})", self.read_cm(CM_PWMCTL)));
+-        }
+-        Ok(())
+-    }
+-
+-    fn wait_cm(&self, busy: bool) -> bool {
+-        let start = Instant::now();
+-        while (self.read_cm(CM_PWMCTL) & CM_BUSY != 0) != busy {
+-            if start.elapsed() > Duration::from_millis(10) {
+-                return false;
+-            }
+-            std::hint::spin_loop();
+-        }
+-        true
++        self.clock.start(divisor)
+     }
+ 
+     /// Stop both channels; the outputs go to 0 V.
+@@ -212,20 +175,6 @@ impl Pwm {
+         // access is aligned and inside the mapping.
+         unsafe { self.regs.add(offset / 4).write_volatile(value) }
+     }
+-
+-    fn read_cm(&self, offset: usize) -> u32 {
+-        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
+-        // one of the registers above (the last, CM_PWMDIV, at 0xa4), so the
+-        // access is aligned and inside the mapping.
+-        unsafe { self.cm.add(offset / 4).read_volatile() }
+-    }
+-
+-    fn write_cm(&self, offset: usize, value: u32) {
+-        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
+-        // one of the registers above (the last, CM_PWMDIV, at 0xa4), so the
+-        // access is aligned and inside the mapping.
+-        unsafe { self.cm.add(offset / 4).write_volatile(value) }
+-    }
+ }
+ 
+ /// What a tone played by the CPU did.

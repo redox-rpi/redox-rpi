@@ -6,6 +6,10 @@ person and no wiring. Uses the Shell class of scripts/pi-test.py.
   input follows its pull (up 1, down 0); the activity LED (GPIO 29) and
   `power_led` take a write without an error. None of these pins is part of
   the wiring of tests #38-#40, so the check is safe with or without it.
+- PWM (#1356): the level of a pin can be read while it runs on PWM, so
+  GPIO 18 at 100 % reads 1, at 50 % both, and after the program is killed it
+  is an output at 0. With a jack: one of jack and PWM is refused. GPIO 18
+  drives nothing in the wiring of these tests; take a motor board off first.
 - I2C: bus 1 is in alt0, `i2c detect` finishes (lists 68 if a DS3231 is
   wired), a missing address gives an error and no hang.
 - SPI: pins 7-11 in alt0. If MOSI (pin 19) and MISO (pin 21) are jumpered,
@@ -46,7 +50,39 @@ def read(path):
     return out[-1] if out else ""
 
 
+def pwm_check():
+    """PWM on GPIO 18 without wires, and who gets the PWM block."""
+    audio = "/scheme/audiohw/output"
+    before = next((l.split()[1] for l in run(f"cat {audio}") if l.startswith("output ")), "")
+    run(f"echo hdmi > {audio}")
+    for percent, want in [(100, {"1"}), (50, {"0", "1"})]:
+        run(f"gpio pwm 18 5 {percent} > /tmp/pwm-check &")
+        levels = set(run("sleep 1; for i in 1..=40; gpio get 18; end"))
+        levels &= {"0", "1"}
+        check(f"PWM 5 Hz {percent} % on GPIO 18 reads {sorted(want)}", levels == want, str(sorted(levels)))
+        if percent == 50:
+            _, out = status("gpio set 18 1")
+            check("a held pin is refused", any("in use" in l for l in out), " ".join(out))
+            _, out = status("gpio pwm 12 1000 10")
+            check("a second pin on the channel is refused", any("in use" in l for l in out), " ".join(out))
+            if before:
+                ok, out = status(f"echo jack > {audio}")
+                check("the jack is refused while PWM runs", "output jack" not in run(f"cat {audio}"), " ".join(out))
+        # By the exact name: a pattern would also hit bcm2835-gpiod.
+        pids = [l.split()[0] for l in run("cat /scheme/sys/context") if l.endswith("/gpio")]
+        run(f"kill -9 {' '.join(pids)}; sleep 1")
+        after = run(f"cat {G}/18/mode {G}/18/value")
+        check("GPIO 18 is an output at 0 after the program was killed", after[-2:] == ["out", "0"], " ".join(after))
+    if before:
+        run(f"echo jack > {audio}")
+        if "output jack" in run(f"cat {audio}"):
+            _, out = status("gpio pwm 18 1000 10")
+            check("PWM is refused while the jack is chosen", any("in use" in l for l in out), " ".join(out))
+        run(f"echo {before} > {audio}")
+
+
 try:
+    pwm_check()
     # GPIO
     run(f"echo out > {G}/5/mode")
     for level in ["1", "0"]:

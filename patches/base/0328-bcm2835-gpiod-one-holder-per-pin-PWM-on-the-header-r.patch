@@ -1,0 +1,1031 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sat, 2 Jan 2027 21:01:12 +0000
+Subject: [PATCH] bcm2835-gpiod: one holder per pin, PWM on the header
+ (redox-rpi #1334, #1356)
+
+Opening /scheme/gpio/<pin>/gpio or <pin>/pwm takes the pin for one
+program; closing it, also by a crash, gives it back. Others get EBUSY, also
+through the files. Commands are calls (src/wire.rs), for the library
+rpi-gpio. Only root may change a pin.
+
+PWM runs on GPIO 12, 13, 18 and 19 in mark-space mode. The clock both
+channels share stays fixed and each channel has its own period, so their
+frequencies are independent. When the holder goes, the pin is an output at
+0: a motor stops. The sound driver takes the whole block through
+/scheme/gpio/pwm-block; the jack's pins are on PWM only meanwhile, or the
+signal for the header would be heard in the headphones.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/bcm2835-gpiod/Cargo.toml    |   7 +-
+ drivers/bcm2835-gpiod/src/claims.rs | 234 ++++++++++++++++++++++++++++
+ drivers/bcm2835-gpiod/src/clock.rs  |  83 ++++++++++
+ drivers/bcm2835-gpiod/src/held.rs   | 154 ++++++++++++++++++
+ drivers/bcm2835-gpiod/src/lib.rs    |  15 ++
+ drivers/bcm2835-gpiod/src/main.rs   | 162 +++++++++++++++----
+ drivers/bcm2835-gpiod/src/pwm.rs    |  94 +++++++++++
+ drivers/bcm2835-gpiod/src/wire.rs   |  37 +++++
+ 8 files changed, 756 insertions(+), 30 deletions(-)
+ create mode 100644 drivers/bcm2835-gpiod/src/claims.rs
+ create mode 100644 drivers/bcm2835-gpiod/src/clock.rs
+ create mode 100644 drivers/bcm2835-gpiod/src/held.rs
+ create mode 100644 drivers/bcm2835-gpiod/src/lib.rs
+ create mode 100644 drivers/bcm2835-gpiod/src/pwm.rs
+ create mode 100644 drivers/bcm2835-gpiod/src/wire.rs
+
+diff --git a/drivers/bcm2835-gpiod/Cargo.toml b/drivers/bcm2835-gpiod/Cargo.toml
+index ce60ee01..2d60bdad 100644
+--- a/drivers/bcm2835-gpiod/Cargo.toml
++++ b/drivers/bcm2835-gpiod/Cargo.toml
+@@ -1,9 +1,14 @@
+ [package]
+ name = "bcm2835-gpiod"
+-description = "GPIO pins of the Raspberry Pi (BCM2835/BCM2837): mode, level and pull"
++description = "GPIO pins of the Raspberry Pi (BCM2835/BCM2837): mode, level, pull and PWM"
+ version = "0.1.0"
+ edition = "2021"
+ 
++# The commands and the PWM clock, for the drivers that share them
++# (bcm2835-audiohwd).
++[lib]
++path = "src/lib.rs"
++
+ [dependencies]
+ fdt = { git = "https://github.com/repnop/fdt.git", rev = "059bb23" }
+ common = { path = "../common" }
+diff --git a/drivers/bcm2835-gpiod/src/claims.rs b/drivers/bcm2835-gpiod/src/claims.rs
+new file mode 100644
+index 00000000..660d0fee
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/claims.rs
+@@ -0,0 +1,234 @@
++//! Who holds which pin and which PWM channel. No hardware here, so it is
++//! tested on the build host.
++
++use bcm2835_gpiod::wire::{DUTY_MAX, PWM_MAX_HZ, PWM_MIN_HZ};
++use syscall::error::{Error, Result, EBUSY, EINVAL, EPERM};
++
++use crate::gpio::{Mode, PINS};
++use crate::PROTECTED;
++
++/// The pins of the headphone jack (PWM0 and PWM1 in ALT0) on the boards
++/// with a BCM2837 that have one.
++pub const JACK_PINS: [u32; 2] = [40, 41];
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub enum Use {
++    Gpio,
++    Pwm,
++    Jack,
++}
++
++/// The holder of a pin, for the status file.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub struct Holder {
++    pub pid: usize,
++    pub used_as: Use,
++}
++
++pub struct Claims {
++    pins: [Option<Holder>; PINS as usize],
++    /// The pin each PWM channel drives.
++    channels: [Option<u32>; 2],
++    jack: bool,
++}
++
++impl Claims {
++    pub fn new() -> Self {
++        Self { pins: [None; PINS as usize], channels: [None; 2], jack: false }
++    }
++
++    pub fn holder(&self, pin: u32) -> Option<Holder> {
++        self.pins[pin as usize]
++    }
++
++    /// Whether `pin` may be changed by someone who does not hold it.
++    pub fn check_free(&self, pin: u32) -> Result<()> {
++        if PROTECTED.contains(&pin) {
++            return Err(Error::new(EPERM));
++        }
++        match self.holder(pin) {
++            Some(_) => Err(Error::new(EBUSY)),
++            None => Ok(()),
++        }
++    }
++
++    pub fn take_gpio(&mut self, pin: u32, pid: usize) -> Result<()> {
++        self.check_free(pin)?;
++        self.pins[pin as usize] = Some(Holder { pid, used_as: Use::Gpio });
++        Ok(())
++    }
++
++    /// Take `pin` and its PWM channel. Answers whether the block was unused
++    /// before, so its clock has to be started.
++    pub fn take_pwm(&mut self, pin: u32, pid: usize) -> Result<bool> {
++        let (channel, _) = pwm_function(pin).ok_or(Error::new(EINVAL))?;
++        self.check_free(pin)?;
++        if self.jack || self.channels[channel].is_some() {
++            return Err(Error::new(EBUSY));
++        }
++        let first = !self.pwm_in_use();
++        self.channels[channel] = Some(pin);
++        self.pins[pin as usize] = Some(Holder { pid, used_as: Use::Pwm });
++        Ok(first)
++    }
++
++    pub fn release(&mut self, pin: u32) {
++        self.pins[pin as usize] = None;
++        for channel in &mut self.channels {
++            if *channel == Some(pin) {
++                *channel = None;
++            }
++        }
++    }
++
++    /// Take the whole PWM block and the jack's pins.
++    pub fn take_jack(&mut self, pid: usize) -> Result<()> {
++        if self.jack || self.pwm_in_use() {
++            return Err(Error::new(EBUSY));
++        }
++        for pin in JACK_PINS {
++            self.check_free(pin)?;
++        }
++        for pin in JACK_PINS {
++            self.pins[pin as usize] = Some(Holder { pid, used_as: Use::Jack });
++        }
++        self.jack = true;
++        Ok(())
++    }
++
++    pub fn release_jack(&mut self) {
++        for pin in JACK_PINS {
++            self.release(pin);
++        }
++        self.jack = false;
++    }
++
++    /// Whether a pin of the header runs on PWM.
++    pub fn pwm_in_use(&self) -> bool {
++        self.channels.iter().any(Option::is_some)
++    }
++
++    /// One word for the status file.
++    pub fn pwm_user(&self) -> &'static str {
++        match (self.jack, self.pwm_in_use()) {
++            (true, _) => "jack",
++            (_, true) => "pins",
++            _ => "none",
++        }
++    }
++}
++
++/// The PWM channel of a header pin and the function that connects it
++/// (BCM2835 ARM Peripherals, 6.2; the same on the BCM2711).
++pub fn pwm_function(pin: u32) -> Option<(usize, Mode)> {
++    match pin {
++        12 => Some((0, Mode::Alt(0))),
++        13 => Some((1, Mode::Alt(0))),
++        18 => Some((0, Mode::Alt(5))),
++        19 => Some((1, Mode::Alt(5))),
++        _ => None,
++    }
++}
++
++/// The clock ticks of one period at `hz`, rounded to the nearest.
++pub fn period(clock_hz: u32, hz: u64) -> Result<u32> {
++    if !(PWM_MIN_HZ..=PWM_MAX_HZ).contains(&hz) {
++        return Err(Error::new(EINVAL));
++    }
++    u32::try_from((u64::from(clock_hz) + hz / 2) / hz).map_err(|_| Error::new(EINVAL))
++}
++
++/// The ticks the output is high.
++pub fn high_ticks(period: u32, duty: u64) -> Result<u32> {
++    if duty > DUTY_MAX {
++        return Err(Error::new(EINVAL));
++    }
++    // At most `period`, so it fits.
++    Ok(((u64::from(period) * duty + DUTY_MAX / 2) / DUTY_MAX) as u32)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn errno<T>(result: Result<T>) -> i32 {
++        result.err().map_or(0, |err| err.errno)
++    }
++
++    #[test]
++    fn a_pin_has_one_holder() {
++        let mut claims = Claims::new();
++        claims.take_gpio(17, 1).unwrap();
++        assert_eq!(errno(claims.take_gpio(17, 2)), EBUSY);
++        assert_eq!(errno(claims.check_free(17)), EBUSY);
++        claims.take_gpio(27, 2).unwrap();
++        claims.release(17);
++        claims.take_gpio(17, 2).unwrap();
++        assert_eq!(claims.holder(17), Some(Holder { pid: 2, used_as: Use::Gpio }));
++    }
++
++    #[test]
++    fn console_and_card_are_refused() {
++        let mut claims = Claims::new();
++        for &pin in PROTECTED {
++            assert_eq!(errno(claims.take_gpio(pin, 1)), EPERM);
++        }
++    }
++
++    #[test]
++    fn a_channel_has_one_pin() {
++        let mut claims = Claims::new();
++        assert!(claims.take_pwm(18, 1).unwrap());
++        assert_eq!(errno(claims.take_pwm(12, 2)), EBUSY);
++        // The refused pin stays free.
++        claims.take_gpio(12, 2).unwrap();
++        // The other channel is free and the clock runs already.
++        assert!(!claims.take_pwm(13, 2).unwrap());
++        claims.release(18);
++        assert!(claims.pwm_in_use());
++        claims.release(13);
++        assert!(claims.take_pwm(18, 1).unwrap());
++        assert_eq!(errno(claims.take_pwm(17, 1)), EINVAL);
++    }
++
++    #[test]
++    fn a_pin_held_as_gpio_gives_no_pwm() {
++        let mut claims = Claims::new();
++        claims.take_gpio(18, 1).unwrap();
++        assert_eq!(errno(claims.take_pwm(18, 2)), EBUSY);
++        // The channel was not taken by the refused request.
++        assert!(claims.take_pwm(12, 2).unwrap());
++    }
++
++    #[test]
++    fn jack_or_pins() {
++        let mut claims = Claims::new();
++        claims.take_jack(1).unwrap();
++        assert_eq!(claims.pwm_user(), "jack");
++        assert_eq!(errno(claims.take_pwm(18, 2)), EBUSY);
++        assert_eq!(errno(claims.take_gpio(40, 2)), EBUSY);
++        claims.release_jack();
++        claims.take_pwm(18, 2).unwrap();
++        assert_eq!(claims.pwm_user(), "pins");
++        assert_eq!(errno(claims.take_jack(1)), EBUSY);
++        claims.release(18);
++        claims.take_gpio(41, 2).unwrap();
++        assert_eq!(errno(claims.take_jack(1)), EBUSY);
++        // Refused as a whole: GPIO 40 is not left taken.
++        assert_eq!(claims.holder(40), None);
++    }
++
++    #[test]
++    fn periods_and_duty() {
++        assert_eq!(period(100_000_000, 20_000), Ok(5_000));
++        assert_eq!(period(100_000_000, 50), Ok(2_000_000));
++        assert_eq!(period(75_000_000, PWM_MAX_HZ), Ok(75));
++        assert_eq!(period(100_000_000, PWM_MIN_HZ), Ok(100_000_000));
++        assert!(period(100_000_000, 0).is_err());
++        assert!(period(100_000_000, PWM_MAX_HZ + 1).is_err());
++        assert_eq!(high_ticks(5_000, 600_000), Ok(3_000));
++        assert_eq!(high_ticks(5_000, 0), Ok(0));
++        assert_eq!(high_ticks(5_000, DUTY_MAX), Ok(5_000));
++        assert!(high_ticks(5_000, DUTY_MAX + 1).is_err());
++    }
++}
+diff --git a/drivers/bcm2835-gpiod/src/clock.rs b/drivers/bcm2835-gpiod/src/clock.rs
+new file mode 100644
+index 00000000..bb25219e
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/clock.rs
+@@ -0,0 +1,83 @@
++//! The clock of the PWM block, from the clock manager (BCM2835 ARM
++//! Peripherals, 6.3; the PWM clock is at 0xa0 as in Linux's clk-bcm2835).
++//! One clock feeds both channels.
++
++use std::time::{Duration, Instant};
++
++const CM_PWMCTL: usize = 0xa0;
++const CM_PWMDIV: usize = 0xa4;
++const CM_PASSWD: u32 = 0x5a << 24;
++const CM_SRC_PLLD: u32 = 6;
++const CM_ENAB: u32 = 1 << 4;
++const CM_KILL: u32 = 1 << 5;
++const CM_BUSY: u32 = 1 << 7;
++
++pub struct PwmClock {
++    cm: *mut u32,
++}
++
++// SAFETY: the registers are a mapping of this process, valid in every
++// thread; the PWM clock belongs to who holds the PWM block.
++unsafe impl Send for PwmClock {}
++
++impl PwmClock {
++    /// `cm` points at the clock manager.
++    ///
++    /// # Safety
++    ///
++    /// It must be mapped as device memory for at least 0xa8 bytes (up to
++    /// CM_PWMDIV), for as long as this value lives.
++    pub unsafe fn new(cm: *mut u32) -> Self {
++        Self { cm }
++    }
++
++    /// Run the clock at PLLD / `divisor`.
++    pub fn start(&self, divisor: u32) -> Result<(), String> {
++        self.stop()?;
++        // Integer divisor in bits 23:12, no fraction, no MASH.
++        self.write(CM_PWMDIV, divisor << 12);
++        self.write(CM_PWMCTL, CM_SRC_PLLD);
++        self.write(CM_PWMCTL, CM_SRC_PLLD | CM_ENAB);
++        if !self.wait(true) {
++            return Err(format!("PWM clock does not start (CM_PWMCTL 0x{:08x})", self.read(CM_PWMCTL)));
++        }
++        Ok(())
++    }
++
++    /// Stop the clock and wait until it has stopped; kill it if it hangs.
++    pub fn stop(&self) -> Result<(), String> {
++        self.write(CM_PWMCTL, self.read(CM_PWMCTL) & 0xf);
++        if self.wait(false) {
++            return Ok(());
++        }
++        self.write(CM_PWMCTL, CM_KILL);
++        self.write(CM_PWMCTL, 0);
++        if self.wait(false) {
++            return Ok(());
++        }
++        Err(format!("PWM clock does not stop (CM_PWMCTL 0x{:08x})", self.read(CM_PWMCTL)))
++    }
++
++    fn wait(&self, busy: bool) -> bool {
++        let start = Instant::now();
++        while (self.read(CM_PWMCTL) & CM_BUSY != 0) != busy {
++            if start.elapsed() > Duration::from_millis(10) {
++                return false;
++            }
++            std::hint::spin_loop();
++        }
++        true
++    }
++
++    fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is
++        // CM_PWMCTL or CM_PWMDIV, aligned and inside the mapping.
++        unsafe { self.cm.add(offset / 4).read_volatile() }
++    }
++
++    /// Writes need the password in the top byte.
++    fn write(&self, offset: usize, value: u32) {
++        // SAFETY: as in `read`.
++        unsafe { self.cm.add(offset / 4).write_volatile(CM_PASSWD | value) }
++    }
++}
+diff --git a/drivers/bcm2835-gpiod/src/held.rs b/drivers/bcm2835-gpiod/src/held.rs
+new file mode 100644
+index 00000000..866ab23f
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/held.rs
+@@ -0,0 +1,154 @@
++//! The commands on a held pin or PWM channel (`wire.rs`), and what happens
++//! to the hardware when its holder lets go.
++
++use bcm2835_gpiod::{block, wire};
++use syscall::error::{Error, Result, EBADF, EINVAL, ENODEV};
++
++use crate::claims::{high_ticks, period, pwm_function, JACK_PINS};
++use crate::gpio::{Mode, Pull};
++use crate::{GpioScheme, Handle};
++
++/// Period and duty of a channel, kept so that either can change alone.
++#[derive(Clone, Copy, Default)]
++pub struct Wave {
++    /// 0 until the program sets a frequency.
++    pub period: u32,
++    pub duty: u64,
++}
++
++impl GpioScheme {
++    /// Take `pin` for input and output. It keeps its mode and level until
++    /// the first command.
++    pub fn hold_gpio(&mut self, pin: u32, pid: usize) -> Result<Handle> {
++        self.claims.take_gpio(pin, pid)?;
++        Ok(Handle::Gpio(pin))
++    }
++
++    /// Take `pin` and its PWM channel; the output is 0 until a frequency
++    /// and a duty are set.
++    pub fn hold_pwm(&mut self, pin: u32, pid: usize) -> Result<Handle> {
++        let (channel, _) = pwm_function(pin).ok_or(Error::new(EINVAL))?;
++        if self.claims.take_pwm(pin, pid)? {
++            self.disconnect_jack();
++            if let Err(err) = self.pwm.start() {
++                self.claims.release(pin);
++                eprintln!("bcm2835-gpiod: {err}");
++                return Err(Error::new(ENODEV));
++            }
++        }
++        self.waves[channel] = Wave::default();
++        self.output(pin, false);
++        Ok(Handle::Pwm(pin))
++    }
++
++    /// A handle is gone. A plain pin keeps its state, so `gpio set` in a
++    /// shell lasts. A PWM pin becomes an output at 0: a motor stops when
++    /// its program ends or crashes.
++    pub fn let_go(&mut self, handle: &Handle) {
++        match *handle {
++            Handle::Gpio(pin) => self.claims.release(pin),
++            Handle::Pwm(pin) => {
++                self.output(pin, false);
++                if let Some((channel, _)) = pwm_function(pin) {
++                    self.pwm.stop_channel(channel);
++                }
++                self.claims.release(pin);
++                if !self.claims.pwm_in_use() {
++                    self.pwm.stop();
++                }
++            }
++            Handle::PwmBlock { taken: true } => self.give_block(),
++            _ => {}
++        }
++    }
++
++    pub fn command(&mut self, id: usize, command: u64, arg: u64, pid: usize) -> Result<u64> {
++        match *self.handles.get(id)? {
++            Handle::Gpio(pin) => self.gpio_command(pin, command, arg),
++            Handle::Pwm(pin) => self.pwm_command(pin, command, arg),
++            Handle::PwmBlock { taken } => {
++                match (command, taken) {
++                    (block::TAKE, false) => {
++                        self.claims.take_jack(pid)?;
++                        for pin in JACK_PINS {
++                            self.gpio.set_mode(pin, Mode::Alt(0));
++                        }
++                    }
++                    (block::GIVE, true) => self.give_block(),
++                    _ => return Err(Error::new(EINVAL)),
++                }
++                *self.handles.get_mut(id)? = Handle::PwmBlock { taken: !taken };
++                Ok(0)
++            }
++            _ => Err(Error::new(EBADF)),
++        }
++    }
++
++    fn gpio_command(&mut self, pin: u32, command: u64, arg: u64) -> Result<u64> {
++        match (command, arg) {
++            (wire::INPUT, _) => self.gpio.set_mode(pin, Mode::In),
++            (wire::OUTPUT, 0 | 1) => self.output(pin, arg == 1),
++            (wire::SET_LEVEL, 0 | 1) => self.gpio.set_level(pin, arg == 1),
++            (wire::GET_LEVEL, _) => return Ok(u64::from(self.gpio.level(pin))),
++            (wire::SET_PULL, wire::PULL_NONE) => self.pull(pin, Pull::None),
++            (wire::SET_PULL, wire::PULL_DOWN) => self.pull(pin, Pull::Down),
++            (wire::SET_PULL, wire::PULL_UP) => self.pull(pin, Pull::Up),
++            _ => return Err(Error::new(EINVAL)),
++        }
++        Ok(0)
++    }
++
++    fn pwm_command(&mut self, pin: u32, command: u64, arg: u64) -> Result<u64> {
++        let (channel, function) = pwm_function(pin).ok_or(Error::new(EINVAL))?;
++        let wave = self.waves[channel];
++        match command {
++            wire::PWM_FREQUENCY => {
++                let period = period(self.pwm.clock_hz, arg)?;
++                self.pwm.set(channel, period, high_ticks(period, wave.duty)?);
++                self.gpio.set_mode(pin, function);
++                self.waves[channel].period = period;
++                Ok(u64::from(self.pwm.clock_hz) * 1000 / u64::from(period))
++            }
++            wire::PWM_DUTY if wave.period != 0 => {
++                self.pwm.set_high(channel, high_ticks(wave.period, arg)?);
++                self.waves[channel].duty = arg;
++                Ok(0)
++            }
++            _ => Err(Error::new(EINVAL)),
++        }
++    }
++
++    pub fn pull(&mut self, pin: u32, pull: Pull) {
++        self.gpio.set_pull(pin, pull);
++        self.pulls[pin as usize] = Some(pull);
++    }
++
++    /// Level first, so the old one does not show on the pin.
++    fn output(&self, pin: u32, high: bool) {
++        self.gpio.set_level(pin, high);
++        self.gpio.set_mode(pin, Mode::Out);
++    }
++
++    /// Stop the block too: after a crash of the sound driver it still runs.
++    fn give_block(&mut self) {
++        for pin in JACK_PINS {
++            self.output(pin, false);
++        }
++        self.pwm.stop();
++        self.claims.release_jack();
++    }
++
++    /// The firmware may have left the jack's pins on PWM: the signal for
++    /// the header would be heard there. On the BCM2711 they belong to
++    /// another PWM block; on a Zero 2 W they are not in ALT0.
++    fn disconnect_jack(&self) {
++        if self.gpio.bcm2711() {
++            return;
++        }
++        for pin in JACK_PINS {
++            if self.claims.holder(pin).is_none() && self.gpio.mode(pin) == Mode::Alt(0) {
++                self.output(pin, false);
++            }
++        }
++    }
++}
+diff --git a/drivers/bcm2835-gpiod/src/lib.rs b/drivers/bcm2835-gpiod/src/lib.rs
+new file mode 100644
+index 00000000..e7387eda
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/lib.rs
+@@ -0,0 +1,15 @@
++//! What `bcm2835-gpiod` shares with the drivers that use it: the commands
++//! on a held pin and the clock of the PWM block.
++
++pub mod clock;
++pub mod wire;
++
++/// Two more commands, for the headphone jack only: opening
++/// `/scheme/gpio/pwm-block` takes nothing yet, because the sound driver
++/// opens it once at start and chooses the jack later.
++pub mod block {
++    /// Take the whole PWM block and connect the jack's pins.
++    pub const TAKE: u64 = 8;
++    /// Stop the block, disconnect the jack (0 V) and give the block back.
++    pub const GIVE: u64 = 9;
++}
+diff --git a/drivers/bcm2835-gpiod/src/main.rs b/drivers/bcm2835-gpiod/src/main.rs
+index 33ec356b..1d6a16ff 100644
+--- a/drivers/bcm2835-gpiod/src/main.rs
++++ b/drivers/bcm2835-gpiod/src/main.rs
+@@ -11,6 +11,11 @@
+ //!   open handles and the counters since start (redox-rpi #1704). Reading
+ //!   it changes no pin.
+ //!
++//! Programs take a pin with `/scheme/gpio/<pin>/gpio` or `<pin>/pwm` and
++//! then use the commands in `wire.rs`, best through the Rust library
++//! `rpi-gpio` (redox-rpi #1334, #1356). Only root may change a pin, and a
++//! held pin cannot be changed through the files.
++//!
+ //! The pins of the serial console (14, 15) and of the SD card (48 to 53)
+ //! cannot be changed here: a wrong mode would cut the console or the root
+ //! file system. No edge events yet.
+@@ -24,17 +29,29 @@ use redox_scheme::scheme::SchemeSync;
+ use redox_scheme::{CallerCtx, OpenResult, Socket};
+ use scheme_utils::{Blocking, FpathWriter, HandleMap};
+ use syscall::dirent::{DirEntry, DirentBuf, DirentKind};
+-use syscall::error::{Error, Result, EACCES, EBADF, EINVAL, EISDIR, ENOENT, ENOTDIR, EPERM, EROFS};
++use syscall::error::{Error, Result, EACCES, EBADF, EBUSY, EINVAL, EISDIR, ENOENT, ENOTDIR, EPERM, EROFS};
+ use syscall::schemev2::NewFdFlags;
+-use syscall::{MODE_DIR, MODE_FILE, O_WRONLY};
++use syscall::{MODE_DIR, MODE_FILE, O_RDWR, O_WRONLY};
+ 
++mod claims;
+ mod gpio;
++mod held;
++mod pwm;
++
++use bcm2835_gpiod::clock::PwmClock;
++use claims::Claims;
++use held::Wave;
++use pwm::Pwm;
+ 
+ use gpio::{Gpio, Mode, Pull, PINS};
+ 
+ /// Bus address of the GPIO block on the BCM2835 to BCM2837, used if the
+ /// devicetree has none.
+ const GPIO_BUS_ADDR: usize = 0x7e20_0000;
++/// The PWM block (PWM0 on the BCM2711, whose jack has a block of its own)
++/// and the clock manager, at the same bus addresses on all these boards.
++const PWM_BUS_ADDR: usize = 0x7e20_c000;
++const CPRMAN_BUS_ADDR: usize = 0x7e10_1000;
+ const PAGE_SIZE: usize = 4096;
+ 
+ /// Pins this driver does not change: serial console, SD card.
+@@ -68,6 +85,12 @@ enum Handle {
+     File(Vec<u8>),
+     /// A pin file opened for writing.
+     Write(u32, Setting),
++    /// A pin held for input and output.
++    Gpio(u32),
++    /// A pin held for PWM.
++    Pwm(u32),
++    /// The sound driver's handle on the PWM block.
++    PwmBlock { taken: bool },
+ }
+ 
+ struct GpioScheme {
+@@ -76,6 +99,10 @@ struct GpioScheme {
+     pulls: [Option<Pull>; PINS as usize],
+     handles: HandleMap<Handle>,
+     counters: Counters,
++    claims: Claims,
++    pwm: Pwm,
++    /// Of each PWM channel, while a pin holds it.
++    waves: [Wave; 2],
+ }
+ 
+ /// Counters since start, for `/scheme/gpio/status`.
+@@ -86,6 +113,8 @@ struct Counters {
+     pull_writes: u64,
+     /// Writes to a pin of the console or SD card (EPERM).
+     refused_protected: u64,
++    /// Writes to a held pin and opens of hardware in use (EBUSY).
++    refused_busy: u64,
+     /// Writes with a value the file does not take (EINVAL).
+     invalid_values: u64,
+     last_error: Option<(String, Instant)>,
+@@ -99,6 +128,7 @@ impl Counters {
+             value_writes: 0,
+             pull_writes: 0,
+             refused_protected: 0,
++            refused_busy: 0,
+             invalid_values: 0,
+             last_error: None,
+         }
+@@ -117,10 +147,10 @@ impl Counters {
+                 Setting::Value => self.value_writes += 1,
+             },
+             Err(err) => {
+-                if err.errno == EPERM {
+-                    self.refused_protected += 1;
+-                } else {
+-                    self.invalid_values += 1;
++                match err.errno {
++                    EPERM => self.refused_protected += 1,
++                    EBUSY => self.refused_busy += 1,
++                    _ => self.invalid_values += 1,
+                 }
+                 // At most a few bytes of the value: it is the caller's text.
+                 let value: String = value.chars().take(8).collect();
+@@ -160,12 +190,19 @@ impl GpioScheme {
+             };
+             let _ = writeln!(
+                 s,
+-                "gpio{pin}: {} {} pull {pull}{}",
++                "gpio{pin}: {} {} pull {pull}{}{}",
+                 self.gpio.mode(pin).name(),
+                 u8::from(self.gpio.level(pin)),
+-                if PROTECTED.contains(&pin) { " protected" } else { "" }
++                if PROTECTED.contains(&pin) { " protected" } else { "" },
++                match self.claims.holder(pin) {
++                    Some(holder) => format!(" held by pid {} ({:?})", holder.pid, holder.used_as).to_lowercase(),
++                    None => String::new(),
++                }
+             );
+         }
++        let _ = writeln!(s, "## pwm");
++        let _ = writeln!(s, "pwm_user: {}", self.claims.pwm_user());
++        let _ = writeln!(s, "pwm_clock_hz: {}", self.pwm.clock_hz);
+         let _ = writeln!(s, "## counters");
+         let _ = writeln!(s, "uptime_s: {}", c.since.elapsed().as_secs());
+         let _ = writeln!(s, "open_handles: {}", self.handles.iter().filter(|(_, h)| !matches!(h, Handle::Root)).count());
+@@ -173,6 +210,7 @@ impl GpioScheme {
+         let _ = writeln!(s, "value_writes: {}", c.value_writes);
+         let _ = writeln!(s, "pull_writes: {}", c.pull_writes);
+         let _ = writeln!(s, "refused_protected: {}", c.refused_protected);
++        let _ = writeln!(s, "refused_busy: {}", c.refused_busy);
+         let _ = writeln!(s, "invalid_values: {}", c.invalid_values);
+         match &c.last_error {
+             Some((err, at)) => {
+@@ -194,9 +232,7 @@ impl GpioScheme {
+     }
+ 
+     fn set(&mut self, pin: u32, setting: Setting, value: &str) -> Result<()> {
+-        if PROTECTED.contains(&pin) {
+-            return Err(Error::new(EPERM));
+-        }
++        self.claims.check_free(pin)?;
+         match setting {
+             Setting::Mode => self.gpio.set_mode(pin, Mode::parse(value).ok_or(Error::new(EINVAL))?),
+             Setting::Value => match value {
+@@ -204,14 +240,38 @@ impl GpioScheme {
+                 "1" => self.gpio.set_level(pin, true),
+                 _ => return Err(Error::new(EINVAL)),
+             },
+-            Setting::Pull => {
+-                let pull = Pull::parse(value).ok_or(Error::new(EINVAL))?;
+-                self.gpio.set_pull(pin, pull);
+-                self.pulls[pin as usize] = Some(pull);
+-            }
++            Setting::Pull => self.pull(pin, Pull::parse(value).ok_or(Error::new(EINVAL))?),
+         }
+         Ok(())
+     }
++
++    /// Take the hardware `path` names, if it is one of the paths of
++    /// `wire.rs`. The user is known only here, not in a later `call`.
++    fn hold(&mut self, path: &[&str], flags: usize, ctx: &CallerCtx) -> Result<Option<Handle>> {
++        let pin = match *path {
++            ["pwm-block"] => None,
++            [pin, "gpio" | "pwm"] => Some(parse_pin(pin).ok_or(Error::new(ENOENT))?),
++            _ => return Ok(None),
++        };
++        if ctx.uid != 0 {
++            return Err(Error::new(EACCES));
++        }
++        // A program that only looks (`stat`, `cat`) takes nothing.
++        if flags & O_RDWR != O_RDWR {
++            return Err(Error::new(EINVAL));
++        }
++        let result = match pin {
++            None => Ok(Handle::PwmBlock { taken: false }),
++            Some(pin) if path[1] == "pwm" => self.hold_pwm(pin, ctx.pid),
++            Some(pin) => self.hold_gpio(pin, ctx.pid),
++        };
++        match result.as_ref().map_err(|err| err.errno) {
++            Err(EBUSY) => self.counters.refused_busy += 1,
++            Err(EPERM) => self.counters.refused_protected += 1,
++            _ => {}
++        }
++        result.map(Some)
++    }
+ }
+ 
+ /// `"17"` to pin 17; no leading zeros, no pins past the last.
+@@ -231,7 +291,7 @@ impl SchemeSync for GpioScheme {
+         path: &str,
+         flags: usize,
+         _fcntl_flags: u32,
+-        _ctx: &CallerCtx,
++        ctx: &CallerCtx,
+     ) -> Result<OpenResult> {
+         if !matches!(self.handles.get(dirfd)?, Handle::Root) {
+             return Err(Error::new(EACCES));
+@@ -239,7 +299,17 @@ impl SchemeSync for GpioScheme {
+         let path = path.trim_matches('/');
+         // O_RDWR includes the O_WRONLY bit.
+         let write = flags & O_WRONLY != 0;
+-        let handle = match path.split('/').collect::<Vec<_>>()[..] {
++        let parts = path.split('/').collect::<Vec<_>>();
++        if let Some(handle) = self.hold(&parts, flags, ctx)? {
++            return Ok(OpenResult::ThisScheme {
++                number: self.handles.insert(handle),
++                flags: NewFdFlags::empty(),
++            });
++        }
++        if write && ctx.uid != 0 {
++            return Err(Error::new(EACCES));
++        }
++        let handle = match parts[..] {
+             [""] => Handle::Top,
+             ["pins"] if write => return Err(Error::new(EROFS)),
+             ["pins"] => Handle::File(self.pins().into_bytes()),
+@@ -276,8 +346,8 @@ impl SchemeSync for GpioScheme {
+     ) -> Result<usize> {
+         let data = match self.handles.get(id)? {
+             Handle::File(data) => data,
+-            Handle::Write(..) => return Err(Error::new(EBADF)),
+-            _ => return Err(Error::new(EISDIR)),
++            Handle::Root | Handle::Top | Handle::PinDir => return Err(Error::new(EISDIR)),
++            _ => return Err(Error::new(EBADF)),
+         };
+         let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
+         let len = buf.len().min(data.len() - start);
+@@ -307,6 +377,16 @@ impl SchemeSync for GpioScheme {
+         result.map(|()| buf.len())
+     }
+ 
++    /// A command on held hardware, `wire.rs`.
++    fn call(&mut self, id: usize, payload: &mut [u8], metadata: &[u64], ctx: &CallerCtx) -> Result<usize> {
++        let &[command, arg, ..] = metadata else {
++            return Err(Error::new(EINVAL));
++        };
++        let answer = payload.first_chunk_mut::<8>().ok_or(Error::new(EINVAL))?;
++        *answer = self.command(id, command, arg, ctx.pid)?.to_le_bytes();
++        Ok(answer.len())
++    }
++
+     // Shells truncate a file before writing to it.
+     fn ftruncate(&mut self, id: usize, _len: u64, _ctx: &CallerCtx) -> Result<()> {
+         match self.handles.get(id)? {
+@@ -349,6 +429,7 @@ impl SchemeSync for GpioScheme {
+                 stat.st_size = data.len() as u64;
+             }
+             Handle::Write(..) => stat.st_mode = 0o644 | MODE_FILE,
++            Handle::Gpio(_) | Handle::Pwm(_) | Handle::PwmBlock { .. } => stat.st_mode = 0o600 | MODE_FILE,
+             Handle::Root | Handle::Top | Handle::PinDir => stat.st_mode = 0o555 | MODE_DIR,
+         }
+         Ok(())
+@@ -367,7 +448,25 @@ impl SchemeSync for GpioScheme {
+     }
+ 
+     fn on_close(&mut self, id: usize) {
+-        self.handles.remove(id);
++        if let Some(handle) = self.handles.remove(id) {
++            self.let_go(&handle);
++        }
++    }
++}
++
++/// Map the page of a peripheral.
++fn map(phys: usize, what: &str) -> *mut u32 {
++    // SAFETY: the callers pass page-aligned blocks of the SoC's peripherals.
++    // physmap maps them as device memory, never RAM the kernel hands out,
++    // and this daemon never unmaps them, so the mapping lives as long as
++    // the process.
++    let mapped = unsafe { common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory) };
++    match mapped {
++        Ok(regs) => regs.cast(),
++        Err(err) => {
++            eprintln!("bcm2835-gpiod: cannot map the {what} registers: {err}");
++            process::exit(1);
++        }
+     }
+ }
+ 
+@@ -379,6 +478,11 @@ fn gpio_phys(fdt: &Fdt) -> usize {
+         .and_then(|mut reg| reg.next())
+         .map(|reg| reg.starting_address as usize)
+         .unwrap_or(GPIO_BUS_ADDR);
++    soc_phys(fdt, bus_addr)
++}
++
++/// The CPU physical address of a peripheral's bus address.
++fn soc_phys(fdt: &Fdt, bus_addr: usize) -> usize {
+     fdt.find_node("/soc")
+         .and_then(|soc| soc.ranges())
+         .and_then(|mut ranges| {
+@@ -401,14 +505,9 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+     };
+     let phys = gpio_phys(&fdt);
+     let bcm2711 = fdt.find_compatible(&["brcm,bcm2711-gpio"]).is_some();
+-    // SAFETY: `phys` is the GPIO block (0xb4 bytes) from the devicetree. physmap maps it
+-    // as device memory, never RAM the kernel hands out; this daemon is its
+-    // only user and never unmaps it, so the mapping lives as long as the
+-    // process.
+-    let regs = unsafe {
+-        common::physmap(phys, PAGE_SIZE, common::Prot::RW, common::MemoryType::DeviceMemory)
+-            .expect("bcm2835-gpiod: failed to map registers")
+-    } as *mut u32;
++    let regs = map(phys, "GPIO");
++    let pwm_regs = map(soc_phys(&fdt, PWM_BUS_ADDR), "PWM");
++    let cm = map(soc_phys(&fdt, CPRMAN_BUS_ADDR), "clock manager");
+     let mut scheme = GpioScheme {
+         // SAFETY: `regs` is the page mapped above, which holds the whole
+         // block and stays mapped.
+@@ -416,6 +515,11 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         pulls: [None; PINS as usize],
+         handles: HandleMap::new(),
+         counters: Counters::new(),
++        claims: Claims::new(),
++        // SAFETY: both are pages mapped above that stay mapped and hold the
++        // whole PWM block and the PWM clock's registers.
++        pwm: unsafe { Pwm::new(pwm_regs, PwmClock::new(cm), bcm2711) },
++        waves: [Wave::default(); 2],
+     };
+     println!("bcm2835-gpiod: {PINS} pins at 0x{phys:08x}{}", if bcm2711 { " (BCM2711 pulls)" } else { "" });
+ 
+diff --git a/drivers/bcm2835-gpiod/src/pwm.rs b/drivers/bcm2835-gpiod/src/pwm.rs
+new file mode 100644
+index 00000000..ee28aced
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/pwm.rs
+@@ -0,0 +1,94 @@
++//! The PWM block for the pins of the header (BCM2835 ARM Peripherals,
++//! chapter 9). Each channel runs in mark-space mode: one pulse per period,
++//! as a motor driver or a servo expects. Both channels share one clock,
++//! which stays fixed, and have their own period, so their frequencies are
++//! independent. The headphone jack uses the same block from
++//! `bcm2835-audiohwd`; `claims.rs` keeps the two apart.
++
++use bcm2835_gpiod::clock::PwmClock;
++
++const CTL: usize = 0x00;
++const DMAC: usize = 0x08;
++/// Period and high time of channel 0; channel 1 is 0x10 further.
++const RNG1: usize = 0x10;
++const DAT1: usize = 0x14;
++const CHANNEL_STEP: usize = 0x10;
++
++/// Channel enable and mark-space mode; channel 1 is 8 bits further.
++const PWEN1: u32 = 1 << 0;
++const MSEN1: u32 = 1 << 7;
++
++/// PLLD is 500 MHz on the BCM2837 and 750 MHz on the BCM2711 (Linux's
++/// devicetrees and clk-bcm2835). The divisors give whole MHz: 5000 steps of
++/// duty at 20 kHz on the BCM2837, 3750 on the BCM2711.
++const PLLD_BCM2837: (u32, u32) = (500_000_000, 5);
++const PLLD_BCM2711: (u32, u32) = (750_000_000, 10);
++
++pub struct Pwm {
++    regs: *mut u32,
++    clock: PwmClock,
++    divisor: u32,
++    pub clock_hz: u32,
++}
++
++impl Pwm {
++    /// # Safety
++    ///
++    /// `regs` must point at the PWM block, mapped as device memory for at
++    /// least 0x28 bytes (up to DAT2), for as long as this value lives.
++    pub unsafe fn new(regs: *mut u32, clock: PwmClock, bcm2711: bool) -> Self {
++        let (plld, divisor) = if bcm2711 { PLLD_BCM2711 } else { PLLD_BCM2837 };
++        Self { regs, clock, divisor, clock_hz: plld / divisor }
++    }
++
++    /// Both channels off, the clock running.
++    pub fn start(&self) -> Result<(), String> {
++        self.stop_block();
++        self.clock.start(self.divisor)
++    }
++
++    /// Both channels and the clock off.
++    pub fn stop(&self) {
++        self.stop_block();
++        if let Err(err) = self.clock.stop() {
++            eprintln!("bcm2835-gpiod: {err}");
++        }
++    }
++
++    fn stop_block(&self) {
++        self.write(DMAC, 0);
++        self.write(CTL, 0);
++    }
++
++    /// Run `channel` with `high` of `period` ticks high.
++    pub fn set(&self, channel: usize, period: u32, high: u32) {
++        let step = channel * CHANNEL_STEP;
++        // Low while the two registers do not fit together.
++        self.write(DAT1 + step, 0);
++        self.write(RNG1 + step, period);
++        self.write(DAT1 + step, high);
++        self.write(CTL, self.read(CTL) | (PWEN1 | MSEN1) << (channel * 8));
++    }
++
++    /// Change the high time only.
++    pub fn set_high(&self, channel: usize, high: u32) {
++        self.write(DAT1 + channel * CHANNEL_STEP, high);
++    }
++
++    pub fn stop_channel(&self, channel: usize) {
++        self.write(DAT1 + channel * CHANNEL_STEP, 0);
++        self.write(CTL, self.read(CTL) & !(0xff << (channel * 8)));
++    }
++
++    fn read(&self, offset: usize) -> u32 {
++        // SAFETY: `new`'s contract keeps the block mapped; `offset` is one
++        // of the registers above (the last, DAT2, at 0x24), so the access
++        // is aligned and inside the mapping.
++        unsafe { self.regs.add(offset / 4).read_volatile() }
++    }
++
++    fn write(&self, offset: usize, value: u32) {
++        // SAFETY: as in `read`.
++        unsafe { self.regs.add(offset / 4).write_volatile(value) }
++    }
++}
+diff --git a/drivers/bcm2835-gpiod/src/wire.rs b/drivers/bcm2835-gpiod/src/wire.rs
+new file mode 100644
+index 00000000..4f2be095
+--- /dev/null
++++ b/drivers/bcm2835-gpiod/src/wire.rs
+@@ -0,0 +1,37 @@
++//! The commands of `bcm2835-gpiod` (redox-rpi #1334, #1356). Opening one of
++//! these paths for reading and writing takes the hardware for one program;
++//! closing it, also when the program crashes, gives it back:
++//!
++//! - `/scheme/gpio/<pin>/gpio`: the pin, for input and output
++//! - `/scheme/gpio/<pin>/pwm`: the pin and its PWM channel
++//!
++//! A command is a `call` with the metadata `[command, argument]` and room
++//! for an 8-byte little endian answer. The same file is in
++//! `tools/rpi-gpio` of redox-rpi; a test there compares the two.
++
++/// Make the pin an input.
++pub const INPUT: u64 = 1;
++/// Make the pin an output at level 0 or 1; the level is set first, so the
++/// old one does not show.
++pub const OUTPUT: u64 = 2;
++/// Set the output level, 0 or 1.
++pub const SET_LEVEL: u64 = 3;
++/// Answers the level on the pin, 0 or 1.
++pub const GET_LEVEL: u64 = 4;
++/// Set the pull resistor: `PULL_NONE`, `PULL_DOWN` or `PULL_UP`.
++pub const SET_PULL: u64 = 5;
++/// Set the PWM frequency in Hz, `PWM_MIN_HZ` to `PWM_MAX_HZ`. Answers the
++/// real one in mHz: a period is a whole number of clock ticks.
++pub const PWM_FREQUENCY: u64 = 6;
++/// Set the part of the period the output is high, 0 to `DUTY_MAX`.
++pub const PWM_DUTY: u64 = 7;
++
++pub const PULL_NONE: u64 = 0;
++pub const PULL_DOWN: u64 = 1;
++pub const PULL_UP: u64 = 2;
++
++pub const PWM_MIN_HZ: u64 = 1;
++/// At this frequency a period still has 75 (Pi 4, 400) or 100 ticks.
++pub const PWM_MAX_HZ: u64 = 1_000_000;
++/// A duty of 100 %.
++pub const DUTY_MAX: u64 = 1_000_000;
