@@ -1,0 +1,5 @@
+#!/usr/bin/ion
+# Turns the desktop's screen off now (#1503), as after the idle time: the
+# next key press or mouse move only wakes it. Any user who may open
+# windows can run it, e.g. from /etc/hotkeys.toml. Needs a running desktop.
+echo off > /scheme/orbital/screen

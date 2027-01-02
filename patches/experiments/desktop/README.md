@@ -35,6 +35,11 @@ Orbital on a new VT for that user, with no second login
   redox-rpi/vc4d#81 shows the boot logo instead). The next key press or
   mouse move turns it on again and is not passed on to the window.
   `/etc/desktop-idle-blank` holds another time in seconds, `0` for never.
+  `desktop-screen-off` turns the screen off at once, as any user who may
+  open windows; a hot key can run it, for example
+  `"Super+L" = "desktop-screen-off"` in `/etc/hotkeys.toml`. It writes `off`
+  to `/scheme/orbital/screen`. Letting go of the keys does not wake the
+  screen, the next key press or mouse move does.
   Orbital logs each step (`orbital: the screen turns off after …`,
   `… the screen is off`, `… on again`) as a warning, as its log shows
   nothing below that: in `/tmp/desktop.log`, or on serial when
