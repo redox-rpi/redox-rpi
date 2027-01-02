@@ -22,8 +22,10 @@
 # Exit 0 when host.json was written (even with failed checks), 1 when the
 # setup failed (toolchain, clones); then there is no host.json.
 #
-# vc4-elf toolchain: $VC4_PREFIX (default
-# ~/rbc-build/toolchains/prefix/bin/vc4-elf-), from build-toolchain.sh.
+# vc4-elf toolchain: the folder $VC4_TOOLCHAIN (default
+# ~/redox/cache/vc4-toolchain/prefix, with bin/vc4-elf-gcc), from
+# build-toolchain.sh or the release asset in tinycc's tests/vc4/ci/pins.sh.
+# $VC4_PREFIX, the tools' path up to "vc4-elf-", goes before it when set.
 # resim's vc4emul: $VC4EMUL (default ~/rpi-project/tcc-vc4/resim-current/
 # vc4emul, a symlink the VC4 Tools session keeps pointing at the canonical
 # resim build; it moves the link when the resim pin changes, so this default
@@ -43,7 +45,7 @@ done
 [ -n "$out" ] || { echo "usage: $0 --out <dir> [--work <dir>]" >&2; exit 1; }
 mkdir -p "$out" "$work"
 out="$(cd "$out" && pwd)" work="$(cd "$work" && pwd)"
-P="${VC4_PREFIX:-$HOME/rbc-build/toolchains/prefix/bin/vc4-elf-}"
+P="${VC4_PREFIX:-${VC4_TOOLCHAIN:-$HOME/redox/cache/vc4-toolchain/prefix}/bin/vc4-elf-}"
 log() { echo "$(date -u +%H:%M:%S) tcc-track: $*"; }
 
 gcc_version="$("${P}gcc" -dumpversion 2> /dev/null || true)"

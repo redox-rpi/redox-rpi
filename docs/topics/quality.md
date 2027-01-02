@@ -2,7 +2,7 @@
 
 Process checks, bug analysis, KPIs and the dashboard, as set out in the
 quality management plan [qmp.md](../process/qmp.md). Quality does not
-write or run tests: that is V&V (the Pi test agent) and Release & CI.
+write or run tests: that is V&V, and Build and CI for the nightly.
 It audits what is tested and states the gaps as requirements on V&V.
 Root-causing a bug stays with its topic owner. Owner: the Quality agent
 (since 2026-11-08). KPIs: [kpis.md](../process/kpis.md), from

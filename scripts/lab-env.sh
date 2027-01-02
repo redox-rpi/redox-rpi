@@ -16,6 +16,15 @@
 #                       name (/dev/serial/by-path/...): ttyUSB numbers change
 #                       when the host restarts or another adapter is plugged in
 #
+# Folders. Each has a default, so lab.env names one only when it is elsewhere:
+#   REDOX_LAB_LOGS      serial console logs (serial.log, serial-pi400.log) and
+#                       the logs of the nightly's parts: ~/redox/test/logs
+#   REDOX_NIGHTLY_DIR   the nightly's own clones: ~/redox/build/nightly
+#   REDOX_TOOLCHAIN_CACHE  the pinned toolchain archives:
+#                       ~/redox/cache/toolchain
+# The build host before 2027 has other folders. Where one of those still
+# exists, it stays the default (lab_folder); remove that with the host (#910).
+#
 # Usage, in a bash script:
 #   . "$ROOT/scripts/lab-env.sh"
 #   lab_need REDOX_BUILD_SERVER REDOX_PI   # stops with a message if unset
@@ -42,6 +51,11 @@ lab_env_load() {
     done < "$lab_env_file"
 }
 
+# lab_folder <new> <old>: the default for a folder, see above.
+lab_folder() {
+    if [ -d "$2" ]; then echo "$2"; else echo "$1"; fi
+}
+
 lab_need() {
     local key missing=()
     for key in "$@"; do
@@ -54,3 +68,8 @@ lab_need() {
 }
 
 lab_env_load
+[ -n "${REDOX_LAB_LOGS:-}" ] || REDOX_LAB_LOGS="$(lab_folder "$HOME/redox/test/logs" "$HOME/redox-rpi/logs")"
+[ -n "${REDOX_TOOLCHAIN_CACHE:-}" ] ||
+    REDOX_TOOLCHAIN_CACHE="$(lab_folder "$HOME/redox/cache/toolchain" "$HOME/rpi-project/toolchain-cache")"
+REDOX_NIGHTLY_DIR="${REDOX_NIGHTLY_DIR:-$HOME/redox/build/nightly}"
+export REDOX_LAB_LOGS REDOX_TOOLCHAIN_CACHE REDOX_NIGHTLY_DIR

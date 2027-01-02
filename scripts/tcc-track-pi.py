@@ -20,7 +20,7 @@ both, the way of pi-tests rows 346-383, without a power cycle:
      network and no devsh: that counts as not back).
 
 Never opens the serial port for reading (redox-serial.service is the only
-reader; replies come from ~/redox-rpi/logs/serial.log) and never writes to
+reader; replies come from serial.log in REDOX_LAB_LOGS) and never writes to
 the card. Pass when every command gives the same reply on T as on G after
 dropping the lines that depend on time or build (banner, BUILD_ID, timer
 and microsecond values, mbox counters).
@@ -42,10 +42,12 @@ import subprocess
 import sys
 import time
 
+from lab_env import lab_value
+
 # The test Pi's address and serial console: --pi/--serial, else REDOX_PI and
 # REDOX_PI_SERIAL from lab.env (scripts/lab-env.sh); no guessed default.
 TTY = ""
-LOG = os.path.expanduser("~/redox-rpi/logs/serial.log")
+LOG = os.path.join(lab_value("REDOX_LAB_LOGS"), "serial.log")
 ADDR = "c1000000"
 COMMANDS = ["sd", "fl START.ELF c2000000", "crc c2000000 1000", "ls",
             "fl bootcode.bin c2000000", "fl config.txt c2000000",
@@ -74,24 +76,6 @@ def wait_log(start, pattern, timeout):
             return True
         time.sleep(0.05)
     return False
-
-
-def lab_value(key):
-    """A lab value as scripts/lab-env.sh reads it: the environment first,
-    then KEY=value lines in $REDOX_LAB_ENV or ~/.config/redox-rpi/lab.env."""
-    if os.environ.get(key):
-        return os.environ[key]
-    path = os.environ.get("REDOX_LAB_ENV") or os.path.expanduser("~/.config/redox-rpi/lab.env")
-    try:
-        with open(path) as f:
-            for line in f:
-                line = line.split("#", 1)[0].strip()
-                k, _, v = line.partition("=")
-                if k.strip() == key:
-                    return v.strip().strip('"')
-    except OSError:
-        pass
-    return ""
 
 
 def send(line):

@@ -19,8 +19,7 @@ or the experiment's README. QEMU results alone are not enough. Docs may
 go to `main` directly; everything else, scripts included, goes through a
 pull request (see [Merging](#merging)).
 
-On the shared build host, build only in a clone of your own; where clones
-and scratch files go is in the
+Where clones, builds and scratch files go on the shared build host is in the
 [project management plan](docs/process/pmp.md#all-repositories).
 
 Release candidates and releases are built by one build agent only; see

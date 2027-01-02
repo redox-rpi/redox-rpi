@@ -19,7 +19,8 @@ The roles are defined in the [PMP](pmp.md#roles). Their part in quality:
 | V&V | writes and runs the tests (test standards, Pi rows, nightly checks, regression set) |
 | Requirements | requirement IDs and their trace; the base of the coverage KPI |
 | Architect | coding standards, including issue references in code (checked by P8) |
-| Release and CI | CI, nightly, release candidates and checklists |
+| Release | release candidates and checklists |
+| Build and CI | CI, nightly |
 | Topic owners | root cause and fix of the bugs in their topic |
 
 Quality never fixes another topic's bug: it files or comments on the
@@ -169,7 +170,7 @@ the test standards link here.
 nightly), ○ a gap with who takes it, – not useful at that level. Gap
 owners: **RS** V&V regression set ([#265](https://github.com/redox-rpi/redox-rpi/issues/265)),
 **ST** V&V special tests ([#266](https://github.com/redox-rpi/redox-rpi/issues/266)),
-**RC** Release & CI through the lead, **OW** the topic owner (host unit
+**RC** Release or Build and CI, through the lead, **OW** the topic owner (host unit
 tests), **acc** accepted gap.
 
 | Area | 1 Host | 2 QEMU | 3 CI | 4 Pi auto | 5 Person | U |

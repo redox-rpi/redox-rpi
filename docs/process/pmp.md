@@ -2,11 +2,11 @@
 
 How the redox-rpi project is organised: who does what, which documents
 exist, and how work moves from an idea to a release. Its process rules are
-owned by the Process session, the planning parts (sprints, work packages,
+owned by the Config session, the planning parts (sprints, work packages,
 status) by the project lead. It is changed by pull request; the maintainer
 approves it.
 
-Status: in force; first draft 2026-11-08, last changed 2026-11-24.
+Status: in force; first draft 2026-11-08, last changed 2027-01-02.
 
 ## Goal
 
@@ -25,18 +25,22 @@ into an owner role. How to start is on the [join page](../join.md).
 Today the team is one **maintainer** and a set of Claude agent sessions.
 Each agent owns one area and keeps its knowledge in its own memory, so the
 team stays stable; new agents are added only for expertise nobody has yet.
+The sessions and their areas were set by the maintainer on 2027-01-02. The
+process documents name roles; the second column says which session holds a
+role today.
 Every role below can also be held, or shared, by a contributor who joins.
 
-| Role | Who | Owns |
+| Role | Held by | Owns |
 |---|---|---|
 | Maintainer | the maintainer (today one person) | goals and priorities, merging code PRs that change the image, releases and tags, RFC decisions, posts to the Redox community, tests that need a person at the Pi |
-| Project lead | coordinator session | the planning parts of this plan (sprints, work packages, status), the coarse work packages and who owns them, overall status (`STATUS.md`), merge readiness (`merge-next`), docs-only merges, reporting to the maintainer |
-| Process | Process session | the process rules: the process parts of this plan and its sub-plans (including the [firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)), [CONTRIBUTING.md](../../CONTRIBUTING.md), issue and PR templates, labels, rulesets, new-repository setup, the RFC procedure, process improvements from the sprint reviews. Process writes the rules; Quality checks them |
+| Project lead | PM session | the planning parts of this plan (sprints, work packages, status), the coarse work packages and who owns them, overall status (`STATUS.md`), merge readiness (`merge-next`), docs-only merges, reporting to the maintainer |
+| Process | Config session | the process rules: the process parts of this plan and its sub-plans (including the [firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)), [CONTRIBUTING.md](../../CONTRIBUTING.md), issue and PR templates, labels, rulesets, new-repository setup, the RFC procedure, process improvements from the sprint reviews. Process writes the rules; Quality checks them |
 | Quality | Quality session | the [QMP](qmp.md): process compliance, bug analysis, KPIs and the KPI dashboard; merging build and test system PRs (see [Merge rights](#merge-rights), never its own). Quality does not test |
-| Verification and validation (V&V) | Pi test agent, extended | test standards, test plan and reports, automated and special tests on QEMU and the real Pi, the regression set, preparing person tests |
-| Requirements | Requirements session | the requirements, their IDs and their trace to issues, code and tests |
-| Architect | Architect session | architecture, coding standards and coding rules, RFC drafts, cross-topic technical decisions |
-| Release and CI | Release & CI session | builds, CI, release candidates and releases, the image server |
+| Verification and validation (V&V) | Test session | test standards, test plan and reports, automated and special tests on QEMU and the real Pi, the regression set, preparing person tests |
+| Requirements | no session yet (project lead) | the requirements, their IDs and their trace to issues, code and tests |
+| Architect | Quality session | architecture, coding standards and coding rules, RFC drafts, cross-topic technical decisions |
+| Release | Config session | release candidates and releases, versions, which image contains what, package publishing |
+| Build and CI | Build session | build scripts, toolchain, caches, the shared build clones, CI, the runner, the nightly, the image and network boot server |
 | Topic owners | one session per topic | their topic: design, code, bug fixes, topic page (see the table below) |
 | Contributors | anyone, people or their agents | issues they take, following [CONTRIBUTING.md](../../CONTRIBUTING.md); a contributor can become a topic owner |
 
@@ -44,20 +48,19 @@ Every role below can also be held, or shared, by a contributor who joins.
 
 | Topics (`topic:` label) | Owner session |
 |---|---|
-| graphics | Graphics (framebuffer driver `rpi-fbd`, display driver `vc4d`) |
-| boot, sdcard, usb, firmware | Boot and console |
-| network, time, gpio, smarthome | Network |
-| stability (incl. chaos test) | Chaos test |
-| relibc, ci | Release and CI |
-| zero2w, verification | V&V |
-| audio | Audio |
-| tcc | TCC |
-| assistant | Log triage (local language model) |
+| graphics | Graphics (display drivers, 3D, HDMI, desktop) |
+| network, time | Network |
+| usb, audio | IO (also controllers and Bluetooth) |
+| stability (incl. chaos test), relibc | RedoxCore (kernel, relibc, SSH, upstream state) |
+| ci | Build |
+| verification | Test |
+| tcc | Development (also csmith and the other development tools that run on the Pi) |
 | quality | Quality |
-| process | Process |
-| open firmware (`topic:boot`, own repository) | Open firmware |
-| VC4 tools (tinycc VC4 backend, resim, vc4-toolchain; own repositories) | VC4 Tools |
-| boards (Pi 4, Pi 5, test lab), dma | no owner yet (project lead) |
+| process | Config |
+| apps and games (own repository) | Apps |
+| open firmware (`topic:boot`, own repository) | Firmware |
+| VC4 tools (tinycc VC4 backend, resim, vc4-toolchain; own repositories) | Development |
+| boot, sdcard, firmware (interface), gpio, smarthome, assistant, zero2w, boards, dma | no owner yet (project lead) |
 
 A topic without an active owner falls back to the project lead, who hands
 it on.
@@ -85,7 +88,7 @@ driver `vc4d` and splits it into packages, and keeps the framebuffer driver
 | Coding standards and rules | [`docs/process/coding-standards.md`](coding-standards.md) | Architect | draft, grows by section |
 | Test standards | `docs/process/test-standards.md` | V&V | to write ([#264](https://github.com/redox-rpi/redox-rpi/issues/264)) |
 | Test plan and reports | [redox-rpi/pi-tests](https://github.com/redox-rpi/pi-tests) (`queue.md`, `reports/`, `lab.md`, `releases/`); `docs/test-plan.md` and `docs/test-reports.md` point there | V&V | moved (RFC 0002 phase 2) |
-| Release process and checklists | `docs/release-process.md`, `docs/releases/` | Release and CI | exist |
+| Release process and checklists | `docs/release-process.md`, `docs/releases/` | Release | exist |
 | Topic pages | `docs/topics/` | topic owners | exist |
 | Contribution rules | `CONTRIBUTING.md` | Process | exists; links the documents above |
 | Overall status | `STATUS.md` | project lead | to write ([#649](https://github.com/redox-rpi/redox-rpi/issues/649)) |
@@ -160,13 +163,13 @@ per week and one release per sprint:
 | Monday, after the release | Sprint planning: the project lead proposes the sprint goal and the issues from the topic owners; the maintainer confirms or changes it | project lead, maintainer |
 | Monday to Friday | Work, Pi tests, pull requests; `merge-next` kept current | owners, V&V, project lead |
 | Friday evening | Cut-off: what the maintainer has merged by then is in | maintainer |
-| Saturday | Release candidate built from `main`, candidate checks, Pi tests and the regression set | Release and CI, V&V |
-| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes, with the known issues in their own section ([known-issues.md](../known-issues.md) only points there); the README status and the ROADMAP "Current state" and "Last release" name the new release. **Monday evening** is the fallback | maintainer, Release and CI |
+| Saturday | Release candidate built from `main`, candidate checks, Pi tests and the regression set | Release, V&V |
+| Sunday evening | Person test if one is due; the maintainer approves the tag on the exact commit; release notes, with the known issues in their own section ([known-issues.md](../known-issues.md) only points there); the README status and the ROADMAP "Current state" and "Last release" name the new release. **Monday evening** is the fallback | maintainer, Release |
 | After the release | Sprint review: short report with what shipped, what moved, KPIs, and the risks and opportunities review; process changes that follow from it | project lead, Quality, Process |
 
 - **The maintainer's OK ends the sprint.** When the maintainer approves the
   release on the exact commit, the release is done and the next sprint
-  starts at once: Release and CI tags the next development version (for
+  starts at once: Release tags the next development version (for
   example `v0.4.1-dev`) on `main` right away, so the nightly and every
   other build already carry the new version. Publishing on GitHub, the
   boot of the release image on the Pi and the profile update follow
@@ -182,7 +185,7 @@ per week and one release per sprint:
 - **Version numbers:** a weekly release with at least one new feature (a
   closed issue of type Feature) raises the minor number (`v0.5.0`), one
   with only fixes raises the patch number (`v0.4.1`); after v0.9 comes
-  v0.10, and 1.0 is a separate decision. The full rule and Release and CI's week are in
+  v0.10, and 1.0 is a separate decision. The full rule and the release week are in
   [release-process.md](../release-process.md#numbering).
 
 ## Workflow
@@ -205,7 +208,7 @@ per week and one release per sprint:
    `merge-next`; Quality may audit the PR against the process.
 6. The PR is merged by whoever holds the merge right for it (see
    [Merge rights](#merge-rights) below).
-7. Release and CI builds the weekly release candidate; V&V tests it; the
+7. Release builds the weekly release candidate; V&V tests it; the
    maintainer approves the tag.
 
 **When a bug or feature issue closes.** An issue closes only when its fix
@@ -293,18 +296,18 @@ links here):
 | Repository | What | Owner session |
 |---|---|---|
 | [redox-rpi](https://github.com/redox-rpi/redox-rpi) | the OS: patches, drivers, init, images, firmware glue, package manager side, driver test tools; process docs | project lead; topics as in [Topic owners](#topic-owners) |
-| [apps](https://github.com/redox-rpi/apps) | ported software and our own applications as packages, built against a pinned redox-rpi release (maintainer decision, 2026-11-24) | Release and CI; each application's topic owner owns its recipe |
-| [pi-tests](https://github.com/redox-rpi/pi-tests) | Pi test queue, reports, lab | V&V |
-| [relibc](https://github.com/redox-rpi/relibc) | relibc with our patches, for analysis and tests | Release and CI |
+| [apps](https://github.com/redox-rpi/apps) | ported software and our own applications as packages, built against a pinned redox-rpi release (maintainer decision, 2026-11-24) | Apps (package publishing: Config) |
+| [pi-tests](https://github.com/redox-rpi/pi-tests) | Pi test queue, reports, lab | Test |
+| [relibc](https://github.com/redox-rpi/relibc) | relibc with our patches, for analysis and tests | RedoxCore |
 | [drivers](https://github.com/redox-rpi/drivers) | drivers | no owner yet (project lead) |
-| [rpi-open-firmware](https://github.com/redox-rpi/rpi-open-firmware) | open VPU boot firmware ([firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)) | Open firmware |
+| [rpi-open-firmware](https://github.com/redox-rpi/rpi-open-firmware) | open VPU boot firmware ([firmware PMP](https://github.com/redox-rpi/rpi-open-firmware/blob/redox-rpi/docs/pmp.md)) | Firmware |
 | [vc4d](https://github.com/redox-rpi/vc4d) | VideoCore IV display and 3D driver | Graphics |
-| [tinycc](https://github.com/redox-rpi/tinycc) | TinyCC fork: Redox on the Pi and the VC4 backend | VC4 Tools (VC4 backend), TCC (TinyCC on Redox) |
-| [resim](https://github.com/redox-rpi/resim) | VC4 simulator | VC4 Tools |
-| [vc4-toolchain](https://github.com/redox-rpi/vc4-toolchain) | GCC toolchain for the VPU | VC4 Tools |
-| [.github](https://github.com/redox-rpi/.github) | organisation profile, shared issue and PR templates | Process |
+| [tinycc](https://github.com/redox-rpi/tinycc) | TinyCC fork: Redox on the Pi and the VC4 backend | Development |
+| [resim](https://github.com/redox-rpi/resim) | VC4 simulator | Development |
+| [vc4-toolchain](https://github.com/redox-rpi/vc4-toolchain) | GCC toolchain for the VPU | Development |
+| [.github](https://github.com/redox-rpi/.github) | organisation profile, shared issue and PR templates | Config |
 
-When the maintainer creates a new repository, the Process session:
+When the maintainer creates a new repository, the Config session:
 1. asks the maintainer to add the ruleset `protect-main` (a repository
    setting): target the default branch (`~DEFAULT_BRANCH`), rules "Restrict
    deletions" and "Block force pushes", enforcement active, no bypass;
@@ -314,7 +317,7 @@ When the maintainer creates a new repository, the Process session:
 3. adds the repository to the table above and runs the label sync for it
 4. checks the result: the ruleset shows as active, the description is set,
    `CLAUDE.md` and the README are on the default branch, and the labels
-   match `labels.yml`. Process repeats this check for all repositories in
+   match `labels.yml`. Config repeats this check for all repositories in
    each sprint review
 
 **Labels** are one list for all repositories:
@@ -327,67 +330,53 @@ has a `topic:` label.
 A new agent session gets this plan as the first link in its brief and
 keeps its rules in its own memory.
 
-**Clones and scratch files on the build host** (maintainer, 2026-11-29,
-extended 2026-11-30, 2026-12-03, 2026-12-04 and 2026-12-13). The project folder is `~/rpi-project/`. This is the
-only place this rule is written; other pages link here.
-- **Every project folder** lives under `~/rpi-project/<area>/`. Nothing
-  that belongs to the project lies directly in the home folder. Folders
-  that are still there move step by step, as tracked in
-  [#1142](https://github.com/redox-rpi/redox-rpi/issues/1142). What a
-  session creates:
-  - **(a) one long-lived build clone** per session or area, at most one per
-    owner: `~/rpi-project/<area>/` (for example the Pi Tests clone, or
-    Network's clone for its standing work). It stays; inside it the owner
-    switches branches or adds worktrees;
-  - **(b) short-lived checkouts** for one branch or experiment, as many as
-    the owner has in flight: preferably a `git worktree` of its (a) clone,
-    `~/rpi-project/<area>-<topic>/`, not another full clone;
-  - scratch files (logs, scripts, test images, downloads):
-    `~/rpi-project/scratch/<session>/`;
-  - bundles of commits that were never pushed: `~/rpi-project/archive/`;
-  - plain upstream checkouts that are only read, not built:
-    `~/rpi-project/upstream/<repo>/`, owner the project lead.
-- **(c) Shared folders** are used by several sessions. Each has one named
-  owner and a list of its users, below. A cleanup never deletes one; it is
-  moved or removed only by a plan in an issue, with the maintainer's yes.
+**Clones and scratch files on the build host** (maintainer, 2026-11-29;
+new layout 2027-01-02). All sessions on the build host share one project
+folder, `~/redox/`. This is the only place this rule is written; other pages
+link here.
 
-  | Folder | What for | Owner | Users |
-  |---|---|---|---|
-  | `~/redox-rpi` | lab logs and serial logs; nobody builds in it or switches its branch; the move is planned in [#910](https://github.com/redox-rpi/redox-rpi/issues/910) | Release and CI | nightly, admin session (the units that write the logs), V&V, all sessions that read logs |
-  | `~/pi-tests`, `~/pi-tests-stable` | pi-tests queue, reports, nightly | V&V | V&V, nightly |
-  | `rbc-build` | VC4 builds; reports point at its paths | VC4 Tools | VC4 Tools, Open firmware |
-  | `rpi-open-firmware/toolchains/prefix` | the VC4 toolchain that every VC4 build uses | Open firmware | Open firmware, VC4 Tools, Graphics |
-  | `~/rpi-project/archive/` | bundles of commits that were never pushed | project lead | all sessions |
-  | `~/bin` (`pi-serial`, `conlog`) | host tools | admin session | all sessions on the build host |
+| Folder | What for | Owner |
+|---|---|---|
+| `repos/<repo>/` | one clone per repository, always on its default branch; read it and `git pull --ff-only`, nobody works in it | shared by all sessions |
+| `work/<topic>/<name>/` | work copies for one branch: a `git worktree` of the clone in `repos/` | the session that made it |
+| `build/1`, `build/2`, … | shared full clones with build output | Build |
+| `build/nightly/`, `build/logs/` | the nightly run; logs of long runs | Build |
+| `cache/` | toolchains and finished packages | Build |
+| `image/` | test images that open Pi tests name | Test |
+| `test/` | test list and test scripts | Test |
+| `scratch/<topic>/` | throwaway files; nothing in it is kept | the session that made it |
 
-  Every folder has one owner session: its name is in the folder name, or
-  a `README` in the folder says who owns it.
-- **Clean up after merge:** a branch checkout or worktree is removed as
-  soon as its branch is merged or closed and no open pi-tests row uses it
-  (payloads stay put until the row is done). The owning session does this
-  itself, as part of closing that work, and deletes the remote branch too.
-  Before removing anything, it checks for commits that are not on the
-  remote (`git log --branches --not --remotes`); if there are any, it saves
-  them with `git bundle` into `~/rpi-project/archive/` first. An (a) clone
-  stays; merged branches and worktrees in it go the same way, and it goes
-  only when its owner's area ends. (c) shared folders and anything without
-  an owner are deleted only after the maintainer's yes to a list (weekly
-  check below).
-- **Moving in:** folders that still lie directly in the home folder,
-  including the (c) folders there, move into `~/rpi-project/` step by step
-  as planned in [#1142](https://github.com/redox-rpi/redox-rpi/issues/1142).
-  The owner moves its own folder when it is idle and runs
-  `git worktree repair`; payloads of an open pi-tests row move only after
-  that row is done.
-- **Weekly check:** the project lead lists leftover folders that the rule
-  above did not clear (path, size,
-  owner, branch merged or not, unpushed commits) for the maintainer, also
-  when the disk is not full. Above 70 % the check brings a delete list at
-  once. Deletion only after the
-  maintainer's yes to that list.
-- Sessions touch only their own folders under `~/rpi-project/` and the
-  shared clone (read only). Everything else in the home folder belongs to the
-  maintainer or another session and is never moved or deleted.
+- **No full clone per session.** Edit in a worktree, push the branch, and
+  build in a shared clone:
+  `git -C ~/redox/repos/<repo> worktree add ~/redox/work/<topic>/<name> -b <branch> origin/main`
+  (`origin/` and the default branch, where that is not `main`).
+- **Shared build clones:** before using one, look at its branch, its
+  uncommitted changes and its running processes. Never reset or clean what
+  another session left there; ask that session or the project lead. How to
+  build on the host is in [build-host.md](../build-host.md).
+- **Nothing lives only on the host.** Work that must outlive its folder is
+  pushed: to its branch, or to a branch `save/<area>/<name>` when it will
+  not become a pull request.
+- **Test images keep their name and place** once a pi-tests row names them,
+  until that row is done. A new version gets a new name.
+- **Clean up after merge:** the session that made a worktree removes it, and
+  the remote branch, as soon as the branch is merged or closed and no open
+  pi-tests row uses it. Before that it checks in the worktree for commits
+  that are not on the remote (`git log HEAD --not --remotes`) and pushes
+  them. After a squash merge that deleted the remote branch, it compares
+  with the pull request's head commit instead.
+- **Nightly clean-up:** a job lists what was left in `work/` and `scratch/`;
+  what it takes, and how to get something back, is in
+  [build-host.md](../build-host.md#nightly-clean-up). For everything else
+  (`build/`, `cache/`, `image/`) the project lead brings a list (path, size,
+  owner), at once when the disk is more than 70 % full.
+- **Deleting anything that is not your own** needs the maintainer's yes to a
+  concrete list. Everything in the home folder outside `~/redox/` belongs to
+  the maintainer and is never moved or deleted.
+- **Changes to the host itself** (packages, services, timers) go through the
+  host's admin session and the maintainer, not through this repository.
+- **The previous build host** is read only for all sessions: no builds,
+  tests, installs or deletes. It keeps the services that have not moved yet.
 
 **Where docs live** (maintainer, 2026-11-15):
 - Hardware reference (boards, SoC, clocks, GPIO, memory map, peripherals),

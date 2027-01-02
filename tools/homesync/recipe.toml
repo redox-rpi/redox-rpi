@@ -1,2 +1,11 @@
+# homesync calls ssh, ssh-keygen and rsync (#712). As dependencies they come
+# with `pkg install homesync`, so setup, push and pull work with no other
+# step. openssh-client, not openssh: a backup client needs no sshd (#1365).
+[package]
+dependencies = [
+    "rsync",
+    "openssh-client",
+]
+
 [build]
 template = "cargo"

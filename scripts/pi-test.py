@@ -19,7 +19,7 @@ Checks, in this order:
             for every start that fails, the report lists the program, its
             exit status, what it printed, and the crash dump lines the
             serial console logged meanwhile (with --serial-log, e.g.
-            ~/redox-rpi/logs/serial.log, or images/qrun.log under QEMU)
+            ~/redox/test/logs/serial.log, or images/qrun.log under QEMU)
   serial    with --serial-log: the log from the start of this boot (the
             last "Redox OS starting" before the run) to the end of the
             checks has no kernel panic, relibc panic, out of memory, stuck

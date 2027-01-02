@@ -9,7 +9,7 @@ tools/log-triage/log-triage.py LOG [--baseline GOOD] [--json out.json] [--md out
 ```
 
 - `LOG` is a file, a `.gz` file, or `FILE:FIRST:LAST` for a line range, for
-  example `~/redox-rpi/logs/serial.log:78212:78800`.
+  example `~/redox/test/logs/serial.log:78212:78800`.
 - `--baseline GOOD` (same forms) is a known-good log. Lines that also appear
   there (numbers and hex masked) count as normal.
 - `--boot N` looks at boot N only; `--all` also sends clean boots to the

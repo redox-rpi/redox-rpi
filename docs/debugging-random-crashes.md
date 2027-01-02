@@ -111,7 +111,7 @@ with a `brk` exception.
 
 ### How to reproduce
 
-On the build host (`ssh <user>@<build-server>`, repository `~/redox-rpi`), after
+On the build host, in the clone of the build, after
 `scripts/build-image.sh`:
 
 ```bash

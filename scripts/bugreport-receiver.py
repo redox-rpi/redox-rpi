@@ -15,7 +15,7 @@ bugreport-upload) are lab-only, release images never upload. Limits: 1 MiB
 per report, MAX_REPORTS stored reports, one report at a time. Nothing else
 is served.
 
-The default DIR is ~/redox-rpi/logs/bugreports. The permanent service on
+The default DIR is bugreports/ in REDOX_LAB_LOGS (scripts/lab-env.sh). The permanent service on
 the build host is set up outside this repository; anyone can run this by
 hand for a test.
 """
@@ -26,6 +26,8 @@ import re
 import sys
 import threading
 import time
+
+from lab_env import lab_value
 
 MAX_BODY = 1024 * 1024
 MAX_REPORTS = 500
@@ -94,7 +96,7 @@ def first_line(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--dir", default=os.path.expanduser("~/redox-rpi/logs/bugreports"))
+    ap.add_argument("--dir", default=os.path.join(lab_value("REDOX_LAB_LOGS"), "bugreports"))
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--list", action="store_true", help="list the stored reports and exit")
