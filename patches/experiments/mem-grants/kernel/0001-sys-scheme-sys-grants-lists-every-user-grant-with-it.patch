@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Mon, 30 Nov 2026 18:53:53 +0000
+Subject: [PATCH] sys: /scheme/sys/grants lists every user grant with its
+ resident pages (experiment, redox-rpi #852)
+
+---
+ src/scheme/sys/context.rs | 60 +++++++++++++++++++++++++++++++++++++++
+ src/scheme/sys/mod.rs     |  1 +
+ 2 files changed, 61 insertions(+)
+
+diff --git a/src/scheme/sys/context.rs b/src/scheme/sys/context.rs
+index d638be2c..16bbc102 100644
+--- a/src/scheme/sys/context.rs
++++ b/src/scheme/sys/context.rs
+@@ -270,3 +270,63 @@ fn format_bytes_inner(memory: usize, divisor: usize, suffix: &'static str) -> St
+     let _ = write!(s, " {suffix}");
+     s
+ }
++
++/// Experiment mem-grants (redox-rpi #852): every grant of every user address
++/// space, with the pages of it that are in memory. One block per address
++/// space, headed by the PID and name of the first context that uses it.
++pub fn grants_resource(token: &mut CleanLockToken) -> Result<Vec<u8>> {
++    let mut out = String::new();
++    let mut seen: Vec<usize> = Vec::new();
++    let mut contexts = contexts(token.downgrade());
++    let (contexts, mut token) = contexts.token_split();
++    for context_ref in contexts.iter() {
++        let context = context_ref.read(token.token());
++        let Ok(addr_space) = context.addr_space().cloned() else {
++            continue;
++        };
++        let (pid, name) = (context.pid, context.name);
++        drop(context);
++        let key = alloc::sync::Arc::as_ptr(&addr_space) as usize;
++        if seen.contains(&key) {
++            continue;
++        }
++        seen.push(key);
++        let guard = addr_space.acquire_read(token.downgrade());
++        if guard.grants.is_empty() {
++            continue;
++        }
++        let _ = writeln!(out, "== {pid} {name}");
++        for (base, info) in guard.grants.iter() {
++            let (mut private, mut shared, mut phys) = (0usize, 0usize, 0usize);
++            for i in 0..info.page_count() {
++                let virt = rmm::VirtualAddress::new(base.start_address().data() + i * PAGE_SIZE);
++                let Some((addr, _)) = guard.table.utable.translate(virt) else {
++                    continue;
++                };
++                match get_page_info(Frame::containing(addr)).and_then(|info| info.refcount()) {
++                    Some(RefCount::One) => private += 1,
++                    Some(_) => shared += 1,
++                    None => phys += 1,
++                }
++            }
++            let flags = info.flags();
++            let kind = alloc::format!("{:?}", info.provider);
++            let kind = kind.split(|c: char| c == ' ' || c == '{' || c == '(').next().unwrap_or("");
++            let _ = writeln!(
++                out,
++                "{:#014x} {:>7} kB {}{}{} priv {:>6} kB shared {:>6} kB phys {:>5} kB {}",
++                base.start_address().data(),
++                info.page_count() * PAGE_SIZE / 1024,
++                if flags.has_present() { 'r' } else { '-' },
++                if flags.has_write() { 'w' } else { '-' },
++                if flags.has_execute() { 'x' } else { '-' },
++                private * PAGE_SIZE / 1024,
++                shared * PAGE_SIZE / 1024,
++                phys * PAGE_SIZE / 1024,
++                kind,
++            );
++        }
++        drop(guard);
++    }
++    Ok(out.into_bytes())
++}
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index d16049cc..01e8c760 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -80,6 +80,7 @@ const FILES: &[(&str, Kind)] = &[
+     ("irq", Rd(irq::resource)),
+     ("log", Rd(log::resource)),
+     ("memory", Rd(memory::resource)),
++    ("grants", Rd(context::grants_resource)),
+     #[cfg(all(feature = "numa", target_arch = "x86_64"))]
+     ("numa", Rd(numa::resource)),
+     ("syscall", Rd(syscall::resource)),
+-- 
+2.53.0
+
