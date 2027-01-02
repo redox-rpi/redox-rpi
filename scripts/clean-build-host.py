@@ -130,20 +130,26 @@ def scratch_entries(scratch_dir):
     return entries
 
 
-def newest_mtime(path):
-    """Most recent mtime in a tree (symlinks not followed); 0 on error."""
+def _change_time(st):
+    # The newer of mtime and ctime: `cp -p` and `rsync -a` keep the old mtime
+    # but the copy's ctime is now, so a freshly copied old tree is not "stale".
+    return max(st.st_mtime, st.st_ctime)
+
+
+def newest_change(path):
+    """Most recent mtime-or-ctime in a tree (symlinks not followed); 0 on error."""
     path = Path(path)
     try:
-        newest = path.lstat().st_mtime
+        newest = _change_time(path.lstat())
     except OSError:
         return 0.0
     if path.is_dir() and not path.is_symlink():
         for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
             for name in dirnames + filenames:
                 try:
-                    m = os.lstat(os.path.join(dirpath, name)).st_mtime
-                    if m > newest:
-                        newest = m
+                    c = _change_time(os.lstat(os.path.join(dirpath, name)))
+                    if c > newest:
+                        newest = c
                 except OSError:
                     pass
     return newest
@@ -151,7 +157,7 @@ def newest_mtime(path):
 
 def scratch_stale(path, now, days):
     """True when nothing inside path changed in the last `days` days."""
-    age = now - newest_mtime(path)
+    age = now - newest_change(path)
     return age >= days * 86400
 
 
@@ -185,12 +191,45 @@ def checkout_branch(path):
     return out if rc == 0 and out else None
 
 
-def checkout_doubts(path):
+def is_linked_worktree(path):
+    """True when path is a linked worktree, not the main working tree."""
+    _, gd, _ = git(path, "rev-parse", "--absolute-git-dir")
+    _, cd, _ = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return bool(gd) and bool(cd) and os.path.realpath(gd) != os.path.realpath(cd)
+
+
+def linked_worktree_paths(path):
+    """Worktree paths registered in this repository (main tree first)."""
+    rc, out, _ = git(path, "worktree", "list", "--porcelain")
+    if rc != 0:
+        return []
+    return [line[len("worktree "):] for line in out.splitlines()
+            if line.startswith("worktree ")]
+
+
+def local_branches(path):
+    rc, out, _ = git(path, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    return out.splitlines() if rc == 0 else []
+
+
+def is_ancestor(path, commit, other):
+    """True when `commit` is `other` or an ancestor of it (both resolvable)."""
+    rc, _, _ = git(path, "merge-base", "--is-ancestor", commit, other)
+    return rc == 0
+
+
+def checkout_doubts(path, pr_head_oid):
     """Reasons a checkout is not safe to remove; empty list means clean.
 
     Covers uncommitted changes, untracked files git does not ignore, a stash,
-    and commits missing from the remote. Remote-tracking refs are refreshed
-    first so a stale ref cannot make unpushed work look pushed.
+    unpushed commits on this branch and (for a full clone) on any other local
+    branch, and a clone that still has linked worktrees elsewhere.
+
+    The branch's own push state is judged against the pull request head
+    (pr_head_oid), not against a remote-tracking ref: a squash merge with the
+    branch deleted drops the ref, so `HEAD --not --remotes` would wrongly call
+    merged work unpushed. HEAD equal to or an ancestor of the PR head counts as
+    pushed; otherwise the remote-tracking refs are the fallback.
     """
     reasons = []
     rc, out, _ = git(path, "status", "--porcelain", "--untracked-files=normal")
@@ -205,36 +244,63 @@ def checkout_doubts(path):
     if rc == 0 and out:
         reasons.append("a stash is present")
 
-    branch = checkout_branch(path)
-    if not branch:
+    if not checkout_branch(path):
         return ["detached HEAD (no branch)"]
 
+    worktree = is_linked_worktree(path)
+    if not worktree and len(linked_worktree_paths(path)) > 1:
+        # removing the main clone would break its linked worktrees.
+        reasons.append("the clone still has linked worktrees")
+
     # Refresh remote-tracking refs; a failure is doubt, not "pushed".
-    frc, _, ferr = git(path, "fetch", "--prune", "--quiet", "origin")
+    frc, _, _ = git(path, "fetch", "--prune", "--quiet", "origin")
     if frc != 0:
         reasons.append("could not fetch origin")
         return reasons
-    rc, out, _ = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")
-    if rc != 0:
-        reasons.append("could not list unpushed commits")
-    elif out.strip() not in ("", "0"):
-        reasons.append(f"{out.strip()} commit(s) not on GitHub")
+
+    # This branch: pushed if HEAD is the PR head or an ancestor of it (covers a
+    # squash merge), else fall back to the remote-tracking refs.
+    pushed = bool(pr_head_oid) and is_ancestor(path, "HEAD", pr_head_oid)
+    if not pushed:
+        rc, out, _ = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        if rc != 0:
+            reasons.append("could not list unpushed commits")
+        elif out.strip() not in ("", "0"):
+            reasons.append(f"{out.strip()} commit(s) on this branch not on GitHub")
+
+    # A full clone carries every local branch; a second branch with unpushed
+    # commits must keep the clone. A linked worktree owns only its own branch.
+    if not worktree:
+        own = checkout_branch(path)
+        for br in local_branches(path):
+            if br == own:
+                continue
+            rc, out, _ = git(path, "rev-list", "--count", br, "--not", "--remotes")
+            if rc == 0 and out.strip() not in ("", "0"):
+                reasons.append(f"branch {br} has commit(s) not on GitHub")
+                break
     return reasons
 
 
 def pr_state_via_gh(path, branch):
-    """'MERGED' | 'CLOSED' | 'OPEN' for the branch's pull request, or None.
+    """(state, head_oid) for the branch's pull request, or (None, None).
 
-    None means no pull request was found or the state could not be read; the
+    state is 'MERGED' | 'CLOSED' | 'OPEN'; head_oid is the PR head commit.
+    (None, None) means no pull request was found or it could not be read; the
     caller keeps the checkout in that case.
     """
     p = subprocess.run(
-        ["gh", "pr", "view", branch, "--json", "state", "-q", ".state"],
+        ["gh", "pr", "view", branch, "--json", "state,headRefOid",
+         "-q", ".state + \" \" + .headRefOid"],
         cwd=str(path), capture_output=True, text=True)
     if p.returncode != 0:
-        return None
-    state = p.stdout.strip().upper()
-    return state or None
+        return None, None
+    parts = p.stdout.split()
+    if not parts:
+        return None, None
+    state = parts[0].upper()
+    head = parts[1] if len(parts) > 1 else None
+    return (state or None), head
 
 
 # ---------------------------------------------------------------------------
@@ -357,9 +423,14 @@ def process_paths():
 
 
 def path_in_use(path, used):
+    """True when a process is at the path or inside it.
+
+    A process only *above* the path (a login shell in the home folder, say)
+    does not count, or it would keep every entry.
+    """
     p = os.path.normpath(str(path))
     for q in used:
-        if p == q or q.startswith(p + os.sep) or p.startswith(q + os.sep):
+        if q == p or q.startswith(p + os.sep):
             return True
     return False
 
@@ -414,7 +485,10 @@ def purge_trash(root, trash_days, now, do_write, report):
             day = datetime.datetime.strptime(dated.name, "%Y-%m-%d")
         except ValueError:
             continue  # not a date folder (e.g. the log)
-        if day.timestamp() + trash_days * 86400 <= now:
+        # Count the age from the END of that day, so something moved late in the
+        # evening still gets its full `trash_days` before it is deleted.
+        end_of_day = day.timestamp() + 86400
+        if end_of_day + trash_days * 86400 <= now:
             size = du_bytes(dated)
             report.append(("purge", relpath(root, dated), size,
                           f"in trash since {dated.name}, older than {trash_days} days"))
@@ -525,12 +599,12 @@ def main(argv=None):
             # Cannot judge the pull request without GitHub; list as kept.
             kept.append(("work", rel, f"branch {branch}: not judged (guard)"))
             continue
-        state = pr_state_via_gh(co, branch)
+        state, head_oid = pr_state_via_gh(co, branch)
         if state not in ("MERGED", "CLOSED"):
             kept.append(("work", rel,
                          f"branch {branch}: PR {state or 'not found'}"))
             continue
-        doubts = checkout_doubts(co)
+        doubts = checkout_doubts(co, head_oid)
         if doubts:
             kept.append(("work", rel,
                          f"branch {branch}: PR {state} but " + ", ".join(doubts)))
@@ -540,9 +614,21 @@ def main(argv=None):
 
     # --- act ---------------------------------------------------------------
     for kind, rel, size, reason in would_remove:
-        log_line(root, root / rel, size, reason, "remove", removing)
+        target = root / rel
+        # A linked worktree leaves a stale entry in its clone once it is gone;
+        # note the clone's git dir now so we can prune it after the move.
+        prune_git_dir = None
+        if kind == "work" and removing and is_linked_worktree(target):
+            _, cd, _ = git(target, "rev-parse", "--path-format=absolute",
+                           "--git-common-dir")
+            prune_git_dir = cd or None
+        log_line(root, target, size, reason, "remove", removing)
         if removing:
-            move_to_trash(root, root / rel, now_date)
+            move_to_trash(root, target, now_date)
+            if prune_git_dir:
+                subprocess.run(["git", "--git-dir", prune_git_dir,
+                                "worktree", "prune"],
+                               capture_output=True, text=True)
         print(("REMOVED " if removing else "would remove ")
               + f"[{kind}] {rel}  {human(size)}  — {reason}")
 

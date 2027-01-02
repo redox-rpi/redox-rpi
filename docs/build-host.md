@@ -247,19 +247,23 @@ of the root (default `~/redox`, change with `--root`) and touches nothing
 else:
 
 - **`scratch/<topic>/<name>`** — removed when nothing inside it changed for
-  7 days.
+  7 days. Change is the newer of a file's mtime and ctime, so a tree copied in
+  with `cp -p` or `rsync -a` (old mtime, fresh ctime) is not taken for old.
 - **`work/<topic>/…`** — a git checkout or worktree is removed when the pull
   request of its branch is merged or closed **and** it holds no uncommitted
   change, no untracked file that git does not ignore, no stash, and no commit
-  that is missing on GitHub. No pull request, or any doubt: it is kept and
-  listed.
+  that is missing on GitHub. The branch's push state is judged against the
+  pull request's head commit, so a squash merge (which deletes the branch and
+  its remote ref) still counts as pushed. A full clone is also kept while any
+  of its other local branches has an unpushed commit, or while it still has
+  linked worktrees. No pull request, or any doubt: it is kept and listed.
 
 A path always stays, whatever its age, when an open row of the pi-tests
 queue names it (or names a parent or a child of it), when a running process
-holds it open, is in it, or names it on its command line, or when it is
-reached through a symlink (the script never follows a symlink out of the
-root). If the queue or GitHub cannot be read, the script removes nothing and
-says so.
+is at it or inside it (a process only in a parent folder, such as a login
+shell in the home folder, does not count), or when it is reached through a
+symlink (the script never follows a symlink out of the root). If the queue or
+GitHub cannot be read, the script removes nothing and says so.
 
 It is a **dry run by default**: it lists what it would do and changes
 nothing. Removing needs `--remove`. Paths are printed relative to the root,
@@ -269,9 +273,15 @@ issue.
 **Trash and how to get something back.** "Remove" moves the path to
 `<root>/.trash/<date>/` with its original location kept underneath, so
 `cp -a <root>/.trash/<date>/<original path> <original path>` restores it.
-Trash dated more than 3 days ago is deleted on the next run. Every move and
-every delete is one line — time, path, size, reason — in
-`<root>/.trash/clean-build-host.log`.
+Trash is kept at least 3 full days (the age counts from the end of the
+folder's date) and deleted on a later run. Every move and every delete is one
+line — time, path, size, reason — in `<root>/.trash/clean-build-host.log`.
+
+A clone that still has linked worktrees is never removed, so a worktree is
+always trashed before its clone. After a linked worktree has been trashed, the
+clone still lists it; `clean-build-host.py` runs `git worktree prune` in the
+clone to drop the stale entry. To bring the worktree back, restore it from the
+trash as above and run `git worktree repair <path>` in the clone.
 
 The nightly timer is set up by the host's admin, not by this repository, and
 only after the maintainer has seen a week of dry-run lists.
