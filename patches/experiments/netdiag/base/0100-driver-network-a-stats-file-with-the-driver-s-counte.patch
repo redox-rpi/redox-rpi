@@ -10,11 +10,11 @@ the file is opened. Drivers without it are unchanged; for them stats
 does not exist (ENOENT).
 
 ---
- drivers/net/driver-network/src/lib.rs | 70 ++++++++++++++++++++++++++-
- 1 file changed, 68 insertions(+), 2 deletions(-)
+ drivers/net/driver-network/src/lib.rs | 68 ++++++++++++++++++++++++++-
+ 1 file changed, 67 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
-index 5b6e9c11..9da197c5 100644
+index 4a98e299..3b1d6127 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
 @@ -8,7 +8,9 @@ use scheme_utils::{
@@ -42,32 +42,19 @@ index 5b6e9c11..9da197c5 100644
      /// Whether the adapter has a link: it is there and a cable connects it
      /// to a peer. dhcpd starts only on a link. The default is yes, for
      /// drivers that do not know.
-@@ -141,6 +150,7 @@ resource_scheme! {
+@@ -148,6 +157,7 @@ resource_scheme! {
          Data(Data<T>),
          Mac(Mac<T>),
          Multicast(Multicast<T>),
 +        Stats(Stats<T>),
          Link(Link<T>),
+         Status(Status<T>),
      }
- }
-@@ -169,7 +179,7 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
- 
-     fn openat<'a>(
-         &mut self,
--        _scheme_data: &mut Self::SchemeData,
-+        scheme_data: &mut Self::SchemeData,
-         path: &str,
-         _flags: usize,
-         _fcntl_flags: u32,
-@@ -192,10 +202,18 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
-                 NetworkResource::Multicast(Multicast(PhantomData)),
-                 NewFdFlags::empty(),
-             ),
-+            // The counters as they are at open; read again by opening again.
-             "link" => (
+@@ -204,6 +214,14 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
                  NetworkResource::Link(Link(PhantomData)),
                  NewFdFlags::POSITIONED,
              ),
++            // The counters as they are at open; read again by opening again.
 +            "stats" => match scheme_data.adapter.stats() {
 +                Some(text) => (
 +                    NetworkResource::Stats(Stats(text.into_bytes(), PhantomData)),
@@ -75,10 +62,10 @@ index 5b6e9c11..9da197c5 100644
 +                ),
 +                None => return Err(Error::new(ENOENT)),
 +            },
-             _ => return Err(Error::new(EINVAL)),
-         };
- 
-@@ -370,6 +388,54 @@ impl<T: NetworkAdapter> ResourceSync for Multicast<T> {
+             "status" => match scheme_data.adapter.status() {
+                 Some(text) => (
+                     NetworkResource::Status(Status(text.into_bytes(), PhantomData)),
+@@ -385,6 +403,54 @@ impl<T: NetworkAdapter> ResourceSync for Multicast<T> {
      }
  }
  
@@ -133,6 +120,3 @@ index 5b6e9c11..9da197c5 100644
  /// Read-only: `1` with a link, `0` without, read again at each read.
  struct Link<T>(PhantomData<T>);
  
--- 
-2.54.0 (Apple Git-157)
-

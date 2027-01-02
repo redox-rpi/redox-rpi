@@ -1,4 +1,4 @@
-From f59c65cf565dd7a4e5cea6b47eee3300cbf3b391 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Mon, 14 Dec 2026 15:58:38 +0000
 Subject: [PATCH] log: SERIAL=quiet|off keeps the kernel's own lines off the
@@ -20,7 +20,7 @@ the ARM counter since then, or the ARM counter alone.
  4 files changed, 113 insertions(+), 5 deletions(-)
 
 diff --git a/src/arch/aarch64/start.rs b/src/arch/aarch64/start.rs
-index 3bcae8d..f7c7c58 100644
+index 3bcae8d2..f7c7c58b 100644
 --- a/src/arch/aarch64/start.rs
 +++ b/src/arch/aarch64/start.rs
 @@ -67,6 +67,9 @@ unsafe extern "C" fn start(args_ptr: *const KernelArgs) -> ! {
@@ -34,7 +34,7 @@ index 3bcae8d..f7c7c58 100644
              graphical_debug::init(args.env());
  
 diff --git a/src/log.rs b/src/log.rs
-index 3cec0b8..1f33825 100644
+index 3cec0b88..1f33825f 100644
 --- a/src/log.rs
 +++ b/src/log.rs
 @@ -1,11 +1,94 @@
@@ -172,7 +172,7 @@ index 3cec0b8..1f33825 100644
  }
  
 diff --git a/src/macros.rs b/src/macros.rs
-index 4f93b0a..06ad8f0 100644
+index 4f93b0a7..06ad8f0b 100644
 --- a/src/macros.rs
 +++ b/src/macros.rs
 @@ -3,7 +3,7 @@
@@ -218,7 +218,7 @@ index 4f93b0a..06ad8f0 100644
  }
  
 diff --git a/src/startup/mod.rs b/src/startup/mod.rs
-index 3e8b9af..052599f 100644
+index 3e8b9af0..052599f9 100644
 --- a/src/startup/mod.rs
 +++ b/src/startup/mod.rs
 @@ -138,6 +138,7 @@ pub(crate) fn init_env() -> &'static [u8] {
@@ -229,3 +229,6 @@ index 3e8b9af..052599f 100644
      let mut token = unsafe { CleanLockToken::new() };
      let bootstrap = BOOTSTRAP.get().expect("BOOTSTRAP was not set");
      unsafe { crate::syscall::process::usermode_bootstrap(bootstrap, &mut token) }
+-- 
+2.53.0
+

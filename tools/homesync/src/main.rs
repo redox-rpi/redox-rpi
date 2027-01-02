@@ -2,7 +2,7 @@
 //! SSH (redox-rpi #712, stage 1 of docs/home-server-storage.md).
 //!
 //! ```text
-//! homesync setup <user>@<host>[:<port>]:<dir>   key, test login, remember the server
+//! homesync setup '<user>@<host>[:<port>]:<dir>'   key, test login, remember the server
 //! homesync push                                copy changes from here to the server
 //! homesync pull [<path>]                       restore into ~/restore-<date>/
 //! homesync status                              server, last push, what would change
@@ -110,7 +110,7 @@ fn last_file() -> PathBuf {
 fn load_server() -> Result<Server, String> {
     let path = config_dir().join("server");
     let text = fs::read_to_string(&path)
-        .map_err(|_| "no server yet: run homesync setup <user>@<host>[:<port>]:<dir>".to_string())?;
+        .map_err(|_| "no server yet: run homesync setup '<user>@<host>[:<port>]:<dir>'".to_string())?;
     Server::parse(text.trim())
 }
 
@@ -519,7 +519,7 @@ fn daily(args: &[&str]) -> Result<(), String> {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: homesync setup <user>@<host>[:<port>]:<dir> | push | pull [<path>] | status\n\
+        "usage: homesync setup '<user>@<host>[:<port>]:<dir>' | push | pull [<path>] | status\n\
          \x20      homesync daily [on [HH:MM] [<user>] | off | apply]"
     );
     process::exit(2)

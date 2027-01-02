@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 08:56:36 +0000
+Subject: [PATCH] login: USER_PROCESS and DEAD_PROCESS records in /var/run/utmp
+ (redox-rpi #1719)
+
+After a good password, before the shell starts, login writes a
+USER_PROCESS record for its terminal (TTY, set by getty and devshd),
+with the user's name and login's pid; when the shell has ended, a
+DEAD_PROCESS record. If login is killed, the program that started it
+writes DEAD_PROCESS. Through relibc's <utmpx.h> (redox-rpi 0102).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bin/login.rs | 22 ++++++++++-
+ src/lib.rs       |  2 +
+ src/utmpx.rs     | 95 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 118 insertions(+), 1 deletion(-)
+ create mode 100644 src/utmpx.rs
+
+diff --git a/src/bin/login.rs b/src/bin/login.rs
+index 0c0018d..d28ee3b 100644
+--- a/src/bin/login.rs
++++ b/src/bin/login.rs
+@@ -9,7 +9,7 @@ use std::str;
+ use extra::option::OptionalExt;
+ use redox_users::{All, AllUsers, Config, User};
+ use termion::input::TermRead;
+-use userutils::spawn_shell;
++use userutils::{spawn_shell, utmpx};
+ 
+ const _MAN_PAGE: &'static str = /* @MANSTART{login} */
+     r#"
+@@ -117,6 +117,22 @@ fn load_config_schemes(user: &User<redox_users::auth::Full>) -> Option<Vec<Strin
+         .map(|cfg| cfg.schemes.clone())
+ }
+ 
++/// The USER_PROCESS record for the terminal login runs on (TTY, set by
++/// getty and devshd), before the shell starts (redox-rpi #1719).
++fn record_login(user: &str) {
++    if let Ok(tty) = std::env::var("TTY") {
++        utmpx::write(utmpx::USER_PROCESS, std::process::id(), &tty, user);
++    }
++}
++
++/// The DEAD_PROCESS record once the shell has ended. If login is killed
++/// instead, the program that started it writes it (getty, devshd).
++fn record_logout() {
++    if let Ok(tty) = std::env::var("TTY") {
++        utmpx::write(utmpx::DEAD_PROCESS, std::process::id(), &tty, "");
++    }
++}
++
+ pub fn main() {
+     let mut stdout = io::stdout();
+     let mut stderr = io::stderr();
+@@ -168,7 +184,9 @@ pub fn main() {
+                             libredox::flag::F_SETFD as usize,
+                             libredox::flag::O_CLOEXEC as usize,
+                         );
++                        record_login(&user.user);
+                         spawn_shell(user).unwrap_or_exit(1);
++                        record_logout();
+                         let _ = libredox::call::fcntl(
+                             before_ns_fd.raw(),
+                             libredox::flag::F_SETFD as usize,
+@@ -194,7 +212,9 @@ pub fn main() {
+                                 stdout.flush().r#try(&mut stderr);
+                             }
+ 
++                            record_login(&user.user);
+                             spawn_shell(user).unwrap_or_exit(1);
++                            record_logout();
+                             break;
+                         }
+                     }
+diff --git a/src/lib.rs b/src/lib.rs
+index c49b6e5..19f8552 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -89,3 +89,5 @@ where
+     fchown(fd, user.uid as u32, user.gid as u32)?;
+     Ok(())
+ }
++
++pub mod utmpx;
+diff --git a/src/utmpx.rs b/src/utmpx.rs
+new file mode 100644
+index 0000000..b9f8352
+--- /dev/null
++++ b/src/utmpx.rs
+@@ -0,0 +1,95 @@
++//! Login records in the user accounting database, through relibc's
++//! `<utmpx.h>` (redox-rpi #1719). The same file is in init, getty and
++//! userutils' login; the struct must match relibc's `struct utmpx`.
++
++#![allow(dead_code)]
++
++use std::ffi::{c_char, c_int, c_short};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++pub const BOOT_TIME: c_short = 2;
++pub const LOGIN_PROCESS: c_short = 6;
++pub const USER_PROCESS: c_short = 7;
++pub const DEAD_PROCESS: c_short = 8;
++
++/// The database init empties at boot and getty and login write.
++pub const PATH: &str = "/var/run/utmp";
++
++#[repr(C)]
++struct Timeval {
++    tv_sec: i64,
++    // suseconds_t is an int on Redox.
++    tv_usec: c_int,
++}
++
++#[repr(C)]
++struct Utmpx {
++    ut_type: c_short,
++    ut_pid: c_int,
++    ut_line: [c_char; 32],
++    ut_id: [c_char; 4],
++    ut_user: [c_char; 32],
++    ut_host: [c_char; 256],
++    ut_exit: [c_short; 2],
++    ut_session: c_int,
++    ut_tv: Timeval,
++    ut_addr_v6: [c_int; 4],
++    reserved: [c_char; 20],
++}
++
++unsafe extern "C" {
++    fn pututxline(ut: *const Utmpx) -> *mut Utmpx;
++    fn endutxent();
++}
++
++fn copy(dst: &mut [c_char], src: &str) {
++    for (d, s) in dst.iter_mut().zip(src.bytes()) {
++        *d = s as c_char;
++    }
++}
++
++/// The line of a terminal path, as `ut_line` holds it: `/scheme/pty/3`
++/// gives `pty/3`.
++pub fn line_of(tty: &str) -> &str {
++    tty.strip_prefix("/scheme/")
++        .or_else(|| tty.strip_prefix("/dev/"))
++        .unwrap_or(tty)
++}
++
++/// Write a record for `tty`; `ut_id` is the end of its line, so getty's and
++/// login's records of one terminal replace each other. Returns false if
++/// the database could not be written.
++pub fn write(kind: c_short, pid: u32, tty: &str, user: &str) -> bool {
++    // SAFETY: Utmpx is plain data; all zeroes is a valid record.
++    let mut ut: Utmpx = unsafe { std::mem::zeroed() };
++    ut.ut_type = kind;
++    ut.ut_pid = pid as c_int;
++    let line = line_of(tty);
++    copy(&mut ut.ut_line, line);
++    copy(&mut ut.ut_id, &line[line.len().saturating_sub(4)..]);
++    copy(&mut ut.ut_user, user);
++    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
++    ut.ut_tv.tv_sec = now.as_secs() as i64;
++    ut.ut_tv.tv_usec = now.subsec_micros() as c_int;
++    // SAFETY: ut is a valid record that lives across the call.
++    let ok = unsafe { !pututxline(&ut).is_null() };
++    unsafe { endutxent() };
++    ok
++}
++
++/// Empty the database and write the boot record (init, once per boot).
++pub fn boot() -> std::io::Result<()> {
++    use std::os::unix::fs::OpenOptionsExt;
++    std::fs::OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(true)
++        .mode(0o644)
++        .open(PATH)?;
++    // As on Linux: line "~", id "~~", user "reboot".
++    if write(BOOT_TIME, 0, "~~", "reboot") {
++        Ok(())
++    } else {
++        Err(std::io::Error::last_os_error())
++    }
++}
+-- 
+2.53.0
+

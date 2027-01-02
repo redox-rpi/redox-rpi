@@ -1,0 +1,4 @@
+# glmark2 runs on whichever Mesa the image has, so its needs name no board.
+# Give one Mesa experiment before it: mesa-v3d (Pi 400, with its needs) or
+# mesa-vc4 (Pi 3 family, with its needs); README.md has both commands.
+scanf-pipe

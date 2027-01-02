@@ -1,8 +1,8 @@
-From 208b58ba5bdce7015288a84e06765ddf2838aff4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <zehrer-xyz@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 00:33:43 +0000
-Subject: [PATCH 39/40] tests: setuid-drop, a process that dropped root cannot
- get it back
+Subject: [PATCH] tests: setuid-drop, a process that dropped root cannot get it
+ back
 
 As root, setgid(1000) and setuid(1000) must set the real, effective and
 saved IDs (POSIX), and setuid(0)/setgid(0) afterwards must fail with
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/unistd/setuid-drop.c
 
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index 9d13f34..219c59e 100644
+index 02a491c5..2333a318 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -321,6 +321,7 @@ VARIED_NAMES=\
+@@ -325,6 +325,7 @@ VARIED_NAMES=\
  	unistd/getpagesize \
  	unistd/pathconf \
  	unistd/setid \
@@ -30,7 +30,7 @@ index 9d13f34..219c59e 100644
  	pthread/cleanup \
 diff --git a/tests/unistd/setuid-drop.c b/tests/unistd/setuid-drop.c
 new file mode 100644
-index 0000000..c856470
+index 00000000..c8564700
 --- /dev/null
 +++ b/tests/unistd/setuid-drop.c
 @@ -0,0 +1,109 @@
