@@ -1,0 +1,24 @@
+From: redox-rpi
+Subject: [PATCH] Close the high score file after writing it
+
+SaveHighScores() never closed the file. With glibc, exit() flushes it;
+relibc flushes only stdout and stderr, so hiscores.txt stayed empty
+(redox-rpi Test 1183).
+---
+--- a/src/hiscore.c
++++ b/src/hiscore.c
+@@ -148,6 +148,14 @@
+ 		        PackMedals(hs->score.ribbons, hs->score.ribbons_nr));
+ 	}
+ 
++	// Close the file: the table is still in the stream's buffer. relibc's
++	// exit() flushes only stdout and stderr, so without fclose() the file
++	// stays as fopen("w") left it, empty.
++	if (fclose(fs) != 0) {
++		perror("Failed to write high scores: fclose");
++		return false;
++	}
++
+ 	return true;
+ }
+ 

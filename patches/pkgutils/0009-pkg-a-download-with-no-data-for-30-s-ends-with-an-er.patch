@@ -1,0 +1,288 @@
+From 1aa2eb73085eb4249bac3dcd9d8f6b495fcfc4ad Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 16:20:58 +0000
+Subject: [PATCH] pkg: a download with no data for 30 s ends with an error
+
+The ureq backend set only a connect timeout. A server that took the
+request and never answered, or stopped in the middle of a body, kept pkg
+waiting without a limit and without a message; the screen still showed
+the last package's "Extracting ... [100%]".
+
+Set ureq's timeout_per_read and timeout_per_write to 30 s
+(STALL_TIMEOUT). They restart with every read and write, so a slow
+download that keeps going is not cut off, only a silent one. A timeout
+while reading the body now also comes back as DownloadError::Timeout
+("no data from the server for 30 s"), which pkg reports as before:
+interactive runs ask whether to try again with curl, --yes ends with
+the error and a non-zero exit code. The curl backend gets the same
+limit (--speed-limit 1 --speed-time 30, --connect-timeout 5).
+
+The download line now shows the file before the request goes out, so
+the screen says what pkg waits for, and the line also ends on an error.
+
+ureq 3.5 is needed for the per-read and per-write timeouts.
+
+Tests: a server that never answers, one that stops in the middle of the
+body (both end with Timeout within the limit), and a slow download that
+takes five times the limit and still completes.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1309.
+---
+ pkg-lib/Cargo.toml                      |   3 +-
+ pkg-lib/src/net_backend/curl_backend.rs |   7 +-
+ pkg-lib/src/net_backend/mod.rs          |   9 +-
+ pkg-lib/src/net_backend/ureq_backend.rs | 130 ++++++++++++++++++++----
+ 4 files changed, 128 insertions(+), 21 deletions(-)
+
+diff --git a/pkg-lib/Cargo.toml b/pkg-lib/Cargo.toml
+index c205256..5a329b5 100644
+--- a/pkg-lib/Cargo.toml
++++ b/pkg-lib/Cargo.toml
+@@ -34,7 +34,8 @@ indicatif = ["dep:indicatif"]
+ library = ["dirs", "glob", "pkgar", "pkgar-core", "ureq", "rustls"]
+ 
+ [dependencies.ureq]
+-version = "3.4"
++# 3.5: timeout_per_read and timeout_per_write
++version = "3.5"
+ default-features = false
+ # rustls with ring, not ureq's default aws-lc-rs: aws-lc has no CPU feature
+ # setup for aarch64 on Redox (OPENSSL_cpuid_setup is missing at link time).
+diff --git a/pkg-lib/src/net_backend/curl_backend.rs b/pkg-lib/src/net_backend/curl_backend.rs
+index cd7068f..0478018 100644
+--- a/pkg-lib/src/net_backend/curl_backend.rs
++++ b/pkg-lib/src/net_backend/curl_backend.rs
+@@ -7,7 +7,7 @@ use std::{
+ use crate::callback::Callback;
+ use crate::net_backend::DownloadBackendWriter;
+ 
+-use super::{DownloadBackend, DownloadError};
++use super::{DownloadBackend, DownloadError, STALL_TIMEOUT};
+ 
+ /// Network backend using external curl
+ #[derive(Clone, Default)]
+@@ -27,6 +27,11 @@ impl DownloadBackend for CurlBackend {
+     ) -> Result<(), DownloadError> {
+         let mut child = Command::new("curl")
+             .arg("-sSL")
++            .args(["--connect-timeout", "5"])
++            // the same limit as the ureq backend: below 1 byte/s for that
++            // long ends the download
++            .args(["--speed-limit", "1", "--speed-time"])
++            .arg(STALL_TIMEOUT.as_secs().to_string())
+             .arg(remote_path)
+             .stdout(Stdio::piped())
+             .stderr(Stdio::piped())
+diff --git a/pkg-lib/src/net_backend/mod.rs b/pkg-lib/src/net_backend/mod.rs
+index 2ee3d8e..2819f9c 100644
+--- a/pkg-lib/src/net_backend/mod.rs
++++ b/pkg-lib/src/net_backend/mod.rs
+@@ -3,6 +3,7 @@ use std::{
+     fs::File,
+     io::{self, Write},
+     path::Path,
++    time::Duration,
+ };
+ use thiserror::Error;
+ 
+@@ -20,6 +21,12 @@ pub use ureq_backend::UreqBackend;
+ #[cfg(feature = "library")]
+ pub use ureq_backend::UreqBackend as DefaultNetBackend;
+ 
++/// How long a download may go without any data from the server (or without
++/// the server taking any of the request) before it ends with
++/// [`DownloadError::Timeout`]. It restarts with every read, so a slow
++/// download that keeps going is never cut off; only a silent one is.
++pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
++
+ pub enum DownloadBackendWriter {
+     ToFile(File),
+     ToBuf(Vec<u8>),
+@@ -98,7 +105,7 @@ pub trait DownloadBackend {
+ #[derive(Error, Debug)]
+ pub enum DownloadError {
+     // Specific variant for timeout errors
+-    #[error("Download timed out")]
++    #[error("no data from the server for {} s", STALL_TIMEOUT.as_secs())]
+     Timeout,
+     // Specific variant for HTTP status errors (e.g., 404, 500)
+     #[error("HTTP error status: {0}")]
+diff --git a/pkg-lib/src/net_backend/ureq_backend.rs b/pkg-lib/src/net_backend/ureq_backend.rs
+index d823683..5217418 100644
+--- a/pkg-lib/src/net_backend/ureq_backend.rs
++++ b/pkg-lib/src/net_backend/ureq_backend.rs
+@@ -1,12 +1,12 @@
+ use std::{
+     cell::RefCell,
+-    sync::Arc,
+     io::{Read, Write},
+     rc::Rc,
++    sync::Arc,
+     time::Duration,
+ };
+ 
+-use super::{Callback, DownloadBackend, DownloadError};
++use super::{Callback, DownloadBackend, DownloadError, STALL_TIMEOUT};
+ use crate::net_backend::DownloadBackendWriter;
+ use ureq::Agent;
+ 
+@@ -16,14 +16,19 @@ pub struct UreqBackend {
+     client: Agent,
+ }
+ 
+-impl DownloadBackend for UreqBackend {
++impl UreqBackend {
+     // rustls with ring: the aws-lc-rs default does not link on Redox aarch64.
+     // ring has no post-quantum key exchange, hence rustls' deprecation note.
+     #[allow(deprecated)]
+-    fn new() -> Result<Self, DownloadError> {
++    fn with_stall_timeout(stall: Duration) -> Self {
+         let client = Agent::new_with_config(
+             Agent::config_builder()
+                 .timeout_connect(Some(Duration::new(5, 0)))
++                // Without these a server that takes the request and never
++                // answers, or stops in the middle of the body, keeps pkg
++                // waiting forever. Per read, not for the whole download.
++                .timeout_per_read(Some(stall))
++                .timeout_per_write(Some(stall))
+                 .tls_config(
+                     ureq::tls::TlsConfig::builder()
+                         .unversioned_rustls_crypto_provider(Arc::new(
+@@ -33,7 +38,24 @@ impl DownloadBackend for UreqBackend {
+                 )
+                 .build(),
+         );
+-        Ok(Self { client })
++        Self { client }
++    }
++}
++
++/// A timeout while reading the body comes as an io::Error around ureq's.
++fn read_error(err: std::io::Error) -> DownloadError {
++    if matches!(
++        err.get_ref().and_then(|e| e.downcast_ref::<ureq::Error>()),
++        Some(ureq::Error::Timeout(_))
++    ) {
++        return DownloadError::Timeout;
++    }
++    DownloadError::IO(err)
++}
++
++impl DownloadBackend for UreqBackend {
++    fn new() -> Result<Self, DownloadError> {
++        Ok(Self::with_stall_timeout(STALL_TIMEOUT))
+     }
+ 
+     fn download(
+@@ -44,23 +66,95 @@ impl DownloadBackend for UreqBackend {
+         callback: Rc<RefCell<dyn Callback>>,
+     ) -> Result<(), DownloadError> {
+         let mut callback = callback.borrow_mut();
+-        let mut resp = self.client.get(remote_path).call()?;
+-
++        // Before the request, so the screen names what pkg waits for.
+         callback.download_start(remote_len.unwrap_or(0), remote_path);
+-        let mut resp = resp.body_mut().as_reader();
+-        let mut data = [0; 8192];
++        let result = (|| {
++            let mut resp = self.client.get(remote_path).call()?;
++            let mut resp = resp.body_mut().as_reader();
++            let mut data = [0; 8192];
+ 
+-        loop {
+-            let count = resp.read(&mut data)?;
+-            writer.write_all(&data[..count])?;
+-            if count == 0 {
+-                break;
++            loop {
++                let count = resp.read(&mut data).map_err(read_error)?;
++                writer.write_all(&data[..count])?;
++                if count == 0 {
++                    break;
++                }
++                callback.download_increment(count as u64);
+             }
+-            callback.download_increment(count as u64);
+-        }
+-        writer.flush()?;
++            writer.flush()?;
++            Ok(())
++        })();
++        // Ends the progress line also on an error, which then starts on a
++        // line of its own.
+         callback.download_end();
++        result
++    }
++}
+ 
+-        Ok(())
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::callback::SilentCallback;
++    use std::io::{BufRead, BufReader};
++    use std::net::TcpListener;
++    use std::thread;
++    use std::time::Instant;
++
++    /// A server on 127.0.0.1 that reads the request and then calls `answer`.
++    fn server(answer: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> String {
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let addr = listener.local_addr().unwrap();
++        thread::spawn(move || {
++            let (mut stream, _) = listener.accept().unwrap();
++            let mut reader = BufReader::new(stream.try_clone().unwrap());
++            let mut line = String::new();
++            while reader.read_line(&mut line).unwrap() > 2 {
++                line.clear();
++            }
++            answer(&mut stream);
++        });
++        format!("http://{addr}/x.pkgar")
++    }
++
++    fn get(url: &str, stall_ms: u64) -> (Result<Vec<u8>, DownloadError>, Duration) {
++        let backend = UreqBackend::with_stall_timeout(Duration::from_millis(stall_ms));
++        let start = Instant::now();
++        let res = backend.download_to_buf(url, Rc::new(RefCell::new(SilentCallback::new())));
++        (res, start.elapsed())
++    }
++
++    #[test]
++    fn silent_server_times_out() {
++        let url = server(|_| thread::sleep(Duration::from_secs(5)));
++        let (res, took) = get(&url, 300);
++        assert!(matches!(res, Err(DownloadError::Timeout)), "{res:?}");
++        assert!(took < Duration::from_secs(3), "{took:?}");
++    }
++
++    #[test]
++    fn body_that_stops_times_out() {
++        let url = server(|s| {
++            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
++                .unwrap();
++            thread::sleep(Duration::from_secs(5));
++        });
++        let (res, took) = get(&url, 300);
++        assert!(matches!(res, Err(DownloadError::Timeout)), "{res:?}");
++        assert!(took < Duration::from_secs(3), "{took:?}");
++    }
++
++    #[test]
++    fn slow_download_that_keeps_going_is_not_cut_off() {
++        // 10 pieces, 150 ms apart: 1.5 s in all, five times the limit.
++        let url = server(|s| {
++            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
++                .unwrap();
++            for _ in 0..10 {
++                thread::sleep(Duration::from_millis(150));
++                s.write_all(b"x").unwrap();
++            }
++        });
++        let (res, _) = get(&url, 300);
++        assert_eq!(res.unwrap(), b"xxxxxxxxxx");
+     }
+ }
+-- 
+2.53.0
+
