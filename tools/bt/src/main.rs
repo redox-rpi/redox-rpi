@@ -32,7 +32,7 @@ use std::process;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use bt::chip::{baud, measured_core, power_cycle, reported_core, up, up_at, update_clock, version};
+use bt::chip::{baud, measured_core, power_cycle, Line, reported_core, up, up_at, update_clock, version};
 use bt::hci::*;
 use bt::request;
 use bt::transport;
@@ -293,8 +293,9 @@ fn seconds(arg: Option<&String>) -> u64 {
 fn print_power_config(when: &str) {
     let config = fs::read_to_string(POWER_CONFIG).unwrap_or_else(|e| format!("({e})"));
     println!("bt_power_config {when}: {}", config.lines().collect::<Vec<_>>().join(", "));
-    let wifi = fs::read_to_string(WL_POWER).unwrap_or_else(|e| format!("({e})"));
-    println!("wifi_power {when}: {}", wifi.trim());
+    let wl_on = Line::wl_on();
+    let wifi = wl_on.get().unwrap_or_else(|e| format!("({e})"));
+    println!("WL_ON {} {when}: {wifi}", wl_on.path());
 }
 
 fn gpio_read(pin: u32, file: &str) -> String {
@@ -310,11 +311,11 @@ fn drive_test(label: &str) {
     let pulls = [(30, gpio_read(30, "pull")), (33, gpio_read(33, "pull"))];
     fs::write("/scheme/gpio/30/pull", "up").ok();
     fs::write("/scheme/gpio/33/pull", "down").ok();
-    fs::write(POWER, "0").ok();
+    Line::bt_on().set(false).ok();
     sleep(Duration::from_millis(200));
     println!("drive test, {label}: BT_ON 0: gpio 30 {}, gpio 33 {}", gpio_read(30, "value"), gpio_read(33, "value"));
     let start = Instant::now();
-    fs::write(POWER, "1").ok();
+    Line::bt_on().set(true).ok();
     let (mut rts_low, mut tx_high) = (None, None);
     let (mut samples, mut rts_low_count, mut tx_high_count) = (0, 0, 0);
     while start.elapsed() < Duration::from_secs(2) {
@@ -472,18 +473,19 @@ fn diag() -> io::Result<()> {
     println!("gpio 43 sampled 200 times: {ones} high, {zeros} low");
     let lpo = fs::read_to_string(LPO).unwrap_or_default();
     println!("lpo: {}", lpo.lines().collect::<Vec<_>>().join(", "));
-    println!("bt_power: {}", fs::read_to_string(POWER).unwrap_or_default().trim());
+    let (bt_on, wl_on) = (Line::bt_on(), Line::wl_on());
+    println!("BT_ON {}: {}", bt_on.path(), bt_on.get().unwrap_or_default());
     print_power_config("before");
-    if fs::metadata(POWER).is_ok() {
+    if bt_on.exists() {
         drive_test("WL_ON as found");
         // Linux powers the Wi-Fi half (WL_ON) at boot, before Bluetooth.
-        match fs::write(WL_POWER, "1") {
+        match wl_on.set(true) {
             Ok(()) => {
                 sleep(Duration::from_millis(200));
-                println!("wifi_power: {}", fs::read_to_string(WL_POWER).unwrap_or_default().trim());
+                println!("WL_ON {}: {}", wl_on.path(), wl_on.get().unwrap_or_default());
                 drive_test("WL_ON 1");
             }
-            Err(err) => println!("wifi_power: {err}"),
+            Err(err) => println!("WL_ON {}: {err}", wl_on.path()),
         }
     }
     power_cycle(say);

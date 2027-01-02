@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 05:33:57 +0000
+Subject: [PATCH] wctype.h: the _l functions
+
+Add iswalnum_l ... iswxdigit_l, iswctype_l, towctrans_l, towlower_l,
+towupper_l, wctrans_l and wctype_l (POSIX.1-2008). relibc has one
+character model for every locale, so the locale argument changes
+nothing, as with ctype.h's _l functions.
+
+Test wctype/wctype_l, its expected output from glibc.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/wctype/cbindgen.toml       |   3 +
+ src/header/wctype/mod.rs              | 138 +++++++++++++++++++++++++-
+ tests/Makefile.tests.mk               |   1 +
+ tests/expected/wctype/wctype_l.stdout |   5 +
+ tests/wctype/wctype_l.c               |  40 ++++++++
+ 5 files changed, 186 insertions(+), 1 deletion(-)
+ create mode 100644 tests/expected/wctype/wctype_l.stdout
+ create mode 100644 tests/wctype/wctype_l.c
+
+diff --git a/src/header/wctype/cbindgen.toml b/src/header/wctype/cbindgen.toml
+index 5463e642..2cacb6bf 100644
+--- a/src/header/wctype/cbindgen.toml
++++ b/src/header/wctype/cbindgen.toml
+@@ -8,6 +8,9 @@
+ #
+ # wchar.h brings in time.h which brings in bits/locale.h for locale_t
+ sys_includes = ["wchar.h" ]
++after_includes = """
++#include <bits/locale-t.h> // for locale_t
++"""
+ include_guard = "_RELIBC_WCTYPE_H"
+ language = "C"
+ style = "Type"
+diff --git a/src/header/wctype/mod.rs b/src/header/wctype/mod.rs
+index 9e03a1c1..b0c60346 100644
+--- a/src/header/wctype/mod.rs
++++ b/src/header/wctype/mod.rs
+@@ -7,7 +7,7 @@
+ use self::casecmp::casemap;
+ use crate::{
+     c_str::CStr,
+-    header::ctype,
++    header::{bits_locale_t::locale_t, ctype},
+     platform::types::{c_char, c_int, wint_t},
+ };
+ 
+@@ -228,3 +228,139 @@ pub unsafe extern "C" fn wctype(name: *const c_char) -> wctype_t {
+         _ => 0,
+     }
+ }
++
++// The _l variants. relibc has one character model for every locale (C and
++// UTF-8 classify the same), so the locale argument changes nothing, as in
++// ctype.h's _l functions.
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswalnum_l.html>.
++///
++/// As `iswalnum`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswalnum_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswalnum(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswalpha_l.html>.
++///
++/// As `iswalpha`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswalpha_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswalpha(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswblank_l.html>.
++///
++/// As `iswblank`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswblank_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswblank(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswcntrl_l.html>.
++///
++/// As `iswcntrl`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswcntrl_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswcntrl(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswdigit_l.html>.
++///
++/// As `iswdigit`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswdigit_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswdigit(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswgraph_l.html>.
++///
++/// As `iswgraph`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswgraph_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswgraph(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswlower_l.html>.
++///
++/// As `iswlower`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswlower_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswlower(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswprint_l.html>.
++///
++/// As `iswprint`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswprint_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswprint(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswpunct_l.html>.
++///
++/// As `iswpunct`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswpunct_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswpunct(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswspace_l.html>.
++///
++/// As `iswspace`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswspace_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswspace(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswupper_l.html>.
++///
++/// As `iswupper`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswupper_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswupper(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswxdigit_l.html>.
++///
++/// As `iswxdigit`; `locale` changes nothing.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswxdigit_l(wc: wint_t, _locale: locale_t) -> c_int {
++    iswxdigit(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/iswctype_l.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn iswctype_l(wc: wint_t, desc: wctype_t, _locale: locale_t) -> c_int {
++    iswctype(wc, desc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/towctrans_l.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn towctrans_l(wc: wint_t, trans: wctrans_t, _locale: locale_t) -> wint_t {
++    towctrans(wc, trans)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/towlower_l.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn towlower_l(wc: wint_t, _locale: locale_t) -> wint_t {
++    towlower(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/towupper_l.html>.
++#[unsafe(no_mangle)]
++pub extern "C" fn towupper_l(wc: wint_t, _locale: locale_t) -> wint_t {
++    towupper(wc)
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctrans_l.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn wctrans_l(class: *const c_char, _locale: locale_t) -> wctrans_t {
++    unsafe { wctrans(class) }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctype_l.html>.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn wctype_l(name: *const c_char, _locale: locale_t) -> wctype_t {
++    unsafe { wctype(name) }
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..58309eaf 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -228,6 +228,7 @@ EXPECT_NAMES=\
+ 	wchar/wcswidth \
+ 	wctype/towlower \
+ 	wctype/towupper \
++	wctype/wctype_l \
+ 	mknod \
+ 	mknodat \
+ 	fmtmsg
+diff --git a/tests/expected/wctype/wctype_l.stdout b/tests/expected/wctype/wctype_l.stdout
+new file mode 100644
+index 00000000..7e8cbe17
+--- /dev/null
++++ b/tests/expected/wctype/wctype_l.stdout
+@@ -0,0 +1,5 @@
++classes and case agree: yes
++wctype_l alpha: found, A is alpha: yes, 1 is alpha: no
++wctype_l bogus: 0
++wctrans_l toupper: found, a -> A
++wctrans_l bogus: 0
+diff --git a/tests/wctype/wctype_l.c b/tests/wctype/wctype_l.c
+new file mode 100644
+index 00000000..a21dc32d
+--- /dev/null
++++ b/tests/wctype/wctype_l.c
+@@ -0,0 +1,40 @@
++// wctype.h _l functions agree with the plain ones (redox-rpi #1478).
++#include <locale.h>
++#include <stdio.h>
++#include <wctype.h>
++
++#include "test_helpers.h"
++
++int main(void) {
++    locale_t loc = duplocale(LC_GLOBAL_LOCALE);
++    ERROR_IF(duplocale, loc, == (locale_t)0);
++    wint_t chars[] = {L'A', L'z', L'5', L' ', L'\t', L'!', L'\n', L'f', L'G', 0x7f, L'_'};
++    int differ = 0;
++    for (size_t i = 0; i < sizeof chars / sizeof chars[0]; i++) {
++        wint_t c = chars[i];
++        differ |= !iswalnum_l(c, loc) != !iswalnum(c);
++        differ |= !iswalpha_l(c, loc) != !iswalpha(c);
++        differ |= !iswblank_l(c, loc) != !iswblank(c);
++        differ |= !iswcntrl_l(c, loc) != !iswcntrl(c);
++        differ |= !iswdigit_l(c, loc) != !iswdigit(c);
++        differ |= !iswgraph_l(c, loc) != !iswgraph(c);
++        differ |= !iswlower_l(c, loc) != !iswlower(c);
++        differ |= !iswprint_l(c, loc) != !iswprint(c);
++        differ |= !iswpunct_l(c, loc) != !iswpunct(c);
++        differ |= !iswspace_l(c, loc) != !iswspace(c);
++        differ |= !iswupper_l(c, loc) != !iswupper(c);
++        differ |= !iswxdigit_l(c, loc) != !iswxdigit(c);
++        differ |= towlower_l(c, loc) != towlower(c);
++        differ |= towupper_l(c, loc) != towupper(c);
++    }
++    printf("classes and case agree: %s\n", differ ? "no" : "yes");
++    wctype_t alpha = wctype_l("alpha", loc);
++    printf("wctype_l alpha: %s, A is alpha: %s, 1 is alpha: %s\n", alpha ? "found" : "0",
++           iswctype_l(L'A', alpha, loc) ? "yes" : "no", iswctype_l(L'1', alpha, loc) ? "yes" : "no");
++    printf("wctype_l bogus: %s\n", wctype_l("bogus", loc) ? "found" : "0");
++    wctrans_t up = wctrans_l("toupper", loc);
++    printf("wctrans_l toupper: %s, a -> %lc\n", up ? "found" : "0", (wint_t)towctrans_l(L'a', up, loc));
++    printf("wctrans_l bogus: %s\n", wctrans_l("bogus", loc) ? "found" : "0");
++    freelocale(loc);
++    return 0;
++}
+-- 
+2.53.0
+

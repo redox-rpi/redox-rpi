@@ -91,6 +91,7 @@ tools/iced-demo/*                       graphics
 patches/experiments/iced-demo/*         graphics
 tools/wgpu-probe/*                      graphics
 patches/experiments/wgpu-probe/*        graphics
+patches/experiments/glmark2/*           graphics
 patches/experiments/orbital/*           graphics
 patches/experiments/orbital-planes/*    graphics
 patches/experiments/desktop/*           graphics

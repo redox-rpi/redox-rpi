@@ -1,4 +1,4 @@
-From 1258d8032610ac7020515ed3d993969350f1f7f3 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: stephan-xyz <stephan@zehrer.xyz>
 Date: Fri, 18 Dec 2026 06:40:18 +0000
 Subject: [PATCH] netstack: send IP packets of at most 1400 bytes (redox-rpi

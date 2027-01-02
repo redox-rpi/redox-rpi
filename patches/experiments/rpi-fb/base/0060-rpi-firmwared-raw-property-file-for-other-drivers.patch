@@ -35,14 +35,16 @@ index 58758304..1d2ea9d0 100644
  }
  
  struct FirmwareScheme {
-@@ -307,7 +313,7 @@ impl SchemeSync for FirmwareScheme {
+@@ -307,9 +313,9 @@ impl SchemeSync for FirmwareScheme {
          path: &str,
          flags: usize,
          _fcntl_flags: u32,
 -        _ctx: &CallerCtx,
 +        ctx: &CallerCtx,
      ) -> Result<OpenResult> {
-         if !matches!(self.handles.get(dirfd)?, Handle::Root) {
+         // The top directory a program opened (`Dir`; bcm2835-audiohwd keeps it
+         // for after its null namespace) is a base like the root (#868).
+         if !matches!(self.handles.get(dirfd)?, Handle::Root | Handle::Dir) {
              return Err(Error::new(EACCES));
 @@ -315,6 +321,12 @@ impl SchemeSync for FirmwareScheme {
          let path = path.trim_matches('/');

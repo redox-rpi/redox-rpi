@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 init.initfs.d/41_bcm2835-i2cd.service
 
 diff --git a/Cargo.toml b/Cargo.toml
-index c2a4ae24..abb44576 100644
+index 9d8b5b6b..dce56093 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -57,6 +57,7 @@ members = [
@@ -576,5 +576,5 @@ index 00000000..c0b0e2c4
 +cmd = "bcm2835-i2cd"
 +type = { scheme = "i2c" }
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 
