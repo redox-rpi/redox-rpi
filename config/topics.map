@@ -123,6 +123,7 @@ scripts/regression-*                    ci
 scripts/code-metrics.py                 quality
 scripts/bugreport-*                     quality
 scripts/with-build-lock.sh              ci
+scripts/build-clone.py                  ci
 scripts/update-stable.sh                ci
 scripts/relibc-checkout.sh              relibc
 scripts/make-sdcard.sh                  boot

@@ -109,6 +109,8 @@ jobs:
         run: scripts/test-recipe-patches.sh
       - name: build-host clean-up keeps live paths and removes finished ones (#1791)
         run: scripts/test-clean-build-host.py
+      - name: shared build clones have one holder each (#1796)
+        run: scripts/test-build-clone.py
 
       - name: cargo test (tool crates with host tests)
         run: |

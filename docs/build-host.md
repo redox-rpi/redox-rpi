@@ -123,6 +123,42 @@ Notes:
   needs a copy of that folder.
 - An x86_64 VM on x86 hardware or a cloud VM works as well.
 
+## Shared build clones
+
+A clone with its build output takes about 10 GB, so the sessions on a build
+host share a few full clones instead of keeping one each: `build/1`,
+`build/2`, … under the root (default `~/redox`; `--root` or
+`REDOX_BUILD_ROOT` changes it). `scripts/build-clone.py` records who uses
+which one (#1796):
+
+```sh
+cd "$(scripts/build-clone.py take kernel --for '#123')"   # holder: one word, your area
+git fetch && git switch my-branch
+scripts/build-image.sh --sdcard
+git switch --detach origin/main      # when the work is pushed
+scripts/build-clone.py release kernel
+scripts/build-clone.py list          # holder, branch and state of every clone
+```
+
+- Edit in a work copy of your own (a `git worktree`), push the branch, and
+  use the shared clone only to build and test it. Git does not check out a
+  branch in two worktrees of one clone, but a shared clone is a separate
+  clone, so the same branch name is fine there.
+- `take` prints the path of a free clone, one with a finished build first. It
+  passes over a clone that nobody holds but where uncommitted or unpushed
+  work or a running process was left, and says so. Ask whoever left it; the
+  script never resets, cleans or switches anything.
+- `release` is refused while there are uncommitted changes, commits on no
+  remote, or running processes in the clone. `--force --clone N --reason …`
+  releases a clone whose holder is gone; it is logged. Work left in it still
+  keeps the clone back until somebody has dealt with it.
+- A clone stays taken until it is released, also over a restart of the host.
+  The records and a log are in `build/.clones/`, outside the clones.
+- This is a record that everyone has to use, not a barrier: `build-image.sh`
+  does not check it. Its own lock only keeps two builds in one clone apart.
+- Images in the clone's `images/` and `upstream/redox/build/` are
+  overwritten by the next holder's build. Copy what you need before release.
+
 ## Package store
 
 On the build host, `scripts/build-image.sh` takes packages that main
