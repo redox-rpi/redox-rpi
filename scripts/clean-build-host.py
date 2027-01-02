@@ -362,13 +362,34 @@ def token_to_path(tok, root, home):
     return os.path.normpath(str(Path(root) / tok))
 
 
+def too_broad(cand, root):
+    """True for a token too wide to protect anything in particular.
+
+    A row often mentions the root, a folder above it, or a bare top folder (a
+    token like `/home`, `~/redox`, `work/`). Those match every entry through
+    path_is_protected's parent/child rule and would keep the whole host, so
+    they are ignored. A named topic folder (`scratch/<topic>`) or anything
+    below it is specific and still protects.
+    """
+    root = os.path.normpath(str(root))
+    if cand == root or root.startswith(cand + os.sep):
+        return True  # the root itself or a folder above it
+    if cand in (os.path.join(root, "scratch"), os.path.join(root, "work")):
+        return True  # a bare top folder, not a topic under it
+    return False
+
+
 def queue_protected_paths(text, root):
-    """Absolute paths named in open rows (with ~ and the root expanded)."""
+    """Absolute paths named in open rows (with ~ and the root expanded).
+
+    Tokens that are the root, a parent of it, or a bare top folder are dropped
+    (see too_broad); they would otherwise protect every entry.
+    """
     home = Path.home()
     protected = set()
     for m in PATH_TOKEN.finditer(queue_open_text(text)):
         cand = token_to_path(m.group(1), root, home)
-        if cand:
+        if cand and not too_broad(cand, root):
             protected.add(cand)
     return protected
 
