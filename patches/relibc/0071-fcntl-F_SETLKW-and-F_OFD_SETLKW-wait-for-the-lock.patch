@@ -1,4 +1,4 @@
-From cd5b76688f693148ea5dcc8fc944c29f13cad028 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: zehrer-xyz <stephan@zehrer.xyz>
 Date: Thu, 24 Dec 2026 07:07:47 +0000
 Subject: [PATCH] fcntl: F_SETLKW and F_OFD_SETLKW wait for the lock
@@ -18,10 +18,10 @@ Not reported upstream yet; found in redox-rpi/redox-rpi#1457.
  create mode 100644 tests/fcntl/setlkw.c
 
 diff --git a/src/platform/redox/mod.rs b/src/platform/redox/mod.rs
-index 65182f5c..732e4d77 100644
+index 50298645..d5e75eb6 100644
 --- a/src/platform/redox/mod.rs
 +++ b/src/platform/redox/mod.rs
-@@ -36,7 +36,7 @@ use crate::{
+@@ -39,7 +39,7 @@ use crate::{
          },
          fcntl::{
              self, AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, F_GETLK,
@@ -30,7 +30,7 @@ index 65182f5c..732e4d77 100644
          },
          limits::{self},
          poll::pollfd,
-@@ -374,8 +374,17 @@ impl Pal for Sys {
+@@ -390,8 +390,17 @@ impl Pal for Sys {
  
      fn fcntl(fd: c_int, cmd: c_int, args: c_ulonglong) -> Result<c_int> {
          match cmd {
@@ -50,7 +50,7 @@ index 65182f5c..732e4d77 100644
                  let flock = unsafe { &mut *(args as *mut flock) };
  
                  let (start, len) = Self::relative_to_absolute_foffset(
-@@ -393,8 +402,7 @@ impl Pal for Sys {
+@@ -409,8 +418,7 @@ impl Pal for Sys {
                          let meta = StdFsCallMeta::new(StdFsCallKind::Unlock, start, len);
                          let r = syscall::std_fs_call(fd as usize, &mut [], &meta);
                          trace_log!(
@@ -60,7 +60,7 @@ index 65182f5c..732e4d77 100644
                              len + start,
                              flock.l_pid
                          );
-@@ -408,10 +416,15 @@ impl Pal for Sys {
+@@ -424,10 +432,15 @@ impl Pal for Sys {
                              start,
                              len | if is_wrclk { 1 << 63 } else { 0 },
                          );
@@ -79,7 +79,7 @@ index 65182f5c..732e4d77 100644
                              if is_wrclk { "F_WRLCK" } else { "F_RDLCK" },
                              len + start,
                              flock.l_pid
-@@ -491,8 +504,6 @@ impl Pal for Sys {
+@@ -507,8 +520,6 @@ impl Pal for Sys {
                  return Ok(0);
              }
  
@@ -89,10 +89,10 @@ index 65182f5c..732e4d77 100644
          }
  
 diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
-index c5425039..ad129dd7 100644
+index 6c965587..2499c115 100644
 --- a/tests/Makefile.tests.mk
 +++ b/tests/Makefile.tests.mk
-@@ -250,6 +250,7 @@ VARIED_NAMES=\
+@@ -255,6 +255,7 @@ VARIED_NAMES=\
  	signals/siglongjmp \
  	signals/kill-self \
  	fcntl/getlk \

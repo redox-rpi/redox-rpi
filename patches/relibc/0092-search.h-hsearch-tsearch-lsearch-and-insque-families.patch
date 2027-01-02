@@ -1,0 +1,775 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 03:42:57 +0000
+Subject: [PATCH] search.h: hsearch, tsearch, lsearch and insque families
+
+relibc had no <search.h>. Add it:
+- hcreate, hsearch, hdestroy: one table with open addressing, its size
+  fixed by hcreate (ENTER into a full table fails with ENOMEM, as in
+  glibc). Keys stay the caller's; hdestroy frees only the table.
+- tsearch, tfind, tdelete, twalk, and GNU tdestroy: an AVL tree whose
+  nodes start with the key pointer. tdelete returns the parent, or a
+  non-null pointer (rootp) when the root went.
+- lsearch, lfind; insque, remque.
+ENTRY, ACTION, VISIT and posix_tnode are written in the header, as POSIX
+names the enum members without a prefix.
+
+Test search/search, its expected output from glibc. In the os-test suite
+this turns the 36 search tests from missing_header to good.
+
+Not reported upstream yet; found in redox-rpi/redox-rpi#1478
+---
+ src/header/mod.rs                   |   1 +
+ src/header/search/cbindgen.toml     |  37 ++
+ src/header/search/mod.rs            | 525 ++++++++++++++++++++++++++++
+ tests/Makefile.tests.mk             |   1 +
+ tests/expected/search/search.stdout |  20 ++
+ tests/search/search.c               | 109 ++++++
+ 6 files changed, 693 insertions(+)
+ create mode 100644 src/header/search/cbindgen.toml
+ create mode 100644 src/header/search/mod.rs
+ create mode 100644 tests/expected/search/search.stdout
+ create mode 100644 tests/search/search.c
+
+diff --git a/src/header/mod.rs b/src/header/mod.rs
+index 640d08a0..c404601c 100644
+--- a/src/header/mod.rs
++++ b/src/header/mod.rs
+@@ -135,6 +135,7 @@ pub mod pwd;
+ pub mod regex;
+ // TODO: regexp.h (deprecated)
+ pub mod sched;
++pub mod search;
+ // TODO: search.h
+ pub mod semaphore;
+ pub mod setjmp;
+diff --git a/src/header/search/cbindgen.toml b/src/header/search/cbindgen.toml
+new file mode 100644
+index 00000000..97da1d14
+--- /dev/null
++++ b/src/header/search/cbindgen.toml
+@@ -0,0 +1,37 @@
++# POSIX header spec: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html
++#
++# Spec quotations relating to includes:
++# - "The <search.h> header shall define the size_t type as described in
++#   <sys/types.h>."
++#
++# ENTRY, ACTION, VISIT and posix_tnode are written here: POSIX names the
++# enum members FIND, ENTER, preorder, ... without a prefix.
++sys_includes = ["features.h"]
++after_includes = """
++#include <bits/size-t.h> // for size_t from sys/types.h
++
++typedef struct entry {
++    char *key;
++    void *data;
++} ENTRY;
++
++typedef enum { FIND, ENTER } ACTION;
++
++typedef enum { preorder, postorder, endorder, leaf } VISIT;
++
++typedef void posix_tnode;
++"""
++include_guard = "_RELIBC_SEARCH_H"
++language = "C"
++style = "Type"
++no_includes = true
++cpp_compat = true
++
++[export]
++exclude = ["ENTRY", "ACTION", "VISIT", "posix_tnode", "FIND", "ENTER", "preorder", "postorder", "endorder", "leaf", "Node", "Table"]
++
++[enum]
++prefix_with_name = true
++
++[export.rename]
++"Compare" = "__search_compar_fn"
+diff --git a/src/header/search/mod.rs b/src/header/search/mod.rs
+new file mode 100644
+index 00000000..b7c9ee65
+--- /dev/null
++++ b/src/header/search/mod.rs
+@@ -0,0 +1,525 @@
++//! `search.h` implementation.
++//!
++//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html>.
++//!
++//! - hcreate, hsearch, hdestroy: one table with open addressing, its size
++//!   fixed by hcreate; ENTER into a full table fails with ENOMEM (as in
++//!   glibc). Keys belong to the caller and are never freed.
++//! - tsearch, tfind, tdelete, twalk (and GNU tdestroy): an AVL tree. A node
++//!   starts with the key pointer, so `*(void **)node` is the key.
++//! - lsearch, lfind: linear search in an array.
++//! - insque, remque: doubly linked lists whose elements start with the
++//!   forward and backward pointers.
++
++#![allow(non_camel_case_types, non_upper_case_globals)]
++
++use alloc::{boxed::Box, vec::Vec};
++use core::{cmp::Ordering, ptr};
++
++use crate::{
++    header::{
++        errno::{EINVAL, ENOMEM, ESRCH},
++        string::{memcpy, strcmp},
++    },
++    platform::{
++        self,
++        types::{c_char, c_int, c_void, size_t},
++    },
++};
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html>.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct ENTRY {
++    pub key: *mut c_char,
++    pub data: *mut c_void,
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html>.
++pub type ACTION = c_int;
++pub const FIND: ACTION = 0;
++pub const ENTER: ACTION = 1;
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html>.
++pub type VISIT = c_int;
++pub const preorder: VISIT = 0;
++pub const postorder: VISIT = 1;
++pub const endorder: VISIT = 2;
++pub const leaf: VISIT = 3;
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/search.h.html>.
++pub type posix_tnode = c_void;
++
++type Compare = Option<unsafe extern "C" fn(*const c_void, *const c_void) -> c_int>;
++
++// hcreate, hsearch, hdestroy
++
++struct Table {
++    entries: Vec<ENTRY>,
++    used: usize,
++}
++
++static mut TABLE: Option<Table> = None;
++
++fn hash(key: *const c_char) -> usize {
++    // FNV-1a
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++    let mut p = key.cast::<u8>();
++    unsafe {
++        while *p != 0 {
++            h ^= u64::from(*p);
++            h = h.wrapping_mul(0x0100_0000_01b3);
++            p = p.add(1);
++        }
++    }
++    h as usize
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/hcreate.html>.
++///
++/// Creates the table for at least `nel` entries. Returns non-zero on
++/// success, 0 when a table exists already (EINVAL) or memory runs out.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hcreate(nel: size_t) -> c_int {
++    let table = unsafe { &mut *(&raw mut TABLE) };
++    if table.is_some() {
++        platform::ERRNO.set(EINVAL);
++        return 0;
++    }
++    // Room for nel entries at a load of at most 3/4, a power of two.
++    let Some(size) = nel
++        .max(8)
++        .checked_mul(4)
++        .map(|n| n / 3 + 1)
++        .and_then(usize::checked_next_power_of_two)
++    else {
++        platform::ERRNO.set(ENOMEM);
++        return 0;
++    };
++    let mut entries = Vec::new();
++    if entries.try_reserve_exact(size).is_err() {
++        platform::ERRNO.set(ENOMEM);
++        return 0;
++    }
++    entries.resize(
++        size,
++        ENTRY {
++            key: ptr::null_mut(),
++            data: ptr::null_mut(),
++        },
++    );
++    *table = Some(Table { entries, used: 0 });
++    1
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/hdestroy.html>.
++///
++/// Frees the table, not the keys or data.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hdestroy() {
++    unsafe { *(&raw mut TABLE) = None };
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/hsearch.html>.
++///
++/// Finds the entry with `item.key`. With ENTER, an absent key is added
++/// with `item.data`; a present one keeps its data. Returns null when FIND
++/// does not find the key (ESRCH), or ENTER finds the table full (ENOMEM).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hsearch(item: ENTRY, action: ACTION) -> *mut ENTRY {
++    let Some(table) = (unsafe { &mut *(&raw mut TABLE) }).as_mut() else {
++        platform::ERRNO.set(ENOMEM);
++        return ptr::null_mut();
++    };
++    if item.key.is_null() {
++        platform::ERRNO.set(EINVAL);
++        return ptr::null_mut();
++    }
++    let size = table.entries.len();
++    let mask = size - 1;
++    let mut i = hash(item.key) & mask;
++    for _ in 0..size {
++        let e = &mut table.entries[i];
++        if e.key.is_null() {
++            if action != ENTER {
++                platform::ERRNO.set(ESRCH);
++                return ptr::null_mut();
++            }
++            // Keep one slot empty, so a search always ends.
++            if table.used + 1 >= size {
++                platform::ERRNO.set(ENOMEM);
++                return ptr::null_mut();
++            }
++            *e = item;
++            table.used += 1;
++            return e;
++        }
++        if unsafe { strcmp(e.key, item.key) } == 0 {
++            return e;
++        }
++        i = (i + 1) & mask;
++    }
++    platform::ERRNO.set(if action == ENTER { ENOMEM } else { ESRCH });
++    ptr::null_mut()
++}
++
++// tsearch, tfind, tdelete, twalk, tdestroy
++
++#[repr(C)]
++struct Node {
++    /// First, so that `*(void **)node` is the key, as POSIX says.
++    key: *const c_void,
++    child: [*mut Node; 2],
++    height: c_int,
++}
++
++fn height(n: *mut Node) -> c_int {
++    if n.is_null() { 0 } else { unsafe { (*n).height } }
++}
++
++/// Sets the height of `n` from its children.
++unsafe fn update(n: *mut Node) {
++    unsafe {
++        (*n).height = 1 + height((*n).child[0]).max(height((*n).child[1]));
++    }
++}
++
++/// Rotates so that the child on side `dir` becomes the subtree's root.
++unsafe fn rotate(n: *mut Node, dir: usize) -> *mut Node {
++    unsafe {
++        let c = (*n).child[dir];
++        (*n).child[dir] = (*c).child[1 - dir];
++        (*c).child[1 - dir] = n;
++        update(n);
++        update(c);
++        c
++    }
++}
++
++/// Restores the AVL balance at `n`; returns the subtree's new root.
++unsafe fn balance(n: *mut Node) -> *mut Node {
++    unsafe {
++        update(n);
++        let diff = height((*n).child[0]) - height((*n).child[1]);
++        if diff.abs() < 2 {
++            return n;
++        }
++        let dir = if diff > 0 { 0 } else { 1 };
++        let c = (*n).child[dir];
++        if height((*c).child[1 - dir]) > height((*c).child[dir]) {
++            (*n).child[dir] = rotate(c, 1 - dir);
++        }
++        rotate(n, dir)
++    }
++}
++
++fn side(o: Ordering) -> usize {
++    if o == Ordering::Less { 0 } else { 1 }
++}
++
++unsafe fn compare(cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> c_int, a: *const c_void, b: *const c_void) -> Ordering {
++    unsafe { cmp(a, b) }.cmp(&0)
++}
++
++/// Inserts `key` below `*link` unless present. Returns the node with the
++/// key.
++unsafe fn insert(
++    link: *mut *mut Node,
++    key: *const c_void,
++    cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> c_int,
++) -> *mut Node {
++    unsafe {
++        let n = *link;
++        if n.is_null() {
++            let node = Box::into_raw(Box::new(Node {
++                key,
++                child: [ptr::null_mut(); 2],
++                height: 1,
++            }));
++            *link = node;
++            return node;
++        }
++        let o = compare(cmp, key, (*n).key);
++        if o == Ordering::Equal {
++            return n;
++        }
++        let found = insert(&raw mut (*n).child[side(o)], key, cmp);
++        *link = balance(n);
++        found
++    }
++}
++
++/// Takes the smallest node out of the subtree at `*link`; returns it.
++unsafe fn take_min(link: *mut *mut Node) -> *mut Node {
++    unsafe {
++        let n = *link;
++        if (*n).child[0].is_null() {
++            *link = (*n).child[1];
++            return n;
++        }
++        let min = take_min(&raw mut (*n).child[0]);
++        *link = balance(n);
++        min
++    }
++}
++
++/// Removes `key` below `*link`, whose parent is `parent`. Returns
++/// `Some(parent of the removed node)`, or None when the key is absent.
++unsafe fn remove(
++    link: *mut *mut Node,
++    key: *const c_void,
++    cmp: unsafe extern "C" fn(*const c_void, *const c_void) -> c_int,
++    parent: *mut Node,
++) -> Option<*mut Node> {
++    unsafe {
++        let n = *link;
++        if n.is_null() {
++            return None;
++        }
++        let o = compare(cmp, key, (*n).key);
++        if o != Ordering::Equal {
++            let r = remove(&raw mut (*n).child[side(o)], key, cmp, n);
++            if r.is_some() {
++                *link = balance(n);
++            }
++            return r;
++        }
++        *link = if (*n).child[0].is_null() {
++            (*n).child[1]
++        } else if (*n).child[1].is_null() {
++            (*n).child[0]
++        } else {
++            let m = take_min(&raw mut (*n).child[1]);
++            (*m).child = (*n).child;
++            balance(m)
++        };
++        drop(Box::from_raw(n));
++        Some(parent)
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/tsearch.html>.
++///
++/// Finds `key` in the tree at `*rootp`, adding it when absent. Returns its
++/// node, or null when `rootp` is null.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tsearch(
++    key: *const c_void,
++    rootp: *mut *mut posix_tnode,
++    compar: Compare,
++) -> *mut posix_tnode {
++    let Some(cmp) = compar else {
++        return ptr::null_mut();
++    };
++    if rootp.is_null() {
++        return ptr::null_mut();
++    }
++    unsafe { insert(rootp.cast::<*mut Node>(), key, cmp).cast() }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/tfind.html>.
++///
++/// Returns the node with `key` in the tree at `*rootp`, or null.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tfind(
++    key: *const c_void,
++    rootp: *const *mut posix_tnode,
++    compar: Compare,
++) -> *mut posix_tnode {
++    let Some(cmp) = compar else {
++        return ptr::null_mut();
++    };
++    if rootp.is_null() {
++        return ptr::null_mut();
++    }
++    let mut n = unsafe { *rootp }.cast::<Node>();
++    while !n.is_null() {
++        let o = unsafe { compare(cmp, key, (*n).key) };
++        if o == Ordering::Equal {
++            return n.cast();
++        }
++        n = unsafe { (*n).child[side(o)] };
++    }
++    ptr::null_mut()
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/tdelete.html>.
++///
++/// Removes the node with `key`. Returns its parent; `rootp` itself (a
++/// non-null pointer) when it was the root; null when `key` is absent.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tdelete(
++    key: *const c_void,
++    rootp: *mut *mut posix_tnode,
++    compar: Compare,
++) -> *mut c_void {
++    let Some(cmp) = compar else {
++        return ptr::null_mut();
++    };
++    if rootp.is_null() {
++        return ptr::null_mut();
++    }
++    match unsafe { remove(rootp.cast::<*mut Node>(), key, cmp, ptr::null_mut()) } {
++        None => ptr::null_mut(),
++        Some(parent) if parent.is_null() => rootp.cast(),
++        Some(parent) => parent.cast(),
++    }
++}
++
++unsafe fn walk(
++    n: *const Node,
++    action: unsafe extern "C" fn(*const posix_tnode, VISIT, c_int),
++    depth: c_int,
++) {
++    unsafe {
++        if n.is_null() {
++            return;
++        }
++        let [l, r] = (*n).child;
++        if l.is_null() && r.is_null() {
++            action(n.cast(), leaf, depth);
++            return;
++        }
++        action(n.cast(), preorder, depth);
++        walk(l, action, depth + 1);
++        action(n.cast(), postorder, depth);
++        walk(r, action, depth + 1);
++        action(n.cast(), endorder, depth);
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/twalk.html>.
++///
++/// Calls `action` for each node: `preorder` before its children,
++/// `postorder` between them, `endorder` after them, `leaf` for a node
++/// without children. The root has depth 0.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn twalk(
++    root: *const posix_tnode,
++    action: Option<unsafe extern "C" fn(*const posix_tnode, VISIT, c_int)>,
++) {
++    if let Some(action) = action {
++        unsafe { walk(root.cast(), action, 0) };
++    }
++}
++
++/// GNU: frees every node of the tree at `root`, calling `free_node` with
++/// each key first (when not null).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tdestroy(
++    root: *mut posix_tnode,
++    free_node: Option<unsafe extern "C" fn(*mut c_void)>,
++) {
++    let n = root.cast::<Node>();
++    if n.is_null() {
++        return;
++    }
++    unsafe {
++        let [l, r] = (*n).child;
++        tdestroy(l.cast(), free_node);
++        tdestroy(r.cast(), free_node);
++        if let Some(f) = free_node {
++            f((*n).key.cast_mut());
++        }
++        drop(Box::from_raw(n));
++    }
++}
++
++// lsearch, lfind
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lfind.html>.
++///
++/// Returns the first of the `*nelp` elements of `width` bytes at `base`
++/// that `compar` finds equal to `key`, or null.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lfind(
++    key: *const c_void,
++    base: *const c_void,
++    nelp: *mut size_t,
++    width: size_t,
++    compar: Compare,
++) -> *mut c_void {
++    let Some(cmp) = compar else {
++        return ptr::null_mut();
++    };
++    let n = unsafe { *nelp };
++    let base = base.cast::<u8>();
++    for i in 0..n {
++        let e = unsafe { base.add(i * width) }.cast::<c_void>();
++        if unsafe { cmp(key, e) } == 0 {
++            return e.cast_mut();
++        }
++    }
++    ptr::null_mut()
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/lsearch.html>.
++///
++/// Like lfind, but an absent key is copied to the end of the array (which
++/// must have room) and `*nelp` grows by one.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn lsearch(
++    key: *const c_void,
++    base: *mut c_void,
++    nelp: *mut size_t,
++    width: size_t,
++    compar: Compare,
++) -> *mut c_void {
++    let found = unsafe { lfind(key, base, nelp, width, compar) };
++    if !found.is_null() || compar.is_none() {
++        return found;
++    }
++    unsafe {
++        let end = base.cast::<u8>().add(*nelp * width).cast::<c_void>();
++        memcpy(end, key, width);
++        *nelp += 1;
++        end
++    }
++}
++
++// insque, remque
++
++#[repr(C)]
++struct QElem {
++    next: *mut QElem,
++    prev: *mut QElem,
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/insque.html>.
++///
++/// Inserts `element` after `pred`; with a null `pred`, `element` starts a
++/// new list (both its pointers become null).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn insque(element: *mut c_void, pred: *mut c_void) {
++    let e = element.cast::<QElem>();
++    let p = pred.cast::<QElem>();
++    unsafe {
++        if p.is_null() {
++            (*e).next = ptr::null_mut();
++            (*e).prev = ptr::null_mut();
++            return;
++        }
++        (*e).next = (*p).next;
++        (*e).prev = p;
++        if !(*p).next.is_null() {
++            (*(*p).next).prev = e;
++        }
++        (*p).next = e;
++    }
++}
++
++/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/remque.html>.
++///
++/// Takes `element` out of its list.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn remque(element: *mut c_void) {
++    let e = element.cast::<QElem>();
++    unsafe {
++        if !(*e).next.is_null() {
++            (*(*e).next).prev = (*e).prev;
++        }
++        if !(*e).prev.is_null() {
++            (*(*e).prev).next = (*e).next;
++        }
++    }
++}
+diff --git a/tests/Makefile.tests.mk b/tests/Makefile.tests.mk
+index 81da65cd..9f233591 100644
+--- a/tests/Makefile.tests.mk
++++ b/tests/Makefile.tests.mk
+@@ -74,6 +74,7 @@ EXPECT_NAMES=\
+ 	math \
+ 	poll/pollnval \
+ 	regex \
++	search/search \
+ 	semaphore/lock \
+ 	setjmp \
+ 	sigaction \
+diff --git a/tests/expected/search/search.stdout b/tests/expected/search/search.stdout
+new file mode 100644
+index 00000000..62733ade
+--- /dev/null
++++ b/tests/expected/search/search.stdout
+@@ -0,0 +1,20 @@
++hsearch dup keeps data: 2
++hsearch alpha: 1
++hsearch beta: 2
++hsearch gamma: 3
++hsearch delta: 4
++hsearch absent: null
++after hdestroy, new table empty: yes
++tfind 42: 42
++tsearch 42 again, same node: yes
++tfind 1000: null
++tdelete 1000: null
++tdelete even: 50 deleted
++twalk: 50 keys, in order: yes, first 1, last 99, depth < 12: yes
++all deleted, root null: yes
++lfind 3: index 1
++lfind 9: null
++lsearch 9: index 2, count 3, value 9
++lsearch 3: index 1, count 3
++list: 1 3 2, back from b: 2 3 1
++after remque c: 1 2
+diff --git a/tests/search/search.c b/tests/search/search.c
+new file mode 100644
+index 00000000..1e06e203
+--- /dev/null
++++ b/tests/search/search.c
+@@ -0,0 +1,109 @@
++// search.h: hsearch, tsearch family, lsearch/lfind, insque/remque
++// (redox-rpi #1478). Prints only what POSIX fixes: tree shapes differ
++// between implementations, so twalk prints the keys in order, not depths.
++#define _XOPEN_SOURCE 700
++#define _GNU_SOURCE
++#include <search.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "test_helpers.h"
++
++static int cmp_int(const void *a, const void *b) {
++    int x = *(const int *)a, y = *(const int *)b;
++    return (x > y) - (x < y);
++}
++
++static int order[200], norder;
++static int max_depth;
++static void collect(const void *node, VISIT v, int depth) {
++    if (depth > max_depth) max_depth = depth;
++    if (v == postorder || v == leaf) order[norder++] = **(int *const *)node;
++}
++
++struct q { struct q *next, *prev; int v; };
++
++int main(void) {
++    // hsearch
++    ERROR_IF(hcreate, hcreate(64), == 0);
++    char *keys[] = {"alpha", "beta", "gamma", "delta"};
++    for (int i = 0; i < 4; i++) {
++        ENTRY e = {keys[i], (void *)(long)(i + 1)};
++        ERROR_IF(hsearch, hsearch(e, ENTER), == NULL);
++    }
++    ENTRY dup = {"beta", (void *)99L};
++    ENTRY *d = hsearch(dup, ENTER);
++    printf("hsearch dup keeps data: %ld\n", (long)d->data);
++    for (int i = 0; i < 4; i++) {
++        ENTRY e = {keys[i], NULL};
++        ENTRY *f = hsearch(e, FIND);
++        printf("hsearch %s: %ld\n", keys[i], f ? (long)f->data : -1L);
++    }
++    ENTRY none = {"omega", NULL};
++    printf("hsearch absent: %s\n", hsearch(none, FIND) ? "found" : "null");
++    hdestroy();
++    ERROR_IF(hcreate, hcreate(8), == 0);
++    printf("after hdestroy, new table empty: %s\n", hsearch((ENTRY){"alpha", NULL}, FIND) ? "no" : "yes");
++    hdestroy();
++
++    // tsearch, tfind, tdelete, twalk
++    static int vals[100];
++    void *root = NULL;
++    for (int i = 0; i < 100; i++) {
++        vals[i] = (i * 37) % 100;  // 0..99 in a scrambled order
++        void *n = tsearch(&vals[i], &root, cmp_int);
++        ERROR_IF(tsearch, n, == NULL);
++        if (*(int **)n != &vals[i]) puts("tsearch: node does not hold the new key");
++    }
++    int k = 42;
++    void *n42 = tfind(&k, &root, cmp_int);
++    printf("tfind 42: %d\n", n42 ? **(int **)n42 : -1);
++    printf("tsearch 42 again, same node: %s\n", tsearch(&k, &root, cmp_int) == n42 ? "yes" : "no");
++    k = 1000;
++    printf("tfind 1000: %s\n", tfind(&k, &root, cmp_int) ? "found" : "null");
++    printf("tdelete 1000: %s\n", tdelete(&k, &root, cmp_int) ? "non-null" : "null");
++    int deleted = 0;
++    for (int v = 0; v < 100; v += 2) {
++        k = v;
++        if (tdelete(&k, &root, cmp_int)) deleted++;
++    }
++    printf("tdelete even: %d deleted\n", deleted);
++    norder = 0; max_depth = 0;
++    twalk(root, collect);
++    int sorted = 1;
++    for (int i = 1; i < norder; i++) if (order[i - 1] >= order[i]) sorted = 0;
++    printf("twalk: %d keys, in order: %s, first %d, last %d, depth < 12: %s\n",
++           norder, sorted ? "yes" : "no", order[0], order[norder - 1], max_depth < 12 ? "yes" : "no");
++    for (int v = 1; v < 100; v += 2) { k = v; tdelete(&k, &root, cmp_int); }
++    printf("all deleted, root null: %s\n", root == NULL ? "yes" : "no");
++
++    // lsearch, lfind
++    int table[8] = {5, 3};
++    size_t count = 2;
++    int x = 3, y = 9;
++    int *p = lfind(&x, table, &count, sizeof(int), cmp_int);
++    printf("lfind 3: index %ld\n", p ? (long)(p - table) : -1L);
++    printf("lfind 9: %s\n", lfind(&y, table, &count, sizeof(int), cmp_int) ? "found" : "null");
++    p = lsearch(&y, table, &count, sizeof(int), cmp_int);
++    printf("lsearch 9: index %ld, count %zu, value %d\n", (long)(p - table), count, table[2]);
++    p = lsearch(&x, table, &count, sizeof(int), cmp_int);
++    printf("lsearch 3: index %ld, count %zu\n", (long)(p - table), count);
++
++    // insque, remque
++    struct q a = {0}, b = {0}, c = {0};
++    a.v = 1; b.v = 2; c.v = 3;
++    insque(&a, NULL);
++    insque(&b, &a);
++    insque(&c, &a);  // a c b
++    printf("list:");
++    for (struct q *e = &a; e; e = e->next) printf(" %d", e->v);
++    printf(", back from b:");
++    for (struct q *e = &b; e; e = e->prev) printf(" %d", e->v);
++    printf("\n");
++    remque(&c);
++    printf("after remque c:");
++    for (struct q *e = &a; e; e = e->next) printf(" %d", e->v);
++    printf("\n");
++    return 0;
++}
+-- 
+2.53.0
+

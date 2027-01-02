@@ -15,7 +15,6 @@ SLAAC address and the router into the interface and the route table
 loopback device. The router sends IPv6 packets with the source address
 smoltcp chose. No duplicate address detection, no lifetimes beyond zero,
 no IPv6 sockets in relibc yet.
-
 ---
  netstack/Cargo.toml               |   2 +-
  netstack/src/link/ethernet.rs     | 438 +++++++++++++++++++++++++-----
@@ -26,7 +25,7 @@ no IPv6 sockets in relibc yet.
  6 files changed, 531 insertions(+), 82 deletions(-)
 
 diff --git a/netstack/Cargo.toml b/netstack/Cargo.toml
-index 041b4039..3b1a6c2d 100644
+index 431b678c..6941769f 100644
 --- a/netstack/Cargo.toml
 +++ b/netstack/Cargo.toml
 @@ -27,7 +27,7 @@ default-features = false
@@ -768,7 +767,7 @@ index 5500f630..6b1b9e78 100644
      type RxToken<'a> = RxToken<'a>;
  
 diff --git a/netstack/src/scheme/mod.rs b/netstack/src/scheme/mod.rs
-index 62684679..6f236585 100644
+index 44f712a5..9446b0d8 100644
 --- a/netstack/src/scheme/mod.rs
 +++ b/netstack/src/scheme/mod.rs
 @@ -16,7 +16,7 @@ use smoltcp::phy::Tracer;
@@ -799,7 +798,7 @@ index 62684679..6f236585 100644
      time_file: File,
  
      socket_set: Rc<RefCell<SocketSet>>,
-@@ -98,6 +101,7 @@ impl Smolnetd {
+@@ -97,6 +100,7 @@ impl Smolnetd {
              //This is a placeholder IP for DHCP
              IpCidr::new(IpAddress::v4(0, 0, 0, 0), 8),
              IpCidr::new(IpAddress::v4(127, 0, 0, 1), 8),
@@ -807,7 +806,7 @@ index 62684679..6f236585 100644
          ];
  
          let default_gw = Ipv4Address::from_str(getcfg("ip_router").unwrap().trim())
-@@ -128,6 +132,12 @@ impl Smolnetd {
+@@ -127,6 +131,12 @@ impl Smolnetd {
              Rc::clone(loopback.name()),
              "127.0.0.1".parse().unwrap(),
          ));
@@ -820,7 +819,7 @@ index 62684679..6f236585 100644
  
          devices.borrow_mut().push(loopback);
          for adapter in adapters {
-@@ -137,6 +147,8 @@ impl Smolnetd {
+@@ -136,6 +146,8 @@ impl Smolnetd {
          Ok(Smolnetd {
              devices: Rc::clone(&devices),
              iface: Rc::clone(&iface),
@@ -828,8 +827,8 @@ index 62684679..6f236585 100644
 +            ipv6_applied: None,
              router_device: network_device,
              socket_set: Rc::clone(&socket_set),
-             timer: ::std::time::Instant::now(),
-@@ -249,7 +261,77 @@ impl Smolnetd {
+             time_file: unsafe { File::from_raw_fd(time_file.into_raw() as RawFd) },
+@@ -247,7 +259,77 @@ impl Smolnetd {
          Ok(())
      }
  
@@ -967,5 +966,5 @@ index abee2ef4..2efc3af0 100644
                                      // Multicast groups (mDNS, SSDP) are reached on this link even
                                      // without a default route.
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

@@ -236,6 +236,14 @@ no `vc4d`. It sets:
 The samples go as IEC958 subframes: preamble, the 16-bit sample in bits
 12–27, the channel-status bit, and parity.
 
+On the Pi 3B and 3B+ the HDMI hotplug line hangs on the firmware GPIO
+expander, not on the HDMI core, whose hotplug bit stays 0
+([#868](https://github.com/redox-rpi/redox-rpi/issues/868), base `0296`).
+`rpi-firmwared` reads it as `/scheme/rpi-firmware/hdmi_hotplug`
+(expander pin 4, active low, as Linux), and the driver counts it as
+hotplug. Its stats show `hotplug_now` (either source), `hotplug_core` and
+`hotplug_firmware`.
+
 Open risk: the firmware may program HDMI again on a hotplug. The driver
 checks its registers every 10 ms and sets them again when they change.
 

@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: stephan-xyz <stephan@zehrer.xyz>
+Date: Sun, 27 Dec 2026 09:01:38 +0000
+Subject: [PATCH 316/316] bcm2835-spid: read-only status file (redox-rpi #1706)
+
+/scheme/spi/status: core clock, speed, mode, the CS and CLK registers
+raw, transfers and bytes by chip select, timeouts, too-long writes,
+setting changes and the last error. Reading it makes no transfer; the
+FIFO is not read.
+---
+ drivers/bcm2835-spid/src/main.rs | 121 +++++++++++++++++++++++++++++--
+ drivers/bcm2835-spid/src/spi.rs  |   6 ++
+ 2 files changed, 122 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/bcm2835-spid/src/main.rs b/drivers/bcm2835-spid/src/main.rs
+index 92adda7a..901f4a51 100644
+--- a/drivers/bcm2835-spid/src/main.rs
++++ b/drivers/bcm2835-spid/src/main.rs
+@@ -9,11 +9,17 @@
+ //!   divider allows at or below it.
+ //! - `/scheme/spi/0/mode`: SPI mode `0` to `3` (CPOL, CPHA).
+ //!
++//! - `/scheme/spi/status`: read-only; clock, mode, the registers raw and
++//!   the counters since start: transfers and bytes by chip select, errors
++//!   and the last error (redox-rpi #1706). Reading it makes no transfer.
++//!
+ //! At start the driver sets GPIO 7 to 11 to ALT0 through `bcm2835-gpiod`
+ //! and the speed to 1 MHz, mode 0, from the core clock that
+ //! `rpi-firmwared` reports.
+ 
++use std::fmt::Write as _;
+ use std::process;
++use std::time::Instant;
+ 
+ use fdt::Fdt;
+ use redox_scheme::scheme::SchemeSync;
+@@ -60,9 +66,68 @@ struct SpiScheme {
+     spi: Spi,
+     core_hz: u32,
+     handles: HandleMap<Handle>,
++    counters: Counters,
++}
++
++/// Counters since start, for `/scheme/spi/status`.
++struct Counters {
++    since: Instant,
++    /// Transfers and bytes (each way) by chip select.
++    transfers: [u64; 2],
++    bytes: [u64; 2],
++    timeouts: u64,
++    /// Writes longer than one transfer takes (EMSGSIZE).
++    too_long: u64,
++    speed_changes: u64,
++    mode_changes: u64,
++    /// Writes to `mode` or `speed` with a value they do not take (EINVAL).
++    invalid_values: u64,
++    last_error: Option<(String, Instant)>,
++}
++
++impl Counters {
++    fn error(&mut self, text: String) {
++        self.last_error = Some((text, Instant::now()));
++    }
+ }
+ 
+ impl SpiScheme {
++    /// The text of `/scheme/spi/status`. Only register reads of the
++    /// controller: no transfer, nothing waits.
++    fn status(&self) -> String {
++        let c = &self.counters;
++        let mut s = String::new();
++        let _ = writeln!(s, "## bus");
++        let _ = writeln!(s, "bus: {BUS}");
++        let _ = writeln!(s, "core_clock_hz: {}", self.core_hz);
++        let _ = writeln!(s, "speed_hz: {}", self.spi.speed());
++        let _ = writeln!(s, "mode: {}", self.spi.mode());
++        let _ = writeln!(s, "## registers");
++        for (name, value) in self.spi.registers() {
++            let _ = writeln!(s, "{name}: 0x{value:08x}");
++        }
++        let _ = writeln!(s, "## counters");
++        let _ = writeln!(s, "uptime_s: {}", c.since.elapsed().as_secs());
++        for chip in 0..2 {
++            let _ = writeln!(s, "cs{chip}_transfers: {}", c.transfers[chip]);
++            let _ = writeln!(s, "cs{chip}_bytes: {}", c.bytes[chip]);
++        }
++        let _ = writeln!(s, "timeouts: {}", c.timeouts);
++        let _ = writeln!(s, "too_long: {}", c.too_long);
++        let _ = writeln!(s, "speed_changes: {}", c.speed_changes);
++        let _ = writeln!(s, "mode_changes: {}", c.mode_changes);
++        let _ = writeln!(s, "invalid_values: {}", c.invalid_values);
++        match &c.last_error {
++            Some((err, at)) => {
++                let _ = writeln!(s, "last_error: {err} ({} s ago)", at.elapsed().as_secs());
++            }
++            None => {
++                let _ = writeln!(s, "last_error: none");
++            }
++        }
++        s
++    }
++
+     fn contents(&self, setting: Setting) -> String {
+         match setting {
+             Setting::Mode => format!("{}\n", self.spi.mode()),
+@@ -107,6 +172,8 @@ impl SchemeSync for SpiScheme {
+         let write = flags & O_WRONLY != 0;
+         let handle = match path.trim_matches('/').split('/').collect::<Vec<_>>()[..] {
+             [""] => Handle::Top,
++            ["status"] if write => return Err(Error::new(EROFS)),
++            ["status"] => Handle::File(self.status().into_bytes()),
+             [BUS] => Handle::Bus,
+             [BUS, "cs0"] => Handle::Device(0, Vec::new()),
+             [BUS, "cs1"] => Handle::Device(1, Vec::new()),
+@@ -162,17 +229,50 @@ impl SchemeSync for SpiScheme {
+     ) -> Result<usize> {
+         match *self.handles.get(id)? {
+             Handle::Write(setting) => {
+-                let value = std::str::from_utf8(buf).map_err(|_| Error::new(EINVAL))?.trim();
+-                self.set(setting, value)?;
++                let name = match setting {
++                    Setting::Mode => "mode",
++                    Setting::Speed => "speed",
++                };
++                let result = std::str::from_utf8(buf)
++                    .map_err(|_| Error::new(EINVAL))
++                    .and_then(|value| self.set(setting, value.trim()));
++                match result {
++                    Ok(()) => match setting {
++                        Setting::Mode => self.counters.mode_changes += 1,
++                        Setting::Speed => self.counters.speed_changes += 1,
++                    },
++                    Err(err) => {
++                        self.counters.invalid_values += 1;
++                        self.counters.error(format!("{err} writing {} bytes to {name}", buf.len()));
++                        return Err(err);
++                    }
++                }
+             }
+             Handle::Device(chip, _) => {
+                 if buf.len() > spi::MAX_LEN {
++                    self.counters.too_long += 1;
++                    self.counters.error(format!("{} bytes to cs{chip}, more than {}", buf.len(), spi::MAX_LEN));
+                     return Err(Error::new(EMSGSIZE));
+                 }
+                 let received = if buf.is_empty() {
+                     Vec::new()
+                 } else {
+-                    self.spi.transfer(chip, buf).map_err(|spi::Error::Timeout| Error::new(ETIMEDOUT))?
++                    match self.spi.transfer(chip, buf) {
++                        Ok(received) => {
++                            self.counters.transfers[chip as usize] += 1;
++                            self.counters.bytes[chip as usize] += buf.len() as u64;
++                            received
++                        }
++                        Err(spi::Error::Timeout) => {
++                            self.counters.timeouts += 1;
++                            self.counters.error(format!(
++                                "timeout on a transfer of {} bytes to cs{chip} at {} Hz",
++                                buf.len(),
++                                self.spi.speed()
++                            ));
++                            return Err(Error::new(ETIMEDOUT));
++                        }
++                    }
+                 };
+                 if let Handle::Device(_, last) = self.handles.get_mut(id)? {
+                     *last = received;
+@@ -198,13 +298,13 @@ impl SchemeSync for SpiScheme {
+         opaque_offset: u64,
+     ) -> Result<DirentBuf<&'buf mut [u8]>> {
+         let names: &[&str] = match self.handles.get(id)? {
+-            Handle::Top => &[BUS],
++            Handle::Top => &[BUS, "status"],
+             Handle::Bus => BUS_FILES,
+             _ => return Err(Error::new(ENOTDIR)),
+         };
+-        let kind = if names == [BUS] { DirentKind::Directory } else { DirentKind::Regular };
+         let skip = usize::try_from(opaque_offset).unwrap_or(usize::MAX);
+         for (i, name) in names.iter().enumerate().skip(skip) {
++            let kind = if *name == BUS { DirentKind::Directory } else { DirentKind::Regular };
+             buf.entry(DirEntry {
+                 inode: i as u64,
+                 name,
+@@ -309,6 +409,17 @@ fn daemon(daemon: daemon::SchemeDaemon) -> ! {
+         spi,
+         core_hz,
+         handles: HandleMap::new(),
++        counters: Counters {
++            since: Instant::now(),
++            transfers: [0; 2],
++            bytes: [0; 2],
++            timeouts: 0,
++            too_long: 0,
++            speed_changes: 0,
++            mode_changes: 0,
++            invalid_values: 0,
++            last_error: None,
++        },
+     };
+     let socket = Socket::create().expect("bcm2835-spid: failed to create the spi scheme");
+     let handler = Blocking::new(Box::new(socket), 16);
+diff --git a/drivers/bcm2835-spid/src/spi.rs b/drivers/bcm2835-spid/src/spi.rs
+index 518bd9e3..3884dda3 100644
+--- a/drivers/bcm2835-spid/src/spi.rs
++++ b/drivers/bcm2835-spid/src/spi.rs
+@@ -77,6 +77,12 @@ impl Spi {
+         self.scl_hz
+     }
+ 
++    /// The registers the status file shows, raw: CS and CLK. Reading them
++    /// changes nothing; the FIFO, whose read takes a byte, is left out.
++    pub fn registers(&self) -> [(&'static str, u32); 2] {
++        [("CS", self.read(CS)), ("CLK", self.read(CLK))]
++    }
++
+     /// SPI mode 0 to 3: bit 1 is CPOL, bit 0 is CPHA.
+     pub fn set_mode(&mut self, mode: u8) {
+         self.mode_bits = if mode & 2 != 0 { CS_CPOL } else { 0 } | if mode & 1 != 0 { CS_CPHA } else { 0 };
+-- 
+2.53.0
+

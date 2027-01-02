@@ -1,0 +1,49 @@
+# Allow-list for scripts/check-pkg-install.py (#1652): packages or
+# package:program entries expected not to run cleanly right after a fresh
+# `pkg install`, each with a reason. A bare program name matches that program
+# from any package. Keep it short: an entry is a documented exception to the
+# product rule (PMP, "Product rules"), not a place to hide a real fault.
+# Format: name  # reason
+
+# GUI / desktop apps: they need Orbital to run and cannot be probed by a
+# harmless CLI call in a console QEMU image. The CLI check only installs them;
+# the --desktop variant (#1652) boots a desktop image and verifies each one
+# opens a window. In --desktop mode a plain "needs desktop" reason no longer
+# excuses a missing window (that is the fault the variant tests) - only a
+# reason that names a hardware/environment limit QEMU cannot provide (audio,
+# a monitor, a GPU) still excuses it there.
+calendar            # needs desktop (Orbital app)
+clock               # needs desktop (Orbital app)
+cosmic-edit         # needs desktop
+cosmic-files        # needs desktop
+ltris               # needs desktop (SDL game)
+netsurf             # needs desktop (browser)
+prboom              # needs desktop (SDL game)
+ri-li               # needs desktop (SDL game)
+rpi-desktop         # needs desktop (the desktop itself)
+rpi-games           # needs desktop (games set)
+sopwith             # needs desktop (SDL game)
+timetable           # needs desktop (Orbital app)
+tuxpaint            # needs desktop
+tuxtype             # needs desktop
+orbital             # needs desktop (display server)
+orbterm             # needs desktop (Orbital terminal)
+orbutils            # needs desktop (Orbital utilities)
+video-player        # needs desktop (vidplay opens an Orbital window)
+volume              # needs desktop and audio hardware (/scheme/audio; QEMU has none)
+audiotop            # needs desktop and audio hardware (/scheme/audiohw; QEMU has none)
+desktop-autologin   # needs desktop (session config, no console command)
+desktop-autostart   # needs desktop (session config)
+desktop-runas       # needs desktop (session helper)
+
+# Daemons/services started by init, no harmless one-shot CLI call:
+logsink             # daemon (system log receiver), started by init
+timesync            # daemon (time sync), started by init
+
+# Hardware-dependent: cannot be verified in QEMU, only on a real Pi with the
+# hardware attached. These install and start; the "fault" is the missing
+# device, not the package. Verified on the pi400-min-direct card run instead.
+vc4d                # reads EDID over DDC; QEMU has no HDMI monitor to answer
+
+# Probe quirks: the binary runs, it just does not accept the probe's flags.
+xmllint             # (from cosmic-edit/libxml2) rejects --help, prints usage
