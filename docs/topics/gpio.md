@@ -41,6 +41,9 @@ gpio pwm 18 20000 60     20 kHz, high 60 % of the time, until Ctrl+C
   is free again when the program ends, also by a crash.
 - **After the program:** an output keeps its level. A PWM pin goes to 0, so
   a motor stops.
+- **PWM is beta:** not measured with an instrument and not tested with a
+  motor. The Pi 3B+ comes first. Beta ends after a report from someone with
+  a real motor or a measuring device (#1356).
 - **PWM pins:** GPIO 12 and 18 share one channel, GPIO 13 and 19 the other.
   Two pins on different channels run at the same time, each with its own
   frequency from 1 Hz to 1 MHz.
