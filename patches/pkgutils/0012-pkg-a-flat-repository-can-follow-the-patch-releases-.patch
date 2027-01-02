@@ -1,0 +1,399 @@
+From cbe74caf9f9bdd56ea68f91aba3eb39adad69092 Mon Sep 17 00:00:00 2001
+From: zehrer-xyz <zehrer-xyz@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 17:40:29 +0000
+Subject: [PATCH] pkg: a flat repository can follow the patch releases
+ (redox-rpi#1295)
+
+A release card names the package release with its own number in
+/etc/pkg.d, so the fixes of a later patch release never reached it with
+`pkg update`.
+
+A line "flat <url> channel <file url>" also names a small text file that
+holds the newest patch release, such as v0.11.1. pkg replaces only the
+last part of <url>, the release, and only when the file names one release
+of the same minor version that is not lower. If the file is missing, not
+reachable or wrong, or the rest of the line is not "channel <url>", pkg
+warns and uses the release in the line, as before.
+
+The file is read once per run, at the first download: one run takes all
+its files from one release, and list, or a remove, asks no server. The
+repository keeps its name (the host) and its public key's address, so
+/etc/pkg/hold, the recorded remote of installed packages and the stored
+key work as before.
+
+Tests: a newer release, a missing file, no network, another minor
+version, a lower number, a broken file and a broken line.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ pkg-lib/src/repo_manager.rs | 302 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 299 insertions(+), 3 deletions(-)
+
+diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
+index fb636f6..c9f7f85 100644
+--- a/pkg-lib/src/repo_manager.rs
++++ b/pkg-lib/src/repo_manager.rs
+@@ -1,4 +1,4 @@
+-use std::cell::RefCell;
++use std::cell::{OnceCell, RefCell};
+ use std::collections::BTreeMap;
+ use std::fmt::Debug;
+ use std::fs::File;
+@@ -8,7 +8,7 @@ use std::{fs, path::PathBuf};
+ 
+ use crate::PathIndex;
+ use crate::backend::wrap_io_err;
+-use crate::callback::Callback;
++use crate::callback::{Callback, SilentCallback};
+ use crate::net_backend::DownloadError;
+ use crate::net_backend::{DownloadBackend, DownloadBackendWriter};
+ use crate::package::RemoteName;
+@@ -96,6 +96,62 @@ pub struct RemotePath {
+     pub name: RemoteName,
+     /// Embedded public key, lazily loaded
+     pub pubkey: Option<RepoPublicKey>,
++    /// File that names the newest patch release of a `flat` repository
++    pub channel: Option<Channel>,
++}
++
++/// The `channel <url>` part of a `flat` line in /etc/pkg.d: a small text file with the
++/// newest patch release, such as `v0.11.1`, of the minor version the line names.
++#[derive(Clone, Debug)]
++pub struct Channel {
++    /// URL of the file
++    pub url: String,
++    /// Path of the repository the file leads to. Read once, at the first download, so
++    /// that one run takes all its files from one release.
++    path: OnceCell<String>,
++}
++
++impl Channel {
++    fn new(url: &str) -> Self {
++        Self {
++            url: url.to_string(),
++            path: OnceCell::new(),
++        }
++    }
++}
++
++/// `v<major>.<minor>.<patch>`, digits only and without leading zeros: the name becomes part
++/// of a URL, so nothing else may pass.
++fn parse_release(name: &str) -> Option<[u32; 3]> {
++    let mut parts = name.strip_prefix('v')?.split('.');
++    let mut release = [0; 3];
++    for number in &mut release {
++        let part = parts.next()?;
++        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
++            return None;
++        }
++        *number = part.parse().ok()?;
++    }
++    parts.next().is_none().then_some(release)
++}
++
++/// The repository of the release that `text`, the content of a channel file, names. Only the
++/// last part of `path`, the release, is replaced, and only by a release of the same minor
++/// version that is not lower; otherwise the reason why not.
++fn channel_path(path: &str, text: &str) -> Result<String, String> {
++    let (base, own) = path.rsplit_once('/').unwrap_or(("", path));
++    let Some([major, minor, patch]) = parse_release(own) else {
++        return Err(format!("{own} in {path} is no release like v0.11.0"));
++    };
++    let newest = text.trim();
++    match parse_release(newest) {
++        None => Err("it does not hold one release like v0.11.1".into()),
++        Some([a, b, _]) if (a, b) != (major, minor) => {
++            Err(format!("{newest} is not a release of v{major}.{minor}"))
++        }
++        Some([_, _, n]) if n < patch => Err(format!("{newest} is older than {own}")),
++        Some(_) => Ok(format!("{base}/{newest}")),
++    }
+ }
+ 
+ impl RemotePath {
+@@ -178,11 +234,30 @@ impl RepoManager {
+     /// A line `flat <url>` names a flat repository: the packages, repo.toml and the
+     /// public key all sit directly at `<url>`, without the `<target>` directory, as in
+     /// the assets of a GitHub release.
++    ///
++    /// A line `flat <url> channel <file url>` also names a file with the newest patch release
++    /// of the minor version at the end of `<url>` (see [`Channel`]). The repository keeps the
++    /// name and the public key's address of its own release. Anything wrong with the channel
++    /// gives a warning, and the release in the line is used.
+     pub fn add_remote(&mut self, url: &str, target: &str) -> Result<(), Error> {
+         let (url, flat) = match url.strip_prefix("flat ") {
+             Some(url) => (url.trim(), true),
+             None => (url, false),
+         };
++        let mut channel = None;
++        let url = match url.split_once(char::is_whitespace) {
++            Some((url, rest)) if flat => {
++                match rest.split_whitespace().collect::<Vec<_>>()[..] {
++                    ["channel", file] if file.contains("://") => channel = Some(Channel::new(file)),
++                    _ => eprintln!(
++                        "pkg: ignoring \"{}\" after {url} in /etc/pkg.d: not \"channel <url>\"",
++                        rest.trim()
++                    ),
++                }
++                url
++            }
++            _ => url,
++        };
+         let url = url.trim_end_matches('/');
+         let host = Self::extract_host(url)
+             .ok_or_else(|| Error::RepoPathInvalid(url.into()))?
+@@ -227,6 +302,7 @@ impl RepoManager {
+                 pubpath: format!("{}/{}", url, PUB_TOML),
+                 name: name.clone(),
+                 pubkey: None,
++                channel,
+             },
+         );
+         self.remotes.push(name);
+@@ -270,6 +346,7 @@ impl RepoManager {
+                     pubpath: "".into(),
+                     name: host.into(),
+                     pubkey: Some(pubkey.pkey),
++                    channel: None,
+                 },
+             )
+             .is_none()
+@@ -436,11 +513,42 @@ impl RepoManager {
+         len: Option<u64>,
+         dest: &mut DownloadBackendWriter,
+     ) -> Result<(), DownloadError> {
+-        let remote_path = format!("{}/{}", remote.path, file);
++        let remote_path = format!("{}/{}", self.release_path(remote), file);
+         self.download_backend
+             .download(&remote_path, len, dest, self.callback.clone())
+     }
+ 
++    /// The path to download from: `remote.path`, or with a channel the newest patch release
++    /// it names. Read at the first download, so commands that need no network never ask.
++    fn release_path<'a>(&self, remote: &'a RemotePath) -> &'a str {
++        let Some(channel) = &remote.channel else {
++            return &remote.path;
++        };
++        channel.path.get_or_init(|| {
++            let silent = Rc::new(RefCell::new(SilentCallback::new()));
++            let newest = self
++                .download_backend
++                .download_to_buf(&channel.url, silent)
++                .map_err(|e| e.to_string())
++                .and_then(|text| channel_path(&remote.path, &String::from_utf8_lossy(&text)));
++            match newest {
++                Ok(path) => {
++                    if path != remote.path {
++                        eprintln!("pkg: using the newer patch release {path}");
++                    }
++                    path
++                }
++                Err(reason) => {
++                    eprintln!(
++                        "pkg: warning: {}: {reason}; using {}",
++                        channel.url, remote.path
++                    );
++                    remote.path.clone()
++                }
++            }
++        })
++    }
++
+     /// Locate and return path and report which locals it's downloaded from.
+     pub fn local_search(&self, file: &str) -> Result<Option<(RemoteName, PathBuf)>, Error> {
+         if !self.download_path.exists() {
+@@ -601,3 +709,191 @@ mod flat_remote_tests {
+         assert_eq!(r.pubpath, "https://static.redox-os.org/pkg/id_ed25519.pub.toml");
+     }
+ }
++
++#[cfg(test)]
++mod channel_tests {
++    use super::*;
++    use crate::net_backend::DefaultNetBackend;
++
++    const TARGET: &str = "aarch64-unknown-redox";
++    const DOWNLOAD: &str = "https://example.com/download";
++    const LINE: &str =
++        "flat https://example.com/download/v0.11.1 channel https://raw.example.com/channel/v0.11";
++
++    /// Answers the channel file with `channel`, every other request with its URL, and keeps
++    /// the list of requests.
++    struct Fake {
++        channel: Result<&'static str, u16>,
++        requests: Rc<RefCell<Vec<String>>>,
++    }
++
++    impl DownloadBackend for Fake {
++        fn new() -> Result<Self, DownloadError> {
++            unreachable!()
++        }
++
++        fn download(
++            &self,
++            url: &str,
++            _len: Option<u64>,
++            writer: &mut DownloadBackendWriter,
++            _callback: Rc<RefCell<dyn Callback>>,
++        ) -> Result<(), DownloadError> {
++            use std::io::Write;
++            self.requests.borrow_mut().push(url.to_string());
++            let answer = match self.channel {
++                _ if !url.contains("/channel/") => url,
++                Ok(text) => text,
++                // 0: no network
++                Err(0) => return Err(DownloadError::Timeout),
++                Err(status) => return Err(DownloadError::HttpStatus(status)),
++            };
++            Ok(writer.write_all(answer.as_bytes())?)
++        }
++    }
++
++    fn manager(
++        line: &str,
++        channel: Result<&'static str, u16>,
++    ) -> (RepoManager, Rc<RefCell<Vec<String>>>) {
++        let requests = Rc::new(RefCell::new(Vec::new()));
++        let fake = Fake {
++            channel,
++            requests: requests.clone(),
++        };
++        let mut m = RepoManager::new(
++            Rc::new(RefCell::new(SilentCallback::new())),
++            Box::new(fake),
++        );
++        m.set_download_path(std::env::temp_dir());
++        m.add_remote(line, TARGET).unwrap();
++        (m, requests)
++    }
++
++    fn fetch(m: &RepoManager, file: &str) -> String {
++        let mut writer = DownloadBackendWriter::ToBuf(Vec::new());
++        assert_eq!(m.download(file, None, None, &mut writer).unwrap(), "example.com");
++        String::from_utf8(writer.to_inner_buf()).unwrap()
++    }
++
++    /// The release a card with v0.11.1 uses.
++    fn release(channel: Result<&'static str, u16>) -> String {
++        let (m, _) = manager(LINE, channel);
++        let url = fetch(&m, "repo.toml");
++        url.strip_prefix(DOWNLOAD).unwrap().to_string()
++    }
++
++    #[test]
++    fn newer_patch_release_is_used() {
++        assert_eq!(release(Ok("v0.11.2\n")), "/v0.11.2/repo.toml");
++        // as a number, not as text
++        assert_eq!(release(Ok("v0.11.10")), "/v0.11.10/repo.toml");
++        assert_eq!(release(Ok("v0.11.1\n")), "/v0.11.1/repo.toml");
++    }
++
++    #[test]
++    fn missing_file_keeps_the_release() {
++        assert_eq!(release(Err(404)), "/v0.11.1/repo.toml");
++    }
++
++    #[test]
++    fn no_network_keeps_the_release() {
++        assert_eq!(release(Err(0)), "/v0.11.1/repo.toml");
++    }
++
++    #[test]
++    fn other_minor_version_keeps_the_release() {
++        for text in ["v0.12.0", "v0.12.2", "v0.10.9", "v1.11.2"] {
++            assert_eq!(release(Ok(text)), "/v0.11.1/repo.toml", "{text}");
++        }
++    }
++
++    #[test]
++    fn lower_number_keeps_the_release() {
++        assert_eq!(release(Ok("v0.11.0")), "/v0.11.1/repo.toml");
++    }
++
++    #[test]
++    fn broken_file_keeps_the_release() {
++        for text in [
++            "", "\n", "0.11.2", "v0.11", "v0.11.", "v0.11.2.1", "v0.11.02", "v0.11.+2",
++            "v0.11.2-rc1", "v0.11.2/../../x", "v0.11.2 v0.11.3", "v0.11.2\nv0.11.3",
++            "v0.11.99999999999", "<html>v0.11.2</html>", "https://example.org/v0.11.2",
++        ] {
++            assert_eq!(release(Ok(text)), "/v0.11.1/repo.toml", "{text:?}");
++        }
++    }
++
++    #[test]
++    fn broken_line_keeps_the_release() {
++        for rest in [
++            "channel",
++            "channel v0.11",
++            "chanel https://raw.example.com/channel/v0.11",
++            "channel https://raw.example.com/channel/v0.11 more",
++        ] {
++            let (m, requests) = manager(&format!("flat {DOWNLOAD}/v0.11.1 {rest}"), Ok("v0.11.2"));
++            assert_eq!(fetch(&m, "repo.toml"), format!("{DOWNLOAD}/v0.11.1/repo.toml"), "{rest}");
++            assert_eq!(requests.borrow().len(), 1, "{rest}");
++        }
++    }
++
++    #[test]
++    fn repository_without_a_release_number_stays() {
++        let line = "flat https://example.com/download/pi400 channel https://raw.example.com/channel/v0.11";
++        let (m, _) = manager(line, Ok("v0.11.2"));
++        assert_eq!(fetch(&m, "repo.toml"), format!("{DOWNLOAD}/pi400/repo.toml"));
++    }
++
++    #[test]
++    fn extra_spaces_and_slash_in_the_line() {
++        let line = "flat  https://example.com/download/v0.11.1/   channel\thttps://raw.example.com/channel/v0.11";
++        let (m, _) = manager(line, Ok("v0.11.2"));
++        assert_eq!(fetch(&m, "repo.toml"), format!("{DOWNLOAD}/v0.11.2/repo.toml"));
++    }
++
++    #[test]
++    fn channel_is_read_once_and_only_for_a_download() {
++        let (m, requests) = manager(LINE, Ok("v0.11.2"));
++        assert!(requests.borrow().is_empty());
++        fetch(&m, "repo.toml");
++        fetch(&m, "base.toml");
++        assert_eq!(
++            *requests.borrow(),
++            [
++                "https://raw.example.com/channel/v0.11",
++                "https://example.com/download/v0.11.2/repo.toml",
++                "https://example.com/download/v0.11.2/base.toml",
++            ]
++        );
++    }
++
++    #[test]
++    fn name_and_key_address_stay() {
++        let (m, _) = manager(LINE, Ok("v0.11.2"));
++        fetch(&m, "repo.toml");
++        let r = &m.remote_map["example.com"];
++        assert_eq!(r.name, "example.com");
++        assert_eq!(r.pubpath, format!("{DOWNLOAD}/v0.11.1/id_ed25519.pub.toml"));
++    }
++
++    /// The real network backend against a port nobody listens on.
++    #[test]
++    fn refused_connection_keeps_the_release() {
++        let port = {
++            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++            free.local_addr().unwrap().port()
++        };
++        let mut m = RepoManager::new(
++            Rc::new(RefCell::new(SilentCallback::new())),
++            Box::new(DefaultNetBackend::new().unwrap()),
++        );
++        m.add_remote(
++            &format!("flat {DOWNLOAD}/v0.11.1 channel http://127.0.0.1:{port}/channel/v0.11"),
++            TARGET,
++        )
++        .unwrap();
++        let r = &m.remote_map["example.com"];
++        assert_eq!(m.release_path(r), format!("{DOWNLOAD}/v0.11.1"));
++    }
++}
+-- 
+2.55.0
+

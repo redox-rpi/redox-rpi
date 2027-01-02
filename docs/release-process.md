@@ -301,7 +301,13 @@ agent's session.
    in [packages.md](packages.md#the-releases-package-set) (`--image` for
    the card, `--closure` for the desktop and games) and uploaded as the
    assets of the release `v<version>` of redox-rpi/pkg, `repo.toml` last.
-   Note the `repo.toml` hash in the checklist.
+   Note the `repo.toml` hash in the checklist. Its `id_ed25519.pub.toml` must
+   be the same as `patches/experiments/pkg-repo/id_ed25519.pub.toml`, the key
+   the cards hold.
+   **A new minor version** (`v0.11.0`) then gets its
+   [channel file](packages.md#the-channel-file): a pull request in
+   redox-rpi/pkg adds `channel/v0.11` with the line `v0.11.0`. Without it,
+   every `pkg update` and `pkg install` on the new card prints a warning.
 6. **GitHub release** `v<version>` with the notes as its text and three
    files of the release image: `redox-rpi-v<version>-pi3bplus.img.xz`,
    `redox-rpi-v<version>-pi3bplus.img.manifest.toml` and `SHA256SUMS`.
@@ -309,6 +315,13 @@ agent's session.
    image from step 3), queued for the Pi test agent. If it fails, the release
    notes and the GitHub release get a warning, and the fix goes into the
    next release.
+   **A patch release** (`v0.11.1`) goes to the cards in use only now, after
+   the uploaded packages are checked and this boot passed: a pull request in
+   redox-rpi/pkg changes `channel/v0.11` to `v0.11.1`. From its merge on
+   (GitHub serves the old file for some minutes more) `pkg update` finds the
+   release on every card with v0.11. The maintainer's OK for the release
+   covers this change; without a release the file does not change. It only
+   moves forward: a bad patch release is followed by a new one.
 8. **Close the milestone** `v<version>`; issues still open in it move to
    the next milestone. The release issue is closed with the release link.
 9. The `release-v<version>` branch (checklist, candidate notes, release
