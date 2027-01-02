@@ -17,9 +17,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/lab-env.sh"
 pi=$1
 cycles=${2:-3}
-serial=${3:-$HOME/redox-rpi/logs/serial.log}
+serial=${3:-$REDOX_LAB_LOGS/serial.log}
 failed=0
 
 devsh() {

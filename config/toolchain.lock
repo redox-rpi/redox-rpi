@@ -3,7 +3,7 @@
 # https://static.redox-os.org/toolchain/x86_64-unknown-linux-gnu/aarch64-unknown-redox/
 # and replaces it in place, without keeping older ones (#1624). So
 # scripts/build-image.sh puts these archives into a new prefix from the
-# toolchain cache ($REDOX_TOOLCHAIN_CACHE, default ~/rpi-project/toolchain-cache,
+# toolchain cache ($REDOX_TOOLCHAIN_CACHE, default ~/redox/cache/toolchain,
 # <cache>/x86_64-unknown-linux-gnu/aarch64-unknown-redox/<file>) instead of
 # letting make download them, and stops when a prefix was made from others.
 # Change them only on purpose, as a toolchain bump with its own tests.
