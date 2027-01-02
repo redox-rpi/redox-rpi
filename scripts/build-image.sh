@@ -10,6 +10,7 @@
 #   scripts/build-image.sh [--sdcard | --zero2w | --release-netboot]
 #                          [--experiment <name>]... [--pkg-only <name>]...
 #                          [--release <name>] [--no-test-experiments]
+#                          [--no-toolchain-switch]
 #                          [--no-pkg-repo]
 #                          [--log-server <host[:port]> | --log-server off]
 #                          [--keymap <name>]
@@ -62,6 +63,9 @@
 #                 leave out the experiments in config/test-experiments.conf,
 #                 which every other build gets (diagnostics such as
 #                 netstack-watch); for benchmark rows and A/B comparisons
+#   --no-toolchain-switch
+#                 stop when the prefix was made from another toolchain than
+#                 config/toolchain.lock, instead of switching to it (#1666)
 #   --no-pkg-repo leave out the default experiment pkg-repo
 #                 (config/default-experiments.conf): /etc/pkg.d then names
 #                 only upstream's repository. Without --release, pkg-repo
@@ -132,6 +136,7 @@ log_server_set=0
 [ -z "${LOG_SERVER+x}" ] || log_server_set=1
 keymap=""
 test_experiments=1
+toolchain_switch=1
 default_pkg_repo=1
 recipes_only=0
 list_recipes=0
@@ -174,6 +179,7 @@ while [ $# -gt 0 ]; do
             keymap="$2"
             shift 2 ;;
         --no-test-experiments) test_experiments=0; shift ;;
+        --no-toolchain-switch) toolchain_switch=0; shift ;;
         --no-pkg-repo) default_pkg_repo=0; shift ;;
         --allow-dirty) allow_dirty=1; shift ;;
         --recipes-only) recipes_only=1; shift ;;
@@ -1345,19 +1351,55 @@ make_vars=(
 # archives from the toolchain cache before make would download them; a
 # prefix already made from other archives stops the build, since recipes
 # may have been built with that toolchain too.
+# The prefix holds the toolchain archives it was made from. When they are not
+# the ones in config/toolchain.lock (a lock change, #1634, or a clone made
+# before the lock), switch_toolchain moves the prefix aside and drops what the
+# old toolchain built, and prime_toolchain puts the pinned set in its place
+# (#1666). What it drops: in every recipe's target/<triple>/ all but
+# source_info.toml, the cookbook's fetch record (without it the cookbook
+# resets and re-patches the source, and patches that create a file fail,
+# #1235); and the published packages in repo/. Recipe sources stay. The
+# sysroot is in the prefix, so the relibc step below builds it again.
+# --no-toolchain-switch stops instead, as before.
+toolchain_mismatch() {
+    local dst="prefix/aarch64-unknown-redox" file sum
+    [ -d prefix ] || return 1
+    while read -r file sum; do
+        if [ -f "$dst/$file" ]; then
+            [ "$(sha256sum < "$dst/$file" | cut -d' ' -f1)" = "$sum" ] || { echo "$file"; return 0; }
+        elif [ -d "$dst/${file%.tar.gz}" ]; then
+            # Unpacked without its archive: which toolchain is unknown.
+            echo "$file"; return 0
+        fi
+    done < <(awk '!/^#/ && NF == 2' "$ROOT/config/toolchain.lock")
+    return 1
+}
+switch_toolchain() {
+    local file t n=0
+    file="$(toolchain_mismatch)" || return 0
+    if [ "$toolchain_switch" = 0 ]; then
+        echo "$REDOX/prefix/aarch64-unknown-redox/$file is not the toolchain in config/toolchain.lock" >&2
+        echo "(#1624, --no-toolchain-switch). Build in a fresh clone, or run without --no-toolchain-switch." >&2
+        exit 1
+    fi
+    rm -rf prefix.previous
+    mv prefix prefix.previous
+    for t in recipes/*/*/target/* recipes/*/*/*/target/*; do
+        [ -d "$t" ] || continue
+        find "$t" -mindepth 1 -maxdepth 1 ! -name source_info.toml -exec rm -rf {} +
+        n=$((n + 1))
+    done
+    rm -rf repo
+    rm -f build/*/*/repo.tag
+    echo "toolchain: the prefix was not config/toolchain.lock ($file); old prefix in upstream/redox/prefix.previous, $n recipe builds and repo/ dropped, sources kept (#1666)" >&2
+}
 prime_toolchain() {
     local cache="${REDOX_TOOLCHAIN_CACHE:-$HOME/rpi-project/toolchain-cache}"
     local src="$cache/x86_64-unknown-linux-gnu/aarch64-unknown-redox" dst="prefix/aarch64-unknown-redox"
-    local file sum have from
+    local file sum from
     while read -r file sum; do
-        if [ -f "$dst/$file" ]; then
-            have="$(sha256sum < "$dst/$file" | cut -d' ' -f1)"
-            [ "$have" = "$sum" ] && continue
-            echo "$REDOX/$dst/$file is not the toolchain in config/toolchain.lock" >&2
-            echo "(sha256 ${have:0:12}, pinned ${sum:0:12}; #1624). Build in a fresh clone, or remove" >&2
-            echo "upstream/redox/prefix and every recipe target/ built with it." >&2
-            exit 1
-        fi
+        # switch_toolchain ran first: an archive here is the pinned one.
+        [ -f "$dst/$file" ] && continue
         # <cache>/by-sha256/<sum> holds every set, so clones on different
         # pins share one cache (#1634); the per-name path is the first set.
         from="$cache/by-sha256/$sum"
@@ -1372,6 +1414,7 @@ prime_toolchain() {
         echo "toolchain: $file from $from" >&2
     done < <(awk '!/^#/ && NF == 2' "$ROOT/config/toolchain.lock")
 }
+switch_toolchain
 prime_toolchain
 
 # Redox's rustc for aarch64-unknown-redox linked libgcc after everything else
